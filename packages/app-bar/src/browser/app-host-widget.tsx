@@ -1,5 +1,6 @@
 import * as React from '@theia/core/shared/react';
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
+import { Message } from '@theia/core/shared/@lumino/messaging';
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
 import { AppBarService } from './app-bar-service';
 
@@ -18,7 +19,23 @@ export class AppHostWidget extends ReactWidget {
 
     @postConstruct()
     protected init(): void {
+        // The host takes the focus itself when the app content cannot take it, so the node is focusable.
+        this.node.tabIndex = -1;
         this.appBarService.onDidChangeCurrentApp(() => this.update());
+    }
+
+    /**
+     * An activation request of the shell reaches the current app, which gives focus to its own content.
+     * The host takes the focus when the app content leaves it elsewhere, because an activated widget
+     * without focus makes the shell keep the previous widget as current.
+     */
+    protected override onActivateRequest(msg: Message): void {
+        super.onActivateRequest(msg);
+        this.appBarService.currentApp?.activate?.();
+        const active = document.activeElement;
+        if (!active || !this.node.contains(active)) {
+            this.node.focus();
+        }
     }
 
     protected override render(): React.ReactNode {

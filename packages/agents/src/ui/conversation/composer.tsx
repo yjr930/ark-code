@@ -4,6 +4,7 @@ import { AgentsClientStore, useAgentsSession } from '../client/agents-client';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import { readStored, useAgentsUi, writeStored } from '../platform';
 import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, type PendingAttachment } from './attachments';
+import { registerComposerEditingTarget } from './composer-editing';
 import { ComposerQueue } from './composer-queue';
 
 export interface AgentsComposerProps {
@@ -59,13 +60,20 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const commandTimerRef = React.useRef<number>();
     const searchSequenceRef = React.useRef(0);
     const commandSequenceRef = React.useRef(0);
-    const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+    const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+    const [textareaElement, setTextareaElement] = React.useState<HTMLTextAreaElement | null>(null);
     const fileInputRef = React.useRef<HTMLInputElement>(null);
     const submittingRef = React.useRef<string>();
     const sessionRef = React.useRef(sessionId);
     sessionRef.current = sessionId;
     const draftRef = React.useRef(draft);
     draftRef.current = draft;
+    // Reads the attachment handler of the latest render, because the registry outlives a render.
+    const addFilesRef = React.useRef<(files: FileList | readonly File[] | null) => void>(() => undefined);
+    const attachTextarea = React.useCallback((element: HTMLTextAreaElement | null): void => {
+        textareaRef.current = element;
+        setTextareaElement(element);
+    }, []);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -139,6 +147,19 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             window.removeEventListener('keydown', close);
         };
     }, [modelOpen]);
+
+    // The desktop shell pastes through this registry, because the keybinding cancels the browser
+    // default before the textarea sees the native paste event.
+    React.useEffect(() => {
+        if (!textareaElement) {
+            return;
+        }
+        return registerComposerEditingTarget({
+            element: textareaElement,
+            focus: () => textareaElement.focus(),
+            addFiles: files => addFilesRef.current(files)
+        });
+    }, [textareaElement]);
 
     const updateDraft = (value: string, cursor: number): void => {
         setDraft(value);
@@ -368,6 +389,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         setAttachments(result.attachments);
         setAttachmentError(result.error);
     };
+    addFilesRef.current = addFiles;
 
     const performTake = async (item: QueuedMessage) => {
         setQueueBusy(true);
@@ -479,7 +501,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             </button>)}
         </div>}
         <textarea
-            ref={textareaRef}
+            ref={attachTextarea}
             value={draft}
             rows={1}
             placeholder="Send a message here; type @ for files, / for skills, $ for MCP"
@@ -539,13 +561,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 }
             }}
             onPaste={event => {
-                const images = Array.from(event.clipboardData.items)
-                    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+                const files = Array.from(event.clipboardData.items)
+                    .filter(item => item.kind === 'file')
                     .map(item => item.getAsFile())
                     .filter((file): file is File => Boolean(file));
-                if (images.length === 0) return;
+                if (files.length === 0) return;
                 event.preventDefault();
-                addFiles(images);
+                addFiles(files);
             }}
         />
         <div className="arkcode-agents-composer-toolbar">

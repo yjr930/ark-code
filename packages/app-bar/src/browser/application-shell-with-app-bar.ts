@@ -36,6 +36,10 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.editorMenuPanel.id = 'arkcode-editor-menu-panel';
         this.editorMenuPanel.addClass('arkcode-editor-menu-panel');
         super.init();
+        // The app host sits in the root box layout and the shell does not track it on its own. Without this call the
+        // previously tracked widget stays current, so the command handlers of that widget (for example paste on the
+        // Explorer) consume key strokes meant for the app content.
+        this.track(this.appHostWidget);
         this.topPanel.addWidget(this.appBar);
         this.leftPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onLeftViewAdded(widget));
         this.leftPanelHandler.tabBar.currentChanged.connect(() => this.ensureLeftView());
@@ -71,12 +75,30 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         );
     }
 
+    /**
+     * Activates the app host widget for its own id. The app host is a child of the root box layout and not of a
+     * panel, so the base implementation cannot find it.
+     */
+    protected override doActivateWidget(id: string): Widget | undefined {
+        if (id === AppHostWidget.ID) {
+            this.appHostWidget.activate();
+            return this.appHostWidget;
+        }
+        return super.doActivateWidget(id);
+    }
+
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
         this.editorMenuPanel.setHidden(!showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();
+        if (showOriginalShell || !this.isAttached) {
+            return;
+        }
+        // The visibility changes and the Editor layout run first, because the app host is displayed only after them.
+        // `init` calls this method before the shell is attached, so no activation happens while the widget is missing in the DOM.
+        void this.activateWidget(AppHostWidget.ID);
     }
 
     /** The Editor keeps the left panel, hides the right and bottom panels and limits the activity bar. */
@@ -130,6 +152,18 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
     getEditorMenuPanel(): Panel {
         return this.editorMenuPanel;
+    }
+
+    /**
+     * The app host is tracked and activatable, so the shell would persist it as the active widget. The next start
+     * restores that id before the app bar selects a full-area app, so the app host id is dropped from the layout data.
+     */
+    getLayoutData(): ApplicationShell.LayoutData {
+        const data = super.getLayoutData();
+        if (data.activeWidgetId === AppHostWidget.ID) {
+            data.activeWidgetId = undefined;
+        }
+        return data;
     }
 }
 

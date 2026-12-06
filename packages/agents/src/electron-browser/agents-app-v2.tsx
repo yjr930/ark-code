@@ -7,6 +7,7 @@ import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
 import type { SessionInfo } from '../common/agents-types';
+import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
 import {
     AgentsClientStore,
     AgentsComposer,
@@ -77,6 +78,11 @@ export class AgentsAppV2 implements AppContribution {
 
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService;
+
+    /** Focuses the composer, so the clipboard shortcut and typing reach the draft on app switch. */
+    activate(): void {
+        focusComposerEditingTarget();
+    }
 
     render(): React.ReactNode {
         return <AgentsShell
