@@ -115,7 +115,7 @@ export function isDisplayPageBoundary(message: DisplayMessage): boolean {
     return message.role === 'user' || message.role === 'compactionSummary' || message.role === 'branchSummary';
 }
 
-export const DISPLAY_PAGE_SIZE = 100;
+export const DISPLAY_PAGE_SIZE = 50;
 
 export function previousDisplayPageStart(messages: DisplayMessages, currentStart = messages.length): number {
     const boundedStart = Math.max(0, Math.min(currentStart, messages.length));

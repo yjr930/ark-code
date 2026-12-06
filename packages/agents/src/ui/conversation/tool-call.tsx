@@ -8,6 +8,7 @@ import { contentBlocks } from './conversation-segments';
 import type { ParsedSessionLink } from './markdown';
 import { Markdown, parseSessionLink } from './markdown';
 import { QuestionCard } from './question-card';
+import { useHasOpened } from './lazy-details';
 
 export interface QuestionHandlers {
     groups: ReadonlyMap<string, QuestionGroupState>;
@@ -60,7 +61,7 @@ export function CompactOverview(props: { message: AgentMessage }): React.ReactEl
     </div>;
 }
 
-export function ToolCallRow(props: ToolCallRowProps): React.ReactElement | null {
+export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | null {
     const { call, result, summaryMessage, target, stateKey, disclosureOpen, onDisclosureChange } = props;
     const previousRunningRef = React.useRef(Boolean(call && !result));
     const targetOpenedRef = React.useRef(false);
@@ -78,6 +79,7 @@ export function ToolCallRow(props: ToolCallRowProps): React.ReactElement | null 
     const statusClass = `status-${status.toLowerCase()}`;
     const running = Boolean(call && !result);
     const open = disclosureOpen ?? (target && !running);
+    const contentMounted = useHasOpened(open);
 
     React.useLayoutEffect(() => {
         if (target && !running && !targetOpenedRef.current) {
@@ -150,43 +152,45 @@ export function ToolCallRow(props: ToolCallRowProps): React.ReactElement | null 
                     </>}
             </summary>
             <div className="arkcode-agents-tool-content">
-                {messageLink && <div className="arkcode-agents-source-links">{messageLink}</div>}
-                {call && <section>
-                    <strong>Arguments</strong>
-                    <div className="arkcode-agents-tool-arguments">
-                        {Object.entries(call.arguments || {}).length > 0
-                            ? Object.entries(call.arguments || {}).map(([key, value]) => <div key={key}><h5>{key}</h5><pre>{formatToolArgumentValue(value)}</pre></div>)
-                            : <p>No arguments</p>}
-                    </div>
-                </section>}
-                {result && <section>
-                    <strong>Result</strong>
-                    <div>{contentBlocks(result.content).map((block, index) => {
-                        if (block.type === 'text') return block.text ? <Markdown source={block.text} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} /> : null;
-                        if (block.type === 'image' && block.data && block.mimeType) {
-                            const source = `data:${block.mimeType};base64,${block.data}`;
-                            return <button type="button" className="arkcode-agents-message-image-button" onClick={() => props.onImageOpen(source, 'Tool result image')} key={index}>
-                                <img className="arkcode-agents-message-image" src={source} alt="Tool result" />
-                            </button>;
-                        }
-                        return null;
-                    })}</div>
-                </section>}
-                {isCompaction && summaryMessage?.compaction && <section className="arkcode-agents-compact-generation-details">
-                    <strong>Compaction details</strong>
-                    <dl>
-                        <div><dt>Trigger</dt><dd>{summaryMessage.compaction.reason || '—'}</dd></div>
-                        <div><dt>Duration</dt><dd>{compactDuration(summaryMessage.compaction.durationMs)}</dd></div>
-                        {summaryMessage.compaction.summarizerInputTokens !== undefined && <div><dt>Summarizer input tokens</dt><dd>{summaryMessage.compaction.summarizerInputTokens}</dd></div>}
-                        {summaryMessage.compaction.summarizerOutputTokens !== undefined && <div><dt>Summarizer output tokens</dt><dd>{summaryMessage.compaction.summarizerOutputTokens}</dd></div>}
-                    </dl>
-                    <p>≈ Token estimates from the pi SDK</p>
-                </section>}
-                {summaryMessage?.summary && <section>
-                    <strong>Summary</strong>
-                    <Markdown source={summaryMessage.summary} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
-                </section>}
-                {!isSummary && <MessageTime timestamp={result?.timestamp ?? props.callTimestamp} className="arkcode-agents-tool-time" />}
+                {contentMounted && <>
+                    {messageLink && <div className="arkcode-agents-source-links">{messageLink}</div>}
+                    {call && <section>
+                        <strong>Arguments</strong>
+                        <div className="arkcode-agents-tool-arguments">
+                            {Object.entries(call.arguments || {}).length > 0
+                                ? Object.entries(call.arguments || {}).map(([key, value]) => <div key={key}><h5>{key}</h5><pre>{formatToolArgumentValue(value)}</pre></div>)
+                                : <p>No arguments</p>}
+                        </div>
+                    </section>}
+                    {result && <section>
+                        <strong>Result</strong>
+                        <div>{contentBlocks(result.content).map((block, index) => {
+                            if (block.type === 'text') return block.text ? <Markdown source={block.text} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} /> : null;
+                            if (block.type === 'image' && block.data && block.mimeType) {
+                                const source = `data:${block.mimeType};base64,${block.data}`;
+                                return <button type="button" className="arkcode-agents-message-image-button" onClick={() => props.onImageOpen(source, 'Tool result image')} key={index}>
+                                    <img className="arkcode-agents-message-image" src={source} alt="Tool result" />
+                                </button>;
+                            }
+                            return null;
+                        })}</div>
+                    </section>}
+                    {isCompaction && summaryMessage?.compaction && <section className="arkcode-agents-compact-generation-details">
+                        <strong>Compaction details</strong>
+                        <dl>
+                            <div><dt>Trigger</dt><dd>{summaryMessage.compaction.reason || '—'}</dd></div>
+                            <div><dt>Duration</dt><dd>{compactDuration(summaryMessage.compaction.durationMs)}</dd></div>
+                            {summaryMessage.compaction.summarizerInputTokens !== undefined && <div><dt>Summarizer input tokens</dt><dd>{summaryMessage.compaction.summarizerInputTokens}</dd></div>}
+                            {summaryMessage.compaction.summarizerOutputTokens !== undefined && <div><dt>Summarizer output tokens</dt><dd>{summaryMessage.compaction.summarizerOutputTokens}</dd></div>}
+                        </dl>
+                        <p>≈ Token estimates from the pi SDK</p>
+                    </section>}
+                    {summaryMessage?.summary && <section>
+                        <strong>Summary</strong>
+                        <Markdown source={summaryMessage.summary} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
+                    </section>}
+                    {!isSummary && <MessageTime timestamp={result?.timestamp ?? props.callTimestamp} className="arkcode-agents-tool-time" />}
+                </>}
             </div>
         </details>
     </div>;
@@ -197,3 +201,5 @@ export function MessageTime(props: { timestamp?: number; className?: string }): 
     if (!time) return null;
     return <time className={['arkcode-agents-message-time', props.className].filter(Boolean).join(' ')} dateTime={time.dateTime}>{time.label}</time>;
 }
+
+export const ToolCallRow = React.memo(ToolCallRowImpl);

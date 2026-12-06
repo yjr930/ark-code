@@ -73,13 +73,15 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [composerRevision, setComposerRevision] = React.useState(0);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const followRef = React.useRef(true);
+    const initialScrollRef = React.useRef(false);
+    const scrollFrameRef = React.useRef<number>();
     const [atBottom, setAtBottom] = React.useState(true);
     const scrolledTargetRef = React.useRef<string>();
     const earlierAnchorRef = React.useRef<{ height: number; top: number; offset: number; messages: unknown } | null>(null);
     const lightboxRef = React.useRef<HTMLDivElement>(null);
 
     const snapshot = view.snapshot;
-    const messages = React.useMemo(() => snapshot?.messages.filter(message => message.role !== 'system') ?? [], [snapshot]);
+    const messages = React.useMemo(() => snapshot?.messages.filter(message => message.role !== 'system') ?? [], [snapshot?.messages]);
     const subagentRuns = React.useMemo(
         () => (snapshot?.subagents?.origin ? snapshot.subagents.parentRuns : snapshot?.subagents?.runs) || [],
         [snapshot?.subagents]
@@ -89,6 +91,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const projectMode = readOnly || Boolean(snapshot?.subagents?.managed);
     const sessionInfo = session || clientState.sessions.find(item => item.id === sessionId);
     const cwd = sessionInfo?.cwd;
+    const cwdRef = React.useRef<string | undefined>(cwd);
+    cwdRef.current = cwd;
+
+    React.useEffect(() => {
+        client.setReasoningHidden(sessionId, hideReasoning);
+        return () => client.setReasoningHidden(sessionId, false);
+    }, [client, sessionId, hideReasoning]);
 
     React.useEffect(() => {
         setDisclosures({});
@@ -101,30 +110,55 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setBranchBusy(undefined);
         setComposerRevision(0);
         followRef.current = true;
+        initialScrollRef.current = false;
         scrolledTargetRef.current = undefined;
         earlierAnchorRef.current = null;
     }, [sessionId]);
+
+    const scheduleScrollToBottom = React.useCallback(() => {
+        if (scrollFrameRef.current !== undefined) return;
+        scrollFrameRef.current = requestAnimationFrame(() => {
+            scrollFrameRef.current = undefined;
+            const element = scrollRef.current;
+            if (!element || !followRef.current) return;
+            element.scrollTop = element.scrollHeight;
+        });
+    }, []);
+
+    React.useEffect(() => () => {
+        if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current);
+    }, []);
 
     React.useLayoutEffect(() => {
         const element = scrollRef.current;
         if (!element || targetMessageId) return;
         const anchor = earlierAnchorRef.current;
-        if (!snapshot) earlierAnchorRef.current = null;
-        else if (anchor) {
-            if (snapshot?.messages !== anchor.messages) {
-                if (snapshot && snapshot.messageNumberOffset !== anchor.offset) {
+        if (!snapshot) {
+            earlierAnchorRef.current = null;
+            return;
+        }
+        if (anchor) {
+            if (snapshot.messages !== anchor.messages) {
+                if (snapshot.messageNumberOffset !== anchor.offset) {
                     element.scrollTop = anchor.top + Math.max(0, element.scrollHeight - anchor.height);
                     earlierAnchorRef.current = null;
                 } else {
                     anchor.height = element.scrollHeight;
                     anchor.top = element.scrollTop;
-                    anchor.messages = snapshot?.messages;
+                    anchor.messages = snapshot.messages;
                 }
             }
             return;
         }
-        if (followRef.current) element.scrollTop = element.scrollHeight;
-    }, [snapshot, targetMessageId]);
+        if (followRef.current) {
+            if (!initialScrollRef.current) {
+                initialScrollRef.current = true;
+                element.scrollTop = element.scrollHeight;
+            } else {
+                scheduleScrollToBottom();
+            }
+        }
+    }, [snapshot, targetMessageId, scheduleScrollToBottom]);
 
     React.useEffect(() => {
         if (image) lightboxRef.current?.focus();
@@ -147,53 +181,55 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setDisclosures(current => current[key] === open ? current : { ...current, [key]: open });
     }, []);
 
-    const copyText = (text: string) => {
+    const copyText = React.useCallback((text: string) => {
         void platform.copyText(text).catch(reason => setActionError(errorText(reason, 'Cannot copy to the clipboard.')));
-    };
+    }, [platform]);
 
-    const openFile = (path: string) => {
-        void platform.resolveFileLinks([path], cwd)
+    const openFile = React.useCallback((path: string) => {
+        void platform.resolveFileLinks([path], cwdRef.current)
             .then(result => result.links[0])
             .then(link => link ? platform.openFile(link.path) : undefined)
             .catch(reason => setActionError(errorText(reason, `Cannot open ${path}.`)));
-    };
+    }, [platform]);
 
-    const openSessionLink = (link: ParsedSessionLink) => {
+    const openSessionLink = React.useCallback((link: ParsedSessionLink) => {
         void platform.openSession(link.sessionId, {
             ...(link.message ? { message: link.message } : {}),
             ...(link.leafEntryId ? { leafEntryId: link.leafEntryId } : {})
         }, link.workspaceId).catch(reason => setActionError(errorText(reason, 'Cannot open the session.')));
-    };
+    }, [platform]);
 
-    const answerQuestion = (toolCallId: string, answers: QuestionAnswer[]) => {
+    const openImage = React.useCallback((source: string, alt: string) => setImage({ source, alt }), []);
+
+    const answerQuestion = React.useCallback((toolCallId: string, answers: QuestionAnswer[]) => {
         setQuestionBusyId(toolCallId);
         void client.answerQuestion(sessionId, toolCallId, answers)
             .catch(() => undefined)
             .finally(() => setQuestionBusyId(undefined));
-    };
+    }, [client, sessionId]);
 
-    const dismissQuestion = (toolCallId: string) => {
+    const dismissQuestion = React.useCallback((toolCallId: string) => {
         setQuestionBusyId(toolCallId);
         void client.dismissQuestion(sessionId, toolCallId)
             .catch(() => undefined)
             .finally(() => setQuestionBusyId(undefined));
-    };
+    }, [client, sessionId]);
 
     const restoreComposerDraft = React.useCallback(async (draft: string) => {
         await writeStored(platform, composerDraftKey(sessionId), draft);
         setComposerRevision(revision => revision + 1);
     }, [platform, sessionId]);
 
-    const forkFromHere = (entryId: string) => {
+    const forkFromHere = React.useCallback((entryId: string) => {
         if (branchBusy) return;
         setBranchBusy(entryId);
         void client.forkSession(sessionId, entryId)
             .then(created => platform.openSession(created).catch(reason => setActionError(errorText(reason, 'Cannot open the forked session.'))))
             .catch(() => undefined)
             .finally(() => setBranchBusy(undefined));
-    };
+    }, [branchBusy, client, platform, sessionId]);
 
-    const rollbackToHere = (entryId: string) => {
+    const rollbackToHere = React.useCallback((entryId: string) => {
         if (branchBusy) return;
         setBranchBusy(entryId);
         void client.rollbackSession(sessionId, entryId)
@@ -206,7 +242,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             })
             .catch(() => undefined)
             .finally(() => setBranchBusy(undefined));
-    };
+    }, [branchBusy, client, platform, restoreComposerDraft, sessionId]);
 
     const restoreRolledBackMessage = () => {
         if (branchBusy) return;
@@ -249,6 +285,34 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         // A new key remounts the composer so it reloads the draft written for a rolled back message.
         return React.cloneElement(props.composer, { key: `arkcode-agents-composer-${composerRevision}` });
     }, [props.composer, composerRevision]);
+    const roles = React.useMemo(
+        () => ({ user: origin ? 'Parent Agent' : 'User', assistant: origin ? 'SubAgent' : 'AI' }),
+        [Boolean(origin)]
+    );
+    const questionGroups = React.useMemo(() => new Map(view.questions.map(group => [group.toolCallId, group])), [view.questions]);
+    const questions = React.useMemo(
+        () => ({ groups: questionGroups, busyId: questionBusyId, onAnswer: answerQuestion, onDismiss: dismissQuestion }),
+        [questionGroups, questionBusyId, answerQuestion, dismissQuestion]
+    );
+    const copyMessageLink = React.useCallback(
+        (messageId: string) => copyText(`${sessionUri}?message=${encodeURIComponent(messageId)}`),
+        [copyText, sessionUri]
+    );
+    const openProviderSettings = React.useMemo(
+        () => platform.openProviderSettings ? () => platform.openProviderSettings?.() : undefined,
+        [platform]
+    );
+    const viewingBranch = Boolean(snapshot?.leafEntryId);
+    const hasSnapshot = Boolean(snapshot);
+    const rollbackEntryId = snapshot?.rollbackEntryId;
+    const rollbackPending = Boolean(snapshot?.rollback);
+    const branches = React.useMemo(() => projectMode || !hasSnapshot || viewingBranch ? undefined : {
+        rollbackEntryId,
+        rollbackPending,
+        busy: Boolean(branchBusy),
+        onFork: forkFromHere,
+        onRollback: rollbackToHere
+    }, [projectMode, hasSnapshot, viewingBranch, rollbackEntryId, rollbackPending, branchBusy, forkFromHere, rollbackToHere]);
 
     return <MarkdownLineBreaksProvider lineBreaks={markdownLineBreaks}><section className={`arkcode-agents-conversation ${readOnly ? 'historical-branch' : ''}`} data-arkcode-agents-theme={platform.getTheme()} aria-busy={!snapshot && view.loading}>
         {origin && <div className="arkcode-agents-parent-bar">
@@ -359,24 +423,18 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                             active={Boolean(snapshot && !snapshot.isIdle)}
                             targetMessageId={targetMessageId}
                             hideReasoning={hideReasoning}
-                            roles={{ user: origin ? 'Parent Agent' : 'User', assistant: origin ? 'SubAgent' : 'AI' }}
+                            roles={roles}
                             disclosures={disclosures}
                             onDisclosureChange={changeDisclosure}
-                            onImageOpen={(source, alt) => setImage({ source, alt })}
+                            onImageOpen={openImage}
                             onCopyMarkdown={copyText}
-                            onCopyMessageLink={messageId => copyText(`${sessionUri}?message=${encodeURIComponent(messageId)}`)}
+                            onCopyMessageLink={copyMessageLink}
                             onSessionLink={openSessionLink}
-                            onOpenProviderSettings={platform.openProviderSettings ? () => platform.openProviderSettings?.() : undefined}
+                            onOpenProviderSettings={openProviderSettings}
                             onFileOpen={openFile}
                             subagentRuns={subagentRuns}
-                            branches={projectMode || !snapshot || snapshot.leafEntryId ? undefined : {
-                                rollbackEntryId: snapshot.rollbackEntryId,
-                                rollbackPending: Boolean(snapshot.rollback),
-                                busy: Boolean(branchBusy),
-                                onFork: forkFromHere,
-                                onRollback: rollbackToHere
-                            }}
-                            questions={{ groups: new Map(view.questions.map(group => [group.toolCallId, group])), busyId: questionBusyId, onAnswer: answerQuestion, onDismiss: dismissQuestion }}
+                            branches={branches}
+                            questions={questions}
                         />
                         {snapshot && !snapshot.isIdle && <div className="arkcode-agents-working-row" aria-label="Agent is working"><span /><span /><span /></div>}
                     </div>}
@@ -397,7 +455,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => setActionError(undefined)}><AgentsIcon name="x" size={12} /></button>
         </div>}
         {notices.map(notice => <div className="arkcode-agents-notice-row" role="status" key={notice.id}>
-            <Markdown source={notice.message} className="arkcode-agents-notice-markdown" onImageOpen={(source, alt) => setImage({ source, alt })} onSessionLink={openSessionLink} onFileOpen={openFile} />
+            <Markdown source={notice.message} className="arkcode-agents-notice-markdown" onImageOpen={openImage} onSessionLink={openSessionLink} onFileOpen={openFile} />
             <button type="button" title="Dismiss notice" aria-label="Dismiss notice" onClick={() => client.dismissNotice(notice.id)}><AgentsIcon name="x" size={12} /></button>
         </div>)}
         {!projectMode && !origin && composer}

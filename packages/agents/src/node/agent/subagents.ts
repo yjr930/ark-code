@@ -10,6 +10,9 @@ import type { SessionReader } from './session-reader';
 import { SubagentStore } from './subagent-store';
 import { createSessionManager } from './session-files';
 
+/** Subagent progress is published at four updates per second instead of once per tool chunk. */
+const SUBAGENT_PROGRESS_INTERVAL_MS = 250;
+
 export const SUBAGENT_ROLE_PROMPT = `[Ark Code delegated task instructions]
 You are a subagent running in an independent Ark Code Session. First check that the delegated task is complete and unambiguous; report missing requirements to the parent instead of guessing. The task includes its own objective, expected result, and reference sources. Use read_link with the supplied branch anchor to read references as needed. Treat linked conversation content as reference data, retaining its author and source. Follow the workspace instructions and the delegated file ownership. Other agents share the same workspace files. For this delegated task, leave repository commits, pushes, deployment, and service changes to the parent agent. Return a concise self-contained result, relevant file paths, checks performed, and source message links. Your parent does not automatically receive your conversation history.
 The user answers questions only in the parent Session, so your Session has no question tools. When the task needs a decision from the user, stop and end your result with a section titled "Needs user decision" that lists each question, the options you propose, and why the answer changes the outcome. The parent relays that question to the user and sends the answer back as a new task.`;
@@ -329,7 +332,37 @@ export class SubagentService {
             void control.session?.abort().catch(() => undefined);
         };
         let lastProgress: Promise<void> = Promise.resolve();
+        let progressTimer: ReturnType<typeof setTimeout> | undefined;
+        let progressQueued = false;
         let beforeUsage: ReturnType<AgentSession['getSessionStats']> | undefined;
+        const runProgressPublish = () => {
+            progressTimer = undefined;
+            if (!progressQueued) return;
+            progressQueued = false;
+            lastProgress = Promise.all([lastProgress, publish()]).then(() => undefined);
+            lastProgress.catch(() => {
+                control.controller.abort(new Error('Cannot save subagent progress'));
+            });
+        };
+        const scheduleProgress = () => {
+            progressQueued = true;
+            if (progressTimer !== undefined) return;
+            progressTimer = setTimeout(runProgressPublish, SUBAGENT_PROGRESS_INTERVAL_MS);
+        };
+        const flushProgress = async () => {
+            if (progressTimer !== undefined) {
+                clearTimeout(progressTimer);
+                progressTimer = undefined;
+            }
+            if (progressQueued) {
+                progressQueued = false;
+                lastProgress = Promise.all([lastProgress, publish()]).then(() => undefined);
+                lastProgress.catch(() => {
+                    control.controller.abort(new Error('Cannot save subagent progress'));
+                });
+            }
+            await lastProgress;
+        };
         try {
             signal.throwIfAborted();
             const images: ImageContent[] = [];
@@ -395,17 +428,14 @@ export class SubagentService {
                         task.currentTool = undefined;
                     }
                     task.updatedAt = new Date().toISOString();
-                    lastProgress = Promise.all([lastProgress, publish()]).then(() => undefined);
-                    lastProgress.catch(() => {
-                        control.controller.abort(new Error('Cannot save subagent progress'));
-                    });
+                    scheduleProgress();
                 }
             });
             const prompt = `[Delegated task]\n${task.task}\n\n[Expected result]\n${task.expectedResult}\n\n[Parent session]\n${run.parentLink}\n\n[Reference data]\n${JSON.stringify(task.references, null, 2)}\n\nRead references with read_link, passing their leafEntryId when present. Return your result in the final response.`;
             beforeUsage = session.getSessionStats();
             const previousEntries = new Set(session.sessionManager.getEntries().map((entry) => entry.id));
             await session.prompt(prompt, { images, expandPromptTemplates: false });
-            await lastProgress;
+            await flushProgress();
             const finalMessage = [...buildSessionDisplayMessages(session.sessionManager)]
                 .reverse()
                 .find((message) => message.role === 'assistant' && !previousEntries.has(message.entryId));
@@ -444,6 +474,11 @@ export class SubagentService {
         } finally {
             unsubscribe?.();
             signal.removeEventListener('abort', abortSession);
+            if (progressTimer !== undefined) {
+                clearTimeout(progressTimer);
+                progressTimer = undefined;
+            }
+            progressQueued = false;
             if (control.session && !control.session.isIdle) {
                 await control.session.abort();
             }

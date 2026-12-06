@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import type { SubagentRun } from '../../common/subagent-types';
 import { AgentsIcon } from '../icons';
-import { buildConversationSegments, buildToolCallGroups, contentBlocks } from './conversation-segments';
+import { buildConversationSegments, buildToolCallGroups, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
 import type { ParsedSessionLink } from './markdown';
 import { ToolCallRow, type QuestionHandlers } from './tool-call';
@@ -24,6 +24,43 @@ function matchesToolResult(call: ContentBlock, result: AgentMessage | undefined)
 
 function messageIdentity(message: AgentMessage, messageId: string | undefined): string {
     return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
+}
+
+interface TranscriptModel {
+    idByMessage: Map<AgentMessage, string | undefined>;
+    resultByCall: Map<ContentBlock, AgentMessage>;
+    pairedToolResults: Set<AgentMessage>;
+    segments: ConversationSegment[];
+    groupsBySegment: Map<string, ToolCallGroup[]>;
+}
+
+/** Pairing, segmentation and tool grouping are derived once per snapshot instead of per render. */
+function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideReasoning: boolean): TranscriptModel {
+    const idByMessage = new Map(messages.map(message => [message, message.messageId]));
+    const resultByToolCallId = new Map<string, AgentMessage>();
+    for (const message of messages) {
+        if (message.role === 'toolResult' && message.toolCallId) resultByToolCallId.set(message.toolCallId, message);
+    }
+    const resultByCall = new Map<ContentBlock, AgentMessage>();
+    const pairedToolResults = new Set<AgentMessage>();
+    for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index];
+        if (message.role !== 'assistant') continue;
+        const calls = contentBlocks(message.content).filter(block => block.type === 'toolCall');
+        for (const call of calls) {
+            const result = call.id ? resultByToolCallId.get(call.id) : calls.length === 1 && matchesToolResult(call, messages[index + 1]) ? messages[index + 1] : undefined;
+            if (result) {
+                resultByCall.set(call, result);
+                pairedToolResults.add(result);
+            }
+        }
+    }
+    const segments = buildConversationSegments(messages, active);
+    const groupsBySegment = new Map<string, ToolCallGroup[]>();
+    for (const segment of segments) {
+        if (segment.type === 'collapsed') groupsBySegment.set(segment.key, buildToolCallGroups(segment.messages, pairedToolResults, hideReasoning));
+    }
+    return { idByMessage, resultByCall, pairedToolResults, segments, groupsBySegment };
 }
 
 function RunCollapse(props: {
@@ -83,7 +120,9 @@ function ToolCallSequence(props: {
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
     const collapsedCalls = props.calls.slice(0, -3).filter(call => call.name !== 'question' && call.name !== 'question_background');
-    const hiddenCalls = new Set(expanded ? [] : collapsedCalls);
+    // Keep the hidden-call set stable while the same tool calls stream new arguments.
+    const callsSignature = props.calls.map((call, index) => `${index}:${call.id || call.name || ''}`).join('\u0000');
+    const hiddenCalls = React.useMemo(() => new Set(expanded ? [] : collapsedCalls), [expanded, callsSignature]);
     return <div className="arkcode-agents-tool-sequence">
         {collapsedCalls.length > 0 && <button
             type="button"
@@ -98,27 +137,13 @@ function ToolCallSequence(props: {
     </div>;
 }
 
-export function TurnView(props: TurnViewProps): React.ReactElement {
+export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
     const { messages, targetMessageId, hideReasoning, disclosures, onDisclosureChange } = props;
-    const idByMessage = new Map(messages.map(message => [message, message.messageId]));
-    const resultByToolCallId = new Map<string, AgentMessage>();
-    for (const message of messages) {
-        if (message.role === 'toolResult' && message.toolCallId) resultByToolCallId.set(message.toolCallId, message);
-    }
-    const resultByCall = new Map<ContentBlock, AgentMessage>();
-    const pairedToolResults = new Set<AgentMessage>();
-    for (let index = 0; index < messages.length; index += 1) {
-        const message = messages[index];
-        if (message.role !== 'assistant') continue;
-        const calls = contentBlocks(message.content).filter(block => block.type === 'toolCall');
-        for (const call of calls) {
-            const result = call.id ? resultByToolCallId.get(call.id) : calls.length === 1 && matchesToolResult(call, messages[index + 1]) ? messages[index + 1] : undefined;
-            if (result) {
-                resultByCall.set(call, result);
-                pairedToolResults.add(result);
-            }
-        }
-    }
+    const model = React.useMemo(
+        () => buildTranscriptModel(messages, props.active, hideReasoning),
+        [messages, props.active, hideReasoning]
+    );
+    const { idByMessage, resultByCall, pairedToolResults } = model;
 
     const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>) => {
         if (pairedToolResults.has(message)) return null;
@@ -162,7 +187,7 @@ export function TurnView(props: TurnViewProps): React.ReactElement {
         />;
     };
 
-    const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults, hideReasoning).map((group, groupIndex) => {
+    const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults, hideReasoning)).map((group, groupIndex) => {
         if (group.type === 'message') return renderMessage(group.message, `message-${groupIndex}`);
         const first = group.messages[0];
         const firstCallId = group.calls[0]?.id || 0;
@@ -180,7 +205,7 @@ export function TurnView(props: TurnViewProps): React.ReactElement {
     });
 
     return <>
-        {buildConversationSegments(messages, props.active).map(segment => {
+        {model.segments.map(segment => {
             if (segment.type === 'message' && segment.message.role === 'user') return renderMessage(segment.message, segment.key);
             const turnHeader = segment.type !== 'warning' && segment.aiStart
                 ? <div className="arkcode-agents-ai-turn-header">
@@ -208,7 +233,7 @@ export function TurnView(props: TurnViewProps): React.ReactElement {
                             stateKey={stateKey}
                             disclosureOpen={disclosures[stateKey]}
                             onDisclosureChange={onDisclosureChange}
-                        >{renderToolGroups(segment.messages)}</RunCollapse>
+                        >{renderToolGroups(segment.messages, segment.key)}</RunCollapse>
                     </div>
                 </div>;
             }
@@ -226,3 +251,5 @@ export function TurnView(props: TurnViewProps): React.ReactElement {
         })}
     </>;
 }
+
+export const TurnView = React.memo(TurnViewImpl);

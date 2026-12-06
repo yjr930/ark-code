@@ -85,10 +85,60 @@ export interface MarkdownProps {
     onSessionLink?: (link: ParsedSessionLink) => void;
 }
 
-export function Markdown(props: MarkdownProps): React.ReactElement {
-    const { source, className, onImageOpen, onFileOpen, onSessionLink } = props;
-    const lineBreaks = React.useContext(MarkdownLineBreaksContext);
-    const components = React.useMemo<Components>(() => ({
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const REMARK_PLUGINS_WITHOUT_BREAKS = [remarkGfm];
+
+interface MarkdownCacheEntry {
+    content: React.ReactNode;
+    characters: number;
+    components: Components;
+}
+
+/** Rendered Markdown nodes are reused when the same source and line-break mode render again. */
+const MARKDOWN_CACHE = new Map<string, MarkdownCacheEntry>();
+const MARKDOWN_CACHE_MAX_CHARACTERS = 250_000;
+const MARKDOWN_CACHE_MAX_ENTRIES = 300;
+let markdownCacheCharacters = 0;
+
+function markdownCacheKey(source: string, lineBreaks: boolean): string {
+    return `${lineBreaks ? '1' : '0'}\u0000${source}`;
+}
+
+function readMarkdownCache(source: string, lineBreaks: boolean, components: Components): React.ReactNode | undefined {
+    const key = markdownCacheKey(source, lineBreaks);
+    const entry = MARKDOWN_CACHE.get(key);
+    if (!entry || entry.components !== components) return undefined;
+    // Refresh insertion order so the least recently used entry is evicted first.
+    MARKDOWN_CACHE.delete(key);
+    MARKDOWN_CACHE.set(key, entry);
+    return entry.content;
+}
+
+function writeMarkdownCache(source: string, lineBreaks: boolean, components: Components, content: React.ReactNode): void {
+    const key = markdownCacheKey(source, lineBreaks);
+    const characters = source.length;
+    if (characters > MARKDOWN_CACHE_MAX_CHARACTERS / 2) return;
+    const previous = MARKDOWN_CACHE.get(key);
+    if (previous) {
+        markdownCacheCharacters -= previous.characters;
+        MARKDOWN_CACHE.delete(key);
+    }
+    MARKDOWN_CACHE.set(key, { content, characters, components });
+    markdownCacheCharacters += characters;
+    while (MARKDOWN_CACHE.size > MARKDOWN_CACHE_MAX_ENTRIES || markdownCacheCharacters > MARKDOWN_CACHE_MAX_CHARACTERS) {
+        const oldest = MARKDOWN_CACHE.entries().next().value as [string, MarkdownCacheEntry] | undefined;
+        if (!oldest) break;
+        MARKDOWN_CACHE.delete(oldest[0]);
+        markdownCacheCharacters -= oldest[1].characters;
+    }
+}
+
+function createMarkdownComponents(
+    onImageOpen: MarkdownProps['onImageOpen'],
+    onFileOpen: MarkdownProps['onFileOpen'],
+    onSessionLink: MarkdownProps['onSessionLink']
+): Components {
+    return {
         a({ node: _node, href, children, ...rest }) {
             const sessionLink = href ? parseSessionLink(href) : undefined;
             if (sessionLink) {
@@ -129,13 +179,61 @@ export function Markdown(props: MarkdownProps): React.ReactElement {
                 onClick={() => source && onImageOpen?.(source, alt || 'Image')}
             />;
         }
-    }), [onFileOpen, onImageOpen, onSessionLink]);
+    };
+}
 
-    return <div className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
-        <ReactMarkdown
-            remarkPlugins={lineBreaks ? [remarkGfm, remarkBreaks] : [remarkGfm]}
+const handlerIds = new WeakMap<object, number>();
+let nextHandlerId = 0;
+const MARKDOWN_COMPONENTS = new Map<string, Components>();
+
+function handlerId(handler: ((...args: never[]) => unknown) | undefined): number {
+    if (!handler) return 0;
+    let id = handlerIds.get(handler);
+    if (id === undefined) {
+        nextHandlerId += 1;
+        id = nextHandlerId;
+        handlerIds.set(handler, id);
+    }
+    return id;
+}
+
+/** One components object per handler set, so rendered Markdown can be reused across blocks. */
+function markdownComponentsFor(
+    onImageOpen: MarkdownProps['onImageOpen'],
+    onFileOpen: MarkdownProps['onFileOpen'],
+    onSessionLink: MarkdownProps['onSessionLink']
+): Components {
+    const key = `${handlerId(onImageOpen)}:${handlerId(onFileOpen)}:${handlerId(onSessionLink)}`;
+    const cached = MARKDOWN_COMPONENTS.get(key);
+    if (cached) return cached;
+    const components = createMarkdownComponents(onImageOpen, onFileOpen, onSessionLink);
+    if (MARKDOWN_COMPONENTS.size >= 16) MARKDOWN_COMPONENTS.clear();
+    MARKDOWN_COMPONENTS.set(key, components);
+    return components;
+}
+
+function MarkdownView(props: MarkdownProps): React.ReactElement {
+    const { source, className, onImageOpen, onFileOpen, onSessionLink } = props;
+    const lineBreaks = React.useContext(MarkdownLineBreaksContext);
+    const components = React.useMemo(
+        () => markdownComponentsFor(onImageOpen, onFileOpen, onSessionLink),
+        [onImageOpen, onFileOpen, onSessionLink]
+    );
+    const content = React.useMemo(() => {
+        const cached = readMarkdownCache(source, lineBreaks, components);
+        if (cached) return cached;
+        const rendered = <ReactMarkdown
+            remarkPlugins={lineBreaks ? REMARK_PLUGINS : REMARK_PLUGINS_WITHOUT_BREAKS}
             components={components}
             urlTransform={url => /^(?:agent|pi-ark):\/\//.test(url) ? url : defaultUrlTransform(url)}
-        >{source}</ReactMarkdown>
+        >{source}</ReactMarkdown>;
+        writeMarkdownCache(source, lineBreaks, components, rendered);
+        return rendered;
+    }, [source, lineBreaks, components]);
+
+    return <div className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
+        {content}
     </div>;
 }
+
+export const Markdown = React.memo(MarkdownView);

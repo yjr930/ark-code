@@ -6,6 +6,7 @@ import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMar
 import { Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
 import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
+import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
 
 /** Branch operations offered on assistant messages that carry a session entry id. */
@@ -44,6 +45,59 @@ export interface MessageViewProps {
 
 function messageIdentity(message: AgentMessage, messageId: string | undefined): string {
     return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
+}
+
+function ThinkingBlock(props: {
+    source: string;
+    open: boolean;
+    stateKey: string;
+    onDisclosureChange: (key: string, open: boolean) => void;
+    onImageOpen: (source: string, alt: string) => void;
+    onFileOpen: (path: string) => void;
+    onSessionLink: (link: ParsedSessionLink) => void;
+}): React.ReactElement {
+    const opened = useHasOpened(props.open);
+    return <details open={props.open} className="arkcode-agents-thinking arkcode-agents-text-block" onToggle={event => {
+        if (event.currentTarget.open !== props.open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
+    }}>
+        <summary>Reasoning</summary>
+        {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
+    </details>;
+}
+
+/** Ignore the transcript-wide lookup maps while this message's own pairing is unchanged. */
+function pairingUnchanged(previous: MessageViewProps, next: MessageViewProps): boolean {
+    if (previous.resultByCall === next.resultByCall && previous.idByMessage === next.idByMessage) return true;
+    const blocks = contentBlocks(next.message.content);
+    for (const block of blocks) {
+        if (block.type !== 'toolCall') continue;
+        const before = previous.resultByCall.get(block);
+        const after = next.resultByCall.get(block);
+        if (before !== after) return false;
+        if (after && previous.idByMessage.get(after) !== next.idByMessage.get(after)) return false;
+    }
+    return true;
+}
+
+function sameMessageViewProps(previous: MessageViewProps, next: MessageViewProps): boolean {
+    return previous.message === next.message
+        && previous.messageId === next.messageId
+        && previous.target === next.target
+        && previous.hideReasoning === next.hideReasoning
+        && previous.roles === next.roles
+        && previous.branches === next.branches
+        && previous.hiddenCalls === next.hiddenCalls
+        && previous.disclosures === next.disclosures
+        && previous.subagentRuns === next.subagentRuns
+        && previous.questions === next.questions
+        && previous.onDisclosureChange === next.onDisclosureChange
+        && previous.onImageOpen === next.onImageOpen
+        && previous.onCopyMarkdown === next.onCopyMarkdown
+        && previous.onCopyMessageLink === next.onCopyMessageLink
+        && previous.onSessionLink === next.onSessionLink
+        && previous.onFileOpen === next.onFileOpen
+        && previous.onOpenProviderSettings === next.onOpenProviderSettings
+        && pairingUnchanged(previous, next);
 }
 
 function FeedTextMeta(props: { message: AgentMessage; messageId?: string; assistantLabel: string; onCopyMessageLink: (messageId: string) => void }): React.ReactElement {
@@ -98,7 +152,7 @@ export function BranchActions(props: { entryId?: string; allowFork?: boolean; br
     </>;
 }
 
-export function MessageView(props: MessageViewProps): React.ReactElement {
+export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     const { message, messageId, target, hideReasoning, roles, disclosures, onDisclosureChange } = props;
     const identity = messageIdentity(message, messageId);
     const infoKey = `info:${identity}`;
@@ -122,13 +176,16 @@ export function MessageView(props: MessageViewProps): React.ReactElement {
         if (block.type === 'thinking') {
             if (hideReasoning || !block.thinking) return null;
             const stateKey = `reasoning:${identity}:${index}`;
-            const open = disclosures[stateKey] ?? false;
-            return <details open={open} className="arkcode-agents-thinking arkcode-agents-text-block" key={index} onToggle={event => {
-                if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open);
-            }}>
-                <summary>Reasoning</summary>
-                <Markdown source={block.thinking} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
-            </details>;
+            return <ThinkingBlock
+                key={index}
+                source={block.thinking}
+                open={disclosures[stateKey] ?? false}
+                stateKey={stateKey}
+                onDisclosureChange={onDisclosureChange}
+                onImageOpen={props.onImageOpen}
+                onFileOpen={props.onFileOpen}
+                onSessionLink={props.onSessionLink}
+            />;
         }
         if (block.type === 'toolCall') {
             const result = props.resultByCall.get(block);
@@ -225,3 +282,5 @@ export function MessageView(props: MessageViewProps): React.ReactElement {
             : <>{body}</>}
     </article>;
 }
+
+export const MessageView = React.memo(MessageViewImpl, sameMessageViewProps);

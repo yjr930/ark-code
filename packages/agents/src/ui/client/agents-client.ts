@@ -23,10 +23,67 @@ import type {
 } from '../../common/agents-types';
 import type { QuestionAnswer, QuestionGroupState } from '../../common/questions';
 import type { AgentsUiPlatform } from '../platform';
-import { applyStreamingEvent, readStreamEvent } from './agent-events';
+import { applyStreamingEvent, readStreamEvent, sameVisibleMessage, type AgentsStreamEvent } from './agent-events';
 
 /** Storage key of the draft session records, relative to the agents prefix of the platform. */
 const DRAFT_SESSIONS_KEY = 'drafts';
+
+/** Streaming frames are collected for this long before the view is rebuilt once. */
+const STREAM_FLUSH_INTERVAL_MS = 60;
+
+function isImmediateStreamEvent(event: AgentsStreamEvent): boolean {
+    switch (event.type) {
+        case 'message_end':
+        case 'agent_start':
+        case 'agent_end':
+        case 'agent_settled':
+        case 'auto_retry_start':
+        case 'auto_retry_end':
+        case 'compaction_start':
+        case 'compaction_end':
+        case 'session_info_changed':
+        case 'thinking_level_changed':
+            return true;
+        default:
+            return false;
+    }
+}
+
+function isMessageDeltaEvent(event: AgentsStreamEvent): boolean {
+    return (event.type === 'message_start' || event.type === 'message_update') && Boolean(event.message);
+}
+
+/** Question payloads change rarely, so equivalent snapshot arrays keep their identity. */
+function sameQuestions(left: readonly QuestionGroupState[], right: readonly QuestionGroupState[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Fields of the subagent state that the parent and child transcripts actually show. */
+function subagentVisibilitySignature(state: AgentSnapshot['subagents']): string {
+    if (!state) return '';
+    const runSignature = (run: NonNullable<AgentSnapshot['subagents']>['runs'][number]): string => [
+        run.id,
+        run.toolCallId,
+        run.parentSessionId,
+        run.parentDeleted ? '1' : '0',
+        run.tasks.map(task => [
+            task.sessionId,
+            task.title,
+            task.state,
+            task.deleted ? '1' : '0',
+            task.error || '',
+            task.resultLink || ''
+        ].join(':')).join(',')
+    ].join('~');
+    return [
+        state.managed ? '1' : '0',
+        state.origin ? [state.origin.runId, state.origin.title, state.origin.state, state.origin.parentDeleted ? '1' : '0'].join(':') : '',
+        (state.runs || []).map(runSignature).join('|'),
+        (state.parentRuns || []).map(runSignature).join('|')
+    ].join('#');
+}
 
 export interface AgentsNotice {
     id: number;
@@ -91,6 +148,11 @@ export class AgentsClientStore {
     private operationId = 0;
     private refreshScheduled = false;
     private readonly openRequests = new Map<string, number>();
+    /** Streaming events buffered until the next store flush. */
+    private readonly pendingEvents = new Map<string, AgentsStreamEvent[]>();
+    /** Sessions whose transcript hides reasoning, so reasoning-only updates can be dropped. */
+    private readonly hiddenReasoning = new Set<string>();
+    private flushTimer: ReturnType<typeof setTimeout> | undefined;
     /** Draft sessions per workspace: created, still without a prompt, therefore absent from the list. */
     private draftSessions: Record<string, string> = {};
     private draftSessionsRead?: Promise<void>;
@@ -120,9 +182,21 @@ export class AgentsClientStore {
     };
 
     dispose(): void {
+        if (this.flushTimer !== undefined) {
+            clearTimeout(this.flushTimer);
+            this.flushTimer = undefined;
+        }
+        this.pendingEvents.clear();
+        this.hiddenReasoning.clear();
         this.listeners.clear();
         this.views.clear();
         this.idleViews.clear();
+    }
+
+    /** The conversation view reports whether reasoning is displayed for this session. */
+    setReasoningHidden(sessionId: string, hidden: boolean): void {
+        if (hidden) this.hiddenReasoning.add(sessionId);
+        else this.hiddenReasoning.delete(sessionId);
     }
 
     private emit(): void {
@@ -168,6 +242,8 @@ export class AgentsClientStore {
     onFrame(frame: AgentsFrame): void {
         switch (frame.type) {
             case 'snapshot':
+                // A snapshot already contains every buffered event; replaying them would regress the view.
+                this.pendingEvents.delete(frame.sessionId);
                 this.applySnapshot(frame.sessionId, frame.snapshot);
                 return;
             case 'event':
@@ -201,10 +277,19 @@ export class AgentsClientStore {
 
     applySnapshot(sessionId: string, snapshot: AgentSnapshot): void {
         const previous = this.getSessionView(sessionId);
-        const questions = snapshot.questions ?? previous.questions;
+        const previousQuestions = previous.questions;
+        const incomingQuestions = snapshot.questions ?? previousQuestions;
+        const questions = sameQuestions(previousQuestions, incomingQuestions) ? previousQuestions : incomingQuestions;
+        // Assistant and tool snapshots repeat the whole subagent state; keep the old identity when only progress counters changed.
+        const previousSubagents = previous.snapshot?.subagents;
+        const subagents = snapshot.subagents && previousSubagents
+            && subagentVisibilitySignature(previousSubagents) === subagentVisibilitySignature(snapshot.subagents)
+            ? previousSubagents
+            : snapshot.subagents;
+        const nextSnapshot = subagents === snapshot.subagents ? snapshot : { ...snapshot, subagents };
         this.views.set(sessionId, {
             sessionId,
-            snapshot,
+            snapshot: nextSnapshot,
             questions,
             status: this.state.statuses[sessionId],
             loading: false,
@@ -218,7 +303,74 @@ export class AgentsClientStore {
     private applyEvent(sessionId: string, payload: unknown): void {
         const event = readStreamEvent(payload);
         if (!event) return;
-        const view = this.getSessionView(sessionId);
+        if (isImmediateStreamEvent(event)) {
+            const pending = this.pendingEvents.get(sessionId) ?? [];
+            this.pendingEvents.delete(sessionId);
+            this.applyEventBatch(sessionId, [...pending, event]);
+            return;
+        }
+        this.enqueueStreamEvent(sessionId, event);
+    }
+
+    /** Replaces the previous delta for the same message so one flush applies the newest text only. */
+    private enqueueStreamEvent(sessionId: string, event: AgentsStreamEvent): void {
+        let pending = this.pendingEvents.get(sessionId);
+        if (!pending) {
+            pending = [];
+            this.pendingEvents.set(sessionId, pending);
+        }
+        const last = pending[pending.length - 1];
+        if (isMessageDeltaEvent(event) && last && isMessageDeltaEvent(last) && last.message && event.message
+            && last.message.role === event.message.role && last.message.timestamp === event.message.timestamp) {
+            pending[pending.length - 1] = event;
+        } else {
+            pending.push(event);
+        }
+        this.scheduleStreamFlush();
+    }
+
+    private scheduleStreamFlush(): void {
+        if (this.flushTimer !== undefined) return;
+        this.flushTimer = setTimeout(() => {
+            this.flushTimer = undefined;
+            this.flushStreamingEvents();
+        }, STREAM_FLUSH_INTERVAL_MS);
+    }
+
+    private flushStreamingEvents(): void {
+        const sessions = [...this.pendingEvents.keys()];
+        for (const sessionId of sessions) {
+            const events = this.pendingEvents.get(sessionId);
+            if (!events) continue;
+            this.pendingEvents.delete(sessionId);
+            this.applyEventBatch(sessionId, events);
+        }
+    }
+
+    /** Applies buffered events to one view and emits a single change notification. */
+    private applyEventBatch(sessionId: string, events: readonly AgentsStreamEvent[]): void {
+        let view = this.getSessionView(sessionId);
+        let changed = false;
+        let refreshSessions = false;
+        const hideReasoning = this.hiddenReasoning.has(sessionId);
+        for (const event of events) {
+            if (hideReasoning && isMessageDeltaEvent(event) && event.message) {
+                const visibleTail = view.snapshot?.messages.at(-1);
+                if (visibleTail && sameVisibleMessage(visibleTail, event.message)) continue;
+            }
+            const next = this.applyStreamEvent(view, event);
+            if (!next) continue;
+            view = next;
+            changed = true;
+            if (event.type === 'message_end' && event.message?.role === 'user') refreshSessions = true;
+        }
+        if (!changed) return;
+        this.views.set(sessionId, view);
+        if (refreshSessions) this.scheduleSessionRefresh();
+        this.emit();
+    }
+
+    private applyStreamEvent(view: AgentsSessionView, event: AgentsStreamEvent): AgentsSessionView | undefined {
         let viewPatch: Partial<AgentsSessionView> | undefined;
         if (event.type === 'auto_retry_start') {
             viewPatch = {
@@ -235,11 +387,12 @@ export class AgentsClientStore {
             viewPatch = { retry: undefined, error: undefined };
         }
         const nextSnapshot = view.snapshot ? applyStreamingEvent(view.snapshot, event) : view.snapshot;
-        const snapshotPatch = nextSnapshot && nextSnapshot !== view.snapshot ? { snapshot: nextSnapshot } : {};
-        if (!viewPatch && nextSnapshot === view.snapshot) return;
-        this.views.set(sessionId, { ...view, ...snapshotPatch, ...viewPatch });
-        if (event.type === 'message_end' && event.message?.role === 'user') this.scheduleSessionRefresh();
-        this.emit();
+        if (!viewPatch && nextSnapshot === view.snapshot) return undefined;
+        return {
+            ...view,
+            ...(nextSnapshot !== view.snapshot ? { snapshot: nextSnapshot } : {}),
+            ...viewPatch
+        };
     }
 
     private applyQueue(sessionId: string, queue: QueuedMessage[], queueRevision: number): void {
@@ -252,6 +405,7 @@ export class AgentsClientStore {
     private applySubagents(sessionId: string, state: AgentSnapshot['subagents']): void {
         const view = this.getSessionView(sessionId);
         if (!view.snapshot) return;
+        if (subagentVisibilitySignature(view.snapshot.subagents) === subagentVisibilitySignature(state)) return;
         this.views.set(sessionId, { ...view, snapshot: { ...view.snapshot, subagents: state } });
         this.emit();
     }
@@ -317,6 +471,8 @@ export class AgentsClientStore {
     }
 
     private removeSession(sessionId: string): void {
+        this.pendingEvents.delete(sessionId);
+        this.hiddenReasoning.delete(sessionId);
         this.views.delete(sessionId);
         this.openRequests.delete(sessionId);
         const statuses = { ...this.state.statuses };
@@ -475,6 +631,8 @@ export class AgentsClientStore {
 
     async closeSession(sessionId: string): Promise<void> {
         await this.run(sessionId, () => this.service.closeSession(sessionId));
+        this.pendingEvents.delete(sessionId);
+        this.hiddenReasoning.delete(sessionId);
         this.views.delete(sessionId);
         this.openRequests.delete(sessionId);
         this.emit();

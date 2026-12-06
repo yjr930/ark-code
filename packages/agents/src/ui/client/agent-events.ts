@@ -70,6 +70,42 @@ export function mergeStreamingMessage(snapshot: AgentSnapshot, incoming: AgentMe
     };
 }
 
+/**
+ * Compare the parts of a streaming message that remain visible when reasoning is hidden.
+ * Two messages with the same visible content only differ in thinking blocks, usage or other
+ * data that the transcript does not show while reasoning stays collapsed.
+ */
+export function sameVisibleMessage(left: AgentMessage, right: AgentMessage): boolean {
+    if (left === right) return true;
+    if (left.role !== right.role || left.timestamp !== right.timestamp) return false;
+    if (left.stopReason !== right.stopReason || left.errorMessage !== right.errorMessage) return false;
+    if (left.model !== right.model || left.responseModel !== right.responseModel) return false;
+    const leftBlocks = visibleContentBlocks(left.content);
+    const rightBlocks = visibleContentBlocks(right.content);
+    if (leftBlocks.length !== rightBlocks.length) return false;
+    for (let index = 0; index < leftBlocks.length; index += 1) {
+        const before = leftBlocks[index] as Record<string, unknown>;
+        const after = rightBlocks[index] as Record<string, unknown>;
+        if (before.type !== after.type) return false;
+        if (before.type === 'text') {
+            if (before.text !== after.text) return false;
+        } else if (before.type === 'image') {
+            if (before.data !== after.data || before.mimeType !== after.mimeType) return false;
+        } else if (before.type === 'toolCall') {
+            if (before.id !== after.id || before.name !== after.name) return false;
+            if (JSON.stringify(before.arguments ?? null) !== JSON.stringify(after.arguments ?? null)) return false;
+        } else if (JSON.stringify(before) !== JSON.stringify(after)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function visibleContentBlocks(content: AgentMessage['content']): readonly Record<string, unknown>[] {
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content || [];
+    return blocks.filter(block => block?.type !== 'thinking') as unknown as readonly Record<string, unknown>[];
+}
+
 /** Apply one streaming event; returns the same object when the event has no visible effect. */
 export function applyStreamingEvent(snapshot: AgentSnapshot, event: AgentsStreamEvent): AgentSnapshot {
     if ((event.type === 'message_start' || event.type === 'message_update' || event.type === 'message_end') && event.message) {
