@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Ark Code multi-instance development launcher.
+ * Ark Code single-instance development launcher.
  *
  * Commands:
  *   create <name>                Create versions/<name> from the current app/lib build.
@@ -8,9 +8,15 @@
  *                                Run the app build in the background, then snapshot app/lib as
  *                                versions/<name>. The fast path skips rebuild:electron and
  *                                download:plugins; --full runs the app's full npm run build.
- *   finish --label <name>        Build with the fast path, snapshot the version, rotate the latest
- *                                and backup roles, stop the previous latest instance, then start
- *                                the new latest instance.
+ *   finish --label <name>        Build with the fast path, snapshot the version, mark it good,
+ *                                rotate the latest and backup roles, archive the previous backup,
+ *                                then commit and push the app repository. Running instances keep
+ *                                running; the operator switches versions with
+ *                                start-arkcode-update.cmd.
+ *   restart [<latest|backup|name>] [workspace] [--wait <seconds>]
+ *                                Stop every live instance, wait (default 5 seconds, skipped when
+ *                                nothing was stopped), then start the target through the same
+ *                                path as `start`.
  *   start <latest|backup|name> [workspace]
  *                                Start the target version with the workspace directory.
  *   switch <name>                Start the version through the same path as `start`.
@@ -32,10 +38,18 @@
  * junction to app/node_modules, and all instances use the default Agents home, so Agents session
  * data is shared between snapshots.
  *
+ * Exactly one Ark Code instance runs at a time, across versions and workspaces. `start`, `switch`
+ * and `rollback` report a live instance and start nothing; `restart` is the command that stops an
+ * instance and starts another one.
+ *
  * The user start path passes exactly two Electron arguments: the version directory (the app path)
  * and the workspace directory. The launcher writes versions/running.json and waits for the ready
- * state in versions/<version>/run.log. When a live instance exists, the launcher reports it and
- * starts nothing, and it never stops another instance.
+ * state in versions/<version>/run.log.
+ *
+ * The three user scripts sit side by side in the workspace root: start-arkcode.cmd starts the
+ * latest role, start-arkcode-backup.cmd starts the backup role, and start-arkcode-update.cmd runs
+ * `restart latest <workspace>`, which stops the running instance, waits 5 seconds and starts the
+ * new latest.
  *
  * All 93 plugins stay installed in app/plugins. Each start regenerates <version>/plugins-enabled
  * with one directory junction per enabled plugin, and the junctions target app/plugins/<plugin>.
@@ -811,12 +825,10 @@ async function finishVersion(options) {
     index.versions = (index.versions ?? []).filter(candidate => candidate.name === label || candidate.name === backup);
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
-    const stopped = stopInstances([oldLatest]);
-    const record = await startUserVersion(label, workspaceRoot);
     const submission = submitVersion(label);
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, stoppedInstances: stopped, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, submission }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, restartScript: 'start-arkcode-update.cmd', submission }, null, 2)}\n`);
     if (!submission.ok) {
-        fail(`The ${label} version is running, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
+        fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
     }
 }
 
@@ -1093,7 +1105,7 @@ async function startUserVersion(target, workspaceDirectory) {
         }
         const running = live.map(instanceSummary);
         process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-        process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.\n`);
+        process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run start-arkcode-update.cmd to switch to ${name}.\n`);
         process.exit(1);
     }
     const layout = ensurePluginLayout(versionDirectory);
@@ -1172,6 +1184,40 @@ async function startUserVersion(target, workspaceDirectory) {
 async function switchVersion(target) {
     const record = await startUserVersion(target, workspaceRoot);
     process.stdout.write(`${JSON.stringify({ action: 'started', switchedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins }, null, 2)}\n`);
+}
+
+function parseWaitSeconds(value) {
+    if (value === undefined) {
+        return 5;
+    }
+    if (!/^\d+$/.test(String(value))) {
+        fail('restart --wait takes a whole number of seconds.');
+    }
+    return Number(value);
+}
+
+async function restartVersion(options, positional) {
+    const unknownOptions = Object.keys(options).filter(key => key !== 'wait');
+    if (unknownOptions.length > 0) {
+        fail(`restart does not take --${unknownOptions[0]}.`);
+    }
+    if (positional.length > 2) {
+        fail('Usage: arkcode.mjs restart [<latest|backup|name>] [workspace] [--wait <seconds>]');
+    }
+    const target = positional[0] ?? 'latest';
+    const workspace = positional[1] ?? workspaceRoot;
+    const waitSeconds = parseWaitSeconds(options.wait);
+    const name = resolveVersionTarget(target);
+    const live = aliveInstances();
+    const stopped = live.length > 0 ? stopInstances(live.map(entry => entry.name)) : [];
+    if (stopped.length > 0) {
+        process.stdout.write(`Stopped ${stopped.map(entry => `${entry.name} (pid ${entry.pid})`).join(', ')}. Waiting ${waitSeconds}s before starting ${name}.\n`);
+        await delay(waitSeconds * 1000);
+    } else {
+        process.stdout.write(`No live instance to stop. Starting ${name} without a wait.\n`);
+    }
+    const record = await startUserVersion(name, workspace);
+    process.stdout.write(`${JSON.stringify({ action: 'started', restartedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, stopped }, null, 2)}\n`);
 }
 
 function versionCandidates() {
@@ -1291,6 +1337,9 @@ switch (command) {
     case 'finish':
         await finishVersion(options);
         break;
+    case 'restart':
+        await restartVersion(options, positional);
+        break;
     case 'switch':
         if (Object.keys(options).length > 0) {
             fail('switch takes only a version name.');
@@ -1329,5 +1378,5 @@ switch (command) {
         runPluginCommand(positional[0], positional[1], options);
         break;
     default:
-        fail('Usage: arkcode.mjs <create|build|finish|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins> ...');
+        fail('Usage: arkcode.mjs <create|build|finish|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins> ...');
 }
