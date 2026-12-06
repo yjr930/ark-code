@@ -1,0 +1,25 @@
+{
+  "name": "@arkcode/editor-app",
+  "version": "0.0.0",
+  "private": true,
+  "main": "lib/browser/editor-app-frontend-module.js",
+  "types": "lib/browser/editor-app.d.ts",
+  "theiaExtensions": [
+    {
+      "frontend": "lib/browser/editor-app-frontend-module"
+    }
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "watch": "tsc -b -w",
+    "clean": "tsc -b --clean"
+  },
+  "dependencies": {
+    "@arkcode/app-bar": "0.0.0",
+    "@theia/core": "1.74.0"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "typescript": "~5.9.3"
+  }
+}

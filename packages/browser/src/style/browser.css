@@ -1,0 +1,142 @@
+.arkcode-app-host .arkcode-app-host-content:has(.arkcode-browser-shell) {
+  padding: 0;
+}
+
+.arkcode-browser-shell {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--theia-foreground);
+  background: var(--theia-editor-background);
+}
+
+.arkcode-browser-tabs {
+  display: flex;
+  align-items: flex-end;
+  min-height: 34px;
+  padding: 4px 6px 0;
+  gap: 2px;
+  overflow-x: auto;
+  background: var(--theia-titleBar-activeBackground);
+  border-bottom: 1px solid var(--theia-tab-border);
+}
+
+.arkcode-browser-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 1 220px;
+  min-width: 110px;
+  max-width: 240px;
+  height: 29px;
+  padding: 0 6px 0 9px;
+  gap: 6px;
+  border-radius: 5px 5px 0 0;
+  color: var(--theia-tab-inactiveForeground);
+  background: var(--theia-tab-inactiveBackground);
+  cursor: default;
+}
+
+.arkcode-browser-tab.active {
+  color: var(--theia-tab-activeForeground);
+  background: var(--theia-tab-activeBackground);
+}
+
+.arkcode-browser-tab img {
+  width: 16px;
+  height: 16px;
+}
+
+.arkcode-browser-tab > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.arkcode-browser-tab button,
+.arkcode-browser-new-tab,
+.arkcode-browser-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  color: inherit;
+  background: transparent;
+}
+
+.arkcode-browser-tab button {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.arkcode-browser-tab button:hover,
+.arkcode-browser-new-tab:hover,
+.arkcode-browser-toolbar button:hover:not(:disabled) {
+  background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-browser-new-tab {
+  flex: 0 0 28px;
+  height: 28px;
+  margin-bottom: 1px;
+  border-radius: 4px;
+}
+
+.arkcode-browser-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 4px 7px;
+  gap: 4px;
+  box-sizing: border-box;
+  background: var(--theia-editorWidget-background);
+  border-bottom: 1px solid var(--theia-widget-border);
+}
+
+.arkcode-browser-toolbar button {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+
+.arkcode-browser-toolbar button:disabled {
+  opacity: 0.4;
+}
+
+.arkcode-browser-address {
+  flex: 1;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--theia-input-border);
+  border-radius: 15px;
+  outline: none;
+  color: var(--theia-input-foreground);
+  background: var(--theia-input-background);
+  font: inherit;
+}
+
+.arkcode-browser-address:focus {
+  border-color: var(--theia-focusBorder);
+}
+
+.arkcode-browser-downloads {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+}
+
+.arkcode-browser-viewport {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: white;
+}

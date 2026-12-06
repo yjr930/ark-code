@@ -1,0 +1,84 @@
+diff --git a/node_modules/@theia/core/lib/browser/browser.js b/node_modules/@theia/core/lib/browser/browser.js
+index a06e95b..dce7581 100644
+--- a/node_modules/@theia/core/lib/browser/browser.js
++++ b/node_modules/@theia/core/lib/browser/browser.js
+@@ -57,16 +57,27 @@ exports.isBasicWasmSupported = typeof window.WebAssembly !== 'undefined';
+  */
+ function animationFrame(n = 1) {
+     return new Promise(resolve => {
+-        function frameFunc() {
+-            if (n <= 0) {
++        let remaining = n;
++        let settled = false;
++        const finish = () => {
++            if (!settled) {
++                settled = true;
+                 resolve();
+             }
++        };
++        function frameFunc() {
++            if (remaining <= 0) {
++                finish();
++            }
+             else {
+-                n--;
++                remaining--;
+                 requestAnimationFrame(frameFunc);
+             }
+         }
+         frameFunc();
++        // An occluded or hidden window pauses requestAnimationFrame. Resolve anyway so that
++        // startup and layout logic cannot wait forever in the background.
++        setTimeout(finish, 100);
+     });
+ }
+ function parseCssMagnitude(value, defaultValue) {
+diff --git a/node_modules/@theia/core/lib/browser/frontend-application.js b/node_modules/@theia/core/lib/browser/frontend-application.js
+index 07f7b0c..8e634f5 100644
+--- a/node_modules/@theia/core/lib/browser/frontend-application.js
++++ b/node_modules/@theia/core/lib/browser/frontend-application.js
+@@ -143,7 +143,12 @@ let FrontendApplication = class FrontendApplication {
+         const startupElem = this.getStartupIndicator(host);
+         if (startupElem) {
+             return new Promise(resolve => {
+-                window.requestAnimationFrame(() => {
++                let revealed = false;
++                const reveal = () => {
++                    if (revealed) {
++                        return;
++                    }
++                    revealed = true;
+                     startupElem.classList.add('theia-hidden');
+                     const preloadStyle = window.getComputedStyle(startupElem);
+                     const transitionDuration = (0, browser_1.parseCssTime)(preloadStyle.transitionDuration, 0);
+@@ -154,7 +159,10 @@ let FrontendApplication = class FrontendApplication {
+                         }
+                         resolve();
+                     }, transitionDuration);
+-                });
++                };
++                window.requestAnimationFrame(reveal);
++                // An occluded or hidden window pauses requestAnimationFrame.
++                window.setTimeout(reveal, 100);
+             });
+         }
+         else {
+diff --git a/node_modules/@theia/core/lib/electron-main/electron-main-application.js b/node_modules/@theia/core/lib/electron-main/electron-main-application.js
+index db215d7..e7bdc3e 100644
+--- a/node_modules/@theia/core/lib/electron-main/electron-main-application.js
++++ b/node_modules/@theia/core/lib/electron-main/electron-main-application.js
+@@ -704,7 +704,13 @@ let ElectronMainApplication = class ElectronMainApplication {
+     }
+     onWebContentsCreated(event, webContents) {
+         // Block any in-page navigation except loading the secondary window contents
+-        webContents.on('will-navigate', evt => {
++        webContents.on('will-navigate', (evt, url) => {
++            // Allow reloading the current page, for example after a websocket reconnect.
++            const currentUrl = webContents.getURL();
++            const stripHash = value => value.split('#')[0];
++            if (stripHash(url) === stripHash(currentUrl)) {
++                return;
++            }
+             if (new uri_1.default(evt.url).path.fsPath() !== new common_1.Path(this.globals.THEIA_SECONDARY_WINDOW_HTML_PATH).fsPath()) {
+                 evt.preventDefault();
+             }

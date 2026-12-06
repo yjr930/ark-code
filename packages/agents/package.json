@@ -1,0 +1,52 @@
+{
+  "name": "@arkcode/agents",
+  "version": "0.0.0",
+  "private": true,
+  "main": "lib/common/agents-api.js",
+  "types": "lib/common/agents-api.d.ts",
+  "theiaExtensions": [
+    {
+      "frontendElectron": "lib/electron-browser/agents-electron-frontend-module",
+      "electronMain": "lib/electron-main/agents-electron-main-module",
+      "backend": "lib/backend/agents-backend-module"
+    },
+    {
+      "backendElectron": "lib/electron-node/agents-remote-module"
+    }
+  ],
+  "scripts": {
+    "build": "tsc -b && node scripts/copy-worker.mjs && node scripts/build-host.mjs && node scripts/build-web.mjs",
+    "check:node": "tsc -p tsconfig.node.json",
+    "watch": "tsc -b -w",
+    "clean": "tsc -b --clean",
+    "check:web": "tsc -p tsconfig.web.json"
+  },
+  "dependencies": {
+    "@arkcode/app-bar": "0.0.0",
+    "@earendil-works/pi-agent-core": "1.5.0",
+    "@earendil-works/pi-ai": "1.5.0",
+    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-schema": "1.5.0",
+    "@fastify/cookie": "11.1.5",
+    "@fastify/websocket": "11.3.7",
+    "@theia/core": "1.74.0",
+    "@theia/electron": "1.74.0",
+    "@theia/remote": "1.74.0",
+    "@theia/workspace": "1.74.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "fastify": "5.12.8",
+    "qrcode": "1.5.4",
+    "react-markdown": "10.1.0",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "4.0.1",
+    "selfsigned": "5.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "electron": "42.3.0",
+    "typescript": "~5.9.3"
+  }
+}

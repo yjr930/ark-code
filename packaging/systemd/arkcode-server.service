@@ -1,0 +1,47 @@
+# Ark Code server unit template.
+#
+# Replace these placeholders before installing:
+#   __NODE_BIN__        Node.js 22 or newer binary, for example /usr/bin/node
+#   __INSTALL_DIR__     Ark Code install directory containing lib/, for example /opt/arkcode
+#   __ARKCODE_USER__    service account, for example arkcode
+#   __ARKCODE_HOME__    runtime home containing server/ and pi-agent/, for example /var/lib/arkcode
+#   __WORKSPACE_PATH__  first workspace path from server.json, for example /srv/project
+#
+# The server home is __ARKCODE_HOME__/server. It must keep that name because the
+# agent host Web gateway reads its server data from <host-home>/server.
+# The CLI launches lib/agents-host.mjs, which serves the Web gateway for the
+# first workspace in server.json and ignores additional workspaces.
+#
+# Install:
+#   sudo cp packaging/systemd/arkcode-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now arkcode-server
+#   sudo journalctl -u arkcode-server -f
+
+[Unit]
+Description=Ark Code server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__ARKCODE_USER__
+Group=__ARKCODE_USER__
+WorkingDirectory=__INSTALL_DIR__
+Environment="ARKCODE_HOME=__ARKCODE_HOME__"
+Environment="NODE_ENV=production"
+ExecStart=__NODE_BIN__ __INSTALL_DIR__/lib/arkcode-server.mjs start --home __ARKCODE_HOME__/server
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+# The host writes sessions under <workspace>/.arkcode/agents and writes its
+# runtime data under ARKCODE_HOME. List both paths when ProtectSystem is active.
+ReadWritePaths=__ARKCODE_HOME__ __WORKSPACE_PATH__
+
+[Install]
+WantedBy=multi-user.target

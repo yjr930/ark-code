@@ -1,0 +1,228 @@
+import * as React from 'react';
+import type { AgentMessage, ContentBlock } from '../../common/agents-types';
+import type { SubagentRun } from '../../common/subagent-types';
+import { AgentsIcon } from '../icons';
+import { buildConversationSegments, buildToolCallGroups, contentBlocks } from './conversation-segments';
+import { MessageView, type MessageViewProps } from './message';
+import type { ParsedSessionLink } from './markdown';
+import { ToolCallRow, type QuestionHandlers } from './tool-call';
+
+type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | 'hiddenCalls' | 'resultByCall' | 'idByMessage'> & {
+    onSessionLink: (link: ParsedSessionLink) => void;
+};
+
+export interface TurnViewProps extends SharedProps {
+    messages: AgentMessage[];
+    active: boolean;
+    targetMessageId?: string;
+}
+
+function matchesToolResult(call: ContentBlock, result: AgentMessage | undefined): result is AgentMessage {
+    if (result?.role !== 'toolResult') return false;
+    return call.id && result.toolCallId ? call.id === result.toolCallId : true;
+}
+
+function messageIdentity(message: AgentMessage, messageId: string | undefined): string {
+    return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
+}
+
+function RunCollapse(props: {
+    active: boolean;
+    duration: string;
+    toolMessages: number;
+    target: boolean;
+    stateKey: string;
+    disclosureOpen?: boolean;
+    onDisclosureChange: (key: string, open: boolean) => void;
+    children: React.ReactNode;
+}): React.ReactElement {
+    const previousActiveRef = React.useRef(props.active);
+    const targetOpenedRef = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (props.target && !targetOpenedRef.current) {
+            targetOpenedRef.current = true;
+            if (props.disclosureOpen !== true) props.onDisclosureChange(props.stateKey, true);
+        } else if (previousActiveRef.current && !props.active) {
+            props.onDisclosureChange(props.stateKey, false);
+        } else if (props.active && props.disclosureOpen === undefined) {
+            props.onDisclosureChange(props.stateKey, true);
+        }
+        previousActiveRef.current = props.active;
+    }, [props.active, props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
+    const open = props.disclosureOpen ?? (props.active || props.target);
+    return <details
+        open={open}
+        className={`arkcode-agents-run-collapse ${props.active ? 'active' : ''}`}
+        onToggle={event => {
+            if (event.currentTarget.open !== open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
+        }}
+    >
+        <summary>
+            <AgentsIcon name="clock" size={13} />
+            {props.active ? 'Running' : props.duration}
+            <span>{props.toolMessages} {props.toolMessages === 1 ? 'tool message' : 'tool messages'}</span>
+        </summary>
+        <div>{props.children}</div>
+    </details>;
+}
+
+function ToolCallSequence(props: {
+    calls: ContentBlock[];
+    target: boolean;
+    stateKey: string;
+    disclosureOpen?: boolean;
+    onDisclosureChange: (key: string, open: boolean) => void;
+    children: (hiddenCalls: ReadonlySet<ContentBlock>) => React.ReactNode;
+}): React.ReactElement {
+    const expanded = props.disclosureOpen ?? props.target;
+    const targetOpenedRef = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (props.target && !targetOpenedRef.current) {
+            targetOpenedRef.current = true;
+            if (props.disclosureOpen !== true) props.onDisclosureChange(props.stateKey, true);
+        }
+    }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
+    const collapsedCalls = props.calls.slice(0, -3).filter(call => call.name !== 'question' && call.name !== 'question_background');
+    const hiddenCalls = new Set(expanded ? [] : collapsedCalls);
+    return <div className="arkcode-agents-tool-sequence">
+        {collapsedCalls.length > 0 && <button
+            type="button"
+            className="arkcode-agents-tool-sequence-toggle"
+            aria-expanded={expanded}
+            onClick={() => props.onDisclosureChange(props.stateKey, !expanded)}
+        >
+            <AgentsIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={12} />
+            {expanded ? 'Show fewer tool calls' : `Show more tool calls (${collapsedCalls.length})`}
+        </button>}
+        {props.children(hiddenCalls)}
+    </div>;
+}
+
+export function TurnView(props: TurnViewProps): React.ReactElement {
+    const { messages, targetMessageId, hideReasoning, disclosures, onDisclosureChange } = props;
+    const idByMessage = new Map(messages.map(message => [message, message.messageId]));
+    const resultByToolCallId = new Map<string, AgentMessage>();
+    for (const message of messages) {
+        if (message.role === 'toolResult' && message.toolCallId) resultByToolCallId.set(message.toolCallId, message);
+    }
+    const resultByCall = new Map<ContentBlock, AgentMessage>();
+    const pairedToolResults = new Set<AgentMessage>();
+    for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index];
+        if (message.role !== 'assistant') continue;
+        const calls = contentBlocks(message.content).filter(block => block.type === 'toolCall');
+        for (const call of calls) {
+            const result = call.id ? resultByToolCallId.get(call.id) : calls.length === 1 && matchesToolResult(call, messages[index + 1]) ? messages[index + 1] : undefined;
+            if (result) {
+                resultByCall.set(call, result);
+                pairedToolResults.add(result);
+            }
+        }
+    }
+
+    const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>) => {
+        if (pairedToolResults.has(message)) return null;
+        const messageId = idByMessage.get(message);
+        const target = Boolean(messageId && messageId === targetMessageId);
+        if (message.role === 'toolResult' || message.role === 'compactionSummary' || message.role === 'branchSummary') {
+            const stateKey = `tool:${messageIdentity(message, messageId)}`;
+            return <article
+                id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
+                data-message-id={messageId}
+                data-message-role={message.role}
+                className={`arkcode-agents-source-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
+                key={key}
+            >
+                <ToolCallRow
+                    result={message.role === 'toolResult' ? message : undefined}
+                    summaryMessage={message.role === 'toolResult' ? undefined : message}
+                    messageId={messageId}
+                    target={target}
+                    stateKey={stateKey}
+                    disclosureOpen={disclosures[stateKey]}
+                    onDisclosureChange={onDisclosureChange}
+                    onImageOpen={props.onImageOpen}
+                    onCopyMessageLink={props.onCopyMessageLink}
+                    onSessionLink={props.onSessionLink}
+                    onFileOpen={props.onFileOpen}
+                    subagentRuns={props.subagentRuns}
+                    questions={props.questions}
+                />
+            </article>;
+        }
+        return <MessageView
+            {...props}
+            message={message}
+            messageId={messageId}
+            target={target}
+            hiddenCalls={hiddenCalls}
+            resultByCall={resultByCall}
+            idByMessage={idByMessage}
+            key={key}
+        />;
+    };
+
+    const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults, hideReasoning).map((group, groupIndex) => {
+        if (group.type === 'message') return renderMessage(group.message, `message-${groupIndex}`);
+        const first = group.messages[0];
+        const firstCallId = group.calls[0]?.id || 0;
+        const stateKey = `tool-sequence:${first.entryId || first.messageId || groupIndex}:${firstCallId}`;
+        if (group.calls.length <= 3) return group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`));
+        const target = Boolean(targetMessageId && (group.messages.some(message => message.messageId === targetMessageId) || group.calls.some(call => resultByCall.get(call)?.messageId === targetMessageId)));
+        return <ToolCallSequence
+            calls={group.calls}
+            target={target}
+            stateKey={stateKey}
+            disclosureOpen={disclosures[stateKey]}
+            onDisclosureChange={onDisclosureChange}
+            key={stateKey}
+        >{hiddenCalls => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls))}</ToolCallSequence>;
+    });
+
+    return <>
+        {buildConversationSegments(messages, props.active).map(segment => {
+            if (segment.type === 'message' && segment.message.role === 'user') return renderMessage(segment.message, segment.key);
+            const turnHeader = segment.type !== 'warning' && segment.aiStart
+                ? <div className="arkcode-agents-ai-turn-header">
+                    <div className="arkcode-agents-ai-turn-avatar"><AgentsIcon name="sparkles" size={15} /></div>
+                    <div className="arkcode-agents-ai-turn-label">{props.roles.assistant}</div>
+                </div>
+                : null;
+            if (segment.type === 'message') {
+                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={segment.key}>
+                    {turnHeader}
+                    <div className="arkcode-agents-feed-content">{renderMessage(segment.message, segment.key)}</div>
+                </div>;
+            }
+            if (segment.type === 'collapsed') {
+                const firstMessage = segment.messages[0];
+                const stateKey = `run:${firstMessage?.entryId || firstMessage?.messageId || segment.key}`;
+                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={segment.key}>
+                    {turnHeader}
+                    <div className="arkcode-agents-feed-content">
+                        <RunCollapse
+                            active={segment.active}
+                            duration={segment.duration}
+                            toolMessages={segment.toolMessages}
+                            target={segment.messages.some(message => message.messageId === targetMessageId)}
+                            stateKey={stateKey}
+                            disclosureOpen={disclosures[stateKey]}
+                            onDisclosureChange={onDisclosureChange}
+                        >{renderToolGroups(segment.messages)}</RunCollapse>
+                    </div>
+                </div>;
+            }
+            return <div className="arkcode-agents-feed-segment" key={segment.key}>
+                <div className="arkcode-agents-feed-content">
+                    <div className="arkcode-agents-turn-warning" role="status">
+                        <AgentsIcon name="warning" size={14} />
+                        <div className="arkcode-agents-turn-warning-copy">
+                            <strong>{segment.title}</strong>
+                            {segment.detail && <span>{segment.detail}</span>}
+                        </div>
+                    </div>
+                </div>
+            </div>;
+        })}
+    </>;
+}

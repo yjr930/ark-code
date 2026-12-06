@@ -64,9 +64,18 @@
 }
 
 .arkcode-app-host .arkcode-app-host-content {
+  position: relative;
   width: 100%;
+  height: 100%;
   padding: 24px;
   box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* Apps that own an edge-to-edge layout remove the host padding. */
+.arkcode-app-host .arkcode-app-host-content-agents,
+.arkcode-app-host .arkcode-app-host-content-terminal {
+  padding: 0;
 }
 
 .arkcode-app-host .arkcode-app-host-placeholder h1 {
@@ -84,4 +93,25 @@
   border-bottom: 1px solid var(--theia-titleBar-border);
   background: var(--theia-titleBar-activeBackground);
   color: var(--theia-titleBar-activeForeground);
+}
+
+/* Editor mode keeps only the file explorer and the search view in the left activity bar. */
+.arkcode-workbench-mode-editor #theia-left-content-panel .lm-TabBar.theia-app-left .lm-TabBar-tab:not(#shell-tab-explorer-view-container):not(#shell-tab-search-view-container):not([id$="-hidden"]) {
+    display: none;
+}
+
+/* Editor mode hides view parts that plugins and Theia add next to the explorer tree. */
+.arkcode-workbench-mode-editor #explorer-view-container .lm-SplitPanel > .lm-SplitPanel-child:not([id$="theia-open-editors-widget"]):not([id$="--files"]) {
+    display: none;
+}
+
+/* Editor mode keeps only the core status bar entries: remote status and notifications. */
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-problem-marker-status,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-bottom-panel-toggle,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-scm-status,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-debug-status,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-task-status,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-terminal-status,
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-output-status {
+    display: none;
 }

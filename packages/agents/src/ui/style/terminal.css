@@ -1,0 +1,669 @@
+/*
+ * Terminal app styles.
+ * The layout mirrors the Agents shell: one sidebar, a 4px resize rail and the pane column.
+ * The palette comes from the shared --arkcode-agents-* variables defined for
+ * .arkcode-terminal-shell in electron-browser/agents-shell.css.
+ */
+
+.arkcode-terminal-shell.sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
+    transition: none;
+}
+
+.arkcode-terminal-sidebar {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-terminal-sidebar-head {
+    min-height: 36px;
+    padding: 0 11px 0 10px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.arkcode-terminal-sidebar-head > span {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--arkcode-agents-muted);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: .06em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-sidebar-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 1px;
+}
+
+.arkcode-terminal-sidebar-actions > button {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-muted);
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-terminal-sidebar-actions > button:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-sidebar-actions > button:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.arkcode-terminal-list {
+    flex: 1;
+    min-height: 0;
+    padding: 0 8px 8px;
+    overflow-y: auto;
+    scrollbar-color: var(--arkcode-agents-line) transparent;
+}
+
+/* Dashed entry above the list, matching the New session row of the Agents sidebar. */
+.arkcode-terminal-new {
+    padding: 2px 1px 7px;
+}
+
+.arkcode-terminal-new > button {
+    width: 100%;
+    min-height: 31px;
+    padding: 0 9px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 7px;
+    color: var(--arkcode-agents-muted);
+    border: 1px dashed var(--arkcode-agents-line);
+    border-radius: 7px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-terminal-new > button:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    border-color: var(--arkcode-agents-muted-2);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-new > button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+.arkcode-terminal-tab-row {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    border-radius: 6px;
+}
+
+.arkcode-terminal-tab-row:hover {
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-tab-row.active {
+    background: var(--arkcode-agents-surface-3);
+}
+
+.arkcode-terminal-tab-open {
+    min-width: 0;
+    height: 30px;
+    padding: 0 2px 0 9px;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 7px;
+    color: var(--arkcode-agents-text-soft);
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-terminal-tab-row.active .arkcode-terminal-tab-open {
+    color: var(--arkcode-agents-text);
+}
+
+.arkcode-terminal-tab-open:focus-visible {
+    outline: 1px solid var(--arkcode-agents-accent);
+    outline-offset: -1px;
+}
+
+.arkcode-terminal-tab-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-terminal-tab-dot.ready {
+    background: var(--arkcode-agents-session-ready);
+}
+
+.arkcode-terminal-tab-dot.pending {
+    background: var(--arkcode-agents-warning);
+}
+
+.arkcode-terminal-tab-dot.error {
+    background: var(--arkcode-agents-danger);
+}
+
+.arkcode-terminal-tab-dot.exited {
+    background: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-terminal-tab-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-tab-close {
+    width: 26px;
+    height: 26px;
+    margin-right: 2px;
+    display: grid;
+    flex: none;
+    place-items: center;
+    color: var(--arkcode-agents-muted);
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+    opacity: 0;
+}
+
+.arkcode-terminal-tab-row:hover .arkcode-terminal-tab-close,
+.arkcode-terminal-tab-close:focus-visible {
+    opacity: 1;
+}
+
+.arkcode-terminal-tab-close:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-terminal-tab-close:disabled {
+    opacity: .4;
+    cursor: default;
+}
+
+.arkcode-terminal-sidebar-settings {
+    min-height: 50px;
+    margin-top: auto;
+    padding: 0 16px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 9px;
+    color: var(--arkcode-agents-muted);
+    border: 0;
+    border-top: 1px solid var(--arkcode-agents-line-soft);
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-terminal-sidebar-settings:hover,
+.arkcode-terminal-sidebar-settings.active {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-sidebar-settings.active {
+    box-shadow: inset 2px 0 0 var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-rail {
+    position: relative;
+    z-index: 2;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 0;
+    cursor: col-resize;
+    touch-action: none;
+    border-right: 1px solid var(--arkcode-agents-shell-line, var(--arkcode-agents-line-soft));
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-terminal-rail:hover,
+.arkcode-terminal-shell.sidebar-resizing .arkcode-terminal-rail {
+    border-right-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-main {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--arkcode-agents-bg);
+}
+
+.arkcode-terminal-head {
+    min-height: 36px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--arkcode-agents-line-soft);
+}
+
+.arkcode-terminal-heading {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--arkcode-agents-text);
+}
+
+.arkcode-terminal-heading > svg {
+    flex: none;
+    color: var(--arkcode-agents-muted);
+}
+
+.arkcode-terminal-heading h2 {
+    margin: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-path {
+    min-width: 0;
+    max-width: 42%;
+    margin-left: 2px;
+    overflow: hidden;
+    color: var(--arkcode-agents-muted-2);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-status {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--arkcode-agents-muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-terminal-status.ready .arkcode-terminal-status-dot {
+    background: var(--arkcode-agents-session-ready);
+}
+
+.arkcode-terminal-status.ready {
+    color: var(--arkcode-agents-session-ready);
+}
+
+.arkcode-terminal-status.pending .arkcode-terminal-status-dot {
+    background: var(--arkcode-agents-warning);
+}
+
+.arkcode-terminal-status.pending {
+    color: var(--arkcode-agents-warning);
+}
+
+.arkcode-terminal-status.error .arkcode-terminal-status-dot {
+    background: var(--arkcode-agents-danger);
+}
+
+.arkcode-terminal-status.error {
+    color: var(--arkcode-agents-danger);
+}
+
+.arkcode-terminal-toolbar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+}
+
+.arkcode-terminal-toolbar > button {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-muted);
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-terminal-toolbar > button:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-toolbar > button:disabled {
+    opacity: .4;
+    cursor: default;
+}
+
+.arkcode-terminal-panels {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}
+
+.arkcode-terminal-pane {
+    position: absolute;
+    inset: 0;
+    padding: 8px 10px 10px 14px;
+}
+
+.arkcode-terminal-pane[hidden] {
+    display: none;
+}
+
+.arkcode-terminal-host {
+    width: 100%;
+    height: 100%;
+}
+
+.arkcode-terminal-host .xterm {
+    height: 100%;
+    padding: 0;
+}
+
+.arkcode-terminal-host .xterm-viewport {
+    background: transparent !important;
+}
+
+.arkcode-terminal-notice {
+    position: absolute;
+    z-index: 20;
+    top: 8px;
+    right: 10px;
+    width: max-content;
+    max-width: min(360px, calc(100% - 20px));
+    padding: 7px 8px 7px 11px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--arkcode-agents-text-soft);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .14);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.arkcode-terminal-notice.error {
+    color: var(--arkcode-agents-danger);
+    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 45%, var(--arkcode-agents-line));
+}
+
+.arkcode-terminal-notice > span {
+    min-width: 0;
+    flex: 1;
+    padding-top: 2px;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-terminal-notice > button {
+    width: 22px;
+    height: 22px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: inherit;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-terminal-notice > button:hover {
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-terminal-empty {
+    height: 100%;
+    padding: 24px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--arkcode-agents-muted);
+    text-align: center;
+}
+
+.arkcode-terminal-empty-mark {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-text-soft);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 12px;
+    background: var(--arkcode-agents-surface);
+}
+
+.arkcode-terminal-empty h3 {
+    margin: 0;
+    color: var(--arkcode-agents-text);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.arkcode-terminal-empty p {
+    max-width: 340px;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.arkcode-terminal-empty > button {
+    min-height: 30px;
+    margin-top: 4px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--arkcode-agents-accent-ink);
+    border: 0;
+    border-radius: 6px;
+    background: var(--arkcode-agents-accent);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.arkcode-terminal-empty > button:hover {
+    filter: brightness(1.05);
+}
+
+@media (max-width: 760px) {
+    .arkcode-terminal-head {
+        padding: 0 6px 0 10px;
+    }
+
+    .arkcode-terminal-status {
+        display: none;
+    }
+
+    .arkcode-terminal-pane {
+        padding: 6px 6px 6px 10px;
+    }
+}
+
+/* ----- terminal settings dialog ---------------------------------------- */
+
+.arkcode-terminal-settings {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.arkcode-terminal-settings-notice {
+    padding: 7px 9px;
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    color: var(--arkcode-agents-text-soft);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 7px;
+    background: var(--arkcode-agents-surface-2);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.5;
+}
+
+.arkcode-terminal-settings-notice.error {
+    color: var(--arkcode-agents-danger);
+    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 40%, var(--arkcode-agents-line));
+}
+
+.arkcode-terminal-settings-notice > svg {
+    flex: none;
+    margin-top: 2px;
+}
+
+.arkcode-terminal-settings-notice > span {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-terminal-settings-loading {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-terminal-spin {
+    animation: arkcode-agents-spin 1s linear infinite;
+}
+
+.arkcode-terminal-settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.arkcode-terminal-settings-section > h3 {
+    margin: 0;
+    color: var(--arkcode-agents-text);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 650;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.arkcode-terminal-settings-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.arkcode-terminal-settings-field > span {
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-terminal-settings-field > small {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.5;
+}
+
+.arkcode-terminal-settings-field input,
+.arkcode-terminal-settings-field select,
+.arkcode-terminal-settings-textarea {
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 8px;
+    color: var(--arkcode-agents-text);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 7px;
+    background: var(--arkcode-agents-input);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-terminal-settings-textarea {
+    min-height: 56px;
+    resize: vertical;
+    font-family: var(--arkcode-agents-mono-family);
+}
+
+.arkcode-terminal-settings-field input:focus,
+.arkcode-terminal-settings-field select:focus,
+.arkcode-terminal-settings-textarea:focus {
+    outline: none;
+    border-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-settings-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px;
+    gap: 10px;
+    align-items: start;
+}
+
+.arkcode-terminal-settings-actions {
+    display: flex;
+    justify-content: flex-start;
+}
+
+.arkcode-terminal-settings-hint {
+    margin: 0;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+    .arkcode-terminal-settings-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

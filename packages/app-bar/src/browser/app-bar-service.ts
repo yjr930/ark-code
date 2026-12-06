@@ -17,6 +17,7 @@ export class AppBarService {
         if (this.current === app) {
             return;
         }
+        this.current?.deactivate?.();
         this.current = app;
         app?.activate?.();
         this.onDidChangeCurrentAppEmitter.fire(app);

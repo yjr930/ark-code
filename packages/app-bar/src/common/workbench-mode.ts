@@ -1,0 +1,153 @@
+/** Views allowed in the left panel of the Editor workbench. The activity bar hides every other view. */
+export const EDITOR_LEFT_VIEW_CONTAINERS: readonly string[] = Object.freeze([
+    'explorer-view-container',
+    'search-view-container'
+]);
+
+/**
+ * Workbench features the Editor does not show.
+ *
+ * Theia names its own commands `feature:action` while plugin commands use `feature.action`, so both
+ * separators are blocked. Menus, the command palette and keybindings read command visibility from
+ * the command registry, so this list drives every surface.
+ */
+const EDITOR_BLOCKED_FEATURES: readonly string[] = Object.freeze([
+    'scm',
+    'git',
+    'svn',
+    'debug',
+    'task',
+    'terminal',
+    'output',
+    'console',
+    'problems',
+    'markers',
+    'outline',
+    'test',
+    'notebook',
+    'vsx-registry',
+    'extensions',
+    'ai',
+    'chat',
+    'memory-inspector',
+    'timeline'
+]);
+
+/** Extra prefixes for commands whose feature name comes after a workbench action prefix. */
+const EDITOR_BLOCKED_ACTION_PREFIXES: readonly string[] = Object.freeze([
+    'workbench.action.debug.',
+    'editor.debug.',
+    'workbench.action.tasks.',
+    'workbench.action.terminal.',
+    'workbench.action.output.',
+    'workbench.action.problems.',
+    'workbench.action.extensions.',
+    'workbench.extensions.',
+    'workbench.view.scm',
+    'workbench.view.debug',
+    'workbench.view.extensions',
+    'workbench.view.extension.'
+]);
+
+/** Commands that the built-in plugins register for features the Editor does not show. */
+const EDITOR_BLOCKED_PLUGIN_PREFIXES: readonly string[] = Object.freeze([
+    'editor.action.debug',
+    'extension.js-debug.',
+    'extension.jsProfileVisualizer.',
+    'extension.node-debug.',
+    'extension.pwa-node-debug.',
+    'ipynb.',
+    'jsDebugNetworkTree.',
+    'notebookActions.',
+    'npm.',
+    'openInTerminal',
+    'plugin.view-container.',
+    'select.debug.',
+    'test-view-container:',
+    'testing.',
+    'workbench.action.showAllTerminals'
+]);
+
+export const EDITOR_BLOCKED_COMMAND_PREFIXES: readonly string[] = Object.freeze([
+    ...EDITOR_BLOCKED_FEATURES.flatMap(feature => [`${feature}.`, `${feature}:`]),
+    ...EDITOR_BLOCKED_ACTION_PREFIXES,
+    ...EDITOR_BLOCKED_PLUGIN_PREFIXES
+]);
+
+/** Individual commands that switch to workbench features the Editor does not show. */
+export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
+    'core.openView',
+    'core.toggle.bottom.panel',
+    'callhierarchy:toggle',
+    'debug:toggle',
+    'debug:console:toggle',
+    'memory-inspector-command',
+    'outlineView:toggle',
+    'output:toggle',
+    'pluginsView:toggle',
+    'port-forwarding:toggle',
+    'problemsView:toggle',
+    'property-view:toggle',
+    'scmView:toggle',
+    'scm-history:open-branch-history',
+    'typehierarchy:toggle',
+    'vsxExtensions.toggle',
+    'workbench.action.togglePanel',
+    'workbench.action.toggleBottomPanel',
+    'workbench.action.toggleProblems',
+    'workbench.actions.view.problems',
+    'workbench.action.output.toggleOutput',
+    'editor.action.marker.next',
+    'editor.action.marker.prev',
+    'editor.action.marker.nextInFiles',
+    'editor.action.marker.prevInFiles'
+]);
+
+/** Status bar entries of workbench features the Editor does not show. */
+export const EDITOR_BLOCKED_STATUS_BAR_ENTRIES: readonly string[] = Object.freeze([
+    'problem-marker-status',
+    'bottom-panel-toggle',
+    'scm-status',
+    'git-status',
+    'debug-status',
+    'task-status',
+    'terminal-status',
+    'output-status',
+    'test-status',
+    'notebook-status',
+    'ai-status'
+]);
+
+/** Widget ids of views that belong to workbench features the Editor does not show. */
+export const EDITOR_BLOCKED_VIEWS: readonly string[] = Object.freeze([
+    'scm-view-container',
+    'vsx-extensions-view-container',
+    'debug',
+    'debug-view-container',
+    'test-view-container',
+    'notebooks',
+    'outputView',
+    'problems',
+    'outline-view',
+    'memory-inspector',
+    'timeline'
+]);
+
+export function isEditorCommandBlocked(commandId: string): boolean {
+    if (EDITOR_BLOCKED_COMMANDS.includes(commandId)) {
+        return true;
+    }
+    return EDITOR_BLOCKED_COMMAND_PREFIXES.some(prefix => commandId.startsWith(prefix));
+}
+
+export function isEditorLeftViewAllowed(viewId: string): boolean {
+    return EDITOR_LEFT_VIEW_CONTAINERS.includes(viewId);
+}
+
+export function isEditorStatusBarEntryBlocked(entryId: string): boolean {
+    return EDITOR_BLOCKED_STATUS_BAR_ENTRIES.includes(entryId);
+}
+
+export function isEditorViewBlocked(viewId: string): boolean {
+    return EDITOR_BLOCKED_VIEWS.includes(viewId);
+}

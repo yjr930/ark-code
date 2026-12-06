@@ -1,0 +1,227 @@
+import * as React from 'react';
+import type { AgentMessage, ContentBlock } from '../../common/agents-types';
+import { AgentsIcon } from '../icons';
+import { contentBlocks } from './conversation-segments';
+import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMarkdown } from './conversation-format';
+import { Markdown } from './markdown';
+import type { ParsedSessionLink } from './markdown';
+import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
+import type { SubagentRun } from '../../common/subagent-types';
+
+/** Branch operations offered on assistant messages that carry a session entry id. */
+export interface MessageBranchActions {
+    /** Entry id of the message that the service currently allows to roll back, if any. */
+    rollbackEntryId?: string;
+    /** A rolled back message is waiting to be restored or replaced. */
+    rollbackPending: boolean;
+    busy: boolean;
+    onFork: (entryId: string) => void;
+    onRollback: (entryId: string) => void;
+}
+
+export interface MessageViewProps {
+    message: AgentMessage;
+    messageId?: string;
+    target: boolean;
+    hideReasoning: boolean;
+    roles: { user: string; assistant: string };
+    branches?: MessageBranchActions;
+    hiddenCalls?: ReadonlySet<ContentBlock>;
+    resultByCall: ReadonlyMap<ContentBlock, AgentMessage>;
+    idByMessage: ReadonlyMap<AgentMessage, string | undefined>;
+    disclosures: Record<string, boolean>;
+    onDisclosureChange: (key: string, open: boolean) => void;
+    onImageOpen: (source: string, alt: string) => void;
+    onCopyMarkdown: (text: string) => void;
+    onCopyMessageLink: (messageId: string) => void;
+    onSessionLink: (link: ParsedSessionLink) => void;
+    onFileOpen: (path: string) => void;
+    /** Present when the host can open provider credentials from a failed response. */
+    onOpenProviderSettings?: () => void;
+    subagentRuns: readonly SubagentRun[];
+    questions: QuestionHandlers;
+}
+
+function messageIdentity(message: AgentMessage, messageId: string | undefined): string {
+    return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
+}
+
+function FeedTextMeta(props: { message: AgentMessage; messageId?: string; assistantLabel: string; onCopyMessageLink: (messageId: string) => void }): React.ReactElement {
+    const { message } = props;
+    const completed = message.role !== 'assistant' || Boolean(message.stopReason && message.stopReason !== 'pending');
+    const usedTokens = message.usage?.totalTokens || (message.usage ? message.usage.input + message.usage.output + message.usage.cacheRead + message.usage.cacheWrite : 0);
+    const contextPercent = message.contextWindow && usedTokens ? usedTokens / message.contextWindow * 100 : undefined;
+    return <div className="arkcode-agents-text-meta">
+        {props.messageId && <div className="arkcode-agents-source-links">
+            <button
+                type="button"
+                className="arkcode-agents-message-link-button"
+                title={`Copy link to message ${props.messageId}`}
+                onClick={() => props.onCopyMessageLink(props.messageId!)}
+            ><code>{props.assistantLabel}</code><AgentsIcon name="link" size={12} /></button>
+        </div>}
+        {completed && <div className="arkcode-agents-text-metrics">
+            <span>{message.responseModel || message.model || 'Unknown model'}</span>
+            {message.contextWindow && <span>Context {contextPercent?.toFixed(1) || '0.0'}%</span>}
+            {message.usage && <span>I/{formatNumber(message.usage.input)} O/{formatNumber(message.usage.output)}</span>}
+        </div>}
+    </div>;
+}
+
+/** Fork and rollback buttons for one session entry; nothing renders without a branch handler. */
+export function BranchActions(props: { entryId?: string; allowFork?: boolean; branches?: MessageBranchActions }): React.ReactElement | null {
+    const { entryId, branches } = props;
+    if (!branches || !entryId) return null;
+    const rollbackAllowed = !branches.rollbackPending && branches.rollbackEntryId === entryId;
+    const rollbackTitle = branches.rollbackPending
+        ? 'Restore the rolled back message before rolling back again'
+        : branches.rollbackEntryId === undefined
+            ? 'Wait for the session to finish before rolling back'
+            : rollbackAllowed ? 'Roll back to here' : 'Only the latest assistant message can be rolled back';
+    return <>
+        {props.allowFork !== false && <button
+            type="button"
+            className="arkcode-agents-branch-button"
+            title="Fork from here"
+            aria-label="Fork from here"
+            disabled={branches.busy}
+            onClick={() => branches.onFork(entryId)}
+        ><AgentsIcon name="fork" size={13} /></button>}
+        <button
+            type="button"
+            className="arkcode-agents-branch-button"
+            title={rollbackTitle}
+            aria-label="Roll back to here"
+            disabled={branches.busy || !rollbackAllowed}
+            onClick={() => branches.onRollback(entryId)}
+        ><AgentsIcon name="archive-restore" size={13} /></button>
+    </>;
+}
+
+export function MessageView(props: MessageViewProps): React.ReactElement {
+    const { message, messageId, target, hideReasoning, roles, disclosures, onDisclosureChange } = props;
+    const identity = messageIdentity(message, messageId);
+    const infoKey = `info:${identity}`;
+    const infoOpen = disclosures[infoKey] ?? false;
+    const contentBlocksOfMessage = contentBlocks(message.content);
+    const assistantError = message.role === 'assistant' && message.stopReason === 'error' ? message.errorMessage || 'Unknown response error' : undefined;
+    const credentialError = Boolean(assistantError && /invalid_grant|oauth|refresh token|refresh failed|unauthorized|authentication|credentials?|401/i.test(assistantError));
+
+    const renderBlock = (block: ContentBlock, index: number) => {
+        if (block.type === 'text') {
+            return block.text
+                ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} />
+                : null;
+        }
+        if (block.type === 'image' && block.data && block.mimeType) {
+            const source = `data:${block.mimeType};base64,${block.data}`;
+            return <button type="button" className="arkcode-agents-message-image-button arkcode-agents-text-block" onClick={() => props.onImageOpen(source, 'Attached image')} key={index}>
+                <img className="arkcode-agents-message-image" src={source} alt="Attached image" />
+            </button>;
+        }
+        if (block.type === 'thinking') {
+            if (hideReasoning || !block.thinking) return null;
+            const stateKey = `reasoning:${identity}:${index}`;
+            const open = disclosures[stateKey] ?? false;
+            return <details open={open} className="arkcode-agents-thinking arkcode-agents-text-block" key={index} onToggle={event => {
+                if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open);
+            }}>
+                <summary>Reasoning</summary>
+                <Markdown source={block.thinking} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
+            </details>;
+        }
+        if (block.type === 'toolCall') {
+            const result = props.resultByCall.get(block);
+            const resultMessageId = result ? props.idByMessage.get(result) : undefined;
+            const stateKey = `tool:${block.id || `${identity}:${index}`}`;
+            return <div hidden={props.hiddenCalls?.has(block)} className="arkcode-agents-tool-call-slot" key={index}>
+                <ToolCallRow
+                    call={block}
+                    callTimestamp={message.timestamp}
+                    result={result}
+                    messageId={messageId}
+                    resultMessageId={resultMessageId}
+                    target={target || Boolean(resultMessageId && resultMessageId === props.messageId)}
+                    stateKey={stateKey}
+                    disclosureOpen={disclosures[stateKey]}
+                    onDisclosureChange={onDisclosureChange}
+                    onImageOpen={props.onImageOpen}
+                    onCopyMessageLink={props.onCopyMessageLink}
+                    onSessionLink={props.onSessionLink}
+                    onFileOpen={props.onFileOpen}
+                    subagentRuns={props.subagentRuns}
+                    questions={props.questions}
+                />
+            </div>;
+        }
+        return null;
+    };
+
+    if (message.role === 'user') {
+        return <article
+            id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
+            data-message-id={messageId}
+            data-message-role={message.role}
+            className={`arkcode-agents-source-message arkcode-agents-user-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
+        >
+            <div className="arkcode-agents-user-header">
+                <div className="arkcode-agents-user-identity">
+                    <div className="arkcode-agents-user-avatar"><AgentsIcon name="user" size={16} /></div>
+                    <div className="arkcode-agents-user-label">{roles.user}</div>
+                </div>
+                {messageId && <div className="arkcode-agents-user-actions">
+                    <button type="button" title={`Copy link to message ${messageId}`} aria-label={`Copy link to message ${messageId}`} onClick={() => props.onCopyMessageLink(messageId)}>
+                        <AgentsIcon name="link" size={13} />
+                    </button>
+                </div>}
+            </div>
+            <div className="arkcode-agents-message-content">{contentBlocksOfMessage.map(renderBlock)}</div>
+        </article>;
+    }
+
+    const hasText = hasTextFeedContent(message);
+    const showFooter = hasAssistantFooterContent(message);
+    const markdown = messageMarkdown(message);
+    const calls = contentBlocksOfMessage.filter(block => block.type === 'toolCall');
+    const allCallsHidden = Boolean(props.hiddenCalls && calls.length > 0 && calls.every(block => props.hiddenCalls!.has(block)));
+    const hasVisibleBlock = contentBlocksOfMessage.some(block => block.type === 'text'
+        ? Boolean(block.text)
+        : block.type === 'image'
+            ? Boolean(block.data)
+            : block.type === 'thinking' ? !hideReasoning && Boolean(block.thinking) : false);
+    const branchActions = <BranchActions entryId={message.entryId} allowFork={message.role === 'assistant'} branches={props.branches} />;
+    const body = <div className="arkcode-agents-message-content">
+        {contentBlocksOfMessage.map(renderBlock)}
+        {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={13} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
+    </div>;
+    return <article
+        hidden={!hasVisibleBlock && allCallsHidden}
+        id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
+        data-message-id={messageId}
+        data-message-role={message.role}
+        className={`arkcode-agents-source-message arkcode-agents-ai-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
+    >
+        {hasText
+            ? <div className="arkcode-agents-ai-text-body">
+                {body}
+                {showFooter && <div className="arkcode-agents-text-footer">
+                    {infoOpen && <FeedTextMeta message={message} messageId={messageId} assistantLabel={roles.assistant} onCopyMessageLink={props.onCopyMessageLink} />}
+                    <div className="arkcode-agents-text-actions">
+                        <MessageTime timestamp={message.timestamp} />
+                        {branchActions}
+                        {message.entryId && <button type="button" title="Copy Markdown" aria-label="Copy Markdown" disabled={!markdown} onClick={() => props.onCopyMarkdown(markdown)}>
+                            <AgentsIcon name="copy" size={13} />
+                        </button>}
+                        <button
+                            type="button"
+                            title={infoOpen ? 'Hide message information' : 'Show message information'}
+                            aria-label={infoOpen ? 'Hide message information' : 'Show message information'}
+                            aria-expanded={infoOpen}
+                            onClick={() => onDisclosureChange(infoKey, !infoOpen)}
+                        ><AgentsIcon name="info" size={13} /></button>
+                    </div>
+                </div>}
+            </div>
+            : <>{body}</>}
+    </article>;
+}

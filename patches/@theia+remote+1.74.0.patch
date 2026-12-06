@@ -1,0 +1,245 @@
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
+index 349795f..31538be 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
+@@ -27,16 +27,34 @@ const remote_native_dependency_service_1 = require("./remote-native-dependency-s
+ const core_1 = require("@theia/core");
+ const remote_copy_contribution_1 = require("./remote-copy-contribution");
+ const remote_copy_contribution_2 = require("@theia/core/lib/node/remote/remote-copy-contribution");
++function formatBytes(bytes) {
++    if (!Number.isFinite(bytes) || bytes < 0) {
++        return '';
++    }
++    if (bytes < 1024) {
++        return `${bytes} B`;
++    }
++    if (bytes < 1024 * 1024) {
++        return `${(bytes / 1024).toFixed(1)} KB`;
++    }
++    if (bytes < 1024 * 1024 * 1024) {
++        return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
++    }
++    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
++}
+ let RemoteCopyService = class RemoteCopyService {
+     constructor() {
+         this.initialized = false;
+     }
+-    async copyToRemote(remote, remotePlatform, destination) {
++    async copyToRemote(remote, remotePlatform, destination, onProgress) {
+         const zipName = path.basename(destination);
+         const projectPath = this.applicationPackage.projectPath;
+         const tempDir = await this.getTempDir();
+         const zipPath = path.join(tempDir, zipName);
+         const files = await this.getFiles(remotePlatform, tempDir);
++        if (onProgress) {
++            onProgress({ message: 'Packing application files...', work: { done: 0, total: files.length } });
++        }
+         // We stream to a file here and then copy it because it is faster
+         // Copying files via sftp is 4x times faster compared to readable streams
+         const stream = fs.createWriteStream(zipPath);
+@@ -44,6 +62,14 @@ let RemoteCopyService = class RemoteCopyService {
+             gzip: true
+         });
+         archive.pipe(stream);
++        if (onProgress) {
++            archive.on('progress', data => {
++                onProgress({
++                    message: `Packing application files (${data.entries.processed} / ${data.entries.total})...`,
++                    work: { done: data.entries.processed, total: data.entries.total }
++                });
++            });
++        }
+         for (const file of files) {
+             const filePath = path.isAbsolute(file.path)
+                 ? file.path
+@@ -54,7 +80,14 @@ let RemoteCopyService = class RemoteCopyService {
+             });
+         }
+         await archive.finalize();
+-        await remote.copy(zipPath, destination);
++        await remote.copy(zipPath, destination, update => {
++            if (onProgress) {
++                onProgress({
++                    message: `Uploading application (${formatBytes(update.done)} / ${formatBytes(update.total)})...`,
++                    work: update
++                });
++            }
++        });
+         await fs.promises.rm(tempDir, {
+             recursive: true,
+             force: true
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
+index 19ee7b4..bb435f7 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
+@@ -24,6 +24,8 @@ const inversify_1 = require("@theia/core/shared/inversify");
+ const request_1 = require("@theia/core/shared/@theia/request");
+ const remote_setup_script_service_1 = require("./remote-setup-script-service");
+ const core_1 = require("@theia/core");
++const stream_1 = require("stream");
++const promises_1 = require("stream/promises");
+ /**
+  * The current node version that Theia recommends.
+  *
+@@ -77,20 +79,47 @@ let RemoteNodeSetupService = class RemoteNodeSetupService {
+     getNodeFileName(platform) {
+         return `${this.getNodeDirectoryName(platform)}.${this.getNodeFileExtension(platform)}`;
+     }
+-    async downloadNode(platform, downloadTemplate) {
++    async downloadNode(platform, downloadTemplate, onProgress) {
+         this.validatePlatform(platform);
+         const fileName = this.getNodeFileName(platform);
+         const tmpdir = os.tmpdir();
+         const localPath = path.join(tmpdir, fileName);
+         if (!await fs.pathExists(localPath)) {
+             const downloadPath = this.getDownloadPath(platform, downloadTemplate);
+-            const downloadResult = await this.requestService.request({
+-                url: downloadPath
+-            });
+-            await fs.writeFile(localPath, downloadResult.buffer);
++            try {
++                await this.downloadFile(downloadPath, localPath, onProgress);
++            }
++            catch (error) {
++                await fs.remove(localPath);
++                throw error;
++            }
+         }
+         return localPath;
+     }
++    async downloadFile(url, localPath, onProgress) {
++        const options = typeof this.requestService.processOptions === 'function'
++            ? await this.requestService.processOptions({ url })
++            : {};
++        const response = await fetch(url, {
++            dispatcher: options.dispatcher,
++            redirect: 'follow'
++        });
++        if (!response.ok || !response.body) {
++            throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
++        }
++        const total = Number(response.headers.get('content-length')) || undefined;
++        let done = 0;
++        const counter = new stream_1.Transform({
++            transform(chunk, _encoding, callback) {
++                done += chunk.length;
++                if (onProgress) {
++                    onProgress({ done, total });
++                }
++                callback(null, chunk);
++            }
++        });
++        await promises_1.pipeline(stream_1.Readable.fromWeb(response.body), counter, fs.createWriteStream(localPath));
++    }
+     generateDownloadScript(platform, targetPath, downloadTemplate) {
+         this.validatePlatform(platform);
+         const fileName = this.getNodeFileName(platform);
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
+index 67ec772..5d8369c 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
+@@ -41,11 +41,16 @@ let RemoteSetupService = class RemoteSetupService {
+         const remoteNodeDirectory = this.scriptService.joinPath(platform, applicationDirectory, nodeDirName);
+         const nodeDirExists = await this.dirExistsRemote(connection, remoteNodeDirectory);
+         if (!nodeDirExists) {
+-            report('Downloading and installing Node.js on remote...');
++            report('Downloading Node.js...');
+             // Download the binaries locally and move it via SSH
+-            const nodeArchive = await this.nodeSetupService.downloadNode(platform, nodeDownloadTemplate);
++            const nodeArchive = await this.nodeSetupService.downloadNode(platform, nodeDownloadTemplate, update => {
++                report(this.toProgressUpdate('Downloading Node.js', update));
++            });
+             const remoteNodeZip = this.scriptService.joinPath(platform, applicationDirectory, nodeFileName);
+-            await connection.copy(nodeArchive, remoteNodeZip);
++            report('Uploading Node.js...');
++            await connection.copy(nodeArchive, remoteNodeZip, update => {
++                report(this.toProgressUpdate('Uploading Node.js', update));
++            });
+             await this.unzipRemote(connection, platform, remoteNodeZip, applicationDirectory);
+         }
+         // 4. Copy backend to remote system
+@@ -54,7 +59,9 @@ let RemoteSetupService = class RemoteSetupService {
+         if (!libDirExists) {
+             report('Installing application on remote...');
+             const applicationZipFile = this.scriptService.joinPath(platform, applicationDirectory, `${this.getRemoteAppName()}.tar`);
+-            await this.copyService.copyToRemote(connection, platform, applicationZipFile);
++            await this.copyService.copyToRemote(connection, platform, applicationZipFile, update => {
++                report(update);
++            });
+             await this.unzipRemote(connection, platform, applicationZipFile, applicationDirectory);
+         }
+         // 5. start remote backend
+@@ -66,6 +73,30 @@ let RemoteSetupService = class RemoteSetupService {
+             nodeDirectory: remoteNodeDirectory
+         };
+     }
++    toProgressUpdate(label, update) {
++        const size = update.total
++            ? `${this.formatBytes(update.done)} / ${this.formatBytes(update.total)}`
++            : this.formatBytes(update.done);
++        return {
++            message: `${label} (${size})...`,
++            work: update.total ? update : undefined
++        };
++    }
++    formatBytes(bytes) {
++        if (!Number.isFinite(bytes) || bytes < 0) {
++            return '';
++        }
++        if (bytes < 1024) {
++            return `${bytes} B`;
++        }
++        if (bytes < 1024 * 1024) {
++            return `${(bytes / 1024).toFixed(1)} KB`;
++        }
++        if (bytes < 1024 * 1024 * 1024) {
++            return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
++        }
++        return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
++    }
+     async startApplication(connection, platform, remotePath, nodeDir) {
+         const nodeExecutable = this.scriptService.joinPath(platform, nodeDir, ...(platform.os === core_1.OS.Type.Windows ? ['node.exe'] : ['bin', 'node']));
+         const mainJsFile = this.scriptService.joinPath(platform, remotePath, 'lib', 'backend', 'main.js');
+diff --git a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
+index 188fdd9..abc6244 100644
+--- a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
++++ b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
+@@ -82,7 +82,16 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+         const progress = await this.messageService.showProgress({
+             text: 'Remote SSH'
+         });
+-        const report = message => progress.report({ message });
++        let lastReport = 0;
++        const report = update => {
++            const work = typeof update === 'string' ? undefined : update.work;
++            const now = Date.now();
++            if (work && work.total && work.done < work.total && now - lastReport < 200) {
++                return;
++            }
++            lastReport = now;
++            progress.report(typeof update === 'string' ? { message: update } : update);
++        };
+         report('Connecting to remote system...');
+         try {
+             const remote = await this.establishSSHConnection(options.host, options.user, options.customConfigFile);
+@@ -338,9 +347,17 @@ class RemoteSSHConnection {
+             }
+         });
+     }
+-    async copy(localPath, remotePath) {
++    async copy(localPath, remotePath, onProgress) {
+         const sftpClient = await this.sftpClientPromise;
+-        await sftpClient.put(localPath, remotePath);
++        if (!onProgress) {
++            await sftpClient.put(localPath, remotePath);
++            return;
++        }
++        await sftpClient.fastPut(localPath, remotePath, {
++            concurrency: 64,
++            chunkSize: 32768,
++            step: (transferred, _chunk, total) => onProgress({ done: transferred, total })
++        });
+     }
+     exec(cmd, args, options = {}) {
+         const deferred = new promise_util_1.Deferred();

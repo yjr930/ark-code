@@ -26,15 +26,21 @@ export class AppBarWidget extends ReactWidget {
 
     @postConstruct()
     protected init(): void {
-        const apps = this.apps.getContributions();
+        const apps = this.sortedApps();
         if (!this.appBarService.currentApp && apps.length > 0) {
-            this.appBarService.setCurrentApp(apps[0]);
+            // The workbench still starts in the Editor; the app bar order does not move the start app.
+            this.appBarService.setCurrentApp(apps.find(app => app.id === 'editor') ?? apps[0]);
         }
         this.appBarService.onDidChangeCurrentApp(() => this.update());
     }
 
+    protected sortedApps(): AppContribution[] {
+        return [...this.apps.getContributions()]
+            .sort((left, right) => (left.order ?? Number.MAX_SAFE_INTEGER) - (right.order ?? Number.MAX_SAFE_INTEGER));
+    }
+
     protected override render(): React.ReactNode {
-        const apps = this.apps.getContributions();
+        const apps = this.sortedApps();
         const currentAppId = this.appBarService.currentApp?.id;
         return (
             <div className='arkcode-app-bar-content'>

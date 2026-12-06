@@ -30,7 +30,7 @@ macOS 桌面端的构建和验证需要在单独的 macOS 主机上进行，本�
 | 上游项目 | 仓库地址 | 冻结版本 | 依赖形式 |
 |---|---|---|---|
 | theia | https://github.com/eclipse-theia/theia | 1.74.0 | npm 包（`@theia/*`） |
-| pi | https://github.com/earendil-works/pi | 0.83.0 | npm 包（`@earendil-works/pi-coding-agent` 等） |
+| pi | https://github.com/earendil-works/pi | 1.5.0 | npm 包（`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai` 和 `@earendil-works/pi-schema`） |
 
 ### 版本冻结与更新规则
 

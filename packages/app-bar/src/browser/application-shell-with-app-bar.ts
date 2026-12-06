@@ -1,9 +1,14 @@
 import { ApplicationShell, Layout, TheiaSplitPanel } from '@theia/core/lib/browser';
-import { Panel } from '@theia/core/shared/@lumino/widgets';
+import { Panel, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
 import { AppBarService } from './app-bar-service';
+import { AppContribution } from './app-bar-contribution';
 import { AppHostWidget } from './app-host-widget';
+import { WorkbenchModeService } from './workbench-mode-service';
+
+/** Left view container opened when the Editor has no usable active view. */
+const EDITOR_DEFAULT_LEFT_VIEW = 'explorer-view-container';
 
 @injectable()
 export class ApplicationShellWithAppBar extends ApplicationShell {
@@ -15,6 +20,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
     @inject(AppHostWidget)
     protected readonly appHostWidget: AppHostWidget;
+
+    @inject(WorkbenchModeService)
+    protected readonly workbenchMode: WorkbenchModeService;
 
     protected appBar: AppBarWidget;
     protected panelForSideAreas: TheiaSplitPanel;
@@ -29,6 +37,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.editorMenuPanel.addClass('arkcode-editor-menu-panel');
         super.init();
         this.topPanel.addWidget(this.appBar);
+        this.leftPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onLeftViewAdded(widget));
+        this.leftPanelHandler.tabBar.currentChanged.connect(() => this.ensureLeftView());
+        this.rightPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onRightViewAdded(widget));
         this.updateAppAreaVisibility(this.appBarService.currentApp);
         this.appBarService.onDidChangeCurrentApp(app => this.updateAppAreaVisibility(app));
         this.appBar.update();
@@ -60,11 +71,61 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         );
     }
 
-    protected updateAppAreaVisibility(app: { area?: 'shell' | 'full' } | undefined): void {
+    protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
         this.editorMenuPanel.setHidden(!showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
+        this.applyEditorLayout();
+    }
+
+    /** The Editor keeps the left panel, hides the right and bottom panels and limits the activity bar. */
+    protected applyEditorLayout(): void {
+        this.node.classList.add('arkcode-workbench-mode-editor');
+        this.rightPanelHandler.container.setHidden(true);
+        this.bottomPanel.setHidden(true);
+        this.hideRightViews();
+        this.ensureLeftView();
+    }
+
+    /** The right panel holds no Editor views, so every widget opened there is removed again. */
+    protected hideRightViews(): void {
+        [...this.rightPanelHandler.dockPanel.widgets()].forEach(widget => {
+            widget.parent = null;
+        });
+    }
+
+    protected onRightViewAdded(_widget: Widget): void {
+        window.setTimeout(() => this.hideRightViews(), 0);
+    }
+
+    protected onLeftViewAdded(widget: Widget): void {
+        if (!this.workbenchMode.isLeftViewAllowed(widget.id)) {
+            // Plugins contribute extra views such as NPM Scripts and Timeline; the Editor keeps two views.
+            window.setTimeout(() => {
+                if (!this.workbenchMode.isLeftViewAllowed(widget.id)) {
+                    widget.parent = null;
+                }
+            }, 0);
+            return;
+        }
+        this.ensureLeftView();
+    }
+
+    /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */
+    refreshEditorLayout(): void {
+        this.applyEditorLayout();
+    }
+
+    /** Opens Explorer when the Editor would otherwise show a hidden or empty left view. */
+    protected ensureLeftView(): void {
+        const current = this.leftPanelHandler.tabBar.currentTitle?.owner;
+        if (current && this.workbenchMode.isLeftViewAllowed(current.id)) {
+            return;
+        }
+        if ([...this.leftPanelHandler.dockPanel.widgets()].some(widget => widget.id === EDITOR_DEFAULT_LEFT_VIEW)) {
+            this.leftPanelHandler.activate(EDITOR_DEFAULT_LEFT_VIEW);
+        }
     }
 
     getEditorMenuPanel(): Panel {

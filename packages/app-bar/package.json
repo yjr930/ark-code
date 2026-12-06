@@ -15,7 +15,9 @@
     "clean": "tsc -b --clean"
   },
   "dependencies": {
-    "@theia/core": "1.74.0"
+    "@theia/core": "1.74.0",
+    "@theia/filesystem": "1.74.0",
+    "@theia/variable-resolver": "1.74.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.0",

@@ -1,0 +1,228 @@
+import { Disposable, URI } from '@theia/core/lib/common';
+import { Message } from '@theia/core/shared/@lumino/messaging';
+import * as React from '@theia/core/shared/react';
+import { Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@theia/core/lib/browser';
+import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
+import ReactMarkdown, { Components, defaultUrlTransform, ExtraProps } from 'react-markdown';
+import remarkFrontmatter from 'remark-frontmatter';
+import remarkGfm from 'remark-gfm';
+import { MarkdownBlockEditor } from './markdown-block-editor';
+import { MarkdownDocumentModel } from './markdown-document-model';
+import { MarkdownBlock } from './markdown-parser';
+
+type ElementProps = React.HTMLAttributes<HTMLElement> & ExtraProps & { children?: React.ReactNode };
+
+export class MarkdownEditorWidget extends ReactWidget implements SaveableSource, Navigatable {
+    constructor(
+        readonly uri: URI,
+        readonly model: MarkdownDocumentModel,
+        protected readonly editorManager: EditorManager,
+        protected readonly openerService: OpenerService
+    ) {
+        super();
+        this.addClass('arkcode-markdown-editor');
+        this.node.tabIndex = 0;
+        this.toDispose.push(model);
+        this.toDispose.push(model.onDidChange(() => this.update()));
+        this.update();
+    }
+
+    get saveable(): MarkdownDocumentModel {
+        return this.model;
+    }
+
+    getResourceUri(): URI {
+        return this.uri;
+    }
+
+    createMoveToUri(resourceUri: URI): URI {
+        return resourceUri;
+    }
+
+    protected override onActivateRequest(message: Message): void {
+        super.onActivateRequest(message);
+        const activeEditor = this.node.querySelector<HTMLElement>('.cm-content');
+        (activeEditor ?? this.node).focus();
+    }
+
+    protected override render(): React.ReactNode {
+        return (
+            <div className='arkcode-markdown-page'>
+                <header className='arkcode-markdown-header'>
+                    <div className='arkcode-markdown-file-heading'>
+                        <span className='codicon codicon-markdown' />
+                        <span>{this.title.label}</span>
+                        {this.model.dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
+                    </div>
+                    <div className='arkcode-markdown-header-actions'>
+                        {this.model.externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
+                        <button type='button' className='theia-button secondary' onClick={() => void this.openSource()}>
+                            <span className='codicon codicon-code' />
+                            Open source
+                        </button>
+                        <button type='button' className='theia-button' disabled={!this.model.dirty || this.model.readOnly} onClick={() => void this.model.save()}>
+                            <span className='codicon codicon-save' />
+                            Save
+                        </button>
+                    </div>
+                </header>
+                <main className='arkcode-markdown-document'>
+                    <MarkdownDocumentView model={this.model} openerService={this.openerService} />
+                </main>
+            </div>
+        );
+    }
+
+    protected openSource(): Promise<unknown> {
+        return this.editorManager.open(this.uri, {
+            widgetOptions: { mode: 'split-right' }
+        });
+    }
+
+    addDisposable(disposable: Disposable): void {
+        this.toDispose.push(disposable);
+    }
+}
+
+function MarkdownDocumentView({ model, openerService }: { model: MarkdownDocumentModel; openerService: OpenerService }): React.ReactElement {
+    const activeEdit = model.activeEdit;
+    const frontmatterBlock = model.blocks.find(block => block.type === 'yaml');
+    const createBlockElement = (tagName: keyof React.JSX.IntrinsicElements) => {
+        const Component = ({ node, children, ...props }: ElementProps): React.ReactElement => {
+            const content = React.createElement(tagName, props, children);
+            const start = node?.position?.start.offset;
+            const end = node?.position?.end.offset;
+            const block = start === undefined || end === undefined
+                ? undefined
+                : model.blocks.find(candidate => candidate.from === start && candidate.to === end && candidate.type !== 'yaml');
+            return block ? renderBlock(model, block, content) : content;
+        };
+        return Component;
+    };
+
+    const components: Components = {
+        p: createBlockElement('p') as Components['p'],
+        h1: createBlockElement('h1') as Components['h1'],
+        h2: createBlockElement('h2') as Components['h2'],
+        h3: createBlockElement('h3') as Components['h3'],
+        h4: createBlockElement('h4') as Components['h4'],
+        h5: createBlockElement('h5') as Components['h5'],
+        h6: createBlockElement('h6') as Components['h6'],
+        blockquote: createBlockElement('blockquote') as Components['blockquote'],
+        ul: createBlockElement('ul') as Components['ul'],
+        ol: createBlockElement('ol') as Components['ol'],
+        pre: createBlockElement('pre') as Components['pre'],
+        table: createBlockElement('table') as Components['table'],
+        hr: createBlockElement('hr') as Components['hr'],
+        a: ({ node: _node, children, href, ...props }) => {
+            const isAgentLink = href?.startsWith('agent:') ?? false;
+            return (
+                <a
+                    {...props}
+                    href={href}
+                    target={isAgentLink ? undefined : '_blank'}
+                    rel={isAgentLink ? undefined : 'noreferrer'}
+                    onClick={event => {
+                        if (isAgentLink && href) {
+                            event.preventDefault();
+                            void open(openerService, new URI(href));
+                        }
+                    }}
+                >
+                    {children}
+                </a>
+            );
+        }
+    };
+
+    if (!model.source && !activeEdit) {
+        return (
+            <section className='arkcode-markdown-empty'>
+                <span className='codicon codicon-markdown' />
+                <h2>Start writing</h2>
+                <p>This Markdown file is empty.</p>
+                <button type='button' className='theia-button' disabled={model.readOnly} onClick={() => model.activateEmptyDocument()}>Edit Markdown</button>
+            </section>
+        );
+    }
+
+    return (
+        <div className='arkcode-markdown-content'>
+            {frontmatterBlock && renderFrontmatter(model, frontmatterBlock)}
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} components={components} urlTransform={transformMarkdownUrl}>
+                {model.source}
+            </ReactMarkdown>
+            {activeEdit?.id === 'markdown-block:empty' && renderEditor(model, activeEdit.id, activeEdit.source)}
+        </div>
+    );
+}
+
+function transformMarkdownUrl(url: string): string {
+    return url.startsWith('agent:') ? url : defaultUrlTransform(url);
+}
+
+function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock): React.ReactElement {
+    const active = model.activeEdit?.id === block.id;
+    return (
+        <section key={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
+            <div className='arkcode-markdown-frontmatter-label'>Properties</div>
+            <pre>{block.source}</pre>
+            <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
+            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source)}
+        </section>
+    );
+}
+
+function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode): React.ReactElement {
+    const active = model.activeEdit?.id === block.id;
+    return (
+        <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
+            <div className='arkcode-markdown-rendered-block'>{content}</div>
+            <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
+            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source)}
+        </section>
+    );
+}
+
+function renderEditor(model: MarkdownDocumentModel, editId: string, source: string): React.ReactElement {
+    return (
+        <MarkdownBlockEditor
+            key={editId}
+            editId={editId}
+            source={source}
+            readOnly={model.readOnly}
+            onChange={nextSource => model.updateActiveSource(nextSource)}
+            onClose={() => model.deactivateBlock()}
+            onSave={() => void model.save()}
+        />
+    );
+}
+
+function activateBlockFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel, block: MarkdownBlock): void {
+    const target = event.target as HTMLElement;
+    if (target.closest('a, button, input, textarea, .cm-editor')) {
+        return;
+    }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) {
+        return;
+    }
+    model.activateBlock(block.id);
+}
+
+function BlockEditButton({ active, onClick }: { active: boolean; onClick(): void }): React.ReactElement {
+    return (
+        <button
+            type='button'
+            className='arkcode-markdown-block-edit'
+            title={active ? 'Close source editor' : 'Edit Markdown source'}
+            aria-label={active ? 'Close source editor' : 'Edit Markdown source'}
+            onClick={event => {
+                event.stopPropagation();
+                onClick();
+            }}
+        >
+            <span className={`codicon codicon-${active ? 'chevron-up' : 'edit'}`} />
+        </button>
+    );
+}

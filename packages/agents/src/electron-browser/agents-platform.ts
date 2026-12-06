@@ -1,0 +1,94 @@
+import { open, OpenerService } from '@theia/core/lib/browser';
+import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
+import type { StorageService } from '@theia/core/lib/browser/storage-service';
+import type { ThemeService } from '@theia/core/lib/browser/theming';
+import { URI } from '@theia/core/lib/common';
+import type { AgentsService as AgentsServiceContract } from '../common/agents-api';
+import type { AgentsFileLink, AgentsSessionOpenOptions, AgentsUiPlatform } from '../ui/platform';
+
+/**
+ * Injection token of the agents host proxy.
+ *
+ * The frontend module binds this token to a `WebSocketConnectionProvider.createProxy` result for
+ * `agentsServicePath`, using `AgentsConnection` as the pushed-frame client, so the shell receives
+ * the RPC proxy of the host instead of a local implementation.
+ * The type alias of the same name keeps `@inject(AgentsService) service: AgentsService` readable.
+ */
+export const AgentsService = Symbol('AgentsService');
+
+export type AgentsService = AgentsServiceContract;
+
+/** Storage key prefix of the agents interface; drafts and folded sections live under it. */
+export const AGENTS_STORAGE_PREFIX = 'arkcode.agents.';
+
+/**
+ * Build a file URI from a host path.
+ * Windows separators become slashes, the path is percent-encoded, and the leading slash is
+ * normalised so that both `D:\dir` and `/dir` produce `file:///...`.
+ */
+export function toFileUri(path: string): URI {
+    const normalized = path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F');
+    return new URI(`file:///${encoded}`);
+}
+
+function storageKey(key: string): string {
+    return key.startsWith(AGENTS_STORAGE_PREFIX) ? key : AGENTS_STORAGE_PREFIX + key;
+}
+
+/** Storage adapter under the agents prefix; the platform and the client store share it. */
+export function agentsStorageAdapter(storageService: StorageService): AgentsUiPlatform['storage'] {
+    return {
+        get: <T>(key: string): Promise<T | undefined> => storageService.getData<T>(storageKey(key)),
+        set: <T>(key: string, value: T): Promise<void> => storageService.setData(storageKey(key), value)
+    };
+}
+
+/** Host capabilities the desktop shell hands to the shared interface layer. */
+export interface AgentsPlatformServices {
+    service: AgentsService;
+    openerService: OpenerService;
+    storageService: StorageService;
+    clipboardService: ClipboardService;
+    themeService: ThemeService;
+    /**
+     * Switches the open session inside the shell. The shell owns the selection, so a session
+     * link does not navigate away or reload the page.
+     */
+    openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): void | Promise<void>;
+    openProviderSettings(): void;
+}
+
+/** Desktop implementation of the platform interface used by `src/ui`. */
+export class AgentsPlatform implements AgentsUiPlatform {
+    readonly storage: AgentsUiPlatform['storage'];
+
+    constructor(protected readonly services: AgentsPlatformServices) {
+        this.storage = agentsStorageAdapter(services.storageService);
+    }
+
+    /** Open a file or directory with the Theia opener; directories use the same file URI. */
+    async openFile(path: string): Promise<void> {
+        await open(this.services.openerService, toFileUri(path));
+    }
+
+    async openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void> {
+        await this.services.openSession(sessionId, options, workspaceId);
+    }
+
+    openProviderSettings(): void {
+        this.services.openProviderSettings();
+    }
+
+    async copyText(text: string): Promise<void> {
+        await this.services.clipboardService.writeText(text);
+    }
+
+    resolveFileLinks(paths: string[], basePath?: string): Promise<{ links: AgentsFileLink[] }> {
+        return this.services.service.resolveFileLinks(paths, basePath);
+    }
+
+    getTheme(): 'light' | 'dark' {
+        return this.services.themeService.getCurrentTheme().type === 'dark' ? 'dark' : 'light';
+    }
+}

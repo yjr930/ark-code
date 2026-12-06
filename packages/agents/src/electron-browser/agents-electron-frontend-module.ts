@@ -1,0 +1,23 @@
+import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
+import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging/ws-connection-provider';
+import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
+import '@xterm/xterm/css/xterm.css';
+import { agentsServicePath, type AgentsClient } from '../common/agents-api';
+import '../ui/style/agents.css';
+import '../ui/style/terminal.css';
+import { AgentsAppV2, AgentsService } from './agents-app-v2';
+import { AgentsConnection } from './agents-connection';
+import { TerminalApp } from './terminal-app';
+
+export default new ContainerModule((bind: interfaces.Bind) => {
+    bind(AgentsConnection).toSelf().inSingletonScope();
+    bind(AgentsService).toDynamicValue(context => WebSocketConnectionProvider.createProxy<AgentsService>(
+        context.container,
+        agentsServicePath,
+        context.container.get<AgentsClient>(AgentsConnection)
+    )).inSingletonScope();
+    bind(AgentsAppV2).toSelf().inSingletonScope();
+    bind(AppContribution).toService(AgentsAppV2);
+    bind(TerminalApp).toSelf().inSingletonScope();
+    bind(AppContribution).toService(TerminalApp);
+});

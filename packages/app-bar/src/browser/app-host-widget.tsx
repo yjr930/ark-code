@@ -26,6 +26,13 @@ export class AppHostWidget extends ReactWidget {
         if (app?.area === 'shell') {
             return undefined;
         }
+        if (app?.render) {
+            return (
+                <div className={`arkcode-app-host-content arkcode-app-host-content-${app.id}`}>
+                    {app.render()}
+                </div>
+            );
+        }
         return (
             <div className='arkcode-app-host-content'>
                 {app

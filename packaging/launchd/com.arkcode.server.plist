@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Ark Code server launchd template.
+
+  Replace these placeholders before installing:
+    __NODE_BIN__        Node.js 22 or newer binary, for example /usr/local/bin/node
+    __INSTALL_DIR__     Ark Code install directory containing lib/, for example /opt/arkcode
+    __ARKCODE_HOME__    runtime home containing server/ and pi-agent/, for example /Users/arkcode/.arkcode
+    __LOG_DIR__         log directory, for example /Users/arkcode/Library/Logs
+
+  The server home is __ARKCODE_HOME__/server. It must keep that name because the
+  agent host Web gateway reads its server data from <host-home>/server.
+  The CLI launches lib/agents-host.mjs, which serves the Web gateway for the
+  first workspace in server.json and ignores additional workspaces.
+
+  LaunchAgent install (runs in the logged-in user session):
+    cp packaging/launchd/com.arkcode.server.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.arkcode.server.plist
+    launchctl kickstart -k gui/$(id -u)/com.arkcode.server
+    launchctl print gui/$(id -u)/com.arkcode.server
+
+  For a system-wide daemon, copy the file to /Library/LaunchDaemons/ and add a
+  UserName key with the service account name. Load it with
+  sudo launchctl bootstrap system /Library/LaunchDaemons/com.arkcode.server.plist.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.arkcode.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__NODE_BIN__</string>
+        <string>__INSTALL_DIR__/lib/arkcode-server.mjs</string>
+        <string>start</string>
+        <string>--home</string>
+        <string>__ARKCODE_HOME__/server</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__INSTALL_DIR__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>ARKCODE_HOME</key>
+        <string>__ARKCODE_HOME__</string>
+        <key>NODE_ENV</key>
+        <string>production</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/arkcode-server.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/arkcode-server.err.log</string>
+</dict>
+</plist>
