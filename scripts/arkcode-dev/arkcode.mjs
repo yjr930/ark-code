@@ -801,6 +801,12 @@ async function finishVersion(options) {
         entry.status = 'good';
         entry.version = label;
     }
+    const snapshotPath = join(versionsRoot, label, 'version.json');
+    const snapshot = readJson(snapshotPath, null);
+    if (snapshot) {
+        snapshot.status = 'good';
+        writeJson(snapshotPath, snapshot);
+    }
     const backup = oldLatest && oldLatest !== label ? oldLatest : null;
     index.versions = (index.versions ?? []).filter(candidate => candidate.name === label || candidate.name === backup);
     index.roles = { latest: label, backup, archived: [] };
