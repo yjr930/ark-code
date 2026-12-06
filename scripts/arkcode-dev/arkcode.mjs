@@ -12,11 +12,14 @@
  *                                rotate the latest and backup roles, archive the previous backup,
  *                                then commit and push the app repository. Running instances keep
  *                                running; the operator switches versions with
- *                                start-arkcode-update.cmd.
+ *                                start-arkcode-update.cmd. A previous backup that is running stays
+ *                                in place, and a failed rename does not abort the release; both
+ *                                cases are reported in archiveSkipped.
  *   restart [<latest|backup|name>] [workspace] [--wait <seconds>]
  *                                Stop every live instance, wait (default 5 seconds, skipped when
- *                                nothing was stopped), then start the target through the same
- *                                path as `start`.
+ *                                nothing was stopped), archive the versions outside the latest and
+ *                                backup roles, then start the target through the same path as
+ *                                `start`.
  *   start <latest|backup|name> [workspace]
  *                                Start the target version with the workspace directory.
  *   switch <name>                Start the version through the same path as `start`.
@@ -649,6 +652,11 @@ async function cdpReachable(port) {
 
 async function snapshotVersion(name, metadataOverrides = {}) {
     requireSemver(name, 'The version name');
+    // The running application keeps an open handle on its version directory, so the rename of an
+    // existing versions/<name> fails with EBUSY. Stop that instance before snapshotting over it.
+    if (aliveInstances().some(entry => entry.name === name)) {
+        fail(`Version ${name} is running. Stop it before snapshotting over versions/${name}.`);
+    }
     const libSource = join(appRoot, 'lib');
     if (!existsSync(join(libSource, 'backend', 'electron-main.js'))) {
         fail(`No build found at ${libSource}. Run the Theia build first.`);
@@ -797,6 +805,9 @@ async function finishVersion(options) {
     if (label === current) {
         fail(`finish needs a version different from the current version ${current}.`);
     }
+    if (aliveInstances().some(entry => entry.name === label)) {
+        fail(`Version ${label} is running. Stop it before finishing ${label}, because the snapshot replaces versions/${label}.`);
+    }
     const before = readJson(indexPath, { versions: [], roles: {} });
     const oldLatest = before.roles?.latest ?? null;
     const oldBackup = before.roles?.backup ?? null;
@@ -804,10 +815,26 @@ async function finishVersion(options) {
     await runBuild({ label, full: false });
     const index = readJson(indexPath, { versions: [], roles: {} });
     const archived = [];
+    const archiveSkipped = [];
+    const liveNames = aliveInstances().map(entry => entry.name);
     if (oldBackup && oldBackup !== label && oldBackup !== oldLatest) {
-        const archivedPath = moveVersionToArchive(oldBackup);
-        if (archivedPath) {
-            archived.push(oldBackup);
+        if (liveNames.includes(oldBackup)) {
+            // The running instance holds versions/<oldBackup> open. `restart` archives that version
+            // once the instances are stopped.
+            archiveSkipped.push({ name: oldBackup, reason: 'running' });
+            process.stderr.write(`Version ${oldBackup} is running, so it stays in ${versionsRoot}. Run restart to archive it after the instance stops.\n`);
+        } else {
+            try {
+                const archivedPath = moveVersionToArchive(oldBackup);
+                if (archivedPath) {
+                    archived.push(oldBackup);
+                }
+            } catch (error) {
+                // A locked or protected directory is an environment condition. The release still
+                // rotates the roles and submits the version; the archive happens on the next restart.
+                archiveSkipped.push({ name: oldBackup, reason: 'error', code: error.code ?? null, message: error.message });
+                process.stderr.write(`Archiving ${oldBackup} failed: ${error.message}. The release continues and restart archives the version later.\n`);
+            }
         }
     }
     const entry = (index.versions ?? []).find(candidate => candidate.name === label);
@@ -826,7 +853,7 @@ async function finishVersion(options) {
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
     const submission = submitVersion(label);
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, restartScript: 'start-arkcode-update.cmd', submission }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: 'start-arkcode-update.cmd', submission }, null, 2)}\n`);
     if (!submission.ok) {
         fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
     }
@@ -1196,6 +1223,47 @@ function parseWaitSeconds(value) {
     return Number(value);
 }
 
+/**
+ * Move every version directory that holds neither the latest role, the backup role, nor the
+ * version being started into versions/archive. `finish` leaves a version in place when the running
+ * instance holds its directory, and this cleanup archives it after the instances are stopped.
+ * Best effort: a failed rename prints a warning and the restart continues.
+ */
+function archiveOrphanVersions(keepName) {
+    const roles = readJson(indexPath, { versions: [], roles: {} }).roles ?? {};
+    const keep = new Set([roles.latest, roles.backup, keepName].filter(Boolean));
+    const archiveRoot = join(versionsRoot, 'archive');
+    let entries;
+    try {
+        entries = readdirSync(versionsRoot, { withFileTypes: true });
+    } catch (error) {
+        process.stderr.write(`Cannot read ${versionsRoot} to archive old versions: ${error.message}\n`);
+        return [];
+    }
+    const archived = [];
+    const liveNames = new Set(aliveInstances().map(instance => instance.name));
+    for (const entry of entries) {
+        if (!entry.isDirectory() || !isSemver(entry.name) || keep.has(entry.name)) {
+            continue;
+        }
+        if (pathEntryExists(join(archiveRoot, entry.name))) {
+            continue;
+        }
+        if (liveNames.has(entry.name)) {
+            process.stderr.write(`Version ${entry.name} is still running, so it stays out of the archive.\n`);
+            continue;
+        }
+        try {
+            if (moveVersionToArchive(entry.name)) {
+                archived.push(entry.name);
+            }
+        } catch (error) {
+            process.stderr.write(`Archiving ${entry.name} failed: ${error.message}\n`);
+        }
+    }
+    return archived;
+}
+
 async function restartVersion(options, positional) {
     const unknownOptions = Object.keys(options).filter(key => key !== 'wait');
     if (unknownOptions.length > 0) {
@@ -1216,8 +1284,9 @@ async function restartVersion(options, positional) {
     } else {
         process.stdout.write(`No live instance to stop. Starting ${name} without a wait.\n`);
     }
+    const archived = archiveOrphanVersions(name);
     const record = await startUserVersion(name, workspace);
-    process.stdout.write(`${JSON.stringify({ action: 'started', restartedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, stopped }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ action: 'started', restartedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, stopped, archived }, null, 2)}\n`);
 }
 
 function versionCandidates() {

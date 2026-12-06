@@ -120,9 +120,9 @@ function ToolCallSequence(props: {
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
     const collapsedCalls = props.calls.slice(0, -3).filter(call => call.name !== 'question' && call.name !== 'question_background');
-    // Keep the hidden-call set stable while the same tool calls stream new arguments.
-    const callsSignature = props.calls.map((call, index) => `${index}:${call.id || call.name || ''}`).join('\u0000');
-    const hiddenCalls = React.useMemo(() => new Set(expanded ? [] : collapsedCalls), [expanded, callsSignature]);
+    // Streaming replaces the message objects, so the call blocks get new identities while their ids stay the same.
+    // The hidden set therefore has to follow the current calls array, otherwise it keeps blocks that are no longer rendered.
+    const hiddenCalls = React.useMemo(() => new Set(expanded ? [] : collapsedCalls), [expanded, props.calls]);
     return <div className="arkcode-agents-tool-sequence">
         {collapsedCalls.length > 0 && <button
             type="button"
