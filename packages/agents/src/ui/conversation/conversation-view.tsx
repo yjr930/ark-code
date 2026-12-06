@@ -29,6 +29,12 @@ export interface ConversationViewProps {
 /** Matches the draft storage key of AgentsComposer so a rolled back message can be edited again. */
 const composerDraftKey = (sessionId: string): string => `arkcode.agents.draft.${sessionId}`;
 
+/** Distance in pixels from the bottom that still counts as the bottom of the transcript. */
+const bottomThreshold = 96;
+
+/** Keys that scroll the transcript when the transcript or one of its descendants has the focus. */
+const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
 export function ConversationView(props: ConversationViewProps): React.ReactElement {
     const { client, sessionId, session, hideReasoning = false, markdownLineBreaks = true, readOnly = false, targetMessageId } = props;
     const { platform } = useAgentsUi();
@@ -75,6 +81,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const followRef = React.useRef(true);
     const initialScrollRef = React.useRef(false);
     const scrollFrameRef = React.useRef<number>();
+    /** Scroll offset seen at the last scroll event, used to tell an upward move from content growth. */
+    const lastScrollTopRef = React.useRef(0);
+    /** Time of the last wheel, touch or key input, in milliseconds, used for one scroll event. */
+    const scrollInputAtRef = React.useRef(0);
     const [atBottom, setAtBottom] = React.useState(true);
     const scrolledTargetRef = React.useRef<string>();
     const earlierAnchorRef = React.useRef<{ height: number; top: number; offset: number; messages: unknown } | null>(null);
@@ -111,22 +121,101 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setComposerRevision(0);
         followRef.current = true;
         initialScrollRef.current = false;
+        lastScrollTopRef.current = 0;
+        scrollInputAtRef.current = 0;
         scrolledTargetRef.current = undefined;
         earlierAnchorRef.current = null;
+        if (scrollFrameRef.current !== undefined) {
+            cancelAnimationFrame(scrollFrameRef.current);
+            scrollFrameRef.current = undefined;
+        }
     }, [sessionId]);
 
+    /** Writes the bottom position in the next frame. Calls made in the same frame are merged. */
     const scheduleScrollToBottom = React.useCallback(() => {
         if (scrollFrameRef.current !== undefined) return;
         scrollFrameRef.current = requestAnimationFrame(() => {
             scrollFrameRef.current = undefined;
             const element = scrollRef.current;
             if (!element || !followRef.current) return;
+            // Skip the write while the transcript already sits at the bottom, so growth of a followed
+            // transcript does not emit a scroll event for every frame that only changes layout.
+            if (element.scrollHeight - element.clientHeight - element.scrollTop <= 1) return;
             element.scrollTop = element.scrollHeight;
         });
     }, []);
 
     React.useEffect(() => () => {
         if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current);
+    }, []);
+
+    /**
+     * Keeps a following transcript at the bottom while its content grows. Content grows without a
+     * snapshot change (async markdown rendering, image loads, highlighting, expanded disclosures),
+     * so the growth is read from the size of the transcript children instead of from the snapshot.
+     */
+    React.useLayoutEffect(() => {
+        const element = scrollRef.current;
+        if (!element) return;
+        const resize = new ResizeObserver(() => {
+            if (followRef.current) scheduleScrollToBottom();
+        });
+        const observed = new Set<Element>();
+        const syncChildren = (): void => {
+            for (const child of Array.from(element.children)) {
+                if (observed.has(child)) continue;
+                observed.add(child);
+                resize.observe(child);
+            }
+            for (const child of Array.from(observed)) {
+                if (child.parentElement === element) continue;
+                observed.delete(child);
+                resize.unobserve(child);
+            }
+        };
+        const mutation = new MutationObserver(syncChildren);
+        resize.observe(element);
+        syncChildren();
+        mutation.observe(element, { childList: true });
+        return () => {
+            mutation.disconnect();
+            resize.disconnect();
+            observed.clear();
+        };
+    }, [sessionId, scheduleScrollToBottom]);
+
+    /**
+     * Decides whether a scroll event moves the transcript away from the bottom on purpose. Content
+     * growth and programmatic writes leave the offset untouched or move it down, so only a smaller
+     * offset or a pending wheel, touch or key input stops the follow behaviour.
+     */
+    const handleTranscriptScroll = React.useCallback((element: HTMLDivElement) => {
+        const previousTop = lastScrollTopRef.current;
+        const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+        const nearBottom = distance <= bottomThreshold;
+        lastScrollTopRef.current = element.scrollTop;
+        const userInput = scrollInputAtRef.current > 0 && performance.now() - scrollInputAtRef.current < 400;
+        scrollInputAtRef.current = 0;
+        if (nearBottom) {
+            followRef.current = true;
+            setAtBottom(true);
+            return;
+        }
+        if (userInput || element.scrollTop < previousTop - 0.5) {
+            followRef.current = false;
+            setAtBottom(false);
+            return;
+        }
+        if (followRef.current) {
+            // The transcript grew under a following view. Pin it again and keep following.
+            scheduleScrollToBottom();
+            return;
+        }
+        setAtBottom(false);
+    }, [scheduleScrollToBottom]);
+
+    const markScrollInput = React.useCallback(() => {
+        scrollInputAtRef.current = performance.now();
     }, []);
 
     React.useLayoutEffect(() => {
@@ -393,11 +482,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         <div
             ref={scrollRef}
             className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
-            onScroll={event => {
-                const element = event.currentTarget;
-                const next = element.scrollHeight - element.scrollTop - element.clientHeight <= 96;
-                followRef.current = next;
-                setAtBottom(next);
+            onScroll={event => handleTranscriptScroll(event.currentTarget)}
+            onWheel={event => {
+                if (event.deltaY < 0) markScrollInput();
+            }}
+            onTouchMove={markScrollInput}
+            onKeyDown={event => {
+                if (event.target === event.currentTarget && scrollKeys.has(event.key)) markScrollInput();
             }}
         >
             {!snapshot && view.loading
@@ -442,8 +533,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 const element = scrollRef.current;
                 if (!element) return;
                 followRef.current = true;
+                scrollInputAtRef.current = 0;
                 setAtBottom(true);
                 element.scrollTop = element.scrollHeight;
+                lastScrollTopRef.current = element.scrollTop;
             }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}
         </div>
         {view.error && <div className="arkcode-agents-inline-error" role="status">

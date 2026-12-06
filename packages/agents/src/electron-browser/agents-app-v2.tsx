@@ -45,6 +45,33 @@ function currentTheme(themeService: ThemeService): 'light' | 'dark' {
 }
 
 /**
+ * Holder of the interface store of the Agents app.
+ * The shell unmounts the React tree of the app whenever another app (the Editor or the terminal,
+ * for example) becomes current, so the store and its frame subscription live outside that tree and
+ * survive the switch. Only the end of the frontend releases them.
+ */
+interface AgentsShellSession {
+    readonly store: AgentsClientStore;
+    /** Folder path already selected in the agents host, so an app switch does not select it again. */
+    workspacePath?: string;
+    dispose(): void;
+}
+
+function createShellSession(service: AgentsService, connection: AgentsConnection, storageService: StorageService): AgentsShellSession {
+    const store = new AgentsClientStore(service, agentsStorageAdapter(storageService));
+    // The subscription stays attached while another app owns the shell, so the store keeps the open
+    // session and its transcript current and a later mount renders them without another request.
+    const stopListening = connection.listen(frame => store.onFrame(frame));
+    return {
+        store,
+        dispose: () => {
+            stopListening();
+            store.dispose();
+        }
+    };
+}
+
+/**
  * Desktop entry of the Agents app.
  * The shell only owns the three-column container, the Theia platform services and the
  * session selection; the session list, the conversation view and the composer come from
@@ -79,6 +106,25 @@ export class AgentsAppV2 implements AppContribution {
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService;
 
+    /** Store holder that outlives the React tree, because an app switch unmounts that tree. */
+    protected shellSession: AgentsShellSession | undefined;
+
+    /** Releases the store and the frame subscription at the end of the frontend lifetime. */
+    protected readonly releaseShellSession = (): void => {
+        const session = this.shellSession;
+        this.shellSession = undefined;
+        window.removeEventListener('pagehide', this.releaseShellSession);
+        session?.dispose();
+    };
+
+    protected getShellSession(): AgentsShellSession {
+        if (!this.shellSession) {
+            this.shellSession = createShellSession(this.service, this.connection, this.storageService);
+            window.addEventListener('pagehide', this.releaseShellSession);
+        }
+        return this.shellSession;
+    }
+
     /** Focuses the composer, so the clipboard shortcut and typing reach the draft on app switch. */
     activate(): void {
         focusComposerEditingTarget();
@@ -86,8 +132,8 @@ export class AgentsAppV2 implements AppContribution {
 
     render(): React.ReactNode {
         return <AgentsShell
+            session={this.getShellSession()}
             service={this.service}
-            connection={this.connection}
             openerService={this.openerService}
             storageService={this.storageService}
             clipboardService={this.clipboardService}
@@ -98,8 +144,8 @@ export class AgentsAppV2 implements AppContribution {
 }
 
 interface AgentsShellProps {
+    session: AgentsShellSession;
     service: AgentsService;
-    connection: AgentsConnection;
     openerService: OpenerService;
     storageService: StorageService;
     clipboardService: ClipboardService;
@@ -108,8 +154,7 @@ interface AgentsShellProps {
 }
 
 function AgentsShell(props: AgentsShellProps): React.ReactElement {
-    const storage = React.useMemo(() => agentsStorageAdapter(props.storageService), [props.storageService]);
-    const store = React.useMemo(() => new AgentsClientStore(props.service, storage), [props.service, storage]);
+    const store = props.session.store;
     const clientState = useAgentsClientState(store);
     const activeSessionId = clientState.activeSessionId;
     const [shellError, setShellError] = React.useState<string>();
@@ -180,44 +225,59 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             : selectSessionRef.current(sessionId, options)
     }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService]);
 
-    React.useEffect(() => {
-        const stopListening = props.connection.listen(frame => store.onFrame(frame));
-        void store.loadInitialState().catch(reason => setShellError(describeError(reason)));
-        return () => {
-            stopListening();
-            store.dispose();
-        };
-    }, [props.connection, store]);
+    /**
+     * Reopens the session the workspace held before.
+     * The in-memory selection is kept while the store lives, so an app switch only refreshes the list.
+     * A fresh store falls back to the draft session of the workspace and then to the session recorded
+     * by the previous run of the application.
+     */
+    const restoreSelection = React.useCallback(async (): Promise<void> => {
+        const active = store.getState().activeSessionId;
+        if (active && store.getState().sessions.some(session => session.id === active)) {
+            return;
+        }
+        const draft = await store.getDraftSession();
+        // A draft session has no list row, so it keeps its selection by id instead of a new request.
+        if (active && draft === active) {
+            return;
+        }
+        const sessionId = draft ?? await store.getLastActiveSession();
+        if (sessionId) {
+            await selectSessionRef.current(sessionId);
+            return;
+        }
+        // A session of the previous workspace or of a deleted session leaves the view on the new session page.
+        if (store.getState().activeSessionId) {
+            store.setActiveSession(undefined);
+        }
+    }, [store]);
 
-    // The remote backend starts with its install directory; follow the folder opened in Theia.
+    // The remote backend starts with its install directory, so the shell follows the folder opened in Theia.
+    // Refreshes run one after another, because the restore selection reads the sessions of the loaded workspace.
     React.useEffect(() => {
-        let lastPath = '';
+        let chain: Promise<void> = Promise.resolve();
         const sync = (): void => {
-            const path = props.workspaceService.workspace?.resource.path.fsPath();
-            if (!path || path === lastPath) {
-                return;
-            }
-            lastPath = path;
-            void props.service.selectWorkspace(path).then(async () => {
+            chain = chain.then(async () => {
+                const path = props.workspaceService.workspace?.resource.path.fsPath();
+                if (props.session.workspacePath !== path) {
+                    props.session.workspacePath = path;
+                    if (path) {
+                        try {
+                            await props.service.selectWorkspace(path);
+                        } catch (reason) {
+                            props.session.workspacePath = undefined;
+                            throw reason;
+                        }
+                    }
+                }
                 await store.loadInitialState();
-                // A draft session has no list row, so the workspace switch restores it by id.
-                const draft = await store.getDraftSession();
-                if (draft) {
-                    await selectSessionRef.current(draft);
-                    return;
-                }
-                const state = store.getState();
-                if (state.activeSessionId && !state.sessions.some(session => session.id === state.activeSessionId)) {
-                    store.setActiveSession(undefined);
-                }
-            }, () => {
-                lastPath = '';
-            });
+                await restoreSelection();
+            }).catch(reason => setShellError(describeError(reason)));
         };
         sync();
         const disposable = props.workspaceService.onWorkspaceChanged(() => sync());
         return () => disposable.dispose();
-    }, [props.service, props.workspaceService, store]);
+    }, [props.service, props.session, props.workspaceService, restoreSelection, store]);
 
     React.useEffect(() => {
         const disposable = props.themeService.onDidColorThemeChange(() => setTheme(currentTheme(props.themeService)));

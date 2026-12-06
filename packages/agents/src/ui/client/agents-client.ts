@@ -28,6 +28,9 @@ import { applyStreamingEvent, readStreamEvent, sameVisibleMessage, type AgentsSt
 /** Storage key of the draft session records, relative to the agents prefix of the platform. */
 const DRAFT_SESSIONS_KEY = 'drafts';
 
+/** Storage key of the last active session per workspace, relative to the agents prefix of the platform. */
+const ACTIVE_SESSIONS_KEY = 'active-sessions';
+
 /** Streaming frames are collected for this long before the view is rebuilt once. */
 const STREAM_FLUSH_INTERVAL_MS = 60;
 
@@ -156,6 +159,9 @@ export class AgentsClientStore {
     /** Draft sessions per workspace: created, still without a prompt, therefore absent from the list. */
     private draftSessions: Record<string, string> = {};
     private draftSessionsRead?: Promise<void>;
+    /** Last active session per workspace, so a restart reopens the session the user left. */
+    private activeSessions: Record<string, string> = {};
+    private activeSessionsRead?: Promise<void>;
 
     constructor(service: AgentsService, storage?: AgentsUiPlatform['storage']) {
         this.service = service;
@@ -481,12 +487,16 @@ export class AgentsClientStore {
             if (draft === sessionId) delete this.draftSessions[workspaceId];
         }
         void this.saveDraftSessions();
+        const wasActive = this.state.activeSessionId === sessionId;
         this.state = {
             ...this.state,
             sessions: this.state.sessions.filter(session => session.id !== sessionId),
             statuses,
-            activeSessionId: this.state.activeSessionId === sessionId ? undefined : this.state.activeSessionId
+            activeSessionId: wasActive ? undefined : this.state.activeSessionId
         };
+        if (wasActive) {
+            void this.recordActiveSession(undefined);
+        }
         this.emit();
     }
 
@@ -495,6 +505,7 @@ export class AgentsClientStore {
     setActiveSession(sessionId: string | undefined): void {
         this.update({ activeSessionId: sessionId });
         if (sessionId) this.markViewed(sessionId);
+        void this.recordActiveSession(sessionId);
     }
 
     markViewed(sessionId: string): void {
@@ -597,6 +608,68 @@ export class AgentsClientStore {
         if (!workspaceId || !this.draftSessions[workspaceId]) return;
         delete this.draftSessions[workspaceId];
         await this.saveDraftSessions();
+    }
+
+    // ----- active session record -----------------------------------------
+
+    private async ensureActiveSessions(): Promise<void> {
+        this.activeSessionsRead ??= (async () => {
+            if (!this.storage) return;
+            try {
+                const stored = await this.storage.get<Record<string, unknown>>(ACTIVE_SESSIONS_KEY);
+                if (!stored || typeof stored !== 'object') return;
+                const restored: Record<string, string> = {};
+                for (const [workspaceId, sessionId] of Object.entries(stored)) {
+                    if (typeof sessionId === 'string' && sessionId) restored[workspaceId] = sessionId;
+                }
+                // Records written before the stored copy arrived stay in place.
+                this.activeSessions = { ...restored, ...this.activeSessions };
+            } catch {
+                // The record only reopens a session after a restart; a failing store loses that shortcut.
+            }
+        })();
+        await this.activeSessionsRead;
+    }
+
+    private async saveActiveSessions(): Promise<void> {
+        if (!this.storage) return;
+        try {
+            await this.storage.set(ACTIVE_SESSIONS_KEY, { ...this.activeSessions });
+        } catch {
+            // Writing the record is best effort, like every other interface preference.
+        }
+    }
+
+    private async recordActiveSession(sessionId: string | undefined): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId) return;
+        await this.ensureActiveSessions();
+        if (sessionId) {
+            if (this.activeSessions[workspaceId] === sessionId) return;
+            this.activeSessions[workspaceId] = sessionId;
+        } else {
+            if (!Object.prototype.hasOwnProperty.call(this.activeSessions, workspaceId)) return;
+            delete this.activeSessions[workspaceId];
+        }
+        await this.saveActiveSessions();
+    }
+
+    /**
+     * Session the user had open in a workspace when the previous run of the application ended.
+     * The record is dropped when the session is neither in the workspace list nor a draft session,
+     * so a deleted session leaves the view on the new session page.
+     */
+    async getLastActiveSession(workspaceId = this.state.workspace?.id): Promise<string | undefined> {
+        if (!workspaceId) return undefined;
+        await this.ensureActiveSessions();
+        await this.ensureDraftSessions();
+        const stored = this.activeSessions[workspaceId];
+        if (!stored) return undefined;
+        if (this.state.sessions.some(session => session.id === stored)) return stored;
+        if (this.isDraftSession(stored)) return stored;
+        delete this.activeSessions[workspaceId];
+        await this.saveActiveSessions();
+        return undefined;
     }
 
     updateSettings(settings: GlobalSettings): void {

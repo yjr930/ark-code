@@ -353,7 +353,22 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         if (submittingRef.current === sessionId || busy || (!draft.trim() && attachments.length === 0)) return;
         submittingRef.current = sessionId;
         const submittedDraft = draft;
-        const submittedIds = attachments.map(attachment => attachment.id);
+        const submittedAttachments = attachments;
+        const submittedIds = submittedAttachments.map(attachment => attachment.id);
+        // Clears the accepted draft in the same step that hands it to the client, because the client
+        // reports completion only after the whole run finishes. The functional update compares the
+        // live draft with the submitted text, so text typed after pressing Enter survives, and the
+        // clear does not read the session id, which can change while the prompt is in flight.
+        const clearSubmittedDraft = (): void => {
+            setDraft(current => (current === submittedDraft ? '' : current));
+            if (draftRef.current === submittedDraft) {
+                // A remount, a session switch or an app switch reads the stored draft, so the accepted
+                // text leaves storage together with the field instead of waiting for the debounce.
+                void writeStored(platform, key, '');
+            }
+            setAttachments(current => current.filter(attachment => !submittedIds.includes(attachment.id)));
+            textareaRef.current?.focus();
+        };
         setBusy(true);
         try {
             if (submittedDraft.trim() === '/compact') {
@@ -365,21 +380,24 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 client.notify('Compacted the conversation context.', sessionId);
                 return;
             }
-            const encoded = await Promise.all(attachments.map(encodeAttachment));
+            const encoded = await Promise.all(submittedAttachments.map(encodeAttachment));
+            clearSubmittedDraft();
             await client.prompt(sessionId, {
-                text: draft.trim() || undefined,
+                text: submittedDraft.trim() || undefined,
                 ...(encoded.length > 0 ? { attachments: encoded } : {})
             });
-            if (sessionRef.current === sessionId) {
-                if (draftRef.current === submittedDraft) setDraft('');
-                setAttachments(current => current.filter(attachment => !submittedIds.includes(attachment.id)));
-                textareaRef.current?.focus();
-            }
         } catch {
             // AgentsClientStore records the service error and the conversation view shows it.
+            // A rejected prompt puts the text and the attachments back into the same conversation.
+            if (sessionRef.current === sessionId) {
+                setDraft(current => (current === '' ? submittedDraft : current));
+                setAttachments(current => (current.length === 0 ? submittedAttachments : current));
+            }
         } finally {
-            if (submittingRef.current === sessionId) submittingRef.current = undefined;
-            if (sessionRef.current === sessionId) setBusy(false);
+            if (submittingRef.current === sessionId) {
+                submittingRef.current = undefined;
+                setBusy(false);
+            }
         }
     };
 

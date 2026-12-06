@@ -9,6 +9,7 @@ import { AppContribution } from './app-bar-contribution';
 import { bindAppBarApplicationShell } from './application-shell-with-app-bar';
 import { AppBarService } from './app-bar-service';
 import { AppHostWidget } from './app-host-widget';
+import { AppVersionContribution } from './app-version-contribution';
 import { AppLayoutContribution } from './app-layout-contribution';
 import { EditorModeCommandRegistry } from './editor-mode-command-registry';
 import { EditorModeMenuBarFactory } from './editor-mode-menu-bar-factory';
@@ -36,6 +37,8 @@ export default new ContainerModule((
     bind(RemoteSshConfigContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(RemoteSshConfigContribution);
     bind(MenuContribution).toService(RemoteSshConfigContribution);
+    bind(AppVersionContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(AppVersionContribution);
     bindRootContributionProvider(bind, AppContribution);
 
     // Menus, the command palette and keybindings read visibility from the command registry.
