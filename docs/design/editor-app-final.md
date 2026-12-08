@@ -44,7 +44,7 @@ Ark Code（Electron，单前端、单后端）
 │   └─ Browser（full 区域）
 └─ Editor 工作台
     ├─ 顶部菜单栏
-    ├─ 左侧 Explorer 与 Search
+    ├─ 左侧 Explorer、Search 与 Source Control
     ├─ 主编辑器区域
     └─ 状态栏
 ```
@@ -52,15 +52,19 @@ Ark Code（Electron，单前端、单后端）
 - 最终只有一个 Theia 前端与一个 Theia 后端。
 - Editor 是仅有的 shell 应用；Agent、Terminal、Browser 继续作为 full 区域应用。
 - app-bar 的 Terminal 应用是独立应用；Editor 不包含 Theia 的底部终端面板。
-- Editor 的左侧只有 Explorer 与 Search；没有右侧面板；没有底部面板。
+- Editor 的左侧视图为 Explorer、Search 与 Source Control；没有右侧面板；没有底部面板。
+- Editor 的活动栏是左面板标题行中的横向图标条，图标依次为 Explorer、Search 与 Source Control，随后是视图操作与附加视图菜单。
+- 左列由侧边栏内容占满，活动栏不占用左列，左列留作后续使用。
+- Editor 的左侧视图容器只接受上述三个视图自带的视图部分；插件注册的视图不显示在左侧。
 - Editor 的顶部保留菜单栏；app-bar 位于菜单栏上方。
-- Editor 的状态栏保留核心编辑器状态；非编辑器条目隐藏。
+- Editor 的状态栏保留核心编辑器状态与分支条目；其他非编辑器条目隐藏。
 
 ### 2.2 功能边界
 
 保留：
 
 - Explorer 文件侧边栏。
+- Source Control 视图：仓库列表、已暂存与未暂存的变更，以及 Git 命令与状态栏的分支条目。
 - 编辑器主区域与标签页。
 - 命令面板、快速打开、跨文件搜索。
 - 偏好设置。
@@ -79,7 +83,6 @@ Ark Code（Electron，单前端、单后端）
 
 移除：
 
-- Git 与 SCM。
 - Debug 与 Task。
 - Theia 的 Terminal、Output 与 Console 面板。
 - Problems 面板与 Outline 面板。
@@ -178,6 +181,7 @@ app/packages/app-bar/
 - `onDidChangeMode`：模式切换事件。
 - `isCommandBlocked(commandId)`：命令过滤判断。
 - `isViewBlocked(viewId)`：视图过滤判断。
+- `isViewPartBlocked(viewId)`：视图部分过滤判断；插件视图与屏蔽视图的视图部分都不加入左侧视图容器。
 
 `ApplicationShellWithAppBar` 监听 app-bar 当前应用变化：
 
@@ -189,7 +193,7 @@ app/packages/app-bar/
 
 - 隐藏右侧面板容器与底部面板：`rightPanelHandler.container.setHidden(true)`、`bottomPanel.setHidden(true)`。
 - 右侧面板内的视图组件从 DockPanel 移除并记入 `removedRightViews`；切到 VSC 模式时按原顺序放回。
-- 左侧活动栏只保留 Explorer 与 Search：Editor 模式下用 CSS 隐藏其余标签，VSC 模式移除类名后全部恢复。
+- 左侧活动栏移入左面板标题行，成为横向图标条，只保留 Explorer、Search 与 Source Control 三个视图的图标：其余标签由 CSS 隐藏，标题行保留视图操作与附加视图菜单。
 - 保留主编辑器区域与状态栏。
 - 顶部菜单栏保留；菜单项按模式过滤，空菜单整项移除。
 - 布局恢复会重新展开面板，`refreshWorkbenchMode()` 在 `onDidInitializeLayout` 之后再次应用模式。

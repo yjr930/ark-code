@@ -1,7 +1,9 @@
 import { ApplicationShell, Layout, TheiaSplitPanel, ViewContainer } from '@theia/core/lib/browser';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
+import { Message } from '@theia/core/shared/@lumino/messaging';
 import { Panel, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
+import { WidgetManager } from '@theia/core/lib/browser/widget-manager';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
 import { AppBarService } from './app-bar-service';
 import { AppContribution } from './app-bar-contribution';
@@ -10,6 +12,15 @@ import { WorkbenchModeService } from './workbench-mode-service';
 
 /** Left view container opened when the Editor has no usable active view. */
 const EDITOR_DEFAULT_LEFT_VIEW = 'explorer-view-container';
+
+/** Class name that `SidePanelHandler` gives to the activity bar container. */
+const ACTIVITY_BAR_CONTAINER_CLASS = 'theia-app-sidebar-container';
+
+/** Class name that marks the activity bar as the horizontal strip of the side panel header row. */
+const ACTIVITY_BAR_STRIP_CLASS = 'arkcode-activity-bar-strip';
+
+/** Custom property that holds the width of the collapsed left panel. */
+const COLLAPSED_WIDTH_PROPERTY = '--arkcode-left-panel-collapsed-width';
 
 @injectable()
 export class ApplicationShellWithAppBar extends ApplicationShell {
@@ -25,7 +36,12 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     @inject(WorkbenchModeService)
     protected readonly workbenchMode: WorkbenchModeService;
 
+    @inject(WidgetManager)
+    protected readonly widgetManager: WidgetManager;
+
     protected appBar: AppBarWidget;
+    /** The activity bar, moved out of the left column into the header row of the left panel. */
+    protected activityBar: Widget | undefined;
     protected panelForSideAreas: TheiaSplitPanel;
     protected editorMenuPanel: Panel;
     /** View containers that are already watched for plugin view parts. */
@@ -46,13 +62,32 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         // Explorer) consume key strokes meant for the app content.
         this.track(this.appHostWidget);
         this.topPanel.addWidget(this.appBar);
+        // The strip is moved into the header row after the shell is attached: a widget can only be attached to a host
+        // node that is part of the document.
+        this.leftPanelHandler.tabBar.orientation = 'horizontal';
+        this.widgetManager.onWillCreateWidget(event => this.onWillCreateWidget(event.widget));
         this.leftPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onLeftViewAdded(widget));
-        this.leftPanelHandler.tabBar.currentChanged.connect(() => this.ensureLeftView());
+        this.leftPanelHandler.tabBar.currentChanged.connect(() => {
+            this.ensureAllowedLeftView();
+            this.updateLeftPanelCollapse();
+        });
         this.rightPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onRightViewAdded(widget));
         this.updateAppAreaVisibility(this.appBarService.currentApp);
         this.appBarService.onDidChangeCurrentApp(app => this.updateAppAreaVisibility(app));
         this.appBar.update();
         this.appHostWidget.update();
+    }
+
+    /**
+     * Moves the activity bar into the header row once the shell is attached.
+     *
+     * A layout restored with a collapsed left panel reaches this point with the class of the collapsed panel already
+     * set, so the strip width is applied here as well.
+     */
+    protected override onAfterAttach(msg: Message): void {
+        super.onAfterAttach(msg);
+        this.moveActivityBarToHeaderRow();
+        this.updateLeftPanelCollapse();
     }
 
     protected override createLayout(): Layout {
@@ -92,12 +127,42 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         return super.doActivateWidget(id);
     }
 
+    /**
+     * Moves the activity bar out of the left column and into the header row of the left panel, as a horizontal strip.
+     *
+     * The left column then only holds the side panel content. The header row keeps the view title hidden, because the
+     * icons name the views, and the view actions stay at its right end. The strip stays the wrapper of the tab bar and
+     * of the two menus, so the tab bar keeps its parent and the additional views menu keeps its sibling lookup.
+     */
+    protected moveActivityBarToHeaderRow(): void {
+        const container = this.leftPanelHandler.container;
+        const activityBar = container.widgets.find(widget => widget.node.classList.contains(ACTIVITY_BAR_CONTAINER_CLASS));
+        if (!activityBar) {
+            return;
+        }
+        // Clearing the parent removes the widget from the left column. The strip is a root widget afterwards, so the
+        // header row owns its DOM node and the CSS lays it out as the first item of that row.
+        activityBar.parent = null;
+        activityBar.addClass(ACTIVITY_BAR_STRIP_CLASS);
+        const toolbar = this.leftPanelHandler.toolBar;
+        Widget.attach(activityBar, toolbar.node, toolbar.node.firstElementChild as HTMLElement | null);
+        this.activityBar = activityBar;
+        // The renderer reads the orientation while it renders a tab, so the existing tabs are rendered again to drop the
+        // inline height and the vertical layout that the side panel rendering left on them.
+        this.leftPanelHandler.tabBar.update();
+    }
+
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
         this.editorMenuPanel.setHidden(!showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();
+        if (showOriginalShell) {
+            // The split that holds the side areas was hidden, so the width of the left panel is restored after it is
+            // shown and laid out again.
+            window.requestAnimationFrame(() => this.restoreLeftPanelWidth());
+        }
         if (showOriginalShell || !this.isAttached) {
             return;
         }
@@ -126,9 +191,24 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         window.setTimeout(() => this.hideRightViews(), 0);
     }
 
+    /**
+     * Installs the part filter before a left view container receives its first part.
+     *
+     * A container receives parts before it is docked: the Timeline view is added to the Explorer while the container
+     * itself is created, and the layout restore adds the restored parts right afterwards. Filtering at creation time
+     * keeps the blocked parts out from the start, and a container that is restored with its stored part sizes keeps
+     * those sizes: removing a part while the restore applies the sizes makes the container distribute the space
+     * evenly.
+     */
+    protected onWillCreateWidget(widget: Widget): void {
+        if (widget instanceof ViewContainer && this.workbenchMode.isLeftViewAllowed(widget.id)) {
+            this.watchViewParts(widget);
+        }
+    }
+
     protected onLeftViewAdded(widget: Widget): void {
         if (!this.workbenchMode.isLeftViewAllowed(widget.id)) {
-            // Plugins contribute extra views such as NPM Scripts and Timeline; the Editor keeps two views.
+            // Plugins contribute extra views such as NPM Scripts and Timeline; the Editor keeps three views.
             window.setTimeout(() => {
                 if (!this.workbenchMode.isLeftViewAllowed(widget.id)) {
                     widget.parent = null;
@@ -141,11 +221,12 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     }
 
     /**
-     * Keeps plugin view parts out of a left view container.
+     * Keeps blocked view parts out of a left view container.
      *
-     * The plugin host adds its views as parts of the containers it hooks into, and it does that after the container
-     * itself exists: both the layout restore and `PluginViewRegistry` call `addWidget` later. The addition is refused
-     * here, so no part, no DOM node, no toggle command and no menu entry for a plugin view is ever created.
+     * A kept container also receives Theia views of blocked features as parts, for example the Timeline view of the
+     * Explorer and the Outline view. The plugin host adds its own views the same way, and it does that after the
+     * container itself exists: both the layout restore and `PluginViewRegistry` call `addWidget` later. The addition is
+     * refused here, so no part, no DOM node, no toggle command and no menu entry for a blocked view is ever created.
      */
     protected watchViewParts(widget: Widget): void {
         if (!(widget instanceof ViewContainer) || this.watchedViewContainers.has(widget)) {
@@ -164,11 +245,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             toDispose.dispose();
             this.watchedViewContainers.delete(widget);
         });
-        this.removeViewParts(widget);
+        // The parts of a restored container receive their sizes in an asynchronous split move, so the cleanup runs
+        // after that move instead of interrupting it.
+        window.setTimeout(() => this.removeViewParts(widget), 0);
     }
 
     /**
-     * Removes plugin view parts that a container already holds when it starts to be watched.
+     * Removes blocked view parts that a container already holds when it starts to be watched.
      *
      * `ViewContainer.removeWidget` disposes the part registration, which also unregisters the part's
      * `toggle-visibility` command and its menu entry. Disposing a part fires `onDidChangeTrackableWidgets`
@@ -198,6 +281,63 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected ensureLeftView(): void {
         const current = this.leftPanelHandler.tabBar.currentTitle?.owner;
         if (current && this.workbenchMode.isLeftViewAllowed(current.id)) {
+            return;
+        }
+        if ([...this.leftPanelHandler.dockPanel.widgets()].some(widget => widget.id === EDITOR_DEFAULT_LEFT_VIEW)) {
+            this.leftPanelHandler.activate(EDITOR_DEFAULT_LEFT_VIEW);
+        }
+    }
+
+    /**
+     * Collapses the left panel down to the icon strip of its header row.
+     *
+     * The strip stays visible in the collapsed panel, so the views can be reopened from it. The side panel handler
+     * shrinks the panel on its own, and the CSS max-width limits it to the width of the strip.
+     */
+    protected updateLeftPanelCollapse(): void {
+        const handler = this.leftPanelHandler;
+        const strip = this.activityBar;
+        const collapsed = !handler.tabBar.currentTitle;
+        const width = strip && collapsed ? Math.ceil(strip.node.scrollWidth) : 0;
+        if (width > 0) {
+            // The width is stored as a custom property instead of an inline `max-width`, so the style is gone as soon as
+            // the collapsed class is removed. An inline limit would still clamp the panel while it expands again.
+            handler.container.node.style.setProperty(COLLAPSED_WIDTH_PROPERTY, `${width}px`);
+        }
+        if (!collapsed) {
+            this.restoreLeftPanelWidth();
+        }
+    }
+
+    /**
+     * Gives the expanded left panel the width it had before it was collapsed.
+     *
+     * The side panel restores that width with a split move that the side panel handler drops once the dock panel of the
+     * collapsed panel was hidden, for example while another app covered the side areas. The width is only applied when
+     * the panel is narrower than the width the side panel handler remembers.
+     */
+    protected restoreLeftPanelWidth(): void {
+        const handler = this.leftPanelHandler;
+        const width = handler.state.lastPanelSize;
+        if (!width || !handler.tabBar.currentTitle || handler.container.isHidden) {
+            return;
+        }
+        if (handler.container.node.clientWidth >= width) {
+            return;
+        }
+        // The move runs without the dock panel as reference, because that panel is hidden while the panel is collapsed.
+        void this.splitPositionHandler.setSidePanelSize(handler.container, width, { side: 'left', duration: 0 });
+    }
+
+    /**
+     * Switches a selected view that the Editor does not allow back to the Explorer.
+     *
+     * A cleared selection means that the user collapsed the left panel by clicking the icon of the current view, and
+     * the collapsed panel stays collapsed.
+     */
+    protected ensureAllowedLeftView(): void {
+        const current = this.leftPanelHandler.tabBar.currentTitle?.owner;
+        if (!current || this.workbenchMode.isLeftViewAllowed(current.id)) {
             return;
         }
         if ([...this.leftPanelHandler.dockPanel.widgets()].some(widget => widget.id === EDITOR_DEFAULT_LEFT_VIEW)) {

@@ -43,6 +43,189 @@ body.mac #arkcode-app-bar .arkcode-app-bar-item {
   -webkit-app-region: no-drag;
 }
 
+/*
+ * The activity bar sits in the header row of the left panel as a horizontal strip of icon buttons. The row already
+ * paints the side panel background, so the strip draws none of its own. The view title is hidden, because the icons
+ * name the views, and the view actions keep the right end of the row.
+ */
+#theia-left-content-panel .theia-sidepanel-title {
+  display: none;
+}
+
+#theia-left-content-panel .theia-sidepanel-toolbar .lm-TabBar-toolbar {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.arkcode-activity-bar-strip {
+  /* The strip gives up width before the view actions do, so the actions of the current view stay complete. */
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 0 4px;
+  overflow: hidden;
+  background: transparent;
+}
+
+.arkcode-activity-bar-strip > * {
+  flex: 0 0 auto;
+}
+
+/* The top menu, the additional views menu and the bottom menu become rows of icon buttons. */
+.arkcode-activity-bar-strip .theia-sidebar-menu {
+  flex-direction: row;
+  align-items: center;
+  background: transparent;
+  overflow: visible;
+}
+
+.arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item i {
+  width: auto;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+}
+
+/* The hover fill stays lighter than the current-view fill, so a hovered icon never reads as the selected view. */
+.arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item:hover {
+  background: rgba(30, 30, 70, 0.04);
+  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+}
+
+.arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item:hover i {
+  color: var(--theia-titleBar-activeForeground);
+}
+
+/* The tab bar is an icon strip now: no fixed activity bar width, no borders and no scrollbar rails. */
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  min-height: 35px;
+  overflow: visible;
+  background: transparent;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .theia-tabBar-tab-row {
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-content-container {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-content {
+  gap: 0 4px;
+  min-height: 0;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab {
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  width: 28px;
+  min-width: 28px;
+  max-width: 28px;
+  height: 28px !important;
+  min-height: 28px !important;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+  color: var(--theia-activityBar-inactiveForeground);
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab .theia-tab-icon-label {
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tabIcon {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+  mask-size: 16px;
+  -webkit-mask-size: 16px;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab:hover {
+  background: rgba(30, 30, 70, 0.04);
+  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+  color: var(--theia-titleBar-activeForeground);
+}
+
+/*
+ * Theia places the change-count badge for a 48 px wide activity bar tab, so inside a 28 px icon button the badge hangs
+ * below the button and the button clips it. The badge sits in the top right corner of the button at a compact size.
+ */
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab .theia-badge-decorator-sidebar {
+  box-sizing: border-box;
+  top: 1px;
+  right: 1px;
+  width: auto;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  border-radius: 6px;
+  font-size: 8px;
+  line-height: 12px;
+}
+
+.arkcode-activity-bar-strip .lm-TabBar.theia-app-left .lm-TabBar-tab.lm-mod-current {
+  box-shadow: none;
+  background: rgba(30, 30, 70, 0.08);
+  background: color-mix(in srgb, var(--theia-foreground) 8%, transparent);
+  color: var(--theia-titleBar-activeForeground);
+}
+
+.arkcode-activity-bar-strip .ps__rail-x,
+.arkcode-activity-bar-strip .ps__rail-y {
+  display: none;
+}
+
+/*
+ * The collapsed panel keeps the icon strip only: the actions of the hidden view leave the header row, and the row keeps
+ * its height, because the side panel layout gives the row the height of the hidden dock panel while the panel is
+ * collapsed. The empty part below the row is painted like the side panel, so the collapsed panel reads as one rail.
+ */
+#theia-left-content-panel.theia-mod-collapsed {
+  max-width: var(--arkcode-left-panel-collapsed-width, var(--theia-private-sidebar-tab-width));
+  background: var(--theia-sideBar-background);
+}
+
+#theia-left-content-panel.theia-mod-collapsed .theia-sidepanel-toolbar {
+  height: var(--theia-horizontal-toolbar-height) !important;
+  max-height: var(--theia-horizontal-toolbar-height);
+}
+
+#theia-left-content-panel.theia-mod-collapsed .theia-sidepanel-toolbar .lm-TabBar-toolbar {
+  display: none;
+}
+
 #arkcode-app-bar .arkcode-app-bar-content {
   display: flex;
   align-items: center;
@@ -116,15 +299,14 @@ body.mac #arkcode-app-bar .arkcode-app-bar-item {
   color: var(--theia-titleBar-activeForeground);
 }
 
-/* Editor mode keeps only the file explorer and the search view in the left activity bar. */
-.arkcode-workbench-mode-editor #theia-left-content-panel .lm-TabBar.theia-app-left .lm-TabBar-tab:not(#shell-tab-explorer-view-container):not(#shell-tab-search-view-container):not([id$="-hidden"]) {
+/* Editor mode keeps only the file explorer, the search view and the source control view in the left activity bar. */
+.arkcode-workbench-mode-editor #theia-left-content-panel .lm-TabBar.theia-app-left .lm-TabBar-tab:not(#shell-tab-explorer-view-container):not(#shell-tab-search-view-container):not(#shell-tab-scm-view-container):not([id$="-hidden"]) {
     display: none;
 }
 
 /* Editor mode keeps only the core status bar entries: remote status and notifications. */
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-problem-marker-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-bottom-panel-toggle,
-.arkcode-workbench-mode-editor #theia-statusBar #status-bar-scm-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-debug-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-task-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-terminal-status,

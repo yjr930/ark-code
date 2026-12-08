@@ -1,7 +1,11 @@
-/** Views allowed in the left panel of the Editor workbench. The activity bar hides every other view. */
+/**
+ * Views allowed in the left panel of the Editor workbench: Explorer, Search and Source Control. The activity bar hides
+ * every other view.
+ */
 export const EDITOR_LEFT_VIEW_CONTAINERS: readonly string[] = Object.freeze([
     'explorer-view-container',
-    'search-view-container'
+    'search-view-container',
+    'scm-view-container'
 ]);
 
 /**
@@ -12,8 +16,6 @@ export const EDITOR_LEFT_VIEW_CONTAINERS: readonly string[] = Object.freeze([
  * the command registry, so this list drives every surface.
  */
 const EDITOR_BLOCKED_FEATURES: readonly string[] = Object.freeze([
-    'scm',
-    'git',
     'svn',
     'debug',
     'task',
@@ -43,7 +45,6 @@ const EDITOR_BLOCKED_ACTION_PREFIXES: readonly string[] = Object.freeze([
     'workbench.action.problems.',
     'workbench.action.extensions.',
     'workbench.extensions.',
-    'workbench.view.scm',
     'workbench.view.debug',
     'workbench.view.extensions',
     'workbench.view.extension.'
@@ -88,8 +89,6 @@ export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
     'port-forwarding:toggle',
     'problemsView:toggle',
     'property-view:toggle',
-    'scmView:toggle',
-    'scm-history:open-branch-history',
     'typehierarchy:toggle',
     'vsxExtensions.toggle',
     'workbench.action.togglePanel',
@@ -107,8 +106,6 @@ export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
 export const EDITOR_BLOCKED_STATUS_BAR_ENTRIES: readonly string[] = Object.freeze([
     'problem-marker-status',
     'bottom-panel-toggle',
-    'scm-status',
-    'git-status',
     'debug-status',
     'task-status',
     'terminal-status',
@@ -118,9 +115,13 @@ export const EDITOR_BLOCKED_STATUS_BAR_ENTRIES: readonly string[] = Object.freez
     'ai-status'
 ]);
 
-/** Widget ids of views that belong to workbench features the Editor does not show. */
+/**
+ * Widget ids of views that belong to workbench features the Editor does not show.
+ *
+ * The list holds both view containers (`*-view-container`) and the widgets that a kept container may receive as a
+ * part, for example the Timeline view of the Explorer (`timeline-view`) and the Outline view (`outline-view`).
+ */
 export const EDITOR_BLOCKED_VIEWS: readonly string[] = Object.freeze([
-    'scm-view-container',
     'vsx-extensions-view-container',
     'debug',
     'debug-view-container',
@@ -130,7 +131,8 @@ export const EDITOR_BLOCKED_VIEWS: readonly string[] = Object.freeze([
     'problems',
     'outline-view',
     'memory-inspector',
-    'timeline'
+    'timeline',
+    'timeline-view'
 ]);
 
 /**
@@ -158,7 +160,16 @@ export function isEditorViewBlocked(viewId: string): boolean {
     return EDITOR_BLOCKED_VIEWS.includes(viewId);
 }
 
-/** `wrappedViewId` is the id of the widget a view container part wraps. */
+/**
+ * `wrappedViewId` is the id of the widget a view container part wraps.
+ *
+ * A part is refused when its widget is a plugin view, or when the widget belongs to one of the blocked views. The
+ * Theia views that are blocked this way are parts of a kept container, for example the Timeline view of the Explorer,
+ * so the blocked ids of `EDITOR_BLOCKED_VIEWS` cover them as well.
+ */
 export function isEditorViewPartBlocked(wrappedViewId: string): boolean {
-    return wrappedViewId.startsWith(EDITOR_BLOCKED_VIEW_PART_PREFIX);
+    if (wrappedViewId.startsWith(EDITOR_BLOCKED_VIEW_PART_PREFIX)) {
+        return true;
+    }
+    return isEditorViewBlocked(wrappedViewId);
 }
