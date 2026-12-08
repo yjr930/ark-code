@@ -3,7 +3,8 @@ import {
     isEditorCommandBlocked,
     isEditorLeftViewAllowed,
     isEditorStatusBarEntryBlocked,
-    isEditorViewBlocked
+    isEditorViewBlocked,
+    isEditorViewPartBlocked
 } from '../common/workbench-mode';
 
 /**
@@ -28,6 +29,10 @@ export class WorkbenchModeService {
 
     isViewBlocked(viewId: string): boolean {
         return isEditorViewBlocked(viewId);
+    }
+
+    isViewPartBlocked(wrappedViewId: string): boolean {
+        return isEditorViewPartBlocked(wrappedViewId);
     }
 
     isStatusBarEntryBlocked(entryId: string): boolean {

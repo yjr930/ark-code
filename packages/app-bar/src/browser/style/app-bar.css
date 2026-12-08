@@ -121,11 +121,6 @@ body.mac #arkcode-app-bar .arkcode-app-bar-item {
     display: none;
 }
 
-/* Editor mode hides view parts that plugins and Theia add next to the explorer tree. */
-.arkcode-workbench-mode-editor #explorer-view-container .lm-SplitPanel > .lm-SplitPanel-child:not([id$="theia-open-editors-widget"]):not([id$="--files"]) {
-    display: none;
-}
-
 /* Editor mode keeps only the core status bar entries: remote status and notifications. */
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-problem-marker-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-bottom-panel-toggle,

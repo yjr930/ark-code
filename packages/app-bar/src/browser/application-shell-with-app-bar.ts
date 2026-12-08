@@ -1,4 +1,5 @@
-import { ApplicationShell, Layout, TheiaSplitPanel } from '@theia/core/lib/browser';
+import { ApplicationShell, Layout, TheiaSplitPanel, ViewContainer } from '@theia/core/lib/browser';
+import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { Panel, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
@@ -27,6 +28,10 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected appBar: AppBarWidget;
     protected panelForSideAreas: TheiaSplitPanel;
     protected editorMenuPanel: Panel;
+    /** View containers that are already watched for plugin view parts. */
+    protected readonly watchedViewContainers = new Set<ViewContainer>();
+    /** Guards the part removal against the change event that the removal itself fires. */
+    protected removingViewParts = false;
 
     @postConstruct()
     protected override init(): void {
@@ -131,7 +136,57 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             }, 0);
             return;
         }
+        this.watchViewParts(widget);
         this.ensureLeftView();
+    }
+
+    /**
+     * Keeps plugin view parts out of a left view container.
+     *
+     * The plugin host adds its views as parts of the containers it hooks into, and it does that after the container
+     * itself exists: both the layout restore and `PluginViewRegistry` call `addWidget` later. The addition is refused
+     * here, so no part, no DOM node, no toggle command and no menu entry for a plugin view is ever created.
+     */
+    protected watchViewParts(widget: Widget): void {
+        if (!(widget instanceof ViewContainer) || this.watchedViewContainers.has(widget)) {
+            return;
+        }
+        this.watchedViewContainers.add(widget);
+        const addWidget = widget.addWidget.bind(widget);
+        widget.addWidget = (toAdd, options, originalContainerId, originalContainerTitle) => {
+            if (this.workbenchMode.isViewPartBlocked(toAdd.id)) {
+                return new DisposableCollection();
+            }
+            return addWidget(toAdd, options, originalContainerId, originalContainerTitle);
+        };
+        const toDispose = widget.onDidChangeTrackableWidgets(() => this.removeViewParts(widget));
+        widget.disposed.connect(() => {
+            toDispose.dispose();
+            this.watchedViewContainers.delete(widget);
+        });
+        this.removeViewParts(widget);
+    }
+
+    /**
+     * Removes plugin view parts that a container already holds when it starts to be watched.
+     *
+     * `ViewContainer.removeWidget` disposes the part registration, which also unregisters the part's
+     * `toggle-visibility` command and its menu entry. Disposing a part fires `onDidChangeTrackableWidgets`
+     * again, so the guard stops that nested call.
+     */
+    protected removeViewParts(container: ViewContainer): void {
+        if (this.removingViewParts || container.isDisposed) {
+            return;
+        }
+        this.removingViewParts = true;
+        try {
+            const blocked = container
+                .getParts()
+                .filter(part => this.workbenchMode.isViewPartBlocked(part.wrapped.id));
+            blocked.forEach(part => container.removeWidget(part.wrapped));
+        } finally {
+            this.removingViewParts = false;
+        }
     }
 
     /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */

@@ -65,8 +65,6 @@ const EDITOR_BLOCKED_PLUGIN_PREFIXES: readonly string[] = Object.freeze([
     'select.debug.',
     'test-view-container:',
     'testing.',
-    // The Explorer shows no plugin views, so their visibility entries are removed from its menu.
-    'explorer-view-container:toggle-visibility-explorer-view-container--plugin-view:',
     'workbench.action.showAllTerminals'
 ]);
 
@@ -135,6 +133,12 @@ export const EDITOR_BLOCKED_VIEWS: readonly string[] = Object.freeze([
     'timeline'
 ]);
 
+/**
+ * Plugin views are created as `plugin-view:<view id>` widgets and the plugin host adds them as parts of the
+ * view containers it hooks into, for example `explorer-view-container`. The Editor keeps no plugin view there.
+ */
+export const EDITOR_BLOCKED_VIEW_PART_PREFIX = 'plugin-view:';
+
 export function isEditorCommandBlocked(commandId: string): boolean {
     if (EDITOR_BLOCKED_COMMANDS.includes(commandId)) {
         return true;
@@ -152,4 +156,9 @@ export function isEditorStatusBarEntryBlocked(entryId: string): boolean {
 
 export function isEditorViewBlocked(viewId: string): boolean {
     return EDITOR_BLOCKED_VIEWS.includes(viewId);
+}
+
+/** `wrappedViewId` is the id of the widget a view container part wraps. */
+export function isEditorViewPartBlocked(wrappedViewId: string): boolean {
+    return wrappedViewId.startsWith(EDITOR_BLOCKED_VIEW_PART_PREFIX);
 }
