@@ -10,7 +10,7 @@
   padding: 6px 0;
   overflow: hidden;
   background: var(--theia-sideBar-background);
-  color: var(--theia-activityBar-inactiveForeground);
+  color: var(--theia-descriptionForeground);
   -webkit-app-region: no-drag;
 }
 
@@ -24,51 +24,97 @@
 }
 
 /*
- * A full-area app has no menu row, so the body band starts at the window top. The rail keeps the free space that the
- * menu row occupies in the Editor, so its buttons keep the same vertical position in every app. That free space drags
- * the window where the native title bar is hidden; the rail buttons leave the drag region.
+ * On macOS the traffic lights float over the left padding of the title row, where the row paints the title bar
+ * background.
  */
-.arkcode-workbench-mode-full #arkcode-app-bar {
-  padding-top: calc(6px + var(--theia-private-menubar-height));
-  -webkit-app-region: drag;
-}
-
-/*
- * On macOS the traffic lights float over the left padding of the menu row, where the row paints the title bar background.
- */
-body.mac #arkcode-editor-menu-panel {
+body.mac #arkcode-title-row {
   padding-left: 78px;
 }
 
-body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
+body.mac.arkcode-mac-full-screen #arkcode-title-row {
   padding-left: 0;
 }
 
-/* The menu bar keeps the drag region for the free space at its right end; the menus and their items stay clickable. */
-#arkcode-editor-menu-panel .lm-MenuBar {
+/*
+ * The title row is the title bar of the frameless window in every app: it holds the menu bands of the current app, the
+ * free space that drags the window and the window controls at its right end. The inset shadow draws the border below
+ * the row, so the content box keeps the 32 px of the menu bar and the 22 px line of the titles centres on a whole
+ * pixel.
+ */
+#arkcode-title-row {
+  display: flex;
+  position: relative;
+  box-sizing: border-box;
+  min-height: var(--theia-private-menubar-height);
+  --arkcode-window-controls-width: 144px;
+  background: var(--theia-titleBar-activeBackground);
+  color: var(--theia-titleBar-activeForeground);
+  box-shadow: inset 0 -1px 0 var(--theia-widget-border);
   -webkit-app-region: drag;
 }
 
-#arkcode-editor-menu-panel .lm-MenuBar-content,
-#arkcode-editor-menu-panel .lm-MenuBar-content * {
+/* The menu bar fills the row and keeps the drag region of the free space at its right end. */
+#arkcode-title-row .lm-MenuBar {
+  flex: 1 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  /* The left padding puts the fill of a title on the column of the app rail buttons. */
+  padding-left: 8px;
+  -webkit-app-region: drag;
+}
+
+/* The window controls hold the right end of the row, so the menu bands end before them. */
+#arkcode-title-row:has(> #arkcode-window-controls-host:not(:empty)) .lm-MenuBar {
+  padding-right: var(--arkcode-window-controls-width);
+}
+
+#arkcode-title-row .lm-MenuBar-content {
+  align-items: stretch;
+  -webkit-app-region: no-drag;
+}
+
+#arkcode-title-row .lm-MenuBar-content * {
   -webkit-app-region: no-drag;
 }
 
 /*
- * The title strip takes the place of the menu row in a full-area app: it keeps the height of the menu row, drags the
- * window and holds the window controls at its right end. The app content starts below the strip, so the strip takes no
- * room for interaction away from the app.
+ * A title fills the row height, so the popup starts at the bottom edge of the row. The active title draws its outline
+ * as an inset shadow, so the anchor of the popup and the titles after it keep their place while a menu is open.
  */
-#arkcode-window-title-strip {
-  background: var(--theia-editor-background);
-  -webkit-app-region: drag;
+#arkcode-title-row .lm-MenuBar-item {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 0;
+}
+
+#arkcode-title-row .lm-MenuBar.lm-mod-active .lm-MenuBar-item.lm-mod-active {
+  border-left: none;
+  border-right: none;
+  box-shadow:
+    inset 1px 0 0 var(--theia-menubar-selectionBorder, var(--theia-widget-border)),
+    inset -1px 0 0 var(--theia-menubar-selectionBorder, var(--theia-widget-border));
+}
+
+/* A menu that is open needs the pointer events of the whole row, so a press on the free space closes it. */
+#arkcode-title-row:has(.lm-MenuBar.lm-mod-active) {
+  -webkit-app-region: no-drag;
 }
 
 /*
- * The window controls of the custom title bar sit at the right end of the title band, which is the menu row in the
- * Editor and the title strip in a full-area app. The host takes the control cluster that the Electron menu contribution
- * creates inside the top panel, a panel that is not part of the layout. The host holds no size while it is empty, so a
- * platform with native window buttons keeps the whole band free.
+ * The popup of a title is attached to the document, so a press inside it always reaches the menu. The transform of the
+ * Theia rule would pull the popup over the bottom edge of the row.
+ */
+.lm-MenuBar-menu {
+  transform: none;
+  -webkit-app-region: no-drag;
+}
+
+/*
+ * The window controls of the custom title bar sit at the right end of the title row, which is the top band of every
+ * app. The host takes the control cluster that the Electron menu contribution creates inside the top panel, a panel
+ * that is not part of the layout. The host holds no size while it is empty, so a platform with native window buttons
+ * keeps the whole band free.
  */
 #arkcode-window-controls-host {
   position: absolute;
@@ -76,7 +122,7 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
   right: 0;
   bottom: 0;
   /* Width of the three control buttons that the Theia style sheet places on a 48 px grid. */
-  width: 144px;
+  width: var(--arkcode-window-controls-width, 144px);
   z-index: 10;
   -webkit-app-region: no-drag;
 }
@@ -158,12 +204,11 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 
 /* The hover fill stays lighter than the current-view fill, so a hovered icon never reads as the selected view. */
 .arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item:hover {
-  background: rgba(30, 30, 70, 0.04);
-  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+  background: color-mix(in srgb, var(--theia-foreground) 6%, transparent);
 }
 
 .arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item:hover i {
-  color: var(--theia-titleBar-activeForeground);
+  color: var(--theia-foreground);
 }
 
 /* The tab bar is an icon strip now: no fixed activity bar width, no borders and no scrollbar rails. */
@@ -208,7 +253,7 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
   border-radius: 6px;
   box-shadow: none;
   background: transparent;
-  color: var(--theia-activityBar-inactiveForeground);
+  color: var(--theia-descriptionForeground);
 }
 
 .arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab .theia-tab-icon-label {
@@ -227,9 +272,8 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 }
 
 .arkcode-activity-bar-strip .lm-TabBar.theia-app-sides .lm-TabBar-tab:hover {
-  background: rgba(30, 30, 70, 0.04);
-  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
-  color: var(--theia-titleBar-activeForeground);
+  background: color-mix(in srgb, var(--theia-foreground) 6%, transparent);
+  color: var(--theia-foreground);
 }
 
 /*
@@ -251,9 +295,8 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 
 .arkcode-activity-bar-strip .lm-TabBar.theia-app-left .lm-TabBar-tab.lm-mod-current {
   box-shadow: none;
-  background: rgba(30, 30, 70, 0.08);
-  background: color-mix(in srgb, var(--theia-foreground) 8%, transparent);
-  color: var(--theia-titleBar-activeForeground);
+  background: color-mix(in srgb, var(--theia-foreground) 11%, transparent);
+  color: var(--theia-foreground);
 }
 
 .arkcode-activity-bar-strip .ps__rail-x,
@@ -318,9 +361,8 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 }
 
 #arkcode-app-bar .arkcode-app-bar-item:hover {
-  background: rgba(30, 30, 70, 0.04);
-  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
-  color: var(--theia-titleBar-activeForeground);
+  background: color-mix(in srgb, var(--theia-foreground) 6%, transparent);
+  color: var(--theia-foreground);
 }
 
 #arkcode-app-bar .arkcode-app-bar-item:focus-visible {
@@ -328,9 +370,8 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 }
 
 #arkcode-app-bar .arkcode-app-bar-item.active {
-  background: rgba(30, 30, 70, 0.08);
-  background: color-mix(in srgb, var(--theia-foreground) 8%, transparent);
-  color: var(--theia-titleBar-activeForeground);
+  background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
+  color: var(--theia-foreground);
 }
 
 .arkcode-app-host {
@@ -365,17 +406,26 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
   color: var(--theia-descriptionForeground);
 }
 
-/*
- * The menu row is the title bar of the frameless window: it keeps the height, the border and the colours of the native
- * title bar, and its free space drags the window. The menus of the row and the window controls leave the drag region.
- */
-#arkcode-editor-menu-panel {
+/* The about dialog of the global menu: product name, version and the button of the repository page. */
+.arkcode-about-dialog {
   display: flex;
-  min-height: var(--theia-private-menubar-height);
-  border-bottom: 1px solid var(--theia-titleBar-border);
-  background: var(--theia-titleBar-activeBackground);
-  color: var(--theia-titleBar-activeForeground);
-  -webkit-app-region: drag;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+}
+
+.arkcode-about-dialog .arkcode-about-dialog-name {
+  font-size: var(--theia-ui-font-size2);
+  font-weight: 600;
+}
+
+.arkcode-about-dialog .arkcode-about-dialog-version {
+  color: var(--theia-descriptionForeground);
+}
+
+.arkcode-about-dialog .arkcode-about-dialog-repository {
+  align-self: flex-start;
+  margin-top: 8px;
 }
 
 /* Editor mode keeps only the file explorer, the search view and the source control view in the left activity bar. */

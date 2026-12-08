@@ -32,25 +32,14 @@ const BODY_BAND_ID = 'arkcode-body-band';
 /** Id of the vertical column that holds the app host and the side areas. */
 const BODY_COLUMN_ID = 'arkcode-body-column';
 
-/** Id of the strip that replaces the menu row in a full-area app. */
-const TITLE_STRIP_ID = 'arkcode-window-title-strip';
+/** Id of the title row, which holds the menu bands of the current app and the window controls. */
+const TITLE_ROW_ID = 'arkcode-title-row';
 
 /** Id of the host element that holds the window controls of the custom title bar. */
 const WINDOW_CONTROLS_HOST_ID = 'arkcode-window-controls-host';
 
 /** Id that the Electron menu contribution gives to the controls of the custom title bar. */
 const WINDOW_CONTROLS_ID = 'window-controls';
-
-/** Height of the title strip in pixels; the height of the menu row. */
-const TITLE_STRIP_HEIGHT = 32;
-
-/**
- * Shell class set while a full-area app hides the menu row.
- *
- * The style sheet gives the app rail a top offset of the menu row height for this class, so the rail buttons keep
- * their vertical position across all apps.
- */
-const FULL_AREA_MODE_CLASS = 'arkcode-workbench-mode-full';
 
 @injectable()
 export class ApplicationShellWithAppBar extends ApplicationShell {
@@ -70,14 +59,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected readonly widgetManager: WidgetManager;
 
     protected appBar: AppBarWidget;
-    /** Title band that takes the place of the menu row in a full-area app. */
-    protected titleStrip: Widget;
-    /** Host of the window controls, moved out of the top panel into the visible title band. */
+    /** Title row above the body band: the menu bands of the current app, the drag space and the window controls. */
+    protected titleRow: Panel;
+    /** Host of the window controls, moved out of the top panel into the title row. */
     protected windowControlsHost: HTMLDivElement;
     /** The activity bar, moved out of the left column into the header row of the left panel. */
     protected activityBar: Widget | undefined;
     protected panelForSideAreas: TheiaSplitPanel;
-    protected editorMenuPanel: Panel;
     /** View containers that are already watched for plugin view parts. */
     protected readonly watchedViewContainers = new Set<ViewContainer>();
     /** Guards the part removal against the change event that the removal itself fires. */
@@ -87,14 +75,11 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected override init(): void {
         this.appBar = this.appBarFactory();
         this.appBar.id = AppBarWidget.ID;
-        this.editorMenuPanel = new Panel();
-        this.editorMenuPanel.id = 'arkcode-editor-menu-panel';
-        this.editorMenuPanel.addClass('arkcode-editor-menu-panel');
-        this.titleStrip = new Widget();
-        this.titleStrip.id = TITLE_STRIP_ID;
-        this.titleStrip.addClass(TITLE_STRIP_ID);
+        this.titleRow = new Panel();
+        this.titleRow.id = TITLE_ROW_ID;
         this.windowControlsHost = document.createElement('div');
         this.windowControlsHost.id = WINDOW_CONTROLS_HOST_ID;
+        this.titleRow.node.appendChild(this.windowControlsHost);
         super.init();
         this.watchTopPanelForWindowControls();
         // The app host sits in the body column and the shell does not track it on its own. Without this call the
@@ -132,19 +117,18 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     /**
      * Assembles the shell around the app rail.
      *
-     * The root box layout keeps the menu row, a body band and the status bar. The menu row is the title row of the
-     * Editor and spans the window width; the body band holds the app rail at the left edge and the body column at its
-     * right, and the body column holds the app host and the side areas.
+     * The root box layout keeps a title row, a body band and the status bar. The title row is the title bar of the
+     * frameless window in every app: it spans the window width, holds the menu bands of the current app and the window
+     * controls, and its free space drags the window. The body band holds the app rail at the left edge and the body
+     * column at its right, and the body column holds the app host and the side areas.
      *
-     * The menu row is hidden while a full-area app is current, so the body band then starts at the window top. The style
-     * sheet gives the rail a top offset of the menu row height in that state, so the rail buttons keep their vertical
-     * position. The band is not one of the panels that `updateAppAreaVisibility` hides, so the rail stays visible in
-     * every app. The app host and the side areas are never visible at the same time, and the visible one fills the
+     * The band is not one of the panels that `updateAppAreaVisibility` hides, so the rail and the title row stay visible
+     * in every app. The app host and the side areas are never visible at the same time, and the visible one fills the
      * column, because both take stretch 1.
      *
-     * The top panel stays out of the layout. It only held the stock browser menu bar, which the Editor menu row holds
-     * now, and a row in the layout would leave a blank band above the menu row. The panel keeps its widget list, so the
-     * stock menu bar is still removed from it, and the layout restore does not read the panel.
+     * The top panel stays out of the layout. It only held the stock browser menu bar, which the title row holds now, and
+     * a row in the layout would leave a blank band above the title row. The panel keeps its widget list, so the stock
+     * menu bar is still removed from it, and the layout restore does not read the panel.
      */
     protected override createLayout(): Layout {
         const bottomSplitLayout = this.createSplitLayout(
@@ -166,13 +150,8 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
         const bodyColumn = new BoxPanel({ direction: 'top-to-bottom', spacing: 0 });
         bodyColumn.id = BODY_COLUMN_ID;
-        // The title strip is visible in a full-area app only: it takes the height of the menu row, holds the window
-        // controls and drags the window, so the app content starts below the title band in every app.
-        BoxPanel.setStretch(this.titleStrip, 0);
-        BoxPanel.setSizeBasis(this.titleStrip, TITLE_STRIP_HEIGHT);
         BoxPanel.setStretch(this.appHostWidget, 1);
         BoxPanel.setStretch(panelForSideAreas, 1);
-        bodyColumn.addWidget(this.titleStrip);
         bodyColumn.addWidget(this.appHostWidget);
         bodyColumn.addWidget(panelForSideAreas);
 
@@ -186,7 +165,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         bodyBand.addWidget(bodyColumn);
 
         return this.createBoxLayout(
-            [this.editorMenuPanel, bodyBand, this.statusBar],
+            [this.titleRow, bodyBand, this.statusBar],
             [0, 1, 0],
             { direction: 'top-to-bottom', spacing: 0 }
         );
@@ -231,10 +210,6 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
-        this.editorMenuPanel.setHidden(!showOriginalShell);
-        this.titleStrip.setHidden(showOriginalShell);
-        this.node.classList.toggle(FULL_AREA_MODE_CLASS, !showOriginalShell);
-        this.placeWindowControls(showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();
@@ -266,7 +241,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.adoptWindowControls();
     }
 
-    /** Moves the controls of the custom title bar into the host of the visible title band. */
+    /** Moves the controls of the custom title bar into the host of the title row. */
     protected adoptWindowControls(): void {
         const controls = this.topPanel.node.querySelector<HTMLElement>(`#${WINDOW_CONTROLS_ID}`);
         if (!controls) {
@@ -279,19 +254,6 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         }
         if (controls.parentElement !== this.windowControlsHost) {
             this.windowControlsHost.append(controls);
-        }
-    }
-
-    /**
-     * Puts the host of the window controls into the title band of the current mode.
-     *
-     * The Editor keeps its menu row as the title band; a full-area app hides the menu row and shows the title strip, so the
-     * controls stay at the right end of the top band in every app.
-     */
-    protected placeWindowControls(editorMode: boolean): void {
-        const band = editorMode ? this.editorMenuPanel.node : this.titleStrip.node;
-        if (this.windowControlsHost.parentElement !== band) {
-            band.append(this.windowControlsHost);
         }
     }
 
@@ -469,16 +431,17 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         }
     }
 
-    getEditorMenuPanel(): Panel {
-        return this.editorMenuPanel;
+    /** The title row of the shell, which holds the menu bar and the window controls. */
+    getTitleRow(): Panel {
+        return this.titleRow;
     }
 
     /**
      * Maximizes the given panel over the workbench.
      *
      * The base implementation sets the top of the overlay to the bottom edge of the top panel. The top panel is not part of
-     * the layout of this shell, so that edge is 0 and the overlay would cover the menu row, the app rail and the status bar.
-     * The overlay takes the rectangle that the maximized panel covers instead: below the title band, right of the app rail
+     * the layout of this shell, so that edge is 0 and the overlay would cover the title row, the app rail and the status bar.
+     * The overlay takes the rectangle that the maximized panel covers instead: below the title row, right of the app rail
      * and above the status bar. The bands are read from their layout rectangles, so a collapsed or hidden band gives the
      * same edge as the band that is visible.
      */
@@ -511,11 +474,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         style.bottom = `${Math.max(0, Math.round(window.innerHeight - statusBarTop))}px`;
     }
 
-    /** Bottom edge of the title band: the menu row in the Editor and the title strip in a full-area app. */
+    /** Bottom edge of the title row, which is the top edge of the app area in every app. */
     protected getTitleBandBottom(): number {
-        const bands = [this.editorMenuPanel, this.titleStrip];
-        const band = bands.find(candidate => !candidate.isHidden && candidate.isVisible) ?? this.topPanel;
-        return band.node.getBoundingClientRect().bottom;
+        return this.titleRow.node.getBoundingClientRect().bottom;
     }
 
     /**

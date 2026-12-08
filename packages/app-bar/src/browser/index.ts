@@ -15,3 +15,24 @@ export { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
 export { ApplicationShellWithAppBar } from './application-shell-with-app-bar';
 export { AppBarService } from './app-bar-service';
 export { AppHostWidget } from './app-host-widget';
+export { ArkAboutDialog, ArkAboutDialogProps, ARK_ABOUT_DIALOG_CLASS } from './ark-about-dialog';
+export {
+    ARK_ABOUT_COMMAND,
+    ARK_DOCUMENTATION_URL,
+    ARK_HELP_COMMAND,
+    ARK_MENU_ID,
+    ARK_MENU_LABEL,
+    ARK_REPOSITORY_URL,
+    ARK_TOGGLE_THEME_COMMAND,
+    ArkGlobalMenusContribution
+} from './ark-global-menus-contribution';
+export { REMOTE_CONNECT_COMMAND } from './remote-connect-contribution';
+export { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
+export { TitleBarMenuContribution, TitleBarMenuOptions } from './title-bar-menu-contribution';
+export {
+    TITLE_BAR_APP_BANDS,
+    TITLE_BAR_GLOBAL_BAND,
+    TITLE_BAR_MENU_ROOT,
+    TitleBarMenuRegistry,
+    getTitleBarAppBand
+} from './title-bar-menu-registry';

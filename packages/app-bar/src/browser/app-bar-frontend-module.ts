@@ -1,4 +1,4 @@
-import { bindRootContributionProvider, commandServicePath, CommandRegistry } from '@theia/core';
+import { bindRootContributionProvider, commandServicePath, CommandContribution, CommandRegistry } from '@theia/core';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging/ws-connection-provider';
 import { MenuContribution } from '@theia/core/lib/common/menu';
@@ -11,10 +11,13 @@ import { AppBarService } from './app-bar-service';
 import { AppHostWidget } from './app-host-widget';
 import { AppVersionContribution } from './app-version-contribution';
 import { AppLayoutContribution } from './app-layout-contribution';
+import { ArkGlobalMenusContribution } from './ark-global-menus-contribution';
 import { EditorModeCommandRegistry } from './editor-mode-command-registry';
-import { EditorModeMenuBarFactory } from './editor-mode-menu-bar-factory';
 import { RemoteConnectContribution } from './remote-connect-contribution';
 import { RemoteSshConfigContribution } from './remote-ssh-config-contribution';
+import { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
+import { TitleBarMenuContribution } from './title-bar-menu-contribution';
+import { TitleBarMenuRegistry } from './title-bar-menu-registry';
 import { WorkbenchModeService } from './workbench-mode-service';
 import '../../src/browser/style/app-bar.css';
 
@@ -41,6 +44,14 @@ export default new ContainerModule((
     bind(FrontendApplicationContribution).toService(AppVersionContribution);
     bindRootContributionProvider(bind, AppContribution);
 
+    // The title row reads its menus from this registry, and the registry receives every title bar menu contribution.
+    bind(TitleBarMenuRegistry).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(TitleBarMenuRegistry);
+    bindRootContributionProvider(bind, TitleBarMenuContribution);
+    bind(ArkGlobalMenusContribution).toSelf().inSingletonScope();
+    bind(TitleBarMenuContribution).toService(ArkGlobalMenusContribution);
+    bind(CommandContribution).toService(ArkGlobalMenusContribution);
+
     // Menus, the command palette and keybindings read visibility from the command registry.
     bind(EditorModeCommandRegistry).toSelf().inSingletonScope().onActivation(({ container }, registry) => {
         WebSocketConnectionProvider.createHandler(container, commandServicePath, registry);
@@ -48,8 +59,8 @@ export default new ContainerModule((
     });
     rebind(CommandRegistry).toService(EditorModeCommandRegistry);
 
-    rebind(BrowserMainMenuFactory).toService(EditorModeMenuBarFactory);
-    bind(EditorModeMenuBarFactory).toSelf().inSingletonScope();
+    bind(TitleBarMenuBarFactory).toSelf().inSingletonScope();
+    rebind(BrowserMainMenuFactory).toService(TitleBarMenuBarFactory);
 
     bindAppBarApplicationShell(bind, rebind);
 });
