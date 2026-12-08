@@ -51,7 +51,7 @@
 
 ## 4. 待办与待决定事项
 
-- 待决定：macOS 已有系统菜单栏，Editor 下方的页面内菜单栏与之内容重复。可以保持两个平台一致，也可以在 macOS 上隐藏页面内菜单栏。
+- 已决定：Editor 下方的页面内菜单栏在 macOS 上保留，与 Windows 保持一致，不隐藏；macOS 系统菜单栏继续提供 Quit 与 Edit 等系统角色。
 - 已知问题（两个平台都有，Windows 影响更大）：Agents 终端获得焦点时，Theia 的其他 `ctrlcmd` 快捷键（如 `Ctrl+A`、`Ctrl+X`、`Ctrl+Z`）仍会被 Theia 拦截。Windows 上这些按键到不了 shell；macOS 上对应的是 `Cmd` 组合键，shell 的 `Ctrl` 组合键不受影响。
 - 安装包：electron-builder 或 electron-forge 打包、arm64/x64 构建、签名、公证、entitlements。
 - CI：GitHub Actions 同时运行 `windows-latest` 与 `macos-14` 的构建。
