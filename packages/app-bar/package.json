@@ -7,6 +7,10 @@
   "theiaExtensions": [
     {
       "frontend": "lib/browser/app-bar-frontend-module"
+    },
+    {
+      "frontendElectron": "lib/electron-browser/app-bar-electron-frontend-module",
+      "electronMain": "lib/electron-main/app-bar-electron-main-module"
     }
   ],
   "scripts": {

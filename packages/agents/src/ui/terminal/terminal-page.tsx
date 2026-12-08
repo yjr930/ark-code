@@ -3,6 +3,7 @@ import type { AgentsFrame, AgentsService } from '../../common/agents-api';
 import type { TerminalInfo } from '../../common/agent-terminals';
 import type { AgentsUiPlatform } from '../platform';
 import { AgentsIcon } from '../icons';
+import { TERMINAL_COPY_SHORTCUT } from '../keyboard';
 import { TerminalClient, type TerminalClientState } from './terminal-client';
 import { DEFAULT_TERMINAL_APPEARANCE, normalizeAppearance, type TerminalAppearance } from './terminal-appearance';
 import { TerminalSettingsDialog } from './terminal-settings';
@@ -507,7 +508,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     {workspacePath && <span className="arkcode-terminal-path" title={workspacePath}>{workspacePath}</span>}
                 </div>
                 <div className="arkcode-terminal-toolbar" role="toolbar" aria-label="Terminal actions">
-                    <button type="button" title="Copy selection (Ctrl+Shift+C)" aria-label="Copy terminal selection" disabled={!selectedState?.hasSelection} onClick={() => void clients.current.get(activeId)?.copy()}>
+                    <button type="button" title={`Copy selection (${TERMINAL_COPY_SHORTCUT})`} aria-label="Copy terminal selection" disabled={!selectedState?.hasSelection} onClick={() => void clients.current.get(activeId)?.copy()}>
                         <AgentsIcon name="copy" size={14} />
                     </button>
                     <button type="button" title="Paste from clipboard" aria-label="Paste into terminal" disabled={!canPaste} onClick={() => void clients.current.get(activeId)?.paste()}>

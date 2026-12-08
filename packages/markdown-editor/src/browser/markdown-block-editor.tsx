@@ -2,6 +2,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
+import { isOSX } from '@theia/core/lib/common/os';
 import * as React from '@theia/core/shared/react';
 
 export interface MarkdownBlockEditorProps {
@@ -113,7 +114,7 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
         <div className='arkcode-markdown-source-editor' onClick={event => event.stopPropagation()}>
             <div className='arkcode-markdown-source-toolbar'>
                 <span>Markdown source</span>
-                <span className='arkcode-markdown-source-hint'>Ctrl+Enter to close</span>
+                <span className='arkcode-markdown-source-hint'>{isOSX ? '⌘Enter' : 'Ctrl+Enter'} to close</span>
                 <button type='button' className='theia-button secondary arkcode-markdown-icon-button' title='Close source editor' onClick={props.onClose}>
                     <span className='codicon codicon-chevron-up' />
                 </button>

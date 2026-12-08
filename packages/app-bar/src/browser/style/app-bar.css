@@ -22,6 +22,27 @@
   -webkit-app-region: drag;
 }
 
+/*
+ * macOS hides the native title bar of the main window, so the top panel is the title bar: the traffic
+ * lights sit at its left edge and the free part of the app bar drags the window.
+ */
+body.mac #theia-top-panel {
+  padding-left: 78px;
+  border-bottom: 1px solid var(--theia-titleBar-border);
+}
+
+body.mac.arkcode-mac-full-screen #theia-top-panel {
+  padding-left: 0;
+}
+
+body.mac #arkcode-app-bar {
+  -webkit-app-region: drag;
+}
+
+body.mac #arkcode-app-bar .arkcode-app-bar-item {
+  -webkit-app-region: no-drag;
+}
+
 #arkcode-app-bar .arkcode-app-bar-content {
   display: flex;
   align-items: center;

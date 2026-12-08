@@ -3,6 +3,7 @@ import type { AgentsService } from '../../common/agents-api';
 import type { TerminalSettings, TerminalSettingsResponse, TerminalShell } from '../../common/agents-types';
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
+import { TERMINAL_COPY_SHORTCUT } from '../keyboard';
 import {
     DEFAULT_TERMINAL_APPEARANCE,
     MAX_TERMINAL_FONT_SIZE,
@@ -186,7 +187,7 @@ export function TerminalSettingsDialog(props: TerminalSettingsDialogProps): Reac
                             value={draft.executable}
                             spellCheck={false}
                             autoComplete="off"
-                            placeholder={'/bin/bash or C:\\Program Files\\PowerShell\\7\\pwsh.exe'}
+                            placeholder={response?.platform === 'win32' ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : response?.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'}
                             disabled={saving}
                             onChange={event => setDraft({ ...draft, executable: event.target.value })}
                         />
@@ -262,7 +263,7 @@ export function TerminalSettingsDialog(props: TerminalSettingsDialogProps): Reac
                 </section>
                 <section className="arkcode-terminal-settings-section">
                     <h3>Keyboard</h3>
-                    <p className="arkcode-terminal-settings-hint">Ctrl+Shift+C copies the selection, the toolbar provides Copy, Paste and Fit. Ctrl+C interrupts the running command.</p>
+                    <p className="arkcode-terminal-settings-hint">{TERMINAL_COPY_SHORTCUT} copies the selection, the toolbar provides Copy, Paste and Fit. Ctrl+C interrupts the running command.</p>
                 </section>
             </>}
         </div>

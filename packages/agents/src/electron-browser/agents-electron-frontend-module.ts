@@ -9,6 +9,7 @@ import '../ui/style/terminal.css';
 import { AgentsAppV2, AgentsService } from './agents-app-v2';
 import { AgentsConnection } from './agents-connection';
 import { AgentsPasteContribution } from './agents-paste-contribution';
+import { AgentsTerminalCopyContribution } from './agents-terminal-copy-contribution';
 import { TerminalApp } from './terminal-app';
 
 export default new ContainerModule((bind: interfaces.Bind) => {
@@ -22,6 +23,8 @@ export default new ContainerModule((bind: interfaces.Bind) => {
     bind(AppContribution).toService(AgentsAppV2);
     bind(AgentsPasteContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(AgentsPasteContribution);
+    bind(AgentsTerminalCopyContribution).toSelf().inSingletonScope();
+    bind(CommandContribution).toService(AgentsTerminalCopyContribution);
     bind(TerminalApp).toSelf().inSingletonScope();
     bind(AppContribution).toService(TerminalApp);
 });

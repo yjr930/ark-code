@@ -55,6 +55,25 @@ const LIGHT_ANSI_COLORS: Record<string, string> = {
     brightWhite: '#a5a5a5'
 };
 
+/** Live panes; the desktop shell looks up the pane whose xterm input owns the focus. */
+const liveClients = new Set<TerminalClient>();
+
+/**
+ * Returns the pane whose xterm input owns the focus.
+ *
+ * The Theia keybinding registry handles `ctrlcmd+c` in the capture phase, so xterm never receives
+ * the key stroke. The desktop shell routes the copy command back into the focused pane.
+ */
+export function focusedTerminalClient(): TerminalClient | undefined {
+    const active = document.activeElement;
+    for (const client of liveClients) {
+        if (active && client.terminal.textarea === active) {
+            return client;
+        }
+    }
+    return undefined;
+}
+
 /**
  * xterm pane connected to one host terminal.
  *
@@ -124,6 +143,8 @@ export class TerminalClient {
             () => host.removeEventListener('compositionend', endComposition, true),
             () => document.fonts.removeEventListener('loadingdone', fontsLoaded)
         );
+        liveClients.add(this);
+        this.disposers.push(() => liveClients.delete(this));
         queueMicrotask(() => this.attach());
     }
 
@@ -206,6 +227,11 @@ export class TerminalClient {
                 this.callbacks.onNotice(`Cannot copy terminal selection: ${reason instanceof Error ? reason.message : 'clipboard access is unavailable'}`, true);
             }
         }
+    }
+
+    /** Sends Ctrl+C to the shell, which interrupts the running command. */
+    interrupt(): void {
+        this.sendInput('\x03');
     }
 
     async paste(): Promise<void> {
