@@ -7,12 +7,11 @@ import { injectable } from '@theia/core/shared/inversify';
 const FULL_SCREEN_CLASS = 'arkcode-mac-full-screen';
 
 /**
- * Keeps the top panel visible on macOS.
+ * Keeps the macOS full-screen state on the body and keeps the top panel out of the layout.
  *
- * Theia hides the top panel when the window uses the native title bar, because the panel only holds
- * the browser menu bar there. The app bar also lives in the top panel, and on macOS the main window
- * hides the native title bar (see `MacTitleBarMainApplication`), so the top panel acts as the title
- * bar. The application menu stays native in the macOS menu bar.
+ * The top panel only held the stock browser menu bar. The Editor menu row holds the menu bar now, and the row carries
+ * the traffic light inset, so the top panel stays hidden and unparented. The application menu stays native in the macOS
+ * menu bar.
  */
 @injectable()
 export class AppBarElectronMenuContribution extends ElectronMenuContribution {
@@ -20,13 +19,6 @@ export class AppBarElectronMenuContribution extends ElectronMenuContribution {
         super.onStart(app);
         if (isOSX) {
             this.trackFullScreen();
-        }
-    }
-
-    protected override hideTopPanel(app: FrontendApplication): void {
-        super.hideTopPanel(app);
-        if (isOSX) {
-            app.shell.topPanel.setHidden(false);
         }
     }
 

@@ -1,7 +1,7 @@
 import { ApplicationShell, Layout, TheiaSplitPanel, ViewContainer } from '@theia/core/lib/browser';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { Message } from '@theia/core/shared/@lumino/messaging';
-import { Panel, Widget } from '@theia/core/shared/@lumino/widgets';
+import { BoxPanel, Panel, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
 import { WidgetManager } from '@theia/core/lib/browser/widget-manager';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
@@ -21,6 +21,23 @@ const ACTIVITY_BAR_STRIP_CLASS = 'arkcode-activity-bar-strip';
 
 /** Custom property that holds the width of the collapsed left panel. */
 const COLLAPSED_WIDTH_PROPERTY = '--arkcode-left-panel-collapsed-width';
+
+/** Width of the app rail; the width that the former activity bar had. */
+const APP_RAIL_WIDTH = 48;
+
+/** Id of the horizontal band below the title row that holds the app rail and the body column. */
+const BODY_BAND_ID = 'arkcode-body-band';
+
+/** Id of the vertical column that holds the app host and the side areas. */
+const BODY_COLUMN_ID = 'arkcode-body-column';
+
+/**
+ * Shell class set while a full-area app hides the menu row.
+ *
+ * The style sheet gives the app rail a top offset of the menu row height for this class, so the rail buttons keep
+ * their vertical position across all apps.
+ */
+const FULL_AREA_MODE_CLASS = 'arkcode-workbench-mode-full';
 
 @injectable()
 export class ApplicationShellWithAppBar extends ApplicationShell {
@@ -57,11 +74,10 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.editorMenuPanel.id = 'arkcode-editor-menu-panel';
         this.editorMenuPanel.addClass('arkcode-editor-menu-panel');
         super.init();
-        // The app host sits in the root box layout and the shell does not track it on its own. Without this call the
+        // The app host sits in the body column and the shell does not track it on its own. Without this call the
         // previously tracked widget stays current, so the command handlers of that widget (for example paste on the
         // Explorer) consume key strokes meant for the app content.
         this.track(this.appHostWidget);
-        this.topPanel.addWidget(this.appBar);
         // The strip is moved into the header row after the shell is attached: a widget can only be attached to a host
         // node that is part of the document.
         this.leftPanelHandler.tabBar.orientation = 'horizontal';
@@ -90,6 +106,23 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.updateLeftPanelCollapse();
     }
 
+    /**
+     * Assembles the shell around the app rail.
+     *
+     * The root box layout keeps the menu row, a body band and the status bar. The menu row is the title row of the
+     * Editor and spans the window width; the body band holds the app rail at the left edge and the body column at its
+     * right, and the body column holds the app host and the side areas.
+     *
+     * The menu row is hidden while a full-area app is current, so the body band then starts at the window top. The style
+     * sheet gives the rail a top offset of the menu row height in that state, so the rail buttons keep their vertical
+     * position. The band is not one of the panels that `updateAppAreaVisibility` hides, so the rail stays visible in
+     * every app. The app host and the side areas are never visible at the same time, and the visible one fills the
+     * column, because both take stretch 1.
+     *
+     * The top panel stays out of the layout. It only held the stock browser menu bar, which the Editor menu row holds
+     * now, and a row in the layout would leave a blank band above the menu row. The panel keeps its widget list, so the
+     * stock menu bar is still removed from it, and the layout restore does not read the panel.
+     */
     protected override createLayout(): Layout {
         const bottomSplitLayout = this.createSplitLayout(
             [this.mainPanel, this.bottomPanel],
@@ -108,9 +141,25 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         panelForSideAreas.id = 'theia-left-right-split-panel';
         this.panelForSideAreas = panelForSideAreas;
 
+        const bodyColumn = new BoxPanel({ direction: 'top-to-bottom', spacing: 0 });
+        bodyColumn.id = BODY_COLUMN_ID;
+        BoxPanel.setStretch(this.appHostWidget, 1);
+        BoxPanel.setStretch(panelForSideAreas, 1);
+        bodyColumn.addWidget(this.appHostWidget);
+        bodyColumn.addWidget(panelForSideAreas);
+
+        const bodyBand = new BoxPanel({ direction: 'left-to-right', spacing: 0 });
+        bodyBand.id = BODY_BAND_ID;
+        BoxPanel.setStretch(this.appBar, 0);
+        // The rail keeps its width, because the size basis and the width in the style sheet agree with each other.
+        BoxPanel.setSizeBasis(this.appBar, APP_RAIL_WIDTH);
+        BoxPanel.setStretch(bodyColumn, 1);
+        bodyBand.addWidget(this.appBar);
+        bodyBand.addWidget(bodyColumn);
+
         return this.createBoxLayout(
-            [this.topPanel, this.editorMenuPanel, this.appHostWidget, panelForSideAreas, this.statusBar],
-            [0, 0, 1, 1, 0],
+            [this.editorMenuPanel, bodyBand, this.statusBar],
+            [0, 1, 0],
             { direction: 'top-to-bottom', spacing: 0 }
         );
     }
@@ -155,6 +204,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
         this.editorMenuPanel.setHidden(!showOriginalShell);
+        this.node.classList.toggle(FULL_AREA_MODE_CLASS, !showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();

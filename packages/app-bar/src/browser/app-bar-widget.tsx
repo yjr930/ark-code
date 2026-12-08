@@ -8,6 +8,12 @@ import { AppBarService } from './app-bar-service';
 export const AppBarWidgetFactory = Symbol('AppBarWidgetFactory');
 export type AppBarWidgetFactory = () => AppBarWidget;
 
+/**
+ * App rail with the app switchers.
+ *
+ * The widget renders as a vertical rail of icon-only buttons at the left edge of the body band, below the title row.
+ * The label of an app is the tooltip of its button, because the rail has no room for text.
+ */
 @injectable()
 export class AppBarWidget extends ReactWidget {
     static readonly ID = 'arkcode-app-bar';
@@ -40,23 +46,34 @@ export class AppBarWidget extends ReactWidget {
     }
 
     protected override render(): React.ReactNode {
-        const apps = this.sortedApps();
         const currentAppId = this.appBarService.currentApp?.id;
         return (
-            <div className='arkcode-app-bar-content'>
-                {apps.map(app => (
-                    <button
-                        key={app.id}
-                        type='button'
-                        className={`arkcode-app-bar-item${app.id === currentAppId ? ' active' : ''}`}
-                        title={app.label}
-                        onClick={() => this.appBarService.setCurrentApp(app)}
-                    >
-                        {app.iconClass ? <i className={app.iconClass} aria-hidden='true' /> : undefined}
-                        <span>{app.label}</span>
-                    </button>
-                ))}
+            <div className='arkcode-app-bar-content' role='toolbar' aria-orientation='vertical'>
+                {this.sortedApps().map(app => this.renderApp(app, app.id === currentAppId))}
             </div>
+        );
+    }
+
+    /**
+     * Renders one button of the rail. The press keeps the focus in the app content, so a click on the button of the
+     * current app neither moves the focus to the rail nor interrupts the app that the app host activated.
+     */
+    protected renderApp(app: AppContribution, active: boolean): React.ReactNode {
+        return (
+            <button
+                key={app.id}
+                type='button'
+                className={`arkcode-app-bar-item${active ? ' active' : ''}`}
+                title={app.label}
+                aria-label={app.label}
+                aria-pressed={active}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => this.appBarService.setCurrentApp(app)}
+            >
+                {app.iconClass
+                    ? <i className={app.iconClass} aria-hidden='true' />
+                    : <span className='arkcode-app-bar-item-label'>{app.label}</span>}
+            </button>
         );
     }
 }
