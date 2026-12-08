@@ -37,13 +37,13 @@
 
 ```text
 Ark Code（Electron，单前端、单后端）
-├─ app-bar
+├─ app-bar（窗口左侧 48 像素应用栏）
 │   ├─ Agent（full 区域）
 │   ├─ Editor（shell 区域，仅有的编辑器工作台）
 │   ├─ Terminal（full 区域，app-bar 的终端应用）
 │   └─ Browser（full 区域）
 └─ Editor 工作台
-    ├─ 顶部菜单栏
+    ├─ 顶部菜单栏（32 像素标题条带，右上角为窗口控件）
     ├─ 左侧 Explorer、Search 与 Source Control
     ├─ 主编辑器区域
     └─ 状态栏
@@ -56,7 +56,8 @@ Ark Code（Electron，单前端、单后端）
 - Editor 的活动栏是左面板标题行中的横向图标条，图标依次为 Explorer、Search 与 Source Control，随后是视图操作与附加视图菜单。
 - 左列由侧边栏内容占满，活动栏不占用左列，左列留作后续使用。
 - Editor 的左侧视图容器只接受上述三个视图自带的视图部分；插件注册的视图不显示在左侧。
-- Editor 的顶部保留菜单栏；app-bar 位于菜单栏上方。
+- Editor 的顶部保留菜单栏，菜单行同时是窗口的标题条带，高度为 32 像素；app-bar 位于窗口左侧，宽 48 像素，纵向排列四个应用按钮（Agent、Editor、Terminal、Browser）。
+- 全区域应用隐藏菜单行，窗口顶部改用 32 像素高的标题条带；窗口控件（最小化、最大化、关闭）位于窗口右上角的标题条带内，Editor 与全区域应用共用同一套控件。
 - Editor 的状态栏保留核心编辑器状态与分支条目；其他非编辑器条目隐藏。
 
 ### 2.2 功能边界

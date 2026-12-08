@@ -30,30 +30,71 @@
  */
 .arkcode-workbench-mode-full #arkcode-app-bar {
   padding-top: calc(6px + var(--theia-private-menubar-height));
-}
-
-body.mac .arkcode-workbench-mode-full #arkcode-app-bar {
   -webkit-app-region: drag;
 }
 
 /*
- * The Editor menu row is the title bar of the window. On macOS the native title bar is hidden, so the traffic lights
- * float over the left padding of the row and the free part of the row drags the window. The row looks like the title bar
- * that it replaces: same height, background and bottom border.
+ * On macOS the traffic lights float over the left padding of the menu row, where the row paints the title bar background.
  */
 body.mac #arkcode-editor-menu-panel {
   padding-left: 78px;
-  -webkit-app-region: drag;
 }
 
 body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
   padding-left: 0;
 }
 
-/* The menus and their items stay clickable, so they leave the drag region of the menu row. */
-#arkcode-editor-menu-panel .lm-MenuBar,
-#arkcode-editor-menu-panel .lm-MenuBar * {
+/* The menu bar keeps the drag region for the free space at its right end; the menus and their items stay clickable. */
+#arkcode-editor-menu-panel .lm-MenuBar {
+  -webkit-app-region: drag;
+}
+
+#arkcode-editor-menu-panel .lm-MenuBar-content,
+#arkcode-editor-menu-panel .lm-MenuBar-content * {
   -webkit-app-region: no-drag;
+}
+
+/*
+ * The title strip takes the place of the menu row in a full-area app: it keeps the height of the menu row, drags the
+ * window and holds the window controls at its right end. The app content starts below the strip, so the strip takes no
+ * room for interaction away from the app.
+ */
+#arkcode-window-title-strip {
+  background: var(--theia-editor-background);
+  -webkit-app-region: drag;
+}
+
+/*
+ * The window controls of the custom title bar sit at the right end of the title band, which is the menu row in the
+ * Editor and the title strip in a full-area app. The host takes the control cluster that the Electron menu contribution
+ * creates inside the top panel, a panel that is not part of the layout. The host holds no size while it is empty, so a
+ * platform with native window buttons keeps the whole band free.
+ */
+#arkcode-window-controls-host {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  /* Width of the three control buttons that the Theia style sheet places on a 48 px grid. */
+  width: 144px;
+  z-index: 10;
+  -webkit-app-region: no-drag;
+}
+
+#arkcode-window-controls-host:empty {
+  display: none;
+}
+
+#arkcode-window-controls-host #window-controls {
+  display: grid;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: auto;
+  background: transparent;
+  z-index: auto;
 }
 
 /*
@@ -325,27 +366,18 @@ body.mac.arkcode-mac-full-screen #arkcode-editor-menu-panel {
 }
 
 /*
- * The traffic lights sit inside the left padding of the Editor menu row. A full-area app has no menu row, so the app host
- * reserves a strip of the menu row height at the window top and the lights sit in that strip instead of over the app
- * content. The strip drags the window, and the app content below it stays out of the drag region. The host wrapper takes
- * the inset, because the Agent and the Terminal app remove the padding of their inner content.
+ * The menu row is the title bar of the frameless window: it keeps the height, the border and the colours of the native
+ * title bar, and its free space drags the window. The menus of the row and the window controls leave the drag region.
  */
-body.mac .arkcode-workbench-mode-full #arkcode-app-host {
-  padding-top: var(--theia-private-menubar-height);
-  -webkit-app-region: drag;
-}
-
-body.mac .arkcode-workbench-mode-full #arkcode-app-host > * {
-  -webkit-app-region: no-drag;
-}
-
 #arkcode-editor-menu-panel {
   display: flex;
   min-height: var(--theia-private-menubar-height);
   border-bottom: 1px solid var(--theia-titleBar-border);
   background: var(--theia-titleBar-activeBackground);
   color: var(--theia-titleBar-activeForeground);
+  -webkit-app-region: drag;
 }
+
 /* Editor mode keeps only the file explorer, the search view and the source control view in the left activity bar. */
 .arkcode-workbench-mode-editor #theia-left-content-panel .lm-TabBar.theia-app-left .lm-TabBar-tab:not(#shell-tab-explorer-view-container):not(#shell-tab-search-view-container):not(#shell-tab-scm-view-container):not([id$="-hidden"]) {
     display: none;

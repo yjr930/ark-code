@@ -1,4 +1,5 @@
 import { ApplicationShell, Layout, TheiaSplitPanel, ViewContainer } from '@theia/core/lib/browser';
+import { TheiaDockPanel } from '@theia/core/lib/browser/shell/theia-dock-panel';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { Message } from '@theia/core/shared/@lumino/messaging';
 import { BoxPanel, Panel, Widget } from '@theia/core/shared/@lumino/widgets';
@@ -31,6 +32,18 @@ const BODY_BAND_ID = 'arkcode-body-band';
 /** Id of the vertical column that holds the app host and the side areas. */
 const BODY_COLUMN_ID = 'arkcode-body-column';
 
+/** Id of the strip that replaces the menu row in a full-area app. */
+const TITLE_STRIP_ID = 'arkcode-window-title-strip';
+
+/** Id of the host element that holds the window controls of the custom title bar. */
+const WINDOW_CONTROLS_HOST_ID = 'arkcode-window-controls-host';
+
+/** Id that the Electron menu contribution gives to the controls of the custom title bar. */
+const WINDOW_CONTROLS_ID = 'window-controls';
+
+/** Height of the title strip in pixels; the height of the menu row. */
+const TITLE_STRIP_HEIGHT = 32;
+
 /**
  * Shell class set while a full-area app hides the menu row.
  *
@@ -57,6 +70,10 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected readonly widgetManager: WidgetManager;
 
     protected appBar: AppBarWidget;
+    /** Title band that takes the place of the menu row in a full-area app. */
+    protected titleStrip: Widget;
+    /** Host of the window controls, moved out of the top panel into the visible title band. */
+    protected windowControlsHost: HTMLDivElement;
     /** The activity bar, moved out of the left column into the header row of the left panel. */
     protected activityBar: Widget | undefined;
     protected panelForSideAreas: TheiaSplitPanel;
@@ -73,7 +90,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.editorMenuPanel = new Panel();
         this.editorMenuPanel.id = 'arkcode-editor-menu-panel';
         this.editorMenuPanel.addClass('arkcode-editor-menu-panel');
+        this.titleStrip = new Widget();
+        this.titleStrip.id = TITLE_STRIP_ID;
+        this.titleStrip.addClass(TITLE_STRIP_ID);
+        this.windowControlsHost = document.createElement('div');
+        this.windowControlsHost.id = WINDOW_CONTROLS_HOST_ID;
         super.init();
+        this.watchTopPanelForWindowControls();
         // The app host sits in the body column and the shell does not track it on its own. Without this call the
         // previously tracked widget stays current, so the command handlers of that widget (for example paste on the
         // Explorer) consume key strokes meant for the app content.
@@ -143,8 +166,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
         const bodyColumn = new BoxPanel({ direction: 'top-to-bottom', spacing: 0 });
         bodyColumn.id = BODY_COLUMN_ID;
+        // The title strip is visible in a full-area app only: it takes the height of the menu row, holds the window
+        // controls and drags the window, so the app content starts below the title band in every app.
+        BoxPanel.setStretch(this.titleStrip, 0);
+        BoxPanel.setSizeBasis(this.titleStrip, TITLE_STRIP_HEIGHT);
         BoxPanel.setStretch(this.appHostWidget, 1);
         BoxPanel.setStretch(panelForSideAreas, 1);
+        bodyColumn.addWidget(this.titleStrip);
         bodyColumn.addWidget(this.appHostWidget);
         bodyColumn.addWidget(panelForSideAreas);
 
@@ -204,7 +232,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
         this.editorMenuPanel.setHidden(!showOriginalShell);
+        this.titleStrip.setHidden(showOriginalShell);
         this.node.classList.toggle(FULL_AREA_MODE_CLASS, !showOriginalShell);
+        this.placeWindowControls(showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();
@@ -219,6 +249,50 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         // The visibility changes and the Editor layout run first, because the app host is displayed only after them.
         // `init` calls this method before the shell is attached, so no activation happens while the widget is missing in the DOM.
         void this.activateWidget(AppHostWidget.ID);
+    }
+
+    /**
+     * Moves the window controls of the custom title bar out of the top panel.
+     *
+     * `ElectronMenuContribution.createCustomTitleBar` appends the controls to the node of the top panel. The top panel is
+     * not part of the layout of this shell, so the node is detached from the document and the controls would have no size
+     * and no position. The contribution creates the controls when the frontend application starts, so the top panel node
+     * stays under watch. A second set of controls replaces the first one, because the contribution creates the cluster
+     * again when the title bar style changes.
+     */
+    protected watchTopPanelForWindowControls(): void {
+        const observer = new MutationObserver(() => this.adoptWindowControls());
+        observer.observe(this.topPanel.node, { childList: true, subtree: true });
+        this.adoptWindowControls();
+    }
+
+    /** Moves the controls of the custom title bar into the host of the visible title band. */
+    protected adoptWindowControls(): void {
+        const controls = this.topPanel.node.querySelector<HTMLElement>(`#${WINDOW_CONTROLS_ID}`);
+        if (!controls) {
+            return;
+        }
+        for (const stale of [...this.windowControlsHost.querySelectorAll(`#${WINDOW_CONTROLS_ID}`)]) {
+            if (stale !== controls) {
+                stale.remove();
+            }
+        }
+        if (controls.parentElement !== this.windowControlsHost) {
+            this.windowControlsHost.append(controls);
+        }
+    }
+
+    /**
+     * Puts the host of the window controls into the title band of the current mode.
+     *
+     * The Editor keeps its menu row as the title band; a full-area app hides the menu row and shows the title strip, so the
+     * controls stay at the right end of the top band in every app.
+     */
+    protected placeWindowControls(editorMode: boolean): void {
+        const band = editorMode ? this.editorMenuPanel.node : this.titleStrip.node;
+        if (this.windowControlsHost.parentElement !== band) {
+            band.append(this.windowControlsHost);
+        }
     }
 
     /** The Editor keeps the left panel, hides the right and bottom panels and limits the activity bar. */
@@ -397,6 +471,51 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
     getEditorMenuPanel(): Panel {
         return this.editorMenuPanel;
+    }
+
+    /**
+     * Maximizes the given panel over the workbench.
+     *
+     * The base implementation sets the top of the overlay to the bottom edge of the top panel. The top panel is not part of
+     * the layout of this shell, so that edge is 0 and the overlay would cover the menu row, the app rail and the status bar.
+     * The overlay takes the rectangle that the maximized panel covers instead: below the title band, right of the app rail
+     * and above the status bar. The bands are read from their layout rectangles, so a collapsed or hidden band gives the
+     * same edge as the band that is visible.
+     */
+    override doToggleMaximized(area: TheiaDockPanel): void {
+        super.doToggleMaximized(area);
+        if (this.maximizedElement.style.display === 'none') {
+            return;
+        }
+        this.updateMaximizedOverlayBounds();
+        area.fit();
+    }
+
+    /** Keeps the bounds of a visible overlay in step with a menu row that the preference shows or hides. */
+    protected override handleMenuBarVisibility(newValue: string): void {
+        super.handleMenuBarVisibility(newValue);
+        this.updateMaximizedOverlayBounds();
+    }
+
+    /** Places the overlay of a maximized panel over the area that the panel covers. */
+    protected updateMaximizedOverlayBounds(): void {
+        const style = this.maximizedElement.style;
+        // The preference listener of the base constructor reaches this method before the shell is initialized, and the
+        // overlay is hidden at that point.
+        if (style.display === 'none') {
+            return;
+        }
+        style.top = `${Math.round(this.getTitleBandBottom())}px`;
+        style.left = `${Math.round(this.appBar.node.getBoundingClientRect().right)}px`;
+        const statusBarTop = this.statusBar.node.getBoundingClientRect().top;
+        style.bottom = `${Math.max(0, Math.round(window.innerHeight - statusBarTop))}px`;
+    }
+
+    /** Bottom edge of the title band: the menu row in the Editor and the title strip in a full-area app. */
+    protected getTitleBandBottom(): number {
+        const bands = [this.editorMenuPanel, this.titleStrip];
+        const band = bands.find(candidate => !candidate.isHidden && candidate.isVisible) ?? this.topPanel;
+        return band.node.getBoundingClientRect().bottom;
     }
 
     /**

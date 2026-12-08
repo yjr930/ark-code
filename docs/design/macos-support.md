@@ -17,6 +17,7 @@
 | 事项 | 问题 | 处理 | 位置 |
 |---|---|---|---|
 | AppBar 标题栏 | Theia 在 macOS 上强制使用原生标题栏并隐藏 `#theia-top-panel`，AppBar 位于该面板中，四个应用无法切换 | 主窗口使用 `titleBarStyle: 'hidden'`，红绿灯按钮垂直对齐 AppBar；macOS 上保持 top panel 可见，左侧留出红绿灯空间，空白区域可拖动窗口，全屏时取消留白 | `packages/app-bar/src/electron-main`、`packages/app-bar/src/electron-browser`、`app-bar.css` |
+| Windows 自绘标题栏 | AppBar 重构把 top panel 排除在布局之外，Windows 上窗口控件与鼠标拖动区消失，面板最大化遮罩覆盖菜单行、应用栏与状态栏 | 新增 32 像素高的标题条带与控件宿主，把 Theia 创建的 `#window-controls` 移入宿主；拖动区规则改为两个平台共用；按实际布局重算遮罩边界 | `packages/app-bar/src/browser/application-shell-with-app-bar.ts`、`app-bar.css` |
 | 终端复制 | Theia 在捕获阶段处理 `ctrlcmd+c`，核心 copy 命令复制获得焦点的 textarea 的选区，即空的 xterm 输入框，`Cmd+C` 复制不到终端选区 | 终端获得焦点时由 `AgentsTerminalCopyContribution` 接管 copy 命令：macOS 复制选区，Windows/Linux 发送 `Ctrl+C` 中断 | `packages/agents/src/electron-browser/agents-terminal-copy-contribution.ts`、`terminal-client.ts` |
 | 快捷键文字 | 界面写死 `Ctrl+Shift+C`、`Ctrl+Enter` | 按客户端平台显示 `⌘C`、`⌘Enter` | `packages/agents/src/ui/keyboard.ts`、`markdown-block-editor.tsx` |
 | 终端自定义 shell 占位符 | 只显示 Windows 路径示例 | 按主机平台显示 | `terminal-settings.tsx` |
@@ -43,11 +44,17 @@
 
 验证方式是 CDP 驱动的按键、点击和截图。窗口外观（红绿灯位置、拖动、双击缩放）需要人工目测确认。
 
-## 3. 需要在 Windows 上验证的改动
+## 3. Windows 验证结果
 
-- 终端 `Ctrl+C`：分析代码后判断，原实现中 Theia 的 `ctrlcmd+c` 快捷键会拦截 Windows 上的 `Ctrl+C`，xterm 收不到按键。现在由新的 copy handler 发送中断字符。需要确认 Windows 上 `Ctrl+C` 能中断命令，`Ctrl+Shift+C` 仍然复制。
-- 开发启动器的 Windows 路径行为不变（`buildCommandScript`、`taskkill`、PowerShell 激活），需要回归一次 `build`、`restart`、`stop`。
-- AppBar 的 electron-main 与 electron-browser 模块只在 macOS 上改变行为，Windows 上需要确认标题栏不变。
+验证环境为 Windows，构建快照为 `versions/0.2.3`，完整数据与截图见工作区的开发记录 `devlog/2026-12-08-windows-title-bar.md`。
+
+- 终端 `Ctrl+C` 通过：`ping -t 127.0.0.1` 运行期间发送 `Ctrl+C` 后输出 `Control-C` 与 ping 统计信息并回到提示行，`Ctrl+Shift+C` 复制选中的六行输出后 ping 继续运行。
+- 启动器 Windows 路径通过：`start`、`restart`、`stop` 正常，启动到 ready 的耗时分别为 3629 毫秒、9175 毫秒（含 5 秒等待）与 4128 毫秒，每次停止后没有 `electron.exe` 残留。
+- 标题栏在 AppBar 重构后出现退化，已在 `versions/0.2.3` 快照中修复。
+- 修复前 top panel 被排除在布局之外，Theia 把 `#window-controls` 追加到该节点，Windows 上窗口控件与拖动区消失。
+- 修复后控件宿主位于右上角，视口 1647 × 1034 下的矩形为 `1503,0,144,32`，三个按钮为 48 × 32，菜单行空白与全区域标题条带的 `WM_NCHITTEST` 为 `HTCAPTION`，可点击元素（菜单项、应用栏按钮、状态栏条目）返回 `HTCLIENT`。
+- 面板最大化遮罩与标题栏修复一并处理，遮罩为 `top: 32`、`left: 48`、`bottom: 22`，不遮挡菜单行、应用栏与状态栏。
+- macOS 侧需要复验的标题栏行为包括以下内容（菜单行空白拖动与菜单项点击、全区域应用标题条带与红绿灯位置、控件宿主为空时不占位、面板最大化遮罩边界、应用栏顶部留白拖动）。
 
 ## 4. 待办与待决定事项
 

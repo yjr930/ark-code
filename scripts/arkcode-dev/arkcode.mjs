@@ -15,15 +15,17 @@
  *                                start-arkcode-update (.cmd on Windows, .command on macOS). A previous backup that is running stays
  *                                in place, and a failed rename does not abort the release; both
  *                                cases are reported in archiveSkipped.
- *   restart [<latest|backup|name>] [workspace] [--wait <seconds>]
+ *   restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]
  *                                Stop every live instance, wait (default 5 seconds, skipped when
  *                                nothing was stopped), archive the versions outside the latest and
  *                                backup roles, then start the target through the same path as
  *                                `start`.
- *   start <latest|backup|name> [workspace]
+ *   start <latest|backup|name> [workspace] [--cdp <port>]
  *                                Start the target version with the workspace directory.
- *   switch <name>                Start the version through the same path as `start`.
- *   rollback [--to <name>]       Start the backup version (or the chosen version).
+ *   switch <name> [--cdp <port>]
+ *                                Start the version through the same path as `start`.
+ *   rollback [--to <name>] [--cdp <port>]
+ *                                Start the backup version (or the chosen version).
  *   mark-good <name>             Set status 'good' in versions/index.json.
  *   mark-stable <name>           Set status 'good' and the single stable flag.
  *   focus <port>                 Bring a development instance window to the front over CDP.
@@ -48,6 +50,13 @@
  * The user start path passes exactly two Electron arguments: the version directory (the app path)
  * and the workspace directory. The launcher writes versions/running.json and waits for the ready
  * state in versions/<version>/run.log.
+ *
+ * The `--cdp <port>` option serves development verification alone. When the operator gives it to
+ * `start`, `restart`, `switch` or `rollback`, the launcher appends
+ * `--remote-debugging-port=<port>` after the version directory and the workspace, and records
+ * cdpPort in versions/running.json so `list` shows it. Screenshots, DOM reads and key injection
+ * then work over CDP. A missing option keeps the two-argument launch unchanged. The user start
+ * scripts never pass it.
  *
  * The three user scripts sit side by side in the workspace root: start-arkcode starts the latest
  * role, start-arkcode-backup starts the backup role, and start-arkcode-update runs
@@ -1241,7 +1250,7 @@ async function waitForReady(logPath, pid, timeoutMilliseconds = 180000) {
     return { ready: false, reason: 'timeout', ...parsePluginCounts(readLogText(logPath)) };
 }
 
-async function startUserVersion(target, workspaceDirectory) {
+async function startUserVersion(target, workspaceDirectory, cdpPort) {
     const name = resolveVersionTarget(target);
     const versionDirectory = join(versionsRoot, name);
     const entryPoint = join(versionDirectory, 'lib', 'backend', 'electron-main.js');
@@ -1288,8 +1297,13 @@ async function startUserVersion(target, workspaceDirectory) {
         process.stderr.write(`plugins-enabled entries that are real directories and were left as they are: ${pluginState.conflicts.join(', ')}\n`);
     }
     // The version directory must be the first Electron argument (the app path). The workspace
-    // directory is the only other argument; the entry shim supplies the plugin location.
+    // directory is the second argument; the entry shim supplies the plugin location. Only a
+    // development start appends the approved remote debugging port, so the user start path keeps
+    // exactly two arguments.
     const argumentsForElectron = [versionDirectory, workspace];
+    if (cdpPort !== undefined) {
+        argumentsForElectron.push(`--remote-debugging-port=${cdpPort}`);
+    }
     const command = [process.execPath, electronCli, ...argumentsForElectron].map(part => (part.includes(' ') ? `"${part}"` : part)).join(' ');
     const logPath = join(versionDirectory, 'run.log');
     const logHandle = openSync(logPath, 'w');
@@ -1324,6 +1338,9 @@ async function startUserVersion(target, workspaceDirectory) {
         },
         pluginsLayout: layout
     };
+    if (cdpPort !== undefined) {
+        record.cdpPort = cdpPort;
+    }
     running.instances.push(record);
     writeJson(runningPath, running);
     const readyState = await waitForReady(logPath, child.pid);
@@ -1340,8 +1357,8 @@ async function startUserVersion(target, workspaceDirectory) {
     return record;
 }
 
-async function switchVersion(target) {
-    const record = await startUserVersion(target, workspaceRoot);
+async function switchVersion(target, cdpPort) {
+    const record = await startUserVersion(target, workspaceRoot, cdpPort);
     process.stdout.write(`${JSON.stringify({ action: 'started', switchedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins }, null, 2)}\n`);
 }
 
@@ -1353,6 +1370,24 @@ function parseWaitSeconds(value) {
         fail('restart --wait takes a whole number of seconds.');
     }
     return Number(value);
+}
+
+/**
+ * The CDP port comes from a development command line only. It has to be a whole number in the
+ * TCP port range, and the launcher reports a bad value before it stops or starts any process.
+ */
+function parseCdpPort(value) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (!/^\d+$/.test(String(value))) {
+        fail(`--cdp takes a whole port number from 1 to 65535, and got ${value}.`);
+    }
+    const port = Number(value);
+    if (port < 1 || port > 65535) {
+        fail(`--cdp takes a whole port number from 1 to 65535, and got ${value}.`);
+    }
+    return port;
 }
 
 /**
@@ -1397,16 +1432,18 @@ function archiveOrphanVersions(keepName) {
 }
 
 async function restartVersion(options, positional) {
-    const unknownOptions = Object.keys(options).filter(key => key !== 'wait');
+    const unknownOptions = Object.keys(options).filter(key => key !== 'wait' && key !== 'cdp');
     if (unknownOptions.length > 0) {
         fail(`restart does not take --${unknownOptions[0]}.`);
     }
     if (positional.length > 2) {
-        fail('Usage: arkcode.mjs restart [<latest|backup|name>] [workspace] [--wait <seconds>]');
+        fail('Usage: arkcode.mjs restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]');
     }
     const target = positional[0] ?? 'latest';
     const workspace = positional[1] ?? workspaceRoot;
     const waitSeconds = parseWaitSeconds(options.wait);
+    // The port check runs before the stop step, so a bad value leaves the live instance alone.
+    const cdpPort = parseCdpPort(options.cdp);
     const name = resolveVersionTarget(target);
     const live = aliveInstances();
     const stopped = live.length > 0 ? stopInstances(live.map(entry => entry.name)) : [];
@@ -1417,7 +1454,7 @@ async function restartVersion(options, positional) {
         process.stdout.write(`No live instance to stop. Starting ${name} without a wait.\n`);
     }
     const archived = archiveOrphanVersions(name);
-    const record = await startUserVersion(name, workspace);
+    const record = await startUserVersion(name, workspace, cdpPort);
     process.stdout.write(`${JSON.stringify({ action: 'started', restartedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, stopped, archived }, null, 2)}\n`);
 }
 
@@ -1427,6 +1464,7 @@ function versionCandidates() {
 }
 
 async function rollbackVersion(options) {
+    const cdpPort = parseCdpPort(options.cdp);
     const candidates = versionCandidates();
     if (candidates.length === 0) {
         fail('No existing version snapshots to roll back to.');
@@ -1458,7 +1496,7 @@ async function rollbackVersion(options) {
             reason = 'oldest existing';
         }
     }
-    const record = await startUserVersion(target.name, workspaceRoot);
+    const record = await startUserVersion(target.name, workspaceRoot, cdpPort);
     process.stdout.write(`${JSON.stringify({ action: 'started', rollbackTo: record.name, reason, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins }, null, 2)}\n`);
 }
 
@@ -1541,12 +1579,14 @@ switch (command) {
     case 'restart':
         await restartVersion(options, positional);
         break;
-    case 'switch':
-        if (Object.keys(options).length > 0) {
-            fail('switch takes only a version name.');
+    case 'switch': {
+        const unknownSwitchOptions = Object.keys(options).filter(key => key !== 'cdp');
+        if (unknownSwitchOptions.length > 0) {
+            fail('switch takes only a version name and --cdp <port>.');
         }
-        await switchVersion(positional[0]);
+        await switchVersion(positional[0], parseCdpPort(options.cdp));
         break;
+    }
     case 'rollback':
         await rollbackVersion(options);
         break;
@@ -1562,15 +1602,18 @@ switch (command) {
     case 'list':
         listState();
         break;
-    case 'start':
-        if (Object.keys(options).length > 0) {
-            fail('start takes only <latest|backup|name> [workspace].');
+    case 'start': {
+        const unknownStartOptions = Object.keys(options).filter(key => key !== 'cdp');
+        if (unknownStartOptions.length > 0) {
+            fail('start takes only <latest|backup|name> [workspace] [--cdp <port>].');
         }
         if (positional.length > 2) {
-            fail('Usage: arkcode.mjs start <latest|backup|name> [workspace]');
+            fail('Usage: arkcode.mjs start <latest|backup|name> [workspace] [--cdp <port>]');
         }
-        process.stdout.write(`${JSON.stringify(await startUserVersion(positional[0], positional[1]), null, 2)}\n`);
+        const cdpPort = parseCdpPort(options.cdp);
+        process.stdout.write(`${JSON.stringify(await startUserVersion(positional[0], positional[1], cdpPort), null, 2)}\n`);
         break;
+    }
     case 'stop':
         stopInstance(positional[0]);
         break;
