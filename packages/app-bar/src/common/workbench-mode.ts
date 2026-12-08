@@ -65,6 +65,8 @@ const EDITOR_BLOCKED_PLUGIN_PREFIXES: readonly string[] = Object.freeze([
     'select.debug.',
     'test-view-container:',
     'testing.',
+    // The Explorer shows no plugin views, so their visibility entries are removed from its menu.
+    'explorer-view-container:toggle-visibility-explorer-view-container--plugin-view:',
     'workbench.action.showAllTerminals'
 ]);
 
