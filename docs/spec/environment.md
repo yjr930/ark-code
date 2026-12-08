@@ -13,3 +13,20 @@
 - Windows 桌面端验证环境：已建立，Theia Electron 示例已成功启动
 - Windows 原生模块工具：Visual Studio Build Tools 17.14，含 MSVC v143 x64/x86 Spectre 缓解库
 - 本项目应用目录：`app`，已建立 Theia Electron 应用骨架和 `@arkcode/app-bar` 扩展
+
+## macOS 环境
+
+日期：2026-12-08
+
+- 系统：macOS 26.1，Apple Silicon（arm64）
+- 原生模块工具：Xcode Command Line Tools，Python 3.14
+- Node.js：v24.23.0（Homebrew `node@24`，keg-only，使用前把 `/opt/homebrew/opt/node@24/bin` 放到 PATH 前面）
+- npm：11.x（随 node@24）
+- 工作区布局：`<workspace>/app` 是本仓库，开发启动器在 `<workspace>/versions` 与 `<workspace>/data` 中保存版本快照与数据
+- 原生模块：`theia rebuild:electron` 编译 `drivelist`、`keytar`、`native-keymap`；`node-pty` 使用自带的 `prebuilds/darwin-arm64`
+- 用户启动脚本：把 `scripts/arkcode-dev/macos/*.command` 复制到工作区根目录，在 Finder 中双击运行
+
+安装依赖时注意：
+
+- shell 环境里有 `NODE_ENV=production` 时，`npm ci` 会跳过 devDependencies，随后 `patch-package` 报 command not found。安装前执行 `unset NODE_ENV`。
+- 不要用 Homebrew 升级或安装其他 Node 版本时顺带升级共享库（例如 `simdjson`），否则已安装的 `node` 可能无法启动；出现时执行 `brew upgrade node` 修复。

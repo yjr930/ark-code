@@ -3,19 +3,45 @@
 ## 目录
 
 - [开发测试环境](#开发测试环境)
+- [跨平台开发规则](#跨平台开发规则)
 - [核心上游依赖管理](#核心上游依赖管理)
 
 ## 开发测试环境
 
 项目当前阶段以桌面端为主，初步阶段先不开发 Web UI。
 
-桌面端需要同时支持 Windows 和 macOS，优先验证 Windows 环境。
+桌面端需要同时支持 Windows 和 macOS，两个平台都持续迭代。
 
-共享代码的开发和检查可以在 WSL 中进行。
+共享代码的开发和检查可以在 WSL 或 macOS 中进行。
 
-Windows 桌面端的构建和验证在本机 Windows 环境中进行。
+Windows 桌面端的构建和验证在 Windows 主机上进行。
 
-macOS 桌面端的构建和验证需要在单独的 macOS 主机上进行，本阶段不在本机执行。
+macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spec/environment.md`。
+
+## 跨平台开发规则
+
+- 两个平台共用同一套代码与同一个 Git 分支，不维护平台分支。
+- 业务代码不直接判断平台。平台差异集中在下列位置，新增差异也放在对应位置：
+  - Electron 主进程窗口与菜单：`packages/*/src/electron-main`
+  - Electron 前端外壳：`packages/*/src/electron-browser`
+  - 主机侧系统调用（shell、路径、外部程序）：`packages/agents/src/node/agent` 中的 `terminal-shells.ts`、`external-links.ts`、`file-links.ts`、`paths.ts`
+  - 界面快捷键文字：`packages/agents/src/ui/keyboard.ts`，Theia 包使用 `@theia/core/lib/common/os` 的 `isOSX`
+  - 开发启动器：`scripts/arkcode-dev/arkcode.mjs` 顶部的平台常量与 `killProcessTree`、`activateWindow`
+- 快捷键使用 Theia 的 `ctrlcmd` 写法；界面上显示的快捷键文字按平台显示。
+- 主机平台与界面平台可能不同（Web 外壳可以连接另一台主机）：判断键盘习惯读取客户端平台，判断 shell 与路径读取主机平台。
+- 修改了平台相关的位置时，提交说明写明在哪个平台验证过，另一个平台的验证列入待验证事项。
+- 发布版本前，两个平台都按 [双平台冒烟清单](#双平台冒烟清单) 验证。
+
+### 双平台冒烟清单
+
+1. 全量构建 `npm run build` 成功，原生模块 rebuild 无错误。
+2. 启动后主窗口进入 ready 状态，插件同步数量与上一版本一致。
+3. AppBar 位于标题栏，Agent、Editor、Terminal、Browser 四个应用都能切换；窗口可拖动、最小化、最大化、关闭。
+4. Editor：打开文件、编辑保存、Markdown 编辑器打开与关闭源码编辑。
+5. Agent：新建会话，输入框粘贴文字与图片。
+6. Terminal：默认 shell 启动；粘贴；复制选区（macOS `Cmd+C`，Windows `Ctrl+Shift+C`）；`Ctrl+C` 中断正在运行的命令。
+7. Browser：打开页面、新建标签、前进后退。
+8. 开发启动器：`build`、`start`、`restart`、`stop` 后没有残留进程。
 
 ## 核心上游依赖管理
 

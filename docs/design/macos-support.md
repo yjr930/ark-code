@@ -1,0 +1,57 @@
+# macOS 支持
+
+状态：开发版可在 macOS 上构建、运行和使用开发启动器；安装包（签名、公证、dmg）暂不处理
+
+日期：2026-12-08
+
+相关文档：`docs/standard/README.md`（跨平台开发规则与双平台冒烟清单）、`docs/spec/environment.md`（macOS 环境）
+
+## 0. 结论
+
+- 代码不需要重写。Theia、Electron、pi 都是跨平台的，业务代码中的平台判断原本就覆盖了 macOS。
+- macOS 需要的改动集中在 Electron 外壳（标题栏、快捷键）与开发启动器，两个平台共用同一套代码。
+- 后续功能只写一遍；只有改到平台相关的位置时，才需要在两个平台分别验证。
+
+## 1. 已完成的适配
+
+| 事项 | 问题 | 处理 | 位置 |
+|---|---|---|---|
+| AppBar 标题栏 | Theia 在 macOS 上强制使用原生标题栏并隐藏 `#theia-top-panel`，AppBar 位于该面板中，四个应用无法切换 | 主窗口使用 `titleBarStyle: 'hidden'`，红绿灯按钮垂直对齐 AppBar；macOS 上保持 top panel 可见，左侧留出红绿灯空间，空白区域可拖动窗口，全屏时取消留白 | `packages/app-bar/src/electron-main`、`packages/app-bar/src/electron-browser`、`app-bar.css` |
+| 终端复制 | Theia 在捕获阶段处理 `ctrlcmd+c`，核心 copy 命令复制获得焦点的 textarea 的选区，即空的 xterm 输入框，`Cmd+C` 复制不到终端选区 | 终端获得焦点时由 `AgentsTerminalCopyContribution` 接管 copy 命令：macOS 复制选区，Windows/Linux 发送 `Ctrl+C` 中断 | `packages/agents/src/electron-browser/agents-terminal-copy-contribution.ts`、`terminal-client.ts` |
+| 快捷键文字 | 界面写死 `Ctrl+Shift+C`、`Ctrl+Enter` | 按客户端平台显示 `⌘C`、`⌘Enter` | `packages/agents/src/ui/keyboard.ts`、`markdown-block-editor.tsx` |
+| 终端自定义 shell 占位符 | 只显示 Windows 路径示例 | 按主机平台显示 | `terminal-settings.tsx` |
+| 开发启动器 | 依赖 `cmd.exe`、`taskkill`、PowerShell、`.cmd` 用户脚本 | 非 Windows 平台使用 POSIX 构建脚本；先收集进程树再结束（Theia backend 以 detached 方式运行在独立进程组）；macOS 用 `open -a` 激活窗口；提供 `.command` 用户脚本模板 | `scripts/arkcode-dev/arkcode.mjs`、`scripts/arkcode-dev/macos` |
+
+不需要改动的部分：
+
+- 原生应用菜单：Theia 在 macOS 上把菜单设置到系统菜单栏，含 Quit（`Cmd+Q`）与 Edit 菜单的 cut/copy/paste 角色；`BrowserViewManager` 启动时清空菜单，前端随后重新设置。
+- 终端 shell：shell 列表只显示可用项，Windows 专属的 Git Bash、WSL、PowerShell 在 macOS 上不出现；默认 `/bin/zsh`，语言环境 `en_US.UTF-8`。
+- 外部链接（`open`）、路径大小写、SSH 配置路径、数据目录（`~/.arkcode`）。
+- 两个 patch-package 补丁与平台无关。
+
+## 2. macOS 验证结果
+
+环境：macOS 26.1 arm64，Node.js 24.23.0，Electron 42.3.0。
+
+- `npm ci`、`npm run build` 成功；原生模块 rebuild 成功；93 个插件同步。
+- 主窗口进入 ready；AppBar 显示在标题栏，四个应用都能切换。
+- Terminal：zsh 启动，`Cmd+V` 粘贴，`Cmd+C` 复制选区，`Ctrl+C` 中断命令。
+- Agent：新建会话，输入框 `Cmd+V` 粘贴文字。
+- Browser：WebContentsView 加载页面，视口位置正确。
+- 原生菜单：Quit、Edit 角色和快捷键正确。
+- 开发启动器：`build`、`start`、`list`、`restart`、`stop`、`focus` 正常，结束后没有残留进程。
+
+验证方式是 CDP 驱动的按键、点击和截图。窗口外观（红绿灯位置、拖动、双击缩放）需要人工目测确认。
+
+## 3. 需要在 Windows 上验证的改动
+
+- 终端 `Ctrl+C`：分析代码后判断，原实现中 Theia 的 `ctrlcmd+c` 快捷键会拦截 Windows 上的 `Ctrl+C`，xterm 收不到按键。现在由新的 copy handler 发送中断字符。需要确认 Windows 上 `Ctrl+C` 能中断命令，`Ctrl+Shift+C` 仍然复制。
+- 开发启动器的 Windows 路径行为不变（`buildCommandScript`、`taskkill`、PowerShell 激活），需要回归一次 `build`、`restart`、`stop`。
+- AppBar 的 electron-main 与 electron-browser 模块只在 macOS 上改变行为，Windows 上需要确认标题栏不变。
+
+## 4. 待办与待决定事项
+
+- 待决定：macOS 已有系统菜单栏，Editor 下方的页面内菜单栏与之内容重复。可以保持两个平台一致，也可以在 macOS 上隐藏页面内菜单栏。
+- 已知问题（两个平台都有，Windows 影响更大）：Agents 终端获得焦点时，Theia 的其他 `ctrlcmd` 快捷键（如 `Ctrl+A`、`Ctrl+X`、`Ctrl+Z`）仍会被 Theia 拦截。Windows 上这些按键到不了 shell；macOS 上对应的是 `Cmd` 组合键，shell 的 `Ctrl` 组合键不受影响。
+- 安装包：electron-builder 或 electron-forge 打包、arm64/x64 构建、签名、公证、entitlements。
+- CI：GitHub Actions 同时运行 `windows-latest` 与 `macos-14` 的构建。
