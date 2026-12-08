@@ -12,7 +12,7 @@
  *                                rotate the latest and backup roles, archive the previous backup,
  *                                then commit and push the app repository. Running instances keep
  *                                running; the operator switches versions with
- *                                start-arkcode-update.cmd. A previous backup that is running stays
+ *                                start-arkcode-update (.cmd on Windows, .command on macOS). A previous backup that is running stays
  *                                in place, and a failed rename does not abort the release; both
  *                                cases are reported in archiveSkipped.
  *   restart [<latest|backup|name>] [workspace] [--wait <seconds>]
@@ -49,10 +49,16 @@
  * and the workspace directory. The launcher writes versions/running.json and waits for the ready
  * state in versions/<version>/run.log.
  *
- * The three user scripts sit side by side in the workspace root: start-arkcode.cmd starts the
- * latest role, start-arkcode-backup.cmd starts the backup role, and start-arkcode-update.cmd runs
+ * The three user scripts sit side by side in the workspace root: start-arkcode starts the latest
+ * role, start-arkcode-backup starts the backup role, and start-arkcode-update runs
  * `restart latest <workspace>`, which stops the running instance, waits 5 seconds and starts the
- * new latest.
+ * new latest. Windows uses .cmd scripts; macOS uses .command scripts, whose templates live in
+ * scripts/arkcode-dev/macos.
+ *
+ * Platform specifics: Windows builds through a .cmd script, stops process trees with taskkill and
+ * raises the window through user32. macOS and Linux build through a POSIX shell script and stop
+ * the process group of the detached Electron launcher; macOS raises the window with `open -a`.
+ * Directory junctions become plain directory symbolic links outside Windows.
  *
  * All 93 plugins stay installed in app/plugins. Each start regenerates <version>/plugins-enabled
  * with one directory junction per enabled plugin, and the junctions target app/plugins/<plugin>.
@@ -67,6 +73,11 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { cp } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const isWindows = process.platform === 'win32';
+/** Extension of the user start scripts in the workspace root. */
+const userScriptExtension = isWindows ? '.cmd' : '.command';
+const updateScriptName = `start-arkcode-update${userScriptExtension}`;
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDirectory, '..', '..');
@@ -700,6 +711,42 @@ async function createVersion(name) {
     process.stdout.write(`${JSON.stringify(metadata, null, 2)}\n`);
 }
 
+/** Build steps shared by the Windows and POSIX build scripts. */
+function buildSteps(full) {
+    if (full) {
+        return ['npm run build'];
+    }
+    return [
+        'npm run build:app-bar',
+        'npm run build:editor-app',
+        'npm run build:browser',
+        'npm run build:markdown-editor',
+        'npm run build:agents',
+        'npx theia build --mode development'
+    ];
+}
+
+function buildShellScript(full) {
+    const quote = value => `'${value.replace(/'/g, `'\\''`)}'`;
+    const lines = [
+        '#!/bin/sh',
+        'set -e',
+        // npm and npx run on the Node.js that runs the launcher, which may differ from the first node on PATH.
+        `export PATH=${quote(dirname(process.execPath))}:"$PATH"`,
+        `cd ${quote(appRoot)}`,
+        `echo "[arkcode] ${full ? 'full' : 'fast'} build started"`
+    ];
+    for (const step of buildSteps(full)) {
+        lines.push(`echo "[arkcode] ${step}"`);
+        lines.push(step);
+    }
+    lines.push('echo "[arkcode] copy the Electron entry shim"');
+    lines.push('node scripts/copy-electron-start.mjs');
+    lines.push('echo "[arkcode] build finished"');
+    lines.push('');
+    return lines.join('\n');
+}
+
 function buildCommandScript(full) {
     const lines = [
         '@echo off',
@@ -742,13 +789,16 @@ async function runBuild(options) {
     const full = options.full === true;
     mkdirSync(versionCycleRoot, { recursive: true });
     const logPath = join(versionCycleRoot, `build-${name}.log`);
-    const scriptPath = join(versionCycleRoot, `build-${name}.cmd`);
+    const scriptPath = join(versionCycleRoot, `build-${name}${isWindows ? '.cmd' : '.sh'}`);
     writeFileSync(logPath, '');
-    writeFileSync(scriptPath, buildCommandScript(full));
+    writeFileSync(scriptPath, isWindows ? buildCommandScript(full) : buildShellScript(full));
     const logHandle = openSync(logPath, 'a');
     process.stdout.write(`Build ${name} (${full ? 'full' : 'fast'} path) started in ${appRoot}\n`);
     process.stdout.write(`Build log: ${logPath}\n`);
-    const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', scriptPath], {
+    const [shell, shellArguments] = isWindows
+        ? [process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', scriptPath]]
+        : ['/bin/sh', [scriptPath]];
+    const child = spawn(shell, shellArguments, {
         cwd: appRoot,
         windowsHide: true,
         stdio: ['ignore', logHandle, logHandle]
@@ -853,7 +903,7 @@ async function finishVersion(options) {
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
     const submission = submitVersion(label);
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: 'start-arkcode-update.cmd', submission }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission }, null, 2)}\n`);
     if (!submission.ok) {
         fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
     }
@@ -943,7 +993,11 @@ async function sendCdpCommand(socket, method, params = {}, timeoutMilliseconds =
 }
 
 function activateWindow(pid) {
-    if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) {
+    // macOS activates the app bundle and needs no pid.
+    if (process.platform === 'darwin') {
+        return activateMacWindow();
+    }
+    if (!isWindows || !Number.isInteger(pid) || pid <= 0) {
         return null;
     }
     // CDP Page.bringToFront focuses the target page, but Windows can keep another
@@ -1002,6 +1056,84 @@ function activateWindow(pid) {
     } catch {
         return null;
     }
+}
+
+/**
+ * Raises the development Electron app on macOS. `open -a` activates the running bundle without
+ * the Accessibility permission that System Events needs; every window of the bundle comes forward,
+ * which matches the single-instance rule of the launcher.
+ */
+function activateMacWindow() {
+    const bundle = join(appRoot, 'node_modules', 'electron', 'dist', 'Electron.app');
+    if (!existsSync(bundle)) {
+        return { status: 'no-bundle' };
+    }
+    const result = spawnSync('open', ['-a', bundle], { encoding: 'utf8', timeout: 15000 });
+    return { status: result.status === 0 ? 'activated' : 'failed', bundle, error: (result.stderr ?? '').trim() || undefined };
+}
+
+/** Lists the descendants of a process, read from the process table before any process exits. */
+function descendantPids(rootPid) {
+    const result = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' });
+    const children = new Map();
+    for (const line of (result.stdout ?? '').split('\n')) {
+        const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+        if (!Number.isInteger(pid) || !Number.isInteger(ppid)) {
+            continue;
+        }
+        if (!children.has(ppid)) {
+            children.set(ppid, []);
+        }
+        children.get(ppid).push(pid);
+    }
+    const descendants = [];
+    const pending = [rootPid];
+    while (pending.length > 0) {
+        for (const child of children.get(pending.pop()) ?? []) {
+            descendants.push(child);
+            pending.push(child);
+        }
+    }
+    return descendants;
+}
+
+/**
+ * Stops a launched instance with its child processes and returns the tool output.
+ *
+ * Windows ends the process tree with taskkill. Elsewhere the process tree is collected first,
+ * because the Theia backend runs detached in its own process group and outlives the Electron main
+ * process. Every process and its group receive SIGTERM, and SIGKILL after a grace period.
+ */
+function killProcessTree(pid) {
+    if (isWindows) {
+        const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8' });
+        return `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+    }
+    const tree = [pid, ...descendantPids(pid)];
+    const signalAll = signal => {
+        for (const target of tree) {
+            for (const id of [-target, target]) {
+                try {
+                    process.kill(id, signal);
+                } catch {
+                    // The process or the group is already gone, or the process leads no group.
+                }
+            }
+        }
+    };
+    if (!tree.some(isAlive)) {
+        return `Process ${pid} is not running.`;
+    }
+    signalAll('SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && tree.some(isAlive)) {
+        spawnSync('sleep', ['0.2']);
+    }
+    if (tree.some(isAlive)) {
+        signalAll('SIGKILL');
+        return `Process tree ${pid} (${tree.length} processes) killed after the SIGTERM grace period.`;
+    }
+    return `Process tree ${pid} (${tree.length} processes) terminated.`;
 }
 
 async function waitForRenderablePage(port, timeoutMilliseconds = 60000) {
@@ -1132,7 +1264,7 @@ async function startUserVersion(target, workspaceDirectory) {
         }
         const running = live.map(instanceSummary);
         process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-        process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run start-arkcode-update.cmd to switch to ${name}.\n`);
+        process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run ${updateScriptName} to switch to ${name}.\n`);
         process.exit(1);
     }
     const layout = ensurePluginLayout(versionDirectory);
@@ -1200,7 +1332,7 @@ async function startUserVersion(target, workspaceDirectory) {
     record.startPlugins = readyState.startPlugins;
     writeJson(runningPath, running);
     if (!readyState.ready) {
-        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { encoding: 'utf8' });
+        killProcessTree(child.pid);
         running.instances = running.instances.filter(entry => entry.pid !== child.pid);
         writeJson(runningPath, running);
         fail(`Version ${name} did not reach the ready state (${readyState.reason}). Log: ${logPath}\n${readLogTail(logPath, 20)}`);
@@ -1367,7 +1499,7 @@ function stopInstances(names) {
     const instances = running.instances ?? [];
     const matches = instances.filter(entry => names.includes(entry.name) && isAlive(entry.pid));
     for (const entry of matches) {
-        spawnSync('taskkill', ['/PID', String(entry.pid), '/T', '/F'], { encoding: 'utf8' });
+        killProcessTree(entry.pid);
     }
     running.instances = instances.filter(entry => !matches.includes(entry));
     writeJson(runningPath, running);
@@ -1385,8 +1517,8 @@ function stopInstance(target) {
         fail(`No running instance matches ${target}.`);
     }
     for (const entry of matches) {
-        const result = spawnSync('taskkill', ['/PID', String(entry.pid), '/T', '/F'], { encoding: 'utf8' });
-        process.stdout.write(`${result.stdout ?? ''}${result.stderr ?? ''}`.trim() ? `${result.stdout ?? ''}${result.stderr ?? ''}`.trim() + '\n' : '');
+        const output = killProcessTree(entry.pid);
+        process.stdout.write(output ? `${output}\n` : '');
     }
     running.instances = instances.filter(entry => !matches.includes(entry));
     writeJson(runningPath, running);
