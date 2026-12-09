@@ -1,8 +1,10 @@
 import { CommandRegistry as LuminoCommandRegistry } from '@theia/core/shared/@lumino/commands';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { CompoundMenuNode, MAIN_MENU_BAR, MenuPath, RenderedMenuNode } from '@theia/core/lib/common/menu';
-import { BrowserMainMenuFactory, MenuBarWidget } from '@theia/core/lib/browser/menu/browser-menu-plugin';
+import { ContextMatcher } from '@theia/core/lib/browser/context-key-service';
+import { BrowserMainMenuFactory, BrowserMenuOptions, DynamicMenuWidget, MenuBarWidget } from '@theia/core/lib/browser/menu/browser-menu-plugin';
 import { AppBarService } from './app-bar-service';
+import { TitleBarDynamicMenuWidget } from './title-bar-dynamic-menu-widget';
 import { TITLE_BAR_GLOBAL_BAND, getTitleBarAppBand } from './title-bar-menu-registry';
 
 /**
@@ -20,6 +22,17 @@ import { TITLE_BAR_GLOBAL_BAND, getTitleBarAppBand } from './title-bar-menu-regi
 export class TitleBarMenuBarFactory extends BrowserMainMenuFactory {
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
+
+    /** Creates the menus of the title row, which close again on a second click on their own title. */
+    override createMenuWidget(
+        parentPath: MenuPath,
+        menu: CompoundMenuNode,
+        contextMatcher: ContextMatcher,
+        options: BrowserMenuOptions,
+        args?: unknown[]
+    ): DynamicMenuWidget {
+        return new TitleBarDynamicMenuWidget(parentPath, menu, options, contextMatcher, this.services, args);
+    }
 
     protected override fillMenuBar(menuBar: MenuBarWidget): void {
         // The menus of one bar share a command registry, which holds the placeholder commands of the rendered entries.
