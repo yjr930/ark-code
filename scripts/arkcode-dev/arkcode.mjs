@@ -731,6 +731,8 @@ function buildSteps(full) {
         'npm run build:browser',
         'npm run build:markdown-editor',
         'npm run build:agents',
+        'npm run build:agents-web',
+        'npm run build:agent-service',
         'npx theia build --mode development'
     ];
 }
@@ -772,7 +774,9 @@ function buildCommandScript(full) {
             'build:editor-app',
             'build:browser',
             'build:markdown-editor',
-            'build:agents'
+            'build:agents',
+            'build:agents-web',
+            'build:agent-service'
         ];
         for (const step of steps) {
             lines.push(`echo [arkcode] npm run ${step}`);

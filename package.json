@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:app-bar && npm run build:editor-app && npm run build:browser && npm run build:markdown-editor && npm run build:agents && npm run rebuild && theia download:plugins && theia build --mode development && node scripts/copy-electron-start.mjs",
+    "build": "npm run build:app-bar && npm run build:editor-app && npm run build:browser && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && theia build --mode development && node scripts/copy-electron-start.mjs",
     "build:app-bar": "npm run build --workspace @arkcode/app-bar",
     "build:editor-app": "npm run build --workspace @arkcode/editor-app",
     "build:browser": "npm run build --workspace @arkcode/browser",
