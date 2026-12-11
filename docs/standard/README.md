@@ -8,7 +8,7 @@
 
 ## 开发测试环境
 
-项目当前阶段以桌面端为主，初步阶段先不开发 Web UI。
+Web UI 由 `packages/agents-web` 提供，由 `packages/agent-service` 托管，IDE 连接该服务。
 
 桌面端需要同时支持 Windows 和 macOS，两个平台都持续迭代。
 
@@ -58,7 +58,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 | 上游项目 | 仓库地址 | 冻结版本 | 依赖形式 |
 |---|---|---|---|
 | theia | https://github.com/eclipse-theia/theia | 1.74.0 | npm 包（`@theia/*`） |
-| pi | https://github.com/earendil-works/pi | 1.5.0 | npm 包（`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai` 和 `@earendil-works/pi-schema`） |
+| pi | https://github.com/earendil-works/pi | 1.8.0 | npm 包（`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 和 `@earendil-works/pi-schema`） |
 
 ### 版本冻结与更新规则
 

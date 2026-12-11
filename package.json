@@ -1,9 +1,13 @@
 {
   "name": "ark-code",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
+  "bin": {
+    "arkcode": "bin/arkcode.mjs",
+    "arkcode-agent": "bin/arkcode.mjs"
+  },
   "workspaces": [
     "packages/*"
   ],
@@ -17,8 +21,11 @@
     "rebuild": "theia rebuild:electron",
     "start": "theia start",
     "clean": "theia clean",
-    "verify:agents": "node scripts/verify-agents-bundle.mjs",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "build:agent-service": "npm run build --workspace @arkcode/agent-service",
+    "build:agents-web": "npm run build --workspace @arkcode/agents-web",
+    "setup:agent-service": "npm run setup --workspace @arkcode/agent-service --",
+    "start:agent-service": "npm run start --workspace @arkcode/agent-service"
   },
   "theia": {
     "target": "electron",

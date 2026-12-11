@@ -1,0 +1,654 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { Emitter, type Event } from '@theia/core/lib/common/event';
+import type { BackendApplicationContribution } from '@theia/core/lib/node';
+import { injectable } from '@theia/core/shared/inversify';
+import type { AgentServiceConnectInput, AgentServicePhase, AgentServiceStatus } from '../../common/agent-service-api';
+import { AgentIdePreferences } from './preferences';
+import {
+    AgentServiceHttp,
+    AgentServiceHttpError,
+    isConnectionRefused,
+    normalizeServiceUrl
+} from './http';
+import { AgentServiceClient } from './service-client';
+import type { ServiceHealth, ServiceSessionAuth } from './types';
+
+const PROBE_INTERVAL_MS = 5_000;
+const START_TIMEOUT_MS = 180_000;
+const STOP_TIMEOUT_MS = 30_000;
+const OUTPUT_TAIL_CHARS = 4_000;
+
+export type AgentServiceChangeReason = 'probe' | 'connect' | 'disconnect' | 'start' | 'stop';
+
+export interface AgentServiceConnectionChange {
+    status: AgentServiceStatus;
+    /** Phase before the change; the facade compares it with the new phase. */
+    previous: AgentServicePhase;
+    reason: AgentServiceChangeReason;
+    /** True while a connect, disconnect, start or stop operation is running. */
+    operationPending: boolean;
+}
+
+interface ConnectionHints {
+    url?: string;
+    username?: string;
+    cookie?: string;
+    remember?: boolean;
+}
+
+interface CliInvocation {
+    command: string;
+    args: string[];
+    shell: boolean;
+    cwd: string;
+}
+
+interface CliResult {
+    code: number;
+    output: string;
+}
+
+/**
+ * IDE backend client of the machine-level Ark Code agent service.
+ *
+ * One instance exists per Theia backend. It owns the service URL, the session cookie,
+ * the login hints in `<ARKCODE_HOME>/ide-service.json`, the lifecycle commands and the
+ * five-second health probe. Per-window facades read `http` and subscribe to `onDidChange`.
+ */
+@injectable()
+export class AgentServiceConnection implements BackendApplicationContribution {
+
+    readonly home: string;
+    readonly preferences: AgentIdePreferences;
+    readonly logPath: string;
+
+    protected readonly changeEmitter = new Emitter<AgentServiceConnectionChange>();
+    readonly onDidChange: Event<AgentServiceConnectionChange> = this.changeEmitter.event;
+
+    protected statusValue: AgentServiceStatus;
+    protected clientValue: AgentServiceHttp | undefined;
+    protected hints: ConnectionHints = {};
+    protected readonly initializeTask: Promise<void>;
+    protected probeTimer: NodeJS.Timeout | undefined;
+    protected probing: Promise<AgentServiceStatus> | undefined;
+    /** Serializes connect, disconnect, start and stop against the periodic probe. */
+    protected operationQueue: Promise<void> = Promise.resolve();
+    protected pendingOperations = 0;
+    protected generation = 0;
+    protected disposed = false;
+
+    constructor() {
+        this.home = resolveAgentServiceHome();
+        this.logPath = join(this.home, 'logs', 'arkcode.log');
+        this.preferences = new AgentIdePreferences(this.home);
+        this.statusValue = {
+            phase: 'unknown',
+            url: readConfiguredServiceUrl(this.home),
+            logPath: this.logPath,
+            updatedAt: Date.now()
+        };
+        this.initializeTask = this.loadHints();
+    }
+
+    onStart(): void {
+        void this.ready().catch(error => {
+            console.warn(`[agent-service] connection probe did not start: ${describeError(error)}`);
+        });
+    }
+
+    onStop(): void {
+        this.dispose();
+    }
+
+    dispose(): void {
+        if (this.disposed) {
+            return;
+        }
+        this.disposed = true;
+        if (this.probeTimer) {
+            clearInterval(this.probeTimer);
+            this.probeTimer = undefined;
+        }
+        this.changeEmitter.dispose();
+    }
+
+    get currentStatus(): AgentServiceStatus {
+        return { ...this.statusValue };
+    }
+
+    /**
+     * Records the workspace binding of a window in the shared status.
+     *
+     * The connection is machine-level, so the value describes the most recent window that
+     * selected a workspace. The next status poll reports it to the status menu.
+     */
+    setWorkspace(workspace: AgentServiceStatus['workspace']): void {
+        const current = this.statusValue.workspace;
+        if (current?.id === workspace?.id && current?.path === workspace?.path && current?.name === workspace?.name) {
+            return;
+        }
+        this.statusValue = { ...this.statusValue, workspace };
+    }
+
+    /** HTTP client usable by facades; only defined while the probe reports `connected`. */
+    get http(): AgentServiceHttp | undefined {
+        return this.statusValue.phase === 'connected' ? this.clientValue : undefined;
+    }
+
+    requireHttp(): AgentServiceHttp {
+        const http = this.http;
+        if (!http) {
+            throw new Error('Not connected to the Ark Code agent service. Connect it from the service status menu.');
+        }
+        return http;
+    }
+
+    async ready(): Promise<void> {
+        await this.initializeTask;
+        if (this.disposed) {
+            return;
+        }
+        if (!this.probeTimer) {
+            this.probeTimer = setInterval(() => {
+                void this.probe().catch(error => {
+                    console.warn(`[agent-service] health probe failed: ${describeError(error)}`);
+                });
+            }, PROBE_INTERVAL_MS);
+            this.probeTimer.unref?.();
+            void this.probe().catch(error => {
+                console.warn(`[agent-service] initial health probe failed: ${describeError(error)}`);
+            });
+        }
+    }
+
+    async getStatus(): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.probe();
+    }
+
+    async connect(input: AgentServiceConnectInput): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.exclusive(() => this.connectInternal(input));
+    }
+
+    protected async connectInternal(input: AgentServiceConnectInput): Promise<AgentServiceStatus> {
+        let url: string;
+        try {
+            url = normalizeServiceUrl(input.url || this.hints.url || readConfiguredServiceUrl(this.home));
+        } catch (error) {
+            const message = describeError(error);
+            this.applyStatus({
+                ...this.statusValue,
+                phase: 'unreachable',
+                error: message,
+                updatedAt: Date.now()
+            }, 'connect', true);
+            return this.currentStatus;
+        }
+
+        const http = new AgentServiceHttp(url);
+        try {
+            await new AgentServiceClient(http).login(input.username, input.password);
+        } catch (error) {
+            const phase: AgentServicePhase = error instanceof AgentServiceHttpError && error.statusCode === 401 ? 'unauthorized' : 'unreachable';
+            this.clientValue = undefined;
+            this.hints = { url, username: input.username, remember: Boolean(input.remember) };
+            this.applyStatus({
+                ...this.statusValue,
+                url,
+                username: input.username,
+                version: '',
+                home: '',
+                phase,
+                error: describeError(error),
+                updatedAt: Date.now()
+            }, 'connect', true);
+            return this.currentStatus;
+        }
+
+        this.clientValue = http;
+        this.hints = {
+            url,
+            username: input.username,
+            remember: Boolean(input.remember),
+            cookie: http.cookie
+        };
+        this.statusValue = {
+            ...this.statusValue,
+            url,
+            username: input.username,
+            phase: 'unknown',
+            error: undefined,
+            updatedAt: Date.now()
+        };
+        await this.saveHints();
+        const probed = await this.inspectOnce();
+        this.applyStatus({
+            ...probed,
+            username: probed.username || input.username,
+            error: probed.phase === 'connected' ? undefined : probed.error
+        }, 'connect', true);
+        return this.currentStatus;
+    }
+
+    async disconnect(): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.exclusive(() => this.disconnectInternal());
+    }
+
+    protected async disconnectInternal(): Promise<AgentServiceStatus> {
+        this.clientValue?.clearCookie();
+        this.clearHintsCookie();
+        await this.saveHints();
+        this.applyStatus({
+            ...this.statusValue,
+            phase: 'unauthorized',
+            error: undefined,
+            updatedAt: Date.now()
+        }, 'disconnect', true);
+        const probed = await this.inspectOnce();
+        this.applyStatus(probed, 'probe');
+        return this.currentStatus;
+    }
+
+    async start(): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.exclusive(() => this.startInternal());
+    }
+
+    protected async startInternal(): Promise<AgentServiceStatus> {
+        // A setup run may have created config.json with a different port after the IDE started.
+        if (!this.hints.url) {
+            const configured = readConfiguredServiceUrl(this.home);
+            if (configured !== this.statusValue.url) {
+                this.statusValue = { ...this.statusValue, url: configured };
+                this.clientValue = undefined;
+            }
+        }
+        const configPath = join(this.home, 'config.json');
+        if (!existsSync(configPath)) {
+            this.applyStatus({
+                ...this.statusValue,
+                phase: 'stopped',
+                error: `The Ark Code agent service is not configured. Run "arkcode setup" to create ${configPath}.`,
+                updatedAt: Date.now()
+            }, 'start', true);
+            return this.currentStatus;
+        }
+
+        const result = await this.runCli('start');
+        if (result.code !== 0) {
+            const status = await this.inspectOnce();
+            this.applyStatus({
+                ...status,
+                error: result.output || `arkcode start exited with code ${result.code}.`
+            }, 'start', true);
+            return this.currentStatus;
+        }
+
+        let status = await this.inspectOnce();
+        for (let attempt = 0; attempt < 6 && status.phase === 'stopped'; attempt += 1) {
+            await delay(500);
+            status = await this.inspectOnce();
+        }
+        this.applyStatus(status, 'start', true);
+        return this.currentStatus;
+    }
+
+    async stop(): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.exclusive(() => this.stopInternal());
+    }
+
+    protected async stopInternal(): Promise<AgentServiceStatus> {
+        const result = await this.runCli('stop');
+        this.clientValue?.clearCookie();
+        this.clearHintsCookie();
+        await this.saveHints();
+        const cliError = result.code === 0 ? undefined : result.output || `arkcode stop exited with code ${result.code}.`;
+        this.applyStatus({
+            ...this.statusValue,
+            phase: 'stopped',
+            error: cliError,
+            updatedAt: Date.now()
+        }, 'stop', true);
+        const status = await this.inspectOnce();
+        this.applyStatus(cliError ? { ...status, error: cliError } : status, 'probe');
+        return this.currentStatus;
+    }
+
+    /** Probes once and emits only when the phase, URL or version changed. */
+    protected async probe(): Promise<AgentServiceStatus> {
+        if (this.disposed || this.pendingOperations > 0) {
+            return this.currentStatus;
+        }
+        const generation = this.generation;
+        const status = await this.inspectOnce();
+        if (generation !== this.generation) {
+            return this.currentStatus;
+        }
+        this.applyStatus(status, 'probe');
+        return this.currentStatus;
+    }
+
+    /**
+     * Runs one lifecycle operation at a time and invalidates probes that started before it.
+     * The frontend polls `getStatus` every two seconds, so a connect or start must not race
+     * with a health probe of the previous URL.
+     */
+    protected exclusive<T>(task: () => Promise<T>): Promise<T> {
+        this.generation += 1;
+        this.pendingOperations += 1;
+        const result = this.operationQueue.catch(() => undefined).then(async () => {
+            // Join a probe that already talks to the previous URL so the operation sees its own state.
+            if (this.probing) {
+                await this.probing.catch(() => undefined);
+            }
+            return task();
+        });
+        this.operationQueue = result.then(() => undefined, () => undefined).finally(() => {
+            this.pendingOperations -= 1;
+        });
+        return result;
+    }
+
+    protected async inspectOnce(): Promise<AgentServiceStatus> {
+        if (this.probing) {
+            return this.probing;
+        }
+        const task = this.runProbe().catch(error => ({
+            ...this.statusValue,
+            phase: 'unreachable' as const,
+            error: describeError(error),
+            updatedAt: Date.now()
+        })).finally(() => {
+            if (this.probing === task) {
+                this.probing = undefined;
+            }
+        });
+        this.probing = task;
+        return task;
+    }
+
+    protected async runProbe(): Promise<AgentServiceStatus> {
+        const url = this.statusValue.url;
+        const http = this.httpFor(url);
+        const client = new AgentServiceClient(http);
+        const base = {
+            ...this.statusValue,
+            url,
+            logPath: this.logPath,
+            updatedAt: Date.now()
+        };
+
+        let health: ServiceHealth;
+        try {
+            health = await client.health();
+        } catch (error) {
+            return {
+                ...base,
+                phase: isConnectionRefused(error) ? 'stopped' : 'unreachable',
+                version: '',
+                home: '',
+                error: describeError(error)
+            };
+        }
+        const version = typeof health.version === 'string' ? health.version : '';
+        const home = typeof health.home === 'string' ? health.home : '';
+        if (!http.cookie) {
+            return { ...base, phase: 'unauthorized', version, home, error: undefined };
+        }
+        try {
+            const session: ServiceSessionAuth = await client.session();
+            return {
+                ...base,
+                phase: 'connected',
+                version,
+                home,
+                ...(session.username ? { username: session.username } : {}),
+                error: undefined
+            };
+        } catch (error) {
+            if (error instanceof AgentServiceHttpError && error.statusCode === 401) {
+                return {
+                    ...base,
+                    phase: 'unauthorized',
+                    version,
+                    home,
+                    error: 'The Ark Code agent service login expired. Connect again.'
+                };
+            }
+            return { ...base, phase: 'unreachable', version, home, error: describeError(error) };
+        }
+    }
+
+    protected httpFor(url: string): AgentServiceHttp {
+        if (this.clientValue && this.clientValue.baseUrl === url) {
+            return this.clientValue;
+        }
+        this.clientValue = new AgentServiceHttp(url, this.hints.cookie);
+        return this.clientValue;
+    }
+
+    protected applyStatus(next: AgentServiceStatus, reason: AgentServiceChangeReason, force = false): void {
+        const previous = this.statusValue;
+        this.statusValue = { ...next, workspace: previous.workspace };
+        const changed = previous.phase !== next.phase || previous.url !== next.url || previous.version !== next.version;
+        if (!changed && !force) {
+            return;
+        }
+        try {
+            this.changeEmitter.fire({ status: this.currentStatus, previous: previous.phase, reason, operationPending: this.pendingOperations > 0 });
+        } catch (error) {
+            console.warn(`[agent-service] cannot deliver the connection change: ${describeError(error)}`);
+        }
+    }
+
+    protected async loadHints(): Promise<void> {
+        const path = join(this.home, 'ide-service.json');
+        try {
+            const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+            if (!isRecord(parsed)) {
+                return;
+            }
+            const hints: ConnectionHints = {};
+            if (typeof parsed.url === 'string' && parsed.url.trim()) {
+                try {
+                    hints.url = normalizeServiceUrl(parsed.url);
+                } catch (error) {
+                    console.warn(`[agent-service] ignoring the stored service URL: ${describeError(error)}`);
+                }
+            }
+            if (typeof parsed.username === 'string') {
+                hints.username = parsed.username;
+            }
+            if (typeof parsed.cookie === 'string' && parsed.cookie.trim()) {
+                hints.cookie = parsed.cookie.trim();
+            }
+            if (typeof parsed.remember === 'boolean') {
+                hints.remember = parsed.remember;
+            }
+            this.hints = hints;
+            if (hints.url) {
+                this.statusValue = { ...this.statusValue, url: hints.url };
+            }
+            if (hints.username) {
+                this.statusValue = { ...this.statusValue, username: hints.username };
+            }
+            if (hints.cookie) {
+                this.clientValue = new AgentServiceHttp(this.statusValue.url, hints.cookie);
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                console.warn(`[agent-service] cannot read connection hints at ${path}: ${describeError(error)}`);
+            }
+        }
+    }
+
+    protected async saveHints(): Promise<void> {
+        const hints: ConnectionHints = {
+            url: this.hints.url ?? this.statusValue.url,
+            username: this.hints.username ?? this.statusValue.username,
+            remember: Boolean(this.hints.remember),
+            ...(this.hints.remember && this.hints.cookie ? { cookie: this.hints.cookie } : {})
+        };
+        const path = join(this.home, 'ide-service.json');
+        try {
+            await mkdir(this.home, { recursive: true, mode: 0o700 });
+            const temporary = `${path}.${process.pid}.tmp`;
+            await writeFile(temporary, `${JSON.stringify(hints, null, 2)}\n`, { mode: 0o600 });
+            await rename(temporary, path);
+        } catch (error) {
+            console.warn(`[agent-service] cannot save connection hints at ${path}: ${describeError(error)}`);
+        }
+    }
+
+    protected clearHintsCookie(): void {
+        this.hints = { ...this.hints, cookie: undefined };
+    }
+
+    protected async runCli(action: 'start' | 'stop'): Promise<CliResult> {
+        const invocation = this.resolveCli();
+        const args = [...invocation.args, action];
+        console.info(`[agent-service] running ${action}: ${invocation.command} ${args.join(' ')}`);
+        return new Promise<CliResult>(resolveResult => {
+            let output = '';
+            let settled = false;
+            let timer: NodeJS.Timeout | undefined;
+            const append = (chunk: Buffer): void => {
+                output = `${output}${chunk.toString('utf8')}`;
+                if (output.length > OUTPUT_TAIL_CHARS) {
+                    output = output.slice(-OUTPUT_TAIL_CHARS);
+                }
+            };
+            const finish = (code: number): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                if (timer) {
+                    clearTimeout(timer);
+                }
+                resolveResult({ code, output: output.trim().slice(-OUTPUT_TAIL_CHARS) });
+            };
+            let child: ChildProcess;
+            try {
+                child = spawn(invocation.command, args, {
+                    cwd: invocation.cwd,
+                    env: this.cliEnvironment(invocation),
+                    shell: invocation.shell,
+                    windowsHide: true,
+                    stdio: ['ignore', 'pipe', 'pipe']
+                });
+            } catch (error) {
+                output = describeError(error);
+                finish(-1);
+                return;
+            }
+            child.stdout?.on('data', append);
+            child.stderr?.on('data', append);
+            child.once('error', error => {
+                output = `${output}\n${describeError(error)}`;
+                finish(-1);
+            });
+            child.once('close', code => finish(code ?? -1));
+            const timeout = action === 'start' ? START_TIMEOUT_MS : STOP_TIMEOUT_MS;
+            timer = setTimeout(() => {
+                output = `${output}\narkcode ${action} did not exit within ${Math.round(timeout / 1000)} seconds.`;
+                child.kill();
+                finish(-1);
+            }, timeout);
+            timer.unref?.();
+        });
+    }
+
+    protected resolveCli(): CliInvocation {
+        const appRoot = this.resolveAppRoot();
+        const configured = process.env.ARKCODE_AGENT_CLI?.trim();
+        if (configured) {
+            if (/\.(mjs|js|cjs)$/i.test(configured)) {
+                const entry = isAbsolute(configured) ? configured : resolve(appRoot, configured);
+                return { command: process.execPath, args: [entry], shell: false, cwd: appRoot };
+            }
+            const command = process.platform === 'win32' && /\s/.test(configured) && !configured.startsWith('"')
+                ? `"${configured}"`
+                : configured;
+            return { command, args: [], shell: process.platform === 'win32', cwd: appRoot };
+        }
+        const bundled = join(appRoot, 'bin', 'arkcode.mjs');
+        if (existsSync(bundled)) {
+            return { command: process.execPath, args: [bundled], shell: false, cwd: appRoot };
+        }
+        return { command: 'arkcode', args: [], shell: process.platform === 'win32', cwd: appRoot };
+    }
+
+    /**
+     * Finds the `app` directory from the compiled backend location.
+     *
+     * Theia loads the extension from `packages/agents/lib/backend/agent-service`; a bundled
+     * backend may instead live in `app/lib/backend/agent-service`. Both layouts are checked
+     * through the CLI entry point.
+     */
+    protected resolveAppRoot(): string {
+        const candidates = [
+            resolve(__dirname, '..', '..', '..', '..', '..'),
+            resolve(__dirname, '..', '..', '..'),
+            resolve(process.cwd())
+        ];
+        return candidates.find(candidate => existsSync(join(candidate, 'bin', 'arkcode.mjs'))) ?? candidates[0];
+    }
+
+    protected cliEnvironment(invocation: CliInvocation): NodeJS.ProcessEnv {
+        const env: NodeJS.ProcessEnv = { ...process.env, ARKCODE_HOME: this.home };
+        if (invocation.command === process.execPath && process.versions.electron) {
+            env.ELECTRON_RUN_AS_NODE = '1';
+        }
+        return env;
+    }
+}
+
+/** ARKCODE_HOME of the IDE, defaulting to the same directory as the service CLI. */
+export function resolveAgentServiceHome(): string {
+    const configured = process.env.ARKCODE_HOME?.trim();
+    return resolve(configured || join(homedir(), '.arkcode'));
+}
+
+/** Reads the service URL from `<home>/config.json`; falls back to the documented default. */
+export function readConfiguredServiceUrl(home: string): string {
+    try {
+        const parsed = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')) as unknown;
+        if (!isRecord(parsed) || !isRecord(parsed.listen)) {
+            return 'https://127.0.0.1:8444';
+        }
+        const rawHost = typeof parsed.listen.host === 'string' && parsed.listen.host.trim() ? parsed.listen.host.trim() : '127.0.0.1';
+        const host = rawHost === '0.0.0.0' || rawHost === '::' || rawHost === '[::]' ? '127.0.0.1' : rawHost;
+        const rawPort = parsed.listen.port;
+        const port = typeof rawPort === 'number' && Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65_536 ? rawPort : 8444;
+        const formatted = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+        return `https://${formatted}:${port}`;
+    } catch {
+        return 'https://127.0.0.1:8444';
+    }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function describeError(error: unknown): string {
+    if (error instanceof AgentServiceHttpError || error instanceof Error) {
+        return error.message;
+    }
+    return String(error);
+}
+
+function delay(milliseconds: number): Promise<void> {
+    return new Promise(resolveDelay => {
+        const timer = setTimeout(resolveDelay, milliseconds);
+        timer.unref?.();
+    });
+}

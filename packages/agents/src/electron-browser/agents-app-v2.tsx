@@ -3,9 +3,11 @@ import { OpenerService } from '@theia/core/lib/browser';
 import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { StorageService } from '@theia/core/lib/browser/storage-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
+import { CommandService } from '@theia/core/lib/common/command';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
+import type { AgentServicePhase, AgentServiceStatus } from '../common/agent-service-api';
 import type { SessionInfo } from '../common/agents-types';
 import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
 import {
@@ -24,6 +26,8 @@ import {
     type ParsedSessionLink,
     type AgentsSettingsSection
 } from '../ui';
+import { AgentServiceFrontendStatus } from './agent-service-connection';
+import { AGENT_SERVICE_COMMANDS, AGENT_SERVICE_STATUS_PROBE_ARGUMENT } from './agents-service-contribution';
 import { AgentsConnection } from './agents-connection';
 import { agentsStorageAdapter, AgentsPlatform, AgentsService } from './agents-platform';
 import './agents-shell.css';
@@ -106,6 +110,12 @@ export class AgentsAppV2 implements AppContribution {
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService;
 
+    @inject(AgentServiceFrontendStatus)
+    protected readonly serviceStatus: AgentServiceFrontendStatus;
+
+    @inject(CommandService)
+    protected readonly commandService: CommandService;
+
     /** Store holder that outlives the React tree, because an app switch unmounts that tree. */
     protected shellSession: AgentsShellSession | undefined;
 
@@ -139,6 +149,8 @@ export class AgentsAppV2 implements AppContribution {
             clipboardService={this.clipboardService}
             themeService={this.themeService}
             workspaceService={this.workspaceService}
+            serviceStatus={this.serviceStatus}
+            commandService={this.commandService}
         />;
     }
 }
@@ -151,6 +163,8 @@ interface AgentsShellProps {
     clipboardService: ClipboardService;
     themeService: ThemeService;
     workspaceService: WorkspaceService;
+    serviceStatus: AgentServiceFrontendStatus;
+    commandService: CommandService;
 }
 
 function AgentsShell(props: AgentsShellProps): React.ReactElement {
@@ -170,6 +184,15 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     });
     const [sidebarResizing, setSidebarResizing] = React.useState(false);
     const [theme, setTheme] = React.useState<'light' | 'dark'>(() => currentTheme(props.themeService));
+    const [serviceStatus, setServiceStatus] = React.useState<AgentServiceStatus>(() => props.serviceStatus.current);
+    const serviceConnected = serviceStatus.phase === 'connected';
+
+    // The status poller of the shell is the only source of the connection phase.
+    React.useEffect(() => {
+        setServiceStatus(props.serviceStatus.current);
+        const disposable = props.serviceStatus.onDidChange(status => setServiceStatus(status));
+        return () => disposable.dispose();
+    }, [props.serviceStatus]);
 
     const selectSession = React.useCallback(async (sessionId: string, options?: AgentsSessionOpenOptions): Promise<void> => {
         setSettingsOpen(false);
@@ -252,9 +275,16 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         }
     }, [store]);
 
-    // The remote backend starts with its install directory, so the shell follows the folder opened in Theia.
-    // Refreshes run one after another, because the restore selection reads the sessions of the loaded workspace.
+    // The service connection owns the workspace binding, so the shell syncs only while connected.
+    // Leaving the connection drops the binding of the backend, which makes the next connected phase
+    // select the folder again. Refreshes run one after another, because the restore selection reads
+    // the sessions of the loaded workspace.
     React.useEffect(() => {
+        if (!serviceConnected) {
+            props.session.workspacePath = undefined;
+            return;
+        }
+        setShellError(undefined);
         let chain: Promise<void> = Promise.resolve();
         const sync = (): void => {
             chain = chain.then(async () => {
@@ -277,7 +307,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         sync();
         const disposable = props.workspaceService.onWorkspaceChanged(() => sync());
         return () => disposable.dispose();
-    }, [props.service, props.session, props.workspaceService, restoreSelection, store]);
+    }, [serviceConnected, props.service, props.session, props.workspaceService, restoreSelection, store]);
 
     React.useEffect(() => {
         const disposable = props.themeService.onDidColorThemeChange(() => setTheme(currentTheme(props.themeService)));
@@ -321,6 +351,17 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const emptyText = !clientState.sessionsLoaded
         ? 'Reading sessions from the agents host.'
         : hasSessions ? 'Pick a session in the left column or start a new one.' : 'Start a session to ask the agent about this workspace.';
+
+    // The offline panel replaces the three-column layout while the service is not connected.
+    // The store of the session stays alive, so a reconnect renders the loaded sessions again.
+    if (!serviceConnected) {
+        return <AgentsUiProvider runtime={{ service: props.service, platform }}>
+            <AgentsServiceOfflineView
+                status={serviceStatus}
+                onExecuteCommand={(commandId, ...args) => void props.commandService.executeCommand(commandId, ...args)}
+            />
+        </AgentsUiProvider>;
+    }
 
     return <AgentsUiProvider runtime={{ service: props.service, platform }}>
         <div
@@ -416,6 +457,58 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             />}
         </div>
     </AgentsUiProvider>;
+}
+
+interface AgentsServiceOfflineViewProps {
+    status: AgentServiceStatus;
+    onExecuteCommand(commandId: string, ...args: unknown[]): void;
+}
+
+/**
+ * Centered panel of the Agent page while the machine-level agent service is not connected.
+ * The three buttons run the frontend service commands, so the panel needs no backend call of its own.
+ */
+function AgentsServiceOfflineView(props: AgentsServiceOfflineViewProps): React.ReactElement {
+    return <div className="arkcode-agents-shell-offline" data-arkcode-agents-offline-phase={props.status.phase}>
+        <div className="arkcode-agents-shell-offline-panel" role="status" aria-live="polite">
+            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={26} /></span>
+            <h2>{offlineTitle(props.status.phase)}</h2>
+            <p>{offlineDescription(props.status.phase)}</p>
+            {props.status.url && <p className="arkcode-agents-shell-offline-url">{props.status.url}</p>}
+            {props.status.error && <p className="arkcode-agents-shell-offline-error" role="alert">{props.status.error}</p>}
+            <div className="arkcode-agents-shell-offline-actions">
+                <button type="button" className="arkcode-agents-shell-offline-action" onClick={() => props.onExecuteCommand(AGENT_SERVICE_COMMANDS.connect.id)}>{AGENT_SERVICE_COMMANDS.connect.label}</button>
+                <button type="button" className="arkcode-agents-shell-offline-action" onClick={() => props.onExecuteCommand(AGENT_SERVICE_COMMANDS.start.id)}>{AGENT_SERVICE_COMMANDS.start.label}</button>
+                <button type="button" className="arkcode-agents-shell-offline-action" onClick={() => props.onExecuteCommand(AGENT_SERVICE_COMMANDS.status.id, AGENT_SERVICE_STATUS_PROBE_ARGUMENT)}>重试</button>
+            </div>
+        </div>
+    </div>;
+}
+
+function offlineTitle(phase: AgentServicePhase): string {
+    switch (phase) {
+        case 'unknown':
+            return 'Agent 服务未连接';
+        case 'unauthorized':
+            return 'Agent 服务未登录';
+        case 'stopped':
+            return 'Agent 服务未运行';
+        default:
+            return 'Agent 服务不可用';
+    }
+}
+
+function offlineDescription(phase: AgentServicePhase): string {
+    switch (phase) {
+        case 'unknown':
+            return 'The IDE has not connected to the machine-level agent service yet. Start the service or connect to a running one.';
+        case 'unauthorized':
+            return 'Sign in to the machine-level agent service to load this workspace.';
+        case 'stopped':
+            return 'The agent service is not running. Start it, then connect.';
+        default:
+            return 'The IDE cannot reach the agent service. Check the URL and the service log, then retry.';
+    }
 }
 
 interface AgentsSessionPaneProps {

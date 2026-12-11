@@ -337,3 +337,117 @@
     opacity: .5;
     cursor: default;
 }
+
+/*
+ * Offline panel of the Agent page.
+ * The shell renders this panel instead of the three-column layout while the machine-level agent
+ * service is not connected, so the classes stay outside the `arkcode-agents-shell-` layout rules
+ * and use the Theia palette directly.
+ */
+
+.arkcode-agents-shell-offline {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    padding: 32px;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    color: var(--theia-foreground);
+    background: var(--theia-editor-background);
+    font: inherit;
+}
+
+.arkcode-agents-shell-offline-panel {
+    width: min(100%, 460px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 9px;
+    text-align: center;
+}
+
+.arkcode-agents-shell-offline-mark {
+    width: 46px;
+    height: 46px;
+    margin-bottom: 2px;
+    display: grid;
+    place-items: center;
+    color: var(--theia-editorWarning-foreground, var(--theia-charts-yellow, #cca700));
+    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
+    border-radius: 12px;
+    background: var(--theia-editorWidget-background, var(--theia-editor-background));
+}
+
+.arkcode-agents-shell-offline-panel h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.arkcode-agents-shell-offline-panel > p {
+    margin: 0;
+    max-width: 420px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.arkcode-agents-shell-offline-url {
+    padding: 3px 8px;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
+    border-radius: 5px;
+    background: var(--theia-editorWidget-background, var(--theia-editor-background));
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11px;
+}
+
+.arkcode-agents-shell-offline-error {
+    color: var(--theia-errorForeground, #f48771);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-shell-offline-actions {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.arkcode-agents-shell-offline-action {
+    min-height: 30px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--theia-button-foreground, #fff);
+    border: 0;
+    border-radius: 6px;
+    background: var(--theia-button-background, #0e639c);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.arkcode-agents-shell-offline-action:hover {
+    background: var(--theia-button-hoverBackground, #1177bb);
+}
+
+.arkcode-agents-shell-offline-action:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: 2px;
+}
+
+/* The connect action is primary; start and retry stay secondary. */
+.arkcode-agents-shell-offline-action + .arkcode-agents-shell-offline-action {
+    color: var(--theia-foreground);
+    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
+    background: var(--theia-editorWidget-background, var(--theia-editor-background));
+}
+
+.arkcode-agents-shell-offline-action + .arkcode-agents-shell-offline-action:hover {
+    background: var(--theia-toolbar-hoverBackground, rgba(128, 128, 128, .16));
+}

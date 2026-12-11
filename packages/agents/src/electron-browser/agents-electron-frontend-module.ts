@@ -1,11 +1,15 @@
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
+import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging/ws-connection-provider';
 import { CommandContribution } from '@theia/core/lib/common/command';
 import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import '@xterm/xterm/css/xterm.css';
+import { agentServiceConnectionPath, type AgentServiceConnectionService } from '../common/agent-service-api';
 import { agentsServicePath, type AgentsClient } from '../common/agents-api';
 import '../ui/style/agents.css';
 import '../ui/style/terminal.css';
+import { AgentServiceConnection, AgentServiceFrontendStatus } from './agent-service-connection';
+import { AgentsServiceContribution } from './agents-service-contribution';
 import { AgentsAppV2, AgentsService } from './agents-app-v2';
 import { AgentsConnection } from './agents-connection';
 import { AgentsPasteContribution } from './agents-paste-contribution';
@@ -19,6 +23,14 @@ export default new ContainerModule((bind: interfaces.Bind) => {
         agentsServicePath,
         context.container.get<AgentsClient>(AgentsConnection)
     )).inSingletonScope();
+    bind(AgentServiceConnection).toDynamicValue(context => WebSocketConnectionProvider.createProxy<AgentServiceConnectionService>(
+        context.container,
+        agentServiceConnectionPath
+    )).inSingletonScope();
+    bind(AgentServiceFrontendStatus).toSelf().inSingletonScope();
+    bind(AgentsServiceContribution).toSelf().inSingletonScope();
+    bind(CommandContribution).toService(AgentsServiceContribution);
+    bind(FrontendApplicationContribution).toService(AgentsServiceContribution);
     bind(AgentsAppV2).toSelf().inSingletonScope();
     bind(AppContribution).toService(AgentsAppV2);
     bind(AgentsPasteContribution).toSelf().inSingletonScope();

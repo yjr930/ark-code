@@ -1,0 +1,315 @@
+import type {
+    AgentSnapshot,
+    ExtensionDiagnostic,
+    ExtensionView,
+    GlobalPreferences,
+    GlobalSettings,
+    McpServerView,
+    ModelOption,
+    ModelPreferences,
+    QueueState,
+    SessionGroup,
+    SessionInfo,
+    SessionModelOption,
+    SkillDiagnostic,
+    SkillSelection,
+    SkillView,
+    SubscriptionAuthFlow,
+    TerminalInfo,
+    Workspace
+} from '../../common/agents-types';
+import type { QuestionGroupState } from '../../common/questions';
+import type { SubagentSessionState } from '../../common/subagent-types';
+
+/**
+ * Payloads of the machine-level Ark Code agent service.
+ *
+ * The service serializes its own types with Fastify, so these interfaces describe the
+ * JSON shapes the IDE backend receives. Types that already exist in `common` are reused
+ * and only the service-only fields are declared here.
+ */
+
+export interface ServiceHealth {
+    status?: string;
+    version?: string;
+    home?: string;
+}
+
+export interface ServiceSessionAuth {
+    authenticated?: boolean;
+    username?: string;
+}
+
+export type ServiceWorkspace = Workspace;
+
+export interface ServiceSessionStatus {
+    id: string;
+    state: 'ready' | 'running' | 'error';
+    waitingForAnswer?: boolean;
+    waitingForApproval?: boolean;
+    runtimeId?: string;
+    statusRevision: number;
+    updateRevision: number;
+    errorMessage?: string;
+}
+
+/** Approval request that the service keeps until the Web UI or a client decides it. */
+export interface ServiceApprovalRequest {
+    approvalId: string;
+    toolCallId: string;
+    anchorToolCallId: string;
+    toolName: string;
+    command: string;
+    matched: string;
+    sessionId: string;
+    sessionLink?: string;
+    sessionTitle?: string;
+    requestedAt: number;
+}
+
+/**
+ * Snapshot Session payload. It extends the IDE view with service-only fields that the
+ * IDE cannot render yet; `session-stream.ts` removes them and merges the question lists.
+ */
+export interface ServiceSnapshotSession extends AgentSnapshot {
+    messageSliceOffset?: number;
+    cacheRetention?: unknown;
+    modelPresetId?: unknown;
+    activity?: unknown;
+    modelSpeed?: unknown;
+    backgroundQuestions?: QuestionGroupState[];
+    approvals?: ServiceApprovalRequest[];
+    waitingForApproval?: boolean;
+}
+
+export interface ServiceSnapshotFrame {
+    type: 'snapshot';
+    session: ServiceSnapshotSession;
+}
+
+export interface ServiceAgentEventFrame {
+    type: 'agent-event';
+    event: unknown;
+}
+
+export interface ServiceQueueFrame {
+    type: 'queue-state';
+    queue: QueueState['queue'];
+    queueRevision: number;
+    confirmedOperationId?: string;
+}
+
+export interface ServiceSubagentFrame {
+    type: 'subagent-state';
+    subagents: SubagentSessionState;
+}
+
+export interface ServiceNoticeFrame {
+    type: 'notice';
+    message?: string;
+}
+
+export interface ServiceSessionDeletedFrame {
+    type: 'session-deleted';
+}
+
+export interface ServiceErrorFrame {
+    type: 'error';
+    message?: string;
+}
+
+export interface ServiceIgnoredFrame {
+    type: 'ping' | 'model-presets' | 'model-speed' | 'session-meta';
+    message?: string;
+    modelPresets?: unknown;
+    modelSpeed?: unknown;
+    groups?: unknown;
+}
+
+export type ServiceAgentFrame =
+    | ServiceSnapshotFrame
+    | ServiceAgentEventFrame
+    | ServiceQueueFrame
+    | ServiceSubagentFrame
+    | ServiceNoticeFrame
+    | ServiceSessionDeletedFrame
+    | ServiceErrorFrame
+    | ServiceIgnoredFrame;
+
+export interface ServiceReadyFrame {
+    type: 'ready';
+    terminal: TerminalInfo;
+    data: string;
+    offset: number;
+}
+
+export interface ServiceTerminalOutputFrame {
+    type: 'output';
+    data: string;
+    offset: number;
+}
+
+export interface ServiceTerminalExitFrame {
+    type: 'exit';
+    exitCode: number;
+}
+
+export interface ServiceTerminalClosedFrame {
+    type: 'closed';
+}
+
+export interface ServiceTerminalErrorFrame {
+    type: 'error';
+    message?: string;
+    code?: string;
+    offset?: number;
+}
+
+export type ServiceTerminalFrame =
+    | ServiceReadyFrame
+    | ServiceTerminalOutputFrame
+    | ServiceTerminalExitFrame
+    | ServiceTerminalClosedFrame
+    | ServiceTerminalErrorFrame;
+
+export interface ServiceSessionsResponse {
+    sessions: SessionInfo[];
+}
+
+export interface ServiceStatusesResponse {
+    statuses: ServiceSessionStatus[];
+}
+
+export interface ServiceGroupsResponse {
+    groups: SessionGroup[];
+}
+
+export interface ServiceSessionMetadata {
+    name?: string;
+    pinned: boolean;
+    archived: boolean;
+    groups: string[];
+    updatedAt?: string;
+}
+
+export interface ServiceModelListResponse {
+    models: ModelOption[];
+}
+
+export interface ServiceSessionModelListResponse {
+    models: SessionModelOption[];
+}
+
+export interface ServiceModelRefreshResponse {
+    preferences?: ModelPreferences;
+    added?: string[];
+    errors?: Array<{ provider: string; message: string }>;
+}
+
+export interface ServiceSkillsResponse {
+    builtin: SkillView[];
+    global: SkillView[];
+    workspace: SkillView[];
+    diagnostics: SkillDiagnostic[];
+}
+
+export interface ServiceSkillsSaveResponse extends Partial<ServiceSkillsResponse> {
+    selection: SkillSelection;
+    reloaded?: number;
+}
+
+export interface ServiceExtensionsResponse {
+    directory: string;
+    extensions: ExtensionView[];
+    diagnostics: ExtensionDiagnostic[];
+}
+
+export interface ServiceMcpResponse {
+    servers: McpServerView[];
+    errors: string[];
+}
+
+export interface ServiceTerminalsResponse {
+    terminals: TerminalInfo[];
+}
+
+export type ServiceSubscriptionAuthFlow = SubscriptionAuthFlow;
+
+export type ServiceGlobalSettings = GlobalSettings;
+
+/** `/api/settings/preferences` response. The service keeps the skill selection here. */
+export interface ServicePreferencesResponse {
+    agent: GlobalPreferences['agent'];
+    files: GlobalPreferences['files'];
+    terminal: GlobalPreferences['terminal'];
+    skills?: SkillSelection;
+}
+
+export interface ServiceGlobalSettingsInput {
+    provider: string;
+    model: string;
+    thinkingLevel: GlobalSettings['thinkingLevel'];
+    steeringMode: GlobalSettings['steeringMode'];
+    followUpMode: GlobalSettings['followUpMode'];
+    compactionEnabled: boolean;
+    retryEnabled: boolean;
+    apiKey?: string;
+}
+
+/** Attachment payload accepted by the agent WebSocket prompt command. */
+export interface ServicePromptAttachment {
+    name: string;
+    mimeType: string;
+    data: string;
+}
+
+/** Command sent over the agent WebSocket. The service ignores unknown command types. */
+export interface ServiceSessionCommand {
+    type: string;
+    [key: string]: unknown;
+}
+
+export interface ServiceFileSearchEntry {
+    path: string;
+    score: number;
+}
+
+export interface ServiceFileSearchResponse {
+    query: string;
+    entries: ServiceFileSearchEntry[];
+    matches: number;
+    total: number;
+    truncated: boolean;
+    source: string;
+    builtAt: number;
+    cached: boolean;
+}
+
+export interface ServiceFileLink {
+    input: string;
+    path: string;
+    type: 'file' | 'directory';
+}
+
+export interface ServiceFileLinksResponse {
+    links: ServiceFileLink[];
+}
+
+export interface ServiceRollbackView {
+    id: string;
+    targetId: string;
+    restoreEntryId: string;
+    draft: string;
+}
+
+export interface ServiceForkResponse {
+    id: string;
+}
+
+export interface ServiceCreateSessionResponse {
+    id: string;
+}
+
+export interface ServiceQueueResponse extends QueueState {
+    text?: string;
+}
