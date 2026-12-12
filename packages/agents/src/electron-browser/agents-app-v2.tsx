@@ -469,6 +469,9 @@ interface AgentsServiceOfflineViewProps {
  * The three buttons run the frontend service commands, so the panel needs no backend call of its own.
  */
 function AgentsServiceOfflineView(props: AgentsServiceOfflineViewProps): React.ReactElement {
+    if (props.status.phase === 'incompatible') {
+        return <AgentsServiceIncompatibleView {...props} />;
+    }
     return <div className="arkcode-agents-shell-offline" data-arkcode-agents-offline-phase={props.status.phase}>
         <div className="arkcode-agents-shell-offline-panel" role="status" aria-live="polite">
             <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={26} /></span>
@@ -485,6 +488,39 @@ function AgentsServiceOfflineView(props: AgentsServiceOfflineViewProps): React.R
     </div>;
 }
 
+/**
+ * Blocking panel of a service whose `serviceApi` this IDE does not speak.
+ * Connecting cannot succeed, so the panel shows both versions and the supported range,
+ * and the only action probes the service again after one of the two sides was updated.
+ */
+function AgentsServiceIncompatibleView(props: AgentsServiceOfflineViewProps): React.ReactElement {
+    const status = props.status;
+    return <div className="arkcode-agents-shell-offline" data-arkcode-agents-offline-phase={status.phase}>
+        <div className="arkcode-agents-shell-offline-panel" role="alert" aria-live="assertive">
+            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={26} /></span>
+            <h2>Agent 服务版本不兼容</h2>
+            <p>This IDE and the running agent service use different service API versions. Update the IDE or the service to matching versions, then probe again.</p>
+            {status.url && <p className="arkcode-agents-shell-offline-url">{status.url}</p>}
+            <p>服务版本: {status.version || 'unknown'}</p>
+            <p>服务 serviceApi: {formatServiceApi(status.serviceApi)}</p>
+            <p>IDE 版本: {status.clientVersion || 'unknown'}</p>
+            <p>IDE 支持的 serviceApi: {formatServiceApiRange(status.supportedServiceApi)}</p>
+            {status.error && <p className="arkcode-agents-shell-offline-error" role="alert">{status.error}</p>}
+            <div className="arkcode-agents-shell-offline-actions">
+                <button type="button" className="arkcode-agents-shell-offline-action" onClick={() => props.onExecuteCommand(AGENT_SERVICE_COMMANDS.status.id, AGENT_SERVICE_STATUS_PROBE_ARGUMENT)}>重试探测</button>
+            </div>
+        </div>
+    </div>;
+}
+
+function formatServiceApi(value: number | undefined): string {
+    return value === undefined ? 'not reported' : String(value);
+}
+
+function formatServiceApiRange(value: number[] | undefined): string {
+    return value?.length ? value.join(', ') : 'unknown';
+}
+
 function offlineTitle(phase: AgentServicePhase): string {
     switch (phase) {
         case 'unknown':
@@ -493,6 +529,8 @@ function offlineTitle(phase: AgentServicePhase): string {
             return 'Agent 服务未登录';
         case 'stopped':
             return 'Agent 服务未运行';
+        case 'incompatible':
+            return 'Agent 服务版本不兼容';
         default:
             return 'Agent 服务不可用';
     }
@@ -506,6 +544,8 @@ function offlineDescription(phase: AgentServicePhase): string {
             return 'Sign in to the machine-level agent service to load this workspace.';
         case 'stopped':
             return 'The agent service is not running. Start it, then connect.';
+        case 'incompatible':
+            return 'The running agent service uses a service API version that this IDE does not support. Update the IDE or the service.';
         default:
             return 'The IDE cannot reach the agent service. Check the URL and the service log, then retry.';
     }

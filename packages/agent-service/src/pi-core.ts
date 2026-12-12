@@ -1,30 +1,13 @@
-import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
-import { dirname, join, posix, resolve, win32 } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { arkHome, piArkAgentDir } from "./config.js";
+import type { ComponentService } from "./components.js";
 
-const exec = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const releasePath = join(projectRoot, "RELEASE.json");
-const releasePlatformPath = join(projectRoot, "scripts", "platform.mjs");
-const releaseCliPath = join(projectRoot, "scripts", "arkcode-agent.mjs");
 const localCliPath = join(projectRoot, "bin", "arkcode.mjs");
-const repository = process.env.ARKCODE_RELEASE_REPOSITORY || "yjr930/ark-code";
-
-function releaseMachineAvailable(): boolean {
-  return existsSync(releasePath) && existsSync(releasePlatformPath) && existsSync(releaseCliPath);
-}
-
-interface ReleaseManifest {
-  version: string;
-  piCoreVersion: string;
-  platform: string;
-  architecture: string;
-  builtAt: string;
-}
 
 function packageRoot(packageName: string): string {
   let current = dirname(fileURLToPath(import.meta.resolve(packageName)));
@@ -40,34 +23,18 @@ async function jsonFile<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, "utf8")) as T;
 }
 
-async function currentVersion(): Promise<string> {
-  return (await jsonFile<{ version: string }>(join(projectRoot, "package.json"))).version;
-}
-
-async function latestRelease(): Promise<{ version: string; url: string } | undefined> {
-  const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, { headers: { Accept: "application/vnd.github+json", "User-Agent": "Ark Code" }, signal: AbortSignal.timeout(30000) });
-  if (response.status === 404) return undefined;
-  if (!response.ok) throw new Error(`GitHub Releases returned HTTP ${response.status}`);
-  const release = await response.json() as { tag_name?: string; html_url?: string };
-  if (!release.tag_name) return undefined;
-  return { version: release.tag_name.replace(/^v/, ""), url: release.html_url || `https://github.com/${repository}/releases/tag/${release.tag_name}` };
-}
-
-function commandMessage(error: unknown): string {
-  const message = typeof error === "object" && error !== null && "stderr" in error && typeof error.stderr === "string" && error.stderr.trim() ? error.stderr.trim() : error instanceof Error ? error.message : String(error);
-  return message.length > 4000 ? `${message.slice(0, 4000)}…` : message;
+async function currentSourceVersion(): Promise<string> {
+  try {
+    return (await jsonFile<{ version: string }>(join(projectRoot, "package.json"))).version;
+  } catch {
+    return "0.0.0";
+  }
 }
 
 function commandPrefix(cliPath: string, nodePath = process.execPath, platform: NodeJS.Platform = process.platform): string {
   if (platform === "win32") return `& '${nodePath.replaceAll("'", "''")}' '${cliPath.replaceAll("'", "''")}'`;
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   return `${quote(nodePath)} ${quote(cliPath)}`;
-}
-
-export function releaseCommandPrefix(cli: string, prefix: string, portable: boolean, nodePath = process.execPath, platform: NodeJS.Platform = process.platform): string {
-  if (!portable) return cli;
-  const launcher = (platform === "win32" ? win32 : posix).join(prefix, "bin", `${cli}.mjs`);
-  return commandPrefix(launcher, nodePath, platform);
 }
 
 export type ReleaseUpdateStage = "idle" | "checking" | "downloading" | "verifying" | "installing" | "ready" | "restarting";
@@ -83,170 +50,83 @@ export interface ReleaseUpdateProgress {
   updatedAt: number;
 }
 
-const megabyte = 1024 * 1024;
-
 export function idleUpdateProgress(): ReleaseUpdateProgress {
   return { stage: "idle", message: "", receivedBytes: 0, totalBytes: 0, log: [], updatedAt: 0 };
 }
 
-/** Maps one status line of `arkcode-agent update` onto the progress shown in Settings. */
-export function applyUpdateLine(progress: ReleaseUpdateProgress, line: string): ReleaseUpdateProgress {
-  const next = { ...progress, message: line, log: [...progress.log, line].slice(-40), updatedAt: Date.now() };
-  if (line === "Checking the latest Ark Code release") return { ...next, stage: "checking" };
-  const latest = /^Latest Ark Code release: (\S+)$/.exec(line);
-  if (latest) return { ...next, stage: "checking", targetVersion: latest[1] };
-  if (line.startsWith("Downloading ")) return { ...next, stage: "downloading", receivedBytes: 0, totalBytes: 0 };
-  const downloaded = /^Downloaded ([\d.]+) MB(?: of ([\d.]+) MB)?$/.exec(line);
-  if (downloaded) {
-    return { ...next, stage: "downloading", receivedBytes: Math.round(Number(downloaded[1]) * megabyte), totalBytes: downloaded[2] ? Math.round(Number(downloaded[2]) * megabyte) : progress.totalBytes };
-  }
-  if (line.startsWith("Verifying ")) return { ...next, stage: "verifying" };
-  if (line.startsWith("Installing ")) return { ...next, stage: "installing" };
-  const updated = /^Ark Code updated to (\S+)$/.exec(line);
-  if (updated) return { ...next, stage: "ready", targetVersion: updated[1], message: `Ark Code ${updated[1]} is ready to restart` };
-  const current = /^Ark Code (\S+) is already current$/.exec(line);
-  if (current) return { ...next, stage: "ready", targetVersion: current[1], message: `Ark Code ${current[1]} is already current` };
-  return next;
-}
-
 export class PiCoreService {
-  private updating = false;
-  private restartTimer?: NodeJS.Timeout;
-  private progress: ReleaseUpdateProgress = idleUpdateProgress();
+  private readonly progress: ReleaseUpdateProgress = idleUpdateProgress();
 
-  async info(checkLatest = false) {
+  constructor(private readonly components: ComponentService) {}
+
+  async info(_checkLatest = false) {
     const corePath = packageRoot("@earendil-works/pi-coding-agent");
-    const coreVersion = (await jsonFile<{ version: string }>(join(corePath, "package.json"))).version;
-    const manifest = existsSync(releasePath) ? await jsonFile<ReleaseManifest>(releasePath) : undefined;
-    const version = manifest?.version || await currentVersion();
-    const installPath = await realpath(projectRoot).catch(() => projectRoot);
-    const installedRelease = releaseMachineAvailable();
-    const channel = version.includes("-") ? "development" : "stable";
-    let previousVersion: string | undefined = undefined;
-    let latest: { version: string; url: string } | undefined = undefined;
-    let commands: Record<string, string>;
-    if (installedRelease) {
-      const prefix = process.env.ARKCODE_INSTALL_PREFIX || resolve(installPath, "../..");
-      const { readReleaseState } = await import(pathToFileURL(releasePlatformPath).href) as { readReleaseState: (prefix: string) => Promise<{ current?: string; previous?: string }> };
-      const previous = (await readReleaseState(prefix)).previous;
-      const previousManifestPath = previous ? join(previous, "RELEASE.json") : undefined;
-      const cli = releaseCommandPrefix(process.env.ARKCODE_CLI_NAME || "arkcode-agent", prefix, process.env.ARKCODE_PORTABLE === "1" || process.platform !== "linux", process.env.ARKCODE_NODE_PATH || process.execPath);
-      previousVersion = previousManifestPath && existsSync(previousManifestPath) ? (await jsonFile<ReleaseManifest>(previousManifestPath)).version : undefined;
-      latest = checkLatest ? await latestRelease() : undefined;
-      commands = {
-        update: `${cli} update`,
-        rollback: `${cli} rollback`,
-        status: `${cli} status`,
-        logs: `${cli} logs`,
-        restart: `${cli} restart`,
+    const packageCoreVersion = (await jsonFile<{ version: string }>(join(corePath, "package.json"))).version;
+
+    if (this.components.installed && this.components.prefix) {
+      const prefix = this.components.prefix;
+      const manifest = await this.components.serviceManifest();
+      const version = manifest?.version ?? this.components.registry?.components["agent-service"].version ?? await currentSourceVersion();
+      const previousVersion = await this.components.previousServiceVersion();
+      const cli = commandPrefix(join(prefix, "bin", "arkcode.mjs"));
+      return {
+        version,
+        coreVersion: manifest?.piCoreVersion ?? packageCoreVersion,
+        corePath,
+        agentDir: piArkAgentDir,
+        dataDir: arkHome,
+        installPath: prefix,
+        installedRelease: true,
+        channel: version.includes("-") ? "development" : "stable",
+        latestVersion: undefined,
+        latestUrl: undefined,
+        updateAvailable: false,
+        updating: false,
+        updateProgress: this.progress,
+        previousVersion,
+        rollbackAvailable: Boolean(previousVersion),
+        commands: {
+          start: `${cli} start`,
+          stop: `${cli} stop`,
+          restart: `${cli} restart`,
+          status: `${cli} status`,
+          logs: `${cli} logs`,
+        },
       };
-    } else if (existsSync(localCliPath)) {
-      const cli = commandPrefix(localCliPath, process.env.ARKCODE_NODE_PATH || process.execPath);
-      commands = {
-        start: `${cli} start`,
-        stop: `${cli} stop`,
-        restart: `${cli} restart`,
-        status: `${cli} status`,
-        logs: `${cli} logs`,
-      };
-    } else {
-      commands = {};
     }
+
+    const manifest = existsSync(releasePath) ? await jsonFile<{ version: string; piCoreVersion?: string }>(releasePath) : undefined;
+    const version = manifest?.version || await currentSourceVersion();
+    const installPath = await realpath(projectRoot).catch(() => projectRoot);
+    const commands = existsSync(localCliPath)
+      ? (() => {
+        const cli = commandPrefix(localCliPath, process.env.ARKCODE_NODE_PATH || process.execPath);
+        return {
+          start: `${cli} start`,
+          stop: `${cli} stop`,
+          restart: `${cli} restart`,
+          status: `${cli} status`,
+          logs: `${cli} logs`,
+        };
+      })()
+      : {};
     return {
       version,
-      coreVersion,
+      coreVersion: manifest?.piCoreVersion ?? packageCoreVersion,
       corePath,
       agentDir: piArkAgentDir,
       dataDir: arkHome,
       installPath,
-      installedRelease,
-      channel,
-      latestVersion: latest?.version,
-      latestUrl: latest?.url,
-      updateAvailable: Boolean(installedRelease && channel === "stable" && latest?.version && latest.version !== version),
-      updating: this.updating,
+      installedRelease: false,
+      channel: version.includes("-") ? "development" : "stable",
+      latestVersion: undefined,
+      latestUrl: undefined,
+      updateAvailable: false,
+      updating: false,
       updateProgress: this.progress,
-      previousVersion,
-      rollbackAvailable: Boolean(previousVersion),
+      previousVersion: undefined,
+      rollbackAvailable: false,
       commands,
     };
-  }
-
-  async update() {
-    if (this.updating) throw Object.assign(new Error("Ark Code update is already in progress"), { statusCode: 409 });
-    if (!releaseMachineAvailable()) throw Object.assign(new Error("Ark Code updates require an installed release"), { statusCode: 409 });
-    this.updating = true;
-    this.progress = { ...idleUpdateProgress(), stage: "checking", message: "Checking the latest Ark Code release", updatedAt: Date.now() };
-    try {
-      await this.runUpdateCommand();
-      if (this.progress.stage !== "ready") this.progress = { ...this.progress, stage: "ready", message: this.progress.targetVersion ? `Ark Code ${this.progress.targetVersion} is ready to restart` : "The new release is ready to restart", updatedAt: Date.now() };
-      return { ...(await this.info(false)), restartScheduled: false, updateProgress: this.progress };
-    } catch (error) {
-      const message = commandMessage(error);
-      this.progress = { ...this.progress, error: message, message: "The update failed", updatedAt: Date.now() };
-      throw Object.assign(new Error(`Ark Code update failed: ${message}`), { statusCode: 500 });
-    } finally {
-      this.updating = false;
-    }
-  }
-
-  /** Starts the graceful shutdown that boots the installed release, after the user confirmed the restart. */
-  async restartAfterUpdate() {
-    if (this.updating) throw Object.assign(new Error("Ark Code update is already in progress"), { statusCode: 409 });
-    if (this.progress.stage !== "ready" || this.progress.error) throw Object.assign(new Error("No installed update is waiting for a restart"), { statusCode: 409 });
-    this.progress = { ...this.progress, stage: "restarting", message: "Restarting Ark Code", updatedAt: Date.now() };
-    this.scheduleRestart(500);
-    return { restartScheduled: true };
-  }
-
-  private runUpdateCommand(): Promise<void> {
-    return new Promise((resolvePromise, reject) => {
-      const child = spawn(process.execPath, [releaseCliPath, "update", "--no-restart"], { cwd: projectRoot, env: process.env });
-      let stderr = "";
-      let pending = "";
-      const consume = (chunk: string) => {
-        pending += chunk;
-        let index = pending.indexOf("\n");
-        while (index >= 0) {
-          const line = pending.slice(0, index).trimEnd();
-          pending = pending.slice(index + 1);
-          if (line) this.progress = applyUpdateLine(this.progress, line);
-          index = pending.indexOf("\n");
-        }
-      };
-      const timeout = setTimeout(() => child.kill("SIGKILL"), 600000);
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => consume(chunk));
-      child.stderr.on("data", (chunk: string) => { stderr += chunk; consume(chunk); });
-      child.on("error", (error) => { clearTimeout(timeout); reject(error); });
-      child.on("close", (code) => {
-        clearTimeout(timeout);
-        if (pending.trim()) this.progress = applyUpdateLine(this.progress, pending.trimEnd());
-        if (code === 0) resolvePromise();
-        else reject(new Error(stderr.trim() || `arkcode-agent update exited with code ${code}`));
-      });
-    });
-  }
-
-  async rollback() {
-    if (this.updating) throw Object.assign(new Error("Ark Code maintenance is already in progress"), { statusCode: 409 });
-    if (!releaseMachineAvailable()) throw Object.assign(new Error("Ark Code rollback requires an installed release"), { statusCode: 409 });
-    this.updating = true;
-    try {
-      await exec(process.execPath, [releaseCliPath, "rollback", "--no-restart"], { cwd: projectRoot, timeout: 60000, maxBuffer: 1024 * 1024, env: process.env });
-      this.scheduleRestart();
-      return { ...(await this.info(false)), restartScheduled: true, restartDelaySeconds: 5 };
-    } catch (error) {
-      throw Object.assign(new Error(`Ark Code rollback failed: ${commandMessage(error)}`), { statusCode: 500 });
-    } finally {
-      this.updating = false;
-    }
-  }
-
-  private scheduleRestart(delay = 5000) {
-    if (this.restartTimer) clearTimeout(this.restartTimer);
-    this.restartTimer = setTimeout(() => process.emit("SIGTERM", "SIGTERM"), delay);
-    this.restartTimer.unref();
   }
 }

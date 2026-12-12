@@ -9,21 +9,62 @@
  * `desktop` delegates to the unchanged desktop development launcher at
  * app/scripts/arkcode-dev/arkcode.mjs. The service commands never call the desktop launcher.
  *
+ * The CLI also runs from an installed prefix as <prefix>/bin/arkcode.mjs. When
+ * <prefix>/components.json exists, `start` launches the current agent-service release and points
+ * ARKCODE_WEB_DIR at the current agent-web release. Without a prefix or registry the CLI keeps the
+ * source checkout behavior: app/packages/agent-service/dist/index.js and app/lib/agents-web.
+ * The `release` command builds one component artifact and optionally publishes its tag and GitHub
+ * Release; `--no-publish` keeps the artifacts local.
+ *
  * The script uses Node built-ins only.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import https from 'node:https';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+    abandonPending,
+    acquireLock as platformAcquireLock,
+    appendLog,
+    checkRequiredFiles,
+    commitPending,
+    componentReleaseDir,
+    createJob,
+    emptyComponents,
+    installRecordPath,
+    jobLogPath,
+    materializeReleaseArchive,
+    platformTriple,
+    readComponents,
+    readInstallRecord,
+    readJob,
+    readManifest,
+    registryPath,
+    releaseFeedSettings,
+    releaseLock,
+    resolvePrefix,
+    SCHEMA_VERSION,
+    selectReleaseCandidate,
+    stageReleasePayload,
+    updateJob,
+    validateVersion,
+    writeComponents,
+    writeInstallRecord,
+    writePending
+} from './platform.mjs';
 
 const isWindows = process.platform === 'win32';
 const appRoot = dirname(dirname(realpathSync(fileURLToPath(import.meta.url))));
 const serviceDir = join(appRoot, 'packages', 'agent-service');
 const serviceEntry = join(serviceDir, 'dist', 'index.js');
 const servicePackagePath = join(serviceDir, 'package.json');
+const webDir = join(appRoot, 'lib', 'agents-web');
+const webPackagePath = join(appRoot, 'packages', 'agents-web', 'package.json');
+const componentReleaseScript = join(appRoot, 'scripts', 'component-release.mjs');
 const setupScript = join(serviceDir, 'scripts', 'setup.mjs');
 const desktopScript = join(appRoot, 'scripts', 'arkcode-dev', 'arkcode.mjs');
 const appPackagePath = join(appRoot, 'package.json');
@@ -51,17 +92,36 @@ Commands:
   serve                 Run the service in the foreground with inherited stdio.
   setup [args...]       Forward to the service setup script.
   build                 Build the Web UI first, then the service.
+  install [--prefix <path>]
+                        Install the built service and Web into a service prefix.
+  components [--prefix <path>] [--json]
+                        Print component versions and the installed registry.
+  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]
+                        Archive one component and merge the local release feed. Publishes the
+                        component tag and GitHub Release unless --no-publish is set.
+  update <service|web> [--to <version>] [--check] [--allow-prerelease] [--wait]
+                        Update an installed component from the release feed.
+  rollback <service|web> [--to <version>] [--wait]
+                        Roll an installed component back to the previous version.
   desktop <args...>     Delegate to the desktop development launcher.
-  version               Print the app, service and pi SDK versions.
+  version               Print the app, service, web and pi SDK versions.
   help                  Print this help.
 
 Environment:
   ARKCODE_HOME          Service home directory. Default: ${join(homedir(), '.arkcode')}
+  ARKCODE_INSTALL_PREFIX
+                        Installed service prefix. Overrides <home>/install.json.
+  ARKCODE_RELEASE_ALLOW_PRERELEASE
+                        Set to 1 to release a prerelease component version.
 
 Files:
   config                ${configPath}
   state                 ${statePath}
   log                   ${logPath}
+  install record        ${installRecordPath(home)}
+  update feed           ARKCODE_RELEASE_FEED (local directory) or GitHub Releases of
+                        ARKCODE_RELEASE_REPOSITORY (default yjr930/ark-code)
+  release feed          data/releases under the workspace, overridden by release --feed
 
 Startup errors:
   Missing config        Run: arkcode setup --username <name> --password <password> --workspace <path>
@@ -148,18 +208,118 @@ function requireConfig() {
     return config;
 }
 
-function requireServiceBuild() {
-    if (!existsSync(serviceEntry)) {
-        fail(`Service build not found at ${serviceEntry}. Run: arkcode build`);
+function requireServiceBuild(entry = serviceEntry) {
+    if (!existsSync(entry)) {
+        fail(`Service build not found at ${entry}. Run: arkcode build`);
     }
+}
+
+/** Reads the service configuration for an updater and throws instead of exiting. */
+function serviceConfigForUpdate() {
+    const config = readConfig();
+    if (!config.exists) {
+        throw new Error(`No configuration at ${configPath}. Run: arkcode setup --username <name> --password <password> --workspace <path>`);
+    }
+    if (config.error) {
+        throw new Error(`Cannot read configuration at ${configPath}: ${config.error}.`);
+    }
+    return config;
+}
+
+let contextPromise;
+
+/**
+ * Resolves the install prefix and reads the registry once.
+ * Installed mode starts when <prefix>/components.json exists; otherwise the CLI keeps the source
+ * checkout paths and environment.
+ */
+async function loadContext() {
+    if (!contextPromise) {
+        contextPromise = (async () => {
+            let prefix;
+            try {
+                const explicitPrefix = typeof process.env.ARKCODE_INSTALL_PREFIX === 'string' ? process.env.ARKCODE_INSTALL_PREFIX.trim() : '';
+                const bootstrapPrefix = !existsSync(join(appRoot, 'package.json'))
+                    && existsSync(join(appRoot, 'bin', 'arkcode.mjs'))
+                    && existsSync(registryPath(appRoot));
+                if (explicitPrefix) {
+                    prefix = resolve(explicitPrefix);
+                } else if (bootstrapPrefix) {
+                    // A copied bootstrap lives at <prefix>/bin/arkcode.mjs. Use its own registry when
+                    // no env override is present.
+                    prefix = appRoot;
+                } else {
+                    prefix = await resolvePrefix({ env: process.env, home });
+                }
+            } catch (error) {
+                fail(`Cannot resolve the install prefix: ${error.message}`);
+            }
+            let installRecord;
+            try {
+                installRecord = await readInstallRecord(home);
+            } catch (error) {
+                fail(`Cannot read the install record at ${installRecordPath(home)}: ${error.message}`);
+            }
+            const installed = Boolean(prefix && existsSync(registryPath(prefix)));
+            const registry = installed ? await readComponents(prefix) : null;
+            return { prefix, installRecord, installed, registry };
+        })();
+    }
+    return contextPromise;
+}
+
+function installedCurrentRelease(context, component) {
+    const entry = context.registry?.components?.[component];
+    if (!entry || !entry.current) {
+        fail(`No current installed ${component} release in ${registryPath(context.prefix)}. The registry has no current pointer for this component.`);
+    }
+    const directory = resolve(entry.current);
+    if (!existsSync(directory)) {
+        fail(`The installed ${component} release does not exist: ${directory}`);
+    }
+    return directory;
+}
+
+/** Resolves the service entry, working directory and environment for source or installed mode. */
+function serviceRuntime(context) {
+    if (!context.installed) {
+        return {
+            installed: false,
+            entry: serviceEntry,
+            workingDirectory: serviceDir,
+            prefix: null,
+            webDirectory: null
+        };
+    }
+    const serviceRelease = installedCurrentRelease(context, 'agent-service');
+    const webRelease = installedCurrentRelease(context, 'agent-web');
+    if (!existsSync(join(webRelease, 'index.html'))) {
+        fail(`The installed agent-web release has no index.html: ${webRelease}`);
+    }
+    return {
+        installed: true,
+        entry: join(serviceRelease, 'dist', 'index.js'),
+        workingDirectory: serviceRelease,
+        prefix: context.prefix,
+        webDirectory: webRelease
+    };
+}
+
+function serviceEnvironment(runtime) {
+    const environment = { ...process.env, ARKCODE_HOME: home };
+    if (runtime.installed) {
+        environment.ARKCODE_INSTALL_PREFIX = runtime.prefix;
+        environment.ARKCODE_WEB_DIR = runtime.webDirectory;
+    }
+    return environment;
 }
 
 function serviceUrl(port) {
     return `https://127.0.0.1:${port}`;
 }
 
-/** Checks /api/health over HTTPS. The service uses a self-signed certificate. */
-function checkHealth(port, timeoutMilliseconds = 2000) {
+/** Probes /api/health over HTTPS. The service uses a self-signed certificate. */
+function probeHealth(port, timeoutMilliseconds = 2000, host = '127.0.0.1') {
     return new Promise((resolvePromise) => {
         let settled = false;
         const finish = (value) => {
@@ -169,7 +329,7 @@ function checkHealth(port, timeoutMilliseconds = 2000) {
             }
         };
         const request = https.request({
-            host: '127.0.0.1',
+            host,
             port,
             path: '/api/health',
             method: 'GET',
@@ -182,21 +342,32 @@ function checkHealth(port, timeoutMilliseconds = 2000) {
                 body += chunk;
             });
             response.on('end', () => {
+                let parsed = null;
                 try {
-                    finish(response.statusCode === 200 && JSON.parse(body).status === 'ok');
+                    parsed = JSON.parse(body);
                 } catch {
-                    finish(false);
+                    parsed = null;
                 }
+                finish({
+                    healthy: response.statusCode === 200 && parsed?.status === 'ok',
+                    statusCode: response.statusCode ?? 0,
+                    body: parsed,
+                    text: body,
+                });
             });
-            response.on('error', () => finish(false));
+            response.on('error', () => finish({ healthy: false, statusCode: 0, body: null, text: '' }));
         });
         request.on('timeout', () => {
             request.destroy();
-            finish(false);
+            finish({ healthy: false, statusCode: 0, body: null, text: '' });
         });
-        request.on('error', () => finish(false));
+        request.on('error', () => finish({ healthy: false, statusCode: 0, body: null, text: '' }));
         request.end();
     });
+}
+
+async function checkHealth(port, timeoutMilliseconds = 2000) {
+    return (await probeHealth(port, timeoutMilliseconds)).healthy;
 }
 
 async function waitForHealthy(port, pid) {
@@ -224,19 +395,174 @@ async function waitForExit(pid, timeoutMilliseconds) {
     return !isAlive(pid);
 }
 
-/** Reads the last lines of the log without loading a large file into memory. */
-function readLogTail(lineCount = 40) {
-    if (lineCount <= 0 || !existsSync(logPath)) {
-        return { text: '', position: existsSync(logPath) ? statSync(logPath).size : 0 };
+/** Waits for /api/health to report the expected version and serviceApi. */
+async function waitForExpectedHealth(port, expected, timeoutMilliseconds = 30000) {
+    const deadline = Date.now() + timeoutMilliseconds;
+    let last = null;
+    while (Date.now() < deadline) {
+        last = await probeHealth(port, 2000);
+        if (last.healthy && last.body?.version === expected.version && last.body?.serviceApi === expected.serviceApi) {
+            return { ok: true, observed: last };
+        }
+        await delay(1000);
     }
-    const stats = statSync(logPath);
+    return { ok: false, observed: last };
+}
+
+function healthPort(config) {
+    return Number(config.port);
+}
+
+/** Reads <prefix>/run/control.token, which the installed service regenerates on each start. */
+function readControlToken(prefix) {
+    const path = join(prefix, 'run', 'control.token');
+    if (!existsSync(path)) {
+        return null;
+    }
+    const token = readFileSync(path, 'utf8').trim();
+    return token || null;
+}
+
+/** Sends a JSON POST to a loopback component management route. */
+function postComponentControl(config, path, body, token) {
+    return new Promise((resolvePromise) => {
+        try {
+            const payload = JSON.stringify(body ?? {});
+            const request = https.request({
+                host: '127.0.0.1',
+                port: healthPort(config),
+                path,
+                method: 'POST',
+                rejectUnauthorized: false,
+                timeout: 15000,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(payload),
+                    'Authorization': `Bearer ${token}`,
+                },
+            }, (response) => {
+                let text = '';
+                response.setEncoding('utf8');
+                response.on('data', (chunk) => {
+                    text += chunk;
+                });
+                response.on('end', () => {
+                    let parsed = null;
+                    try {
+                        parsed = JSON.parse(text);
+                    } catch {
+                        parsed = null;
+                    }
+                    resolvePromise({ statusCode: response.statusCode ?? 0, body: parsed, text });
+                });
+            });
+            request.on('timeout', () => {
+                request.destroy(new Error('The component management request timed out.'));
+            });
+            request.on('error', (error) => {
+                resolvePromise({ statusCode: 0, body: null, text: '', error: error.message });
+            });
+            request.end(payload);
+        } catch (error) {
+            resolvePromise({ statusCode: 0, body: null, text: '', error: error.message });
+        }
+    });
+}
+
+/** Reads <prefix>/run/clients.json and keeps clients seen within the last 60 seconds. */
+function readOnlineClients(prefix) {
+    const path = join(prefix, 'run', 'clients.json');
+    if (!existsSync(path)) {
+        return [];
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+        return [];
+    }
+    if (!Array.isArray(parsed?.clients)) {
+        return [];
+    }
+    const cutoff = Date.now() - 60000;
+    const clients = [];
+    for (const entry of parsed.clients) {
+        if (!entry || typeof entry.id !== 'string' || typeof entry.version !== 'string' || typeof entry.lastSeen !== 'string') {
+            continue;
+        }
+        const lastSeen = Date.parse(entry.lastSeen);
+        if (Number.isNaN(lastSeen) || lastSeen < cutoff) {
+            continue;
+        }
+        const requires = Array.isArray(entry.requiresServiceApi) && entry.requiresServiceApi.length > 0
+            ? entry.requiresServiceApi.filter(value => Number.isInteger(value) && value >= 1)
+            : [1];
+        clients.push({ id: entry.id, version: entry.version, lastSeen: entry.lastSeen, requiresServiceApi: requires });
+    }
+    clients.sort((left, right) => right.lastSeen.localeCompare(left.lastSeen));
+    return clients;
+}
+
+function formatServiceApiList(values) {
+    return `[${values.join(', ')}]`;
+}
+
+/** Reads the installed agent-web manifest. Returns null when the registry has no web release. */
+async function installedWebRelease(context) {
+    const entry = context.registry?.components?.['agent-web'];
+    if (!entry || !entry.current) {
+        return null;
+    }
+    try {
+        const manifest = await readManifest(entry.current);
+        return { version: entry.version ?? manifest.version, directory: entry.current, manifest };
+    } catch {
+        return null;
+    }
+}
+
+/** Returns the compatibility rejection for an agent-service candidate, or null. */
+async function serviceCompatibilityRejection(context, manifest) {
+    const serviceApi = manifest.provides.serviceApi;
+    const web = await installedWebRelease(context);
+    if (web) {
+        const requires = web.manifest.requires?.serviceApi ?? [];
+        if (!requires.includes(serviceApi)) {
+            return `Agent service ${manifest.version} provides serviceApi ${serviceApi}, but installed agent web ${web.version} requires serviceApi ${formatServiceApiList(requires)}. Update agent web first.`;
+        }
+    }
+    const clients = readOnlineClients(context.prefix);
+    const blocked = clients.filter(client => !client.requiresServiceApi.includes(serviceApi));
+    if (blocked.length > 0) {
+        const described = blocked.map(client => `${client.version} (last seen ${client.lastSeen})`).join(', ');
+        const requires = blocked.map(client => formatServiceApiList(client.requiresServiceApi)).join(', ');
+        return `Agent service ${manifest.version} provides serviceApi ${serviceApi}, but connected Ark Code IDE ${described} requires serviceApi ${requires}. Update the IDE first, or close those IDE windows.`;
+    }
+    return null;
+}
+
+/** Returns the compatibility rejection for an agent-web candidate, or null. */
+function webCompatibilityRejection(serviceApi, manifest) {
+    const requires = manifest.requires?.serviceApi ?? [];
+    if (!requires.includes(serviceApi)) {
+        return `Agent web ${manifest.version} requires serviceApi ${formatServiceApiList(requires)}, but the running agent service provides serviceApi ${serviceApi}. Update the agent service first.`;
+    }
+    return null;
+}
+
+/** Reads the last lines of a file without loading a large file into memory. */
+function readLogTailFrom(path, lineCount = 40) {
+    if (lineCount <= 0 || !existsSync(path)) {
+        return { text: '', position: existsSync(path) ? statSync(path).size : 0 };
+    }
+    const stats = statSync(path);
     if (stats.size === 0) {
         return { text: '', position: 0 };
     }
     const maximumBytes = 256 * 1024;
     const start = Math.max(0, stats.size - maximumBytes);
     const buffer = Buffer.alloc(stats.size - start);
-    const file = openSync(logPath, 'r');
+    const file = openSync(path, 'r');
     try {
         readSync(file, buffer, 0, buffer.length, start);
     } finally {
@@ -252,6 +578,11 @@ function readLogTail(lineCount = 40) {
         lines.pop();
     }
     return { text: lines.slice(-lineCount).join('\n'), position: stats.size };
+}
+
+/** Reads the last lines of the service log without loading a large file into memory. */
+function readLogTail(lineCount = 40) {
+    return readLogTailFrom(logPath, lineCount);
 }
 
 function logTailMessage(lineCount = 30) {
@@ -270,9 +601,10 @@ function reportStarted({ pid, url, alreadyRunning = false }) {
     process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-async function startService() {
+async function startService(context) {
     const config = requireConfig();
-    requireServiceBuild();
+    const runtime = serviceRuntime(context);
+    requireServiceBuild(runtime.entry);
     const url = serviceUrl(config.port);
 
     const state = readState();
@@ -300,12 +632,12 @@ async function startService() {
     const logHandle = openSync(logPath, 'a');
     let child;
     try {
-        child = spawn(process.execPath, [serviceEntry], {
-            cwd: serviceDir,
+        child = spawn(process.execPath, [runtime.entry], {
+            cwd: runtime.workingDirectory,
             detached: true,
             windowsHide: true,
             stdio: ['ignore', logHandle, logHandle],
-            env: { ...process.env, ARKCODE_HOME: home },
+            env: serviceEnvironment(runtime),
         });
     } finally {
         closeSync(logHandle);
@@ -323,7 +655,7 @@ async function startService() {
         url,
         log: logPath,
         config: configPath,
-        command: `${process.execPath} ${serviceEntry}`,
+        command: `${process.execPath} ${runtime.entry}`,
         startedAt: new Date().toISOString(),
     });
 
@@ -418,7 +750,10 @@ function runNpmScript(script) {
     }
 }
 
-async function runBuild() {
+async function runBuild(context) {
+    if (context.installed) {
+        fail('arkcode build requires a source checkout. Run it from the app repository.');
+    }
     process.stdout.write('Building the agent service Web UI (app/lib/agents-web)...\n');
     runNpmScript('build:agents-web');
     if (!existsSync(join(appRoot, 'lib', 'agents-web', 'index.html'))) {
@@ -432,14 +767,15 @@ async function runBuild() {
     process.stdout.write('arkcode build finished.\n');
 }
 
-async function runServe() {
+async function runServe(context) {
     const config = requireConfig();
-    requireServiceBuild();
+    const runtime = serviceRuntime(context);
+    requireServiceBuild(runtime.entry);
     process.stderr.write(`arkcode serve: ${serviceUrl(config.port)} (foreground, not recorded in ${statePath})\n`);
-    const child = spawn(process.execPath, [serviceEntry], {
-        cwd: serviceDir,
+    const child = spawn(process.execPath, [runtime.entry], {
+        cwd: runtime.workingDirectory,
         stdio: 'inherit',
-        env: { ...process.env, ARKCODE_HOME: home },
+        env: serviceEnvironment(runtime),
     });
     const code = await new Promise((resolvePromise) => {
         child.once('error', (error) => {
@@ -503,14 +839,1571 @@ function readPiSdkVersion() {
     return 'unknown';
 }
 
-function printVersion() {
+function readDependencyVersion(path, dependency) {
+    try {
+        const parsed = JSON.parse(readFileSync(path, 'utf8'));
+        const version = parsed.dependencies?.[dependency];
+        return typeof version === 'string' ? version : 'unknown';
+    } catch {
+        return 'unknown';
+    }
+}
+
+function sourceVersions() {
+    return {
+        app: readPackageVersion(appPackagePath),
+        service: readPackageVersion(servicePackagePath),
+        web: readPackageVersion(webPackagePath),
+        piSdk: readPiSdkVersion(),
+    };
+}
+
+function installedComponentVersion(registry, component) {
+    const version = registry?.components?.[component]?.version;
+    return typeof version === 'string' ? version : 'unknown';
+}
+
+function installedAppVersion(installRecord) {
+    const ideRoot = installRecord?.ideRoot;
+    if (!ideRoot) {
+        return 'unknown';
+    }
+    for (const candidate of [join(ideRoot, 'app', 'package.json'), join(ideRoot, 'package.json')]) {
+        if (existsSync(candidate)) {
+            return readPackageVersion(candidate);
+        }
+    }
+    return 'unknown';
+}
+
+function installedPiSdkVersion(context) {
+    const entry = context.registry?.components?.['agent-service'];
+    const releaseDirectory = entry?.current
+        ? resolve(entry.current)
+        : entry?.version
+            ? componentReleaseDir(context.prefix, 'agent-service', entry.version)
+            : null;
+    if (releaseDirectory) {
+        try {
+            const manifest = JSON.parse(readFileSync(join(releaseDirectory, 'RELEASE.json'), 'utf8'));
+            if (typeof manifest.piCoreVersion === 'string' && manifest.piCoreVersion.length > 0) {
+                return manifest.piCoreVersion;
+            }
+        } catch {
+            // Fall through to the installed package when the manifest is missing or unreadable.
+        }
+        const installedPath = join(releaseDirectory, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json');
+        if (existsSync(installedPath)) {
+            return readPackageVersion(installedPath);
+        }
+    }
+    return 'unknown';
+}
+
+function readVersions(context) {
+    if (!context.installed) {
+        return sourceVersions();
+    }
+    return {
+        app: installedAppVersion(context.installRecord),
+        service: installedComponentVersion(context.registry, 'agent-service'),
+        web: installedComponentVersion(context.registry, 'agent-web'),
+        piSdk: installedPiSdkVersion(context),
+    };
+}
+
+function printVersion(context) {
+    const versions = readVersions(context);
     const rows = [
-        ['app', readPackageVersion(appPackagePath)],
-        ['service', readPackageVersion(servicePackagePath)],
-        ['pi SDK', readPiSdkVersion()],
+        ['app', versions.app],
+        ['service', versions.service],
+        ['web', versions.web],
+        ['pi SDK', versions.piSdk],
     ];
     const width = Math.max(...rows.map(([label]) => label.length));
     process.stdout.write(`${rows.map(([label, version]) => `${label.padEnd(width)}  ${version}`).join('\n')}\n`);
+}
+
+function parseComponentsArguments(argumentsList) {
+    let prefix = null;
+    let json = false;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--json') {
+            json = true;
+            continue;
+        }
+        if (argument === '--prefix' || argument.startsWith('--prefix=')) {
+            const value = argument === '--prefix' ? argumentsList[index + 1] : argument.slice('--prefix='.length);
+            if (argument === '--prefix') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('components --prefix needs a path.');
+            }
+            prefix = value;
+            continue;
+        }
+        fail(`components does not take ${argument}. Usage: arkcode components [--prefix <path>] [--json]`);
+    }
+    return { prefix, json };
+}
+
+async function printComponents(argumentsList) {
+    const { prefix: requestedPrefix, json } = parseComponentsArguments(argumentsList);
+    let context;
+    if (requestedPrefix) {
+        const prefix = resolve(requestedPrefix);
+        const installed = existsSync(registryPath(prefix));
+        let registry = null;
+        if (installed) {
+            registry = await readComponents(prefix);
+        }
+        let installRecord = null;
+        try {
+            installRecord = await readInstallRecord(home);
+        } catch {
+            installRecord = null;
+        }
+        context = { prefix, installed, registry, installRecord };
+    } else {
+        context = await loadContext();
+    }
+    const versions = readVersions(context);
+    const registry = context.installed ? context.registry : emptyComponents(context.prefix ?? appRoot, 1);
+    if (json) {
+        const output = {
+            schemaVersion: registry.schemaVersion,
+            servicePrefix: context.prefix ?? null,
+            updatedAt: registry.updatedAt,
+            components: registry.components,
+            pending: registry.pending,
+            installed: context.installed,
+            prefix: context.prefix ?? null,
+            versions,
+        };
+        process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+        return;
+    }
+    const header = [
+        ['installed', context.installed ? 'true' : 'false'],
+        ['prefix', context.prefix ?? '(none)'],
+        ['app', versions.app],
+        ['service', versions.service],
+        ['web', versions.web],
+        ['pi SDK', versions.piSdk],
+    ];
+    const width = Math.max(...header.map(([label]) => label.length));
+    process.stdout.write(`${header.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join('\n')}\n\n`);
+    const rows = [
+        ['component', 'version', 'serviceApi', 'current', 'previous'],
+        ...['agent-service', 'agent-web'].map((name) => {
+            const entry = registry.components[name] ?? {};
+            return [
+                name,
+                entry.version ?? '-',
+                entry.serviceApi === null || entry.serviceApi === undefined ? '-' : String(entry.serviceApi),
+                entry.current ?? '-',
+                entry.previous ?? '-',
+            ];
+        }),
+    ];
+    const widths = rows[0].map((_, columnIndex) => Math.max(...rows.map(row => String(row[columnIndex]).length)));
+    for (const row of rows) {
+        process.stdout.write(`${row.map((value, columnIndex) => String(value).padEnd(widths[columnIndex])).join('  ').trimEnd()}\n`);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Component updates
+// ---------------------------------------------------------------------------------------------
+
+const TERMINAL_JOB_STATUSES = new Set(['succeeded', 'rolled-back', 'failed']);
+
+function componentFromArgument(value) {
+    if (value === 'service') {
+        return 'agent-service';
+    }
+    if (value === 'web') {
+        return 'agent-web';
+    }
+    return null;
+}
+
+function componentArgumentName(component) {
+    return component === 'agent-service' ? 'service' : 'web';
+}
+
+async function setJobPhase(prefix, jobId, phase) {
+    await updateJob(prefix, jobId, { phase });
+}
+
+async function finishJob(prefix, jobId, status, phase, extra = {}) {
+    const log = jobLogPath(prefix, jobId);
+    return await updateJob(prefix, jobId, {
+        status,
+        phase,
+        finishedAt: new Date().toISOString(),
+        log,
+        logPath: log,
+        ...extra
+    });
+}
+
+function jobLogger(prefix, jobId) {
+    return async (message) => {
+        await appendLog(prefix, jobId, message);
+    };
+}
+
+async function failActiveJob(prefix, jobId, message, log = null) {
+    let current = null;
+    try {
+        current = await readJob(prefix, jobId);
+    } catch {
+        current = null;
+    }
+    if (current && TERMINAL_JOB_STATUSES.has(current.status)) {
+        return current;
+    }
+    await finishJob(prefix, jobId, 'failed', 'failed', { error: String(message) }).catch(() => {});
+    if (log) {
+        await log(`Update failed: ${message}`).catch(() => {});
+    }
+    return null;
+}
+
+function forceKillProcessTree(pid) {
+    if (isWindows) {
+        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+    } else {
+        signalProcessGroup(pid, 'SIGKILL');
+    }
+}
+
+async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000) {
+    if (!isAlive(pid)) {
+        return;
+    }
+    if (isWindows) {
+        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+    } else {
+        signalProcessGroup(pid, 'SIGTERM');
+    }
+    if (!(await waitForExit(pid, timeoutMilliseconds))) {
+        forceKillProcessTree(pid);
+        if (!(await waitForExit(pid, 5000))) {
+            throw new Error(`The ${label} ${pid} is still running.`);
+        }
+    }
+}
+
+/** Starts an installed agent-service release, records the state file and returns its pid. */
+function startInstalledService(context, releaseDirectory, config) {
+    const entry = join(releaseDirectory, 'dist', 'index.js');
+    if (!existsSync(entry)) {
+        throw new Error(`The agent service build is missing at ${entry}.`);
+    }
+    const webDirectory = context.registry?.components?.['agent-web']?.current;
+    const environment = { ...process.env, ARKCODE_HOME: home, ARKCODE_INSTALL_PREFIX: context.prefix };
+    if (webDirectory && existsSync(join(webDirectory, 'index.html'))) {
+        environment.ARKCODE_WEB_DIR = webDirectory;
+    }
+    mkdirSync(logsDir, { recursive: true });
+    const logHandle = openSync(logPath, 'a');
+    let child;
+    try {
+        child = spawn(process.execPath, [entry], {
+            cwd: releaseDirectory,
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', logHandle, logHandle],
+            env: environment,
+        });
+    } finally {
+        closeSync(logHandle);
+    }
+    child.on('error', () => {});
+    child.unref();
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+        throw new Error(`Failed to start the agent service from ${releaseDirectory}. See ${logPath}`);
+    }
+    writeState({
+        pid,
+        home,
+        host: config.host,
+        port: config.port,
+        url: serviceUrl(config.port),
+        log: logPath,
+        config: configPath,
+        command: `${process.execPath} ${entry}`,
+        startedAt: new Date().toISOString(),
+    });
+    return { pid, config, url: serviceUrl(config.port) };
+}
+
+async function stopOldService(context, config, log) {
+    const state = readState();
+    const recordedPid = Number(state?.pid);
+    const recordedAlive = isAlive(recordedPid);
+    const healthy = await checkHealth(config.port);
+    if (!recordedAlive && !healthy) {
+        await log('The agent service was not running; the target release starts directly.');
+        return { wasRunning: false, stopped: true };
+    }
+    const token = readControlToken(context.prefix);
+    if (token) {
+        const response = await postComponentControl(config, '/api/components/agent-service/shutdown', {}, token);
+        if (response.error) {
+            await log(`The graceful shutdown request failed: ${response.error}`);
+        } else {
+            await log(`Requested a graceful service shutdown (HTTP ${response.statusCode}).`);
+        }
+    } else {
+        await log(`No management token exists at ${join(context.prefix, 'run', 'control.token')}; waiting for the service process to exit.`);
+    }
+    if (recordedAlive) {
+        if (!(await waitForExit(recordedPid, 30000))) {
+            await log(`The service process ${recordedPid} did not exit within 30 seconds; ending its process tree.`);
+            forceKillProcessTree(recordedPid);
+            if (!(await waitForExit(recordedPid, 10000))) {
+                throw new Error(`The previous agent service process ${recordedPid} is still running.`);
+            }
+        }
+        await log(`The previous agent service process ${recordedPid} stopped.`);
+        return { wasRunning: true, stopped: true };
+    }
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline && await checkHealth(config.port)) {
+        await delay(500);
+    }
+    if (await checkHealth(config.port)) {
+        throw new Error(`The agent service is healthy at ${serviceUrl(config.port)} but no service pid is recorded.`);
+    }
+    await log('The previous agent service stopped.');
+    return { wasRunning: true, stopped: true };
+}
+
+/**
+ * Switches an installed agent-service release through the pending transaction.
+ * The old service is stopped, the target starts and passes the health check, then the registry
+ * commits. Failures restart the rollback release and record rolled-back or failed.
+ */
+async function switchAgentService({ context, jobId, action, targetVersion, targetPath, targetManifest, log }) {
+    const prefix = context.prefix;
+    const config = serviceConfigForUpdate();
+    let registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['agent-service'];
+    const rollbackVersion = entry.version;
+    const rollbackPath = entry.current;
+    if (!rollbackVersion || !rollbackPath) {
+        throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
+    }
+    const previousVersion = entry.previous ? (await readManifest(entry.previous).catch(() => null))?.version ?? null : null;
+    const pending = await writePending(prefix, {
+        jobId,
+        component: 'agent-service',
+        action,
+        targetVersion,
+        targetPath,
+        rollbackVersion,
+        rollbackPath,
+        previousVersion,
+        previousPath: entry.previous ?? null,
+        startedAt: new Date().toISOString(),
+        pid: process.pid,
+        log: jobLogPath(prefix, jobId),
+    });
+    await log(`Wrote pending agent-service ${action} ${targetVersion} (rollback ${rollbackVersion}).`);
+
+    let startedPid = null;
+    let oldStopped = false;
+    try {
+        const stopped = await stopOldService(context, config, log);
+        oldStopped = stopped.stopped;
+        const started = startInstalledService(context, targetPath, config);
+        startedPid = started.pid;
+        await log(`Started agent service ${targetVersion} (pid ${startedPid}).`);
+        await setJobPhase(prefix, jobId, 'health-check');
+        const health = await waitForExpectedHealth(config.port, { version: targetVersion, serviceApi: targetManifest.provides.serviceApi }, 30000);
+        if (!health.ok) {
+            const observed = health.observed?.body;
+            const detail = observed
+                ? `version ${observed.version ?? 'unknown'}, serviceApi ${observed.serviceApi ?? 'unknown'}, status ${observed.status ?? 'unknown'}`
+                : 'no health response';
+            throw new Error(`Agent service ${targetVersion} did not pass the health check: ${detail}.`);
+        }
+        await log(`Health check passed for agent service ${targetVersion} (serviceApi ${targetManifest.provides.serviceApi}).`);
+        try {
+            await commitPending(prefix, { jobId });
+        } catch (commitError) {
+            const after = await readComponents(prefix);
+            const current = after.components['agent-service']?.current;
+            if (!after.pending && current && resolve(current) === resolve(targetPath)) {
+                await log(`The registry commit reported ${commitError.message}, but the registry already points at ${targetPath}.`);
+            } else {
+                throw new Error(`Cannot commit the registry: ${commitError.message}`);
+            }
+        }
+        context.registry = await readComponents(prefix);
+        await finishJob(prefix, jobId, 'succeeded', 'committed');
+        await log(`Committed agent service ${targetVersion}; the previous release is ${rollbackVersion}.`);
+        return { status: 'succeeded' };
+    } catch (switchError) {
+        await log(`Agent service ${action} failed: ${switchError.message}`);
+        if (startedPid !== null) {
+            try {
+                await stopProcess(startedPid, `agent service ${targetVersion}`, 10000);
+                await log(`Stopped the failed agent service process ${startedPid}.`);
+            } catch (stopError) {
+                await log(`Cannot stop the failed agent service process ${startedPid}: ${stopError.message}`);
+            }
+        }
+        if (!oldStopped) {
+            try {
+                await abandonPending(prefix, { jobId, error: switchError.message });
+                await log(`Restored the registry to agent service ${rollbackVersion}.`);
+            } catch (registryError) {
+                await log(`Cannot restore the registry: ${registryError.message}`);
+            }
+            await finishJob(prefix, jobId, 'failed', 'failed', { error: switchError.message });
+            return { status: 'failed' };
+        }
+        let rollbackError = null;
+        let rollbackStartedPid = null;
+        try {
+            const rollbackManifest = await readManifest(rollbackPath);
+            const rollback = startInstalledService(context, rollbackPath, config);
+            rollbackStartedPid = rollback.pid;
+            await log(`Started rollback agent service ${rollbackVersion} (pid ${rollbackStartedPid}).`);
+            await setJobPhase(prefix, jobId, 'health-check');
+            const rollbackHealth = await waitForExpectedHealth(config.port, { version: rollbackVersion, serviceApi: rollbackManifest.provides.serviceApi }, 30000);
+            if (!rollbackHealth.ok) {
+                throw new Error(`Agent service ${rollbackVersion} did not pass the rollback health check.`);
+            }
+            await log(`Rollback health check passed for agent service ${rollbackVersion}.`);
+        } catch (error) {
+            rollbackError = error;
+            await log(`Agent service rollback failed: ${error.message}`);
+            if (rollbackStartedPid !== null) {
+                await stopProcess(rollbackStartedPid, `rollback agent service ${rollbackVersion}`, 10000).catch(() => {});
+            }
+        }
+        if (!rollbackError) {
+            try {
+                await abandonPending(prefix, { jobId, error: switchError.message });
+                context.registry = await readComponents(prefix);
+                await finishJob(prefix, jobId, 'rolled-back', 'rolled-back', { error: switchError.message });
+                await log(`Rolled back to agent service ${rollbackVersion}.`);
+                return { status: 'rolled-back' };
+            } catch (registryError) {
+                await log(`The rollback service is healthy, but the registry cannot be restored: ${registryError.message}`);
+                await finishJob(prefix, jobId, 'failed', 'failed', { error: `${switchError.message} The registry cannot be restored: ${registryError.message}` });
+                return { status: 'failed' };
+            }
+        }
+        await finishJob(prefix, jobId, 'failed', 'failed', {
+            error: `${switchError.message} The rollback to ${rollbackVersion} also failed: ${rollbackError.message}`
+        });
+        await log(`Kept pending in ${registryPath(prefix)} after the rollback failure.`);
+        return { status: 'failed' };
+    }
+}
+
+async function selectServiceCandidate(context, job) {
+    const prefix = context.prefix;
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['agent-service'];
+    if (!entry.version || !entry.current) {
+        throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
+    }
+    const feed = releaseFeedSettings(process.env);
+    const tmpDir = join(prefix, '.tmp', job.jobId);
+    const candidate = await selectReleaseCandidate({
+        feed,
+        component: 'agent-service',
+        currentVersion: entry.version,
+        explicitVersion: job.targetVersion ?? null,
+        allowPrerelease: job.allowPrerelease === true,
+        platform: process.platform,
+        architecture: process.arch,
+        tmpDir,
+        serviceApi: entry.serviceApi,
+        compatibility: manifest => serviceCompatibilityRejection(context, manifest)
+    });
+    return { candidate, entry, feed, tmpDir };
+}
+
+async function runServiceUpdate(context, job, log) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const { candidate, entry, tmpDir } = await selectServiceCandidate(context, job);
+    if (candidate.version === entry.version) {
+        throw new Error(`Agent service is already at ${candidate.version}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'agent-service', candidate.version);
+    await updateJob(prefix, job.jobId, { targetVersion: candidate.version, targetPath });
+    await log(`Selected agent service ${candidate.version} from ${candidate.source === 'github' ? 'GitHub Releases' : candidate.source === 'http' ? 'the HTTP feed' : 'the local feed'} for ${entry.version}.`);
+
+    await setJobPhase(prefix, job.jobId, 'downloading');
+    const archivePath = await materializeReleaseArchive(candidate, tmpDir);
+    await log(`Downloaded ${candidate.archiveName} to ${archivePath}.`);
+
+    await setJobPhase(prefix, job.jobId, 'verifying');
+    await log(`Verified SHA-256 ${candidate.sha256} and ${candidate.size ?? 'the recorded'} bytes for ${candidate.archiveName}.`);
+
+    await setJobPhase(prefix, job.jobId, 'staging');
+    const staged = await stageReleasePayload({
+        prefix,
+        component: 'agent-service',
+        version: candidate.version,
+        manifest: candidate.manifest,
+        archivePath,
+        tmpDir,
+        currentReleasePath: entry.current,
+        log
+    });
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('agent-service', staged.directory);
+    const targetManifest = await readManifest(staged.directory);
+    if (targetManifest.version !== candidate.version || targetManifest.provides?.serviceApi !== candidate.manifest.provides.serviceApi) {
+        throw new Error(`The staged agent-service ${candidate.version} manifest does not match the selected release.`);
+    }
+    await log(`Validated ${staged.reused ? 'the existing' : 'the staged'} agent-service release at ${staged.directory}.`);
+
+    await setJobPhase(prefix, job.jobId, 'switching');
+    await switchAgentService({ context, jobId: job.jobId, action: 'update', targetVersion: candidate.version, targetPath: staged.directory, targetManifest, log });
+}
+
+async function runServiceRollback(context, job, log) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['agent-service'];
+    if (!entry.version || !entry.current) {
+        throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
+    }
+    let targetVersion = job.targetVersion ?? null;
+    if (!targetVersion) {
+        if (!entry.previous) {
+            throw new Error('The registry has no previous agent-service release to roll back to.');
+        }
+        targetVersion = (await readManifest(entry.previous)).version;
+    }
+    validateVersion(targetVersion);
+    if (targetVersion === entry.version) {
+        throw new Error(`Agent service is already at ${targetVersion}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'agent-service', targetVersion);
+    if (!existsSync(targetPath)) {
+        throw new Error(`The agent-service release ${targetVersion} does not exist at ${targetPath}.`);
+    }
+    const targetManifest = await readManifest(targetPath);
+    const rejection = await serviceCompatibilityRejection(context, targetManifest);
+    if (rejection) {
+        throw new Error(rejection);
+    }
+    await updateJob(prefix, job.jobId, { targetVersion, targetPath });
+    await log(`Selected agent service ${targetVersion} for rollback from ${entry.version}.`);
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('agent-service', targetPath);
+    await log(`Validated the rollback agent-service release at ${targetPath}.`);
+
+    await setJobPhase(prefix, job.jobId, 'switching');
+    await switchAgentService({ context, jobId: job.jobId, action: 'rollback', targetVersion, targetPath, targetManifest, log });
+}
+
+async function runningServiceApi(log) {
+    const config = serviceConfigForUpdate();
+    const health = await probeHealth(config.port, 3000);
+    if (!health.healthy) {
+        throw new Error('The agent service must be running to update or roll back agent web.');
+    }
+    const serviceApi = health.body?.serviceApi;
+    if (!Number.isInteger(serviceApi) || serviceApi < 1) {
+        throw new Error('The running agent service does not report a serviceApi. Update the agent service first.');
+    }
+    await log(`The running agent service provides serviceApi ${serviceApi}.`);
+    return { config, serviceApi, health };
+}
+
+async function reloadWeb(context, config, version, token, log) {
+    const response = await postComponentControl(config, '/api/components/agents-web/reload', { version }, token);
+    if (response.statusCode === 200) {
+        await log(`Reloaded agent web ${version}.`);
+    } else {
+        const detail = response.error ?? response.body?.error ?? response.text ?? 'no response body';
+        await log(`The agent web reload for ${version} returned HTTP ${response.statusCode}: ${detail}`);
+    }
+    return response;
+}
+
+async function runWebUpdate(context, job, log) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['agent-web'];
+    if (!entry.version || !entry.current) {
+        throw new Error(`The registry has no current agent-web release in ${registryPath(prefix)}.`);
+    }
+    const { config, serviceApi } = await runningServiceApi(log);
+    const feed = releaseFeedSettings(process.env);
+    const tmpDir = join(prefix, '.tmp', job.jobId);
+    const candidate = await selectReleaseCandidate({
+        feed,
+        component: 'agent-web',
+        currentVersion: entry.version,
+        explicitVersion: job.targetVersion ?? null,
+        allowPrerelease: job.allowPrerelease === true,
+        platform: process.platform,
+        architecture: process.arch,
+        tmpDir,
+        serviceApi,
+        compatibility: manifest => webCompatibilityRejection(serviceApi, manifest)
+    });
+    if (candidate.version === entry.version) {
+        throw new Error(`Agent web is already at ${candidate.version}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'agent-web', candidate.version);
+    await updateJob(prefix, job.jobId, { targetVersion: candidate.version, targetPath });
+    await log(`Selected agent web ${candidate.version} for ${entry.version}.`);
+
+    await setJobPhase(prefix, job.jobId, 'downloading');
+    const archivePath = await materializeReleaseArchive(candidate, tmpDir);
+    await log(`Downloaded ${candidate.archiveName} to ${archivePath}.`);
+
+    await setJobPhase(prefix, job.jobId, 'verifying');
+    await log(`Verified SHA-256 ${candidate.sha256} and ${candidate.size ?? 'the recorded'} bytes for ${candidate.archiveName}.`);
+
+    await setJobPhase(prefix, job.jobId, 'staging');
+    const staged = await stageReleasePayload({
+        prefix,
+        component: 'agent-web',
+        version: candidate.version,
+        manifest: candidate.manifest,
+        archivePath,
+        tmpDir,
+        log
+    });
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('agent-web', staged.directory);
+    await readManifest(staged.directory);
+    await log(`Validated ${staged.reused ? 'the existing' : 'the staged'} agent-web release at ${staged.directory}.`);
+
+    await setJobPhase(prefix, job.jobId, 'switching');
+    const token = readControlToken(prefix);
+    if (!token) {
+        throw new Error(`No management token exists at ${join(prefix, 'run', 'control.token')}. Restart the agent service and retry.`);
+    }
+    const stateBefore = readState();
+    const pidBefore = Number(stateBefore?.pid);
+    const pending = await writePending(prefix, {
+        jobId: job.jobId,
+        component: 'agent-web',
+        action: 'update',
+        targetVersion: candidate.version,
+        targetPath: staged.directory,
+        rollbackVersion: entry.version,
+        rollbackPath: entry.current,
+        previousVersion: entry.previous ? (await readManifest(entry.previous).catch(() => null))?.version ?? null : null,
+        previousPath: entry.previous ?? null,
+        startedAt: new Date().toISOString(),
+        pid: process.pid,
+        log: jobLogPath(prefix, job.jobId),
+    });
+    await log(`Wrote pending agent-web update ${candidate.version} (rollback ${entry.version}).`);
+
+    const response = await reloadWeb(context, config, candidate.version, token, log);
+    if (response.statusCode !== 200) {
+        const detail = response.error ?? response.body?.error ?? response.text ?? 'no response body';
+        const oldResponse = await reloadWeb(context, config, entry.version, token, log).catch(() => null);
+        if (oldResponse && oldResponse.statusCode !== 200) {
+            await log(`The previous agent web ${entry.version} could not be reloaded either.`);
+        }
+        try {
+            await abandonPending(prefix, { jobId: job.jobId, error: detail });
+            context.registry = await readComponents(prefix);
+            await log(`Restored the registry to agent web ${entry.version}.`);
+        } catch (registryError) {
+            await log(`Cannot restore the registry: ${registryError.message}`);
+        }
+        await finishJob(prefix, job.jobId, 'failed', 'failed', { error: detail });
+        return;
+    }
+    try {
+        await commitPending(prefix, { jobId: job.jobId });
+    } catch (commitError) {
+        const after = await readComponents(prefix);
+        if (!after.pending && after.components['agent-web']?.current && resolve(after.components['agent-web'].current) === resolve(staged.directory)) {
+            await log(`The registry commit reported ${commitError.message}, but the registry already points at ${staged.directory}.`);
+        } else {
+            const oldResponse = await reloadWeb(context, config, entry.version, token, log).catch(() => null);
+            if (!oldResponse || oldResponse.statusCode !== 200) {
+                const afterFailure = await readComponents(prefix);
+                if (afterFailure.pending) {
+                    await log(`The previous agent web ${entry.version} could not be reloaded after the commit failure; the pending transaction is kept.`);
+                } else {
+                    await log(`The previous agent web ${entry.version} could not be reloaded after the commit failure.`);
+                }
+                await finishJob(prefix, job.jobId, 'failed', 'failed', { error: `Cannot commit the registry: ${commitError.message}` });
+                return;
+            }
+            try {
+                await abandonPending(prefix, { jobId: job.jobId, error: `Cannot commit the registry: ${commitError.message}` });
+                await log(`Restored the registry to agent web ${entry.version}.`);
+            } catch (registryError) {
+                await log(`Cannot restore the registry: ${registryError.message}`);
+            }
+            await finishJob(prefix, job.jobId, 'failed', 'failed', { error: `Cannot commit the registry: ${commitError.message}` });
+            return;
+        }
+    }
+    context.registry = await readComponents(prefix);
+    const stateAfter = readState();
+    const pidAfter = Number(stateAfter?.pid);
+    if (Number.isInteger(pidBefore) && pidBefore > 0 && pidAfter !== pidBefore) {
+        await log(`Warning: the service pid changed from ${pidBefore} to ${pidAfter} during the web update.`);
+    } else {
+        await log(`The agent service process ${pidAfter} stayed running during the web update.`);
+    }
+    await setJobPhase(prefix, job.jobId, 'health-check');
+    const deadline = Date.now() + 10000;
+    let webVersion = null;
+    while (Date.now() < deadline) {
+        const health = await probeHealth(config.port, 2000);
+        webVersion = health.body?.webVersion ?? null;
+        if (webVersion === candidate.version) {
+            break;
+        }
+        await delay(500);
+    }
+    if (webVersion !== candidate.version) {
+        await log(`Warning: /api/health still reports webVersion ${webVersion ?? 'unknown'} after the reload.`);
+    }
+    await finishJob(prefix, job.jobId, 'succeeded', 'committed');
+    await log(`Committed agent web ${candidate.version}; the previous release is ${entry.version}.`);
+}
+
+async function runWebRollback(context, job, log) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['agent-web'];
+    if (!entry.version || !entry.current) {
+        throw new Error(`The registry has no current agent-web release in ${registryPath(prefix)}.`);
+    }
+    let targetVersion = job.targetVersion ?? null;
+    if (!targetVersion) {
+        if (!entry.previous) {
+            throw new Error('The registry has no previous agent-web release to roll back to.');
+        }
+        targetVersion = (await readManifest(entry.previous)).version;
+    }
+    validateVersion(targetVersion);
+    if (targetVersion === entry.version) {
+        throw new Error(`Agent web is already at ${targetVersion}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'agent-web', targetVersion);
+    if (!existsSync(targetPath)) {
+        throw new Error(`The agent-web release ${targetVersion} does not exist at ${targetPath}.`);
+    }
+    const targetManifest = await readManifest(targetPath);
+    const { config, serviceApi } = await runningServiceApi(log);
+    const rejection = webCompatibilityRejection(serviceApi, targetManifest);
+    if (rejection) {
+        throw new Error(rejection);
+    }
+    await updateJob(prefix, job.jobId, { targetVersion, targetPath });
+    await log(`Selected agent web ${targetVersion} for rollback from ${entry.version}.`);
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('agent-web', targetPath);
+    await readManifest(targetPath);
+    await log(`Validated the rollback agent-web release at ${targetPath}.`);
+
+    await setJobPhase(prefix, job.jobId, 'switching');
+    const token = readControlToken(prefix);
+    if (!token) {
+        throw new Error(`No management token exists at ${join(prefix, 'run', 'control.token')}. Restart the agent service and retry.`);
+    }
+    const stateBefore = readState();
+    const pidBefore = Number(stateBefore?.pid);
+    await writePending(prefix, {
+        jobId: job.jobId,
+        component: 'agent-web',
+        action: 'rollback',
+        targetVersion,
+        targetPath,
+        rollbackVersion: entry.version,
+        rollbackPath: entry.current,
+        previousVersion: entry.previous ? (await readManifest(entry.previous).catch(() => null))?.version ?? null : null,
+        previousPath: entry.previous ?? null,
+        startedAt: new Date().toISOString(),
+        pid: process.pid,
+        log: jobLogPath(prefix, job.jobId),
+    });
+    await log(`Wrote pending agent-web rollback ${targetVersion} (rollback ${entry.version}).`);
+
+    const response = await reloadWeb(context, config, targetVersion, token, log);
+    if (response.statusCode !== 200) {
+        const detail = response.error ?? response.body?.error ?? response.text ?? 'no response body';
+        await reloadWeb(context, config, entry.version, token, log).catch(() => null);
+        try {
+            await abandonPending(prefix, { jobId: job.jobId, error: detail });
+            context.registry = await readComponents(prefix);
+            await log(`Restored the registry to agent web ${entry.version}.`);
+        } catch (registryError) {
+            await log(`Cannot restore the registry: ${registryError.message}`);
+        }
+        await finishJob(prefix, job.jobId, 'failed', 'failed', { error: detail });
+        return;
+    }
+    await setJobPhase(prefix, job.jobId, 'health-check');
+    try {
+        await commitPending(prefix, { jobId: job.jobId });
+    } catch (commitError) {
+        const oldResponse = await reloadWeb(context, config, entry.version, token, log).catch(() => null);
+        if (!oldResponse || oldResponse.statusCode !== 200) {
+            const afterFailure = await readComponents(prefix);
+            if (afterFailure.pending) {
+                await log(`The previous agent web ${entry.version} could not be reloaded after the commit failure; the pending transaction is kept.`);
+            } else {
+                await log(`The previous agent web ${entry.version} could not be reloaded after the commit failure.`);
+            }
+            await finishJob(prefix, job.jobId, 'failed', 'failed', { error: `Cannot commit the registry: ${commitError.message}` });
+            return;
+        }
+        try {
+            await abandonPending(prefix, { jobId: job.jobId, error: `Cannot commit the registry: ${commitError.message}` });
+            await log(`Restored the registry to agent web ${entry.version}.`);
+        } catch (registryError) {
+            await log(`Cannot restore the registry: ${registryError.message}`);
+        }
+        await finishJob(prefix, job.jobId, 'failed', 'failed', { error: `Cannot commit the registry: ${commitError.message}` });
+        return;
+    }
+    context.registry = await readComponents(prefix);
+    const stateAfter = readState();
+    const pidAfter = Number(stateAfter?.pid);
+    if (Number.isInteger(pidBefore) && pidBefore > 0 && pidAfter !== pidBefore) {
+        await log(`Warning: the service pid changed from ${pidBefore} to ${pidAfter} during the web rollback.`);
+    } else {
+        await log(`The agent service process ${pidAfter} stayed running during the web rollback.`);
+    }
+    await finishJob(prefix, job.jobId, 'succeeded', 'committed');
+    await log(`Committed agent web rollback to ${targetVersion}; the previous release is ${entry.version}.`);
+}
+
+async function runComponentJob(context, job) {
+    const prefix = context.prefix;
+    const log = jobLogger(prefix, job.jobId);
+    try {
+        if (job.component === 'agent-service') {
+            if (job.action === 'rollback') {
+                await runServiceRollback(context, job, log);
+            } else {
+                await runServiceUpdate(context, job, log);
+            }
+        } else {
+            if (job.action === 'rollback') {
+                await runWebRollback(context, job, log);
+            } else {
+                await runWebUpdate(context, job, log);
+            }
+        }
+    } catch (error) {
+        await failActiveJob(prefix, job.jobId, error.message, log);
+        return false;
+    }
+    const finished = await readJob(prefix, job.jobId).catch(() => null);
+    return Boolean(finished && (finished.status === 'succeeded' || finished.status === 'rolled-back'));
+}
+
+async function runUpdater(jobId) {
+    const context = await loadContext();
+    if (!context.installed) {
+        process.stderr.write('arkcode: Ark Code updates require an installed release.\n');
+        return 1;
+    }
+    const prefix = context.prefix;
+    let job;
+    try {
+        job = await readJob(prefix, jobId);
+    } catch (error) {
+        process.stderr.write(`arkcode: cannot read update job ${jobId}: ${error.message}\n`);
+        return 1;
+    }
+    try {
+        await platformAcquireLock(prefix, jobId, job);
+    } catch (error) {
+        await failActiveJob(prefix, jobId, error.message);
+        process.stderr.write(`arkcode: ${error.message}\n`);
+        return 1;
+    }
+    const log = jobLogger(prefix, jobId);
+    try {
+        await updateJob(prefix, jobId, {
+            status: 'running',
+            phase: 'resolving',
+            pid: process.pid,
+            log: jobLogPath(prefix, jobId),
+            logPath: jobLogPath(prefix, jobId)
+        });
+        await log(`Started the ${job.action} for ${job.component}${job.targetVersion ? ` to ${job.targetVersion}` : ''} (job ${jobId}, updater pid ${process.pid}).`);
+        const ok = await runComponentJob(context, job);
+        return ok ? 0 : 1;
+    } catch (error) {
+        await failActiveJob(prefix, jobId, error.message, log);
+        return 1;
+    } finally {
+        await releaseLock(prefix, jobId).catch(() => {});
+        await rm(join(prefix, '.tmp', jobId), { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Component update CLI
+// ---------------------------------------------------------------------------------------------
+
+function parseComponentActionArguments(action, argumentsList) {
+    let component = null;
+    let to = null;
+    let check = false;
+    let allowPrerelease = false;
+    let wait = false;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--check') {
+            if (action !== 'update') {
+                fail(`rollback does not take --check.`);
+            }
+            check = true;
+            continue;
+        }
+        if (argument === '--allow-prerelease') {
+            if (action !== 'update') {
+                fail(`rollback does not take --allow-prerelease.`);
+            }
+            allowPrerelease = true;
+            continue;
+        }
+        if (argument === '--wait') {
+            wait = true;
+            continue;
+        }
+        if (argument === '--to' || argument.startsWith('--to=')) {
+            const value = argument === '--to' ? argumentsList[index + 1] : argument.slice('--to='.length);
+            if (argument === '--to') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail(`${action} --to needs a version.`);
+            }
+            try {
+                validateVersion(value);
+            } catch (error) {
+                fail(error.message);
+            }
+            to = value;
+            continue;
+        }
+        if (argument.startsWith('--')) {
+            fail(`${action} does not take ${argument}. Usage: arkcode ${action} <service|web>${action === 'update' ? ' [--to <version>] [--check] [--allow-prerelease]' : ' [--to <version>]'} [--wait]`);
+        }
+        const mapped = componentFromArgument(argument);
+        if (!mapped || component) {
+            fail(`${action} expects one component of service or web, and got ${JSON.stringify(argument)}.`);
+        }
+        component = mapped;
+    }
+    if (!component) {
+        fail(`Usage: arkcode ${action} <service|web>${action === 'update' ? ' [--to <version>] [--check] [--allow-prerelease]' : ' [--to <version>]'} [--wait]`);
+    }
+    return { action, component, to, check, allowPrerelease, wait };
+}
+
+function requireInstalledContext(context) {
+    if (!context.installed) {
+        fail('Ark Code updates require an installed release.');
+    }
+    return context.prefix;
+}
+
+function readFeedSettingsOrFail() {
+    try {
+        return releaseFeedSettings(process.env);
+    } catch (error) {
+        fail(error.message);
+    }
+}
+
+async function checkComponentUpdate(context, options) {
+    const prefix = requireInstalledContext(context);
+    const feed = readFeedSettingsOrFail();
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const tmpDir = join(prefix, '.tmp', `check-${process.pid}-${Date.now()}`);
+    try {
+        let currentVersion;
+        let compatibility;
+        let serviceApi = null;
+        if (options.component === 'agent-service') {
+            const entry = registry.components['agent-service'];
+            currentVersion = entry.version;
+            serviceApi = entry.serviceApi;
+            if (!currentVersion) {
+                throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
+            }
+            compatibility = manifest => serviceCompatibilityRejection(context, manifest);
+        } else {
+            const entry = registry.components['agent-web'];
+            currentVersion = entry.version;
+            if (!currentVersion) {
+                throw new Error(`The registry has no current agent-web release in ${registryPath(prefix)}.`);
+            }
+            const running = await runningServiceApi(async () => {});
+            serviceApi = running.serviceApi;
+            compatibility = manifest => webCompatibilityRejection(serviceApi, manifest);
+        }
+        let candidate = null;
+        try {
+            candidate = await selectReleaseCandidate({
+                feed,
+                component: options.component,
+                currentVersion,
+                explicitVersion: options.to,
+                allowPrerelease: options.allowPrerelease,
+                platform: process.platform,
+                architecture: process.arch,
+                tmpDir,
+                serviceApi,
+                compatibility
+            });
+        } catch (error) {
+            if (!options.to && /^No (stable )?agent-(service|web) release newer than/.test(error.message)) {
+                process.stdout.write(`component   ${options.component}\n`);
+                process.stdout.write(`current     ${currentVersion}\n`);
+                process.stdout.write('candidate   none\n');
+                process.stdout.write('compatible  n/a\n');
+                process.stdout.write(`reason      ${error.message}\n`);
+                return 0;
+            }
+            throw error;
+        }
+        const lines = [
+            `component   ${options.component}`,
+            `current     ${currentVersion}`,
+            `candidate   ${candidate.version}`,
+            'compatible  true',
+            `source      ${candidate.source}`,
+            `archive     ${candidate.archiveName}`
+        ];
+        process.stdout.write(`${lines.join('\n')}\n`);
+        return 0;
+    } finally {
+        await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+function spawnUpdater(prefix, jobId) {
+    const log = jobLogPath(prefix, jobId);
+    mkdirSync(dirname(log), { recursive: true });
+    const logHandle = openSync(log, 'a');
+    let child;
+    try {
+        child = spawn(process.execPath, [realpathSync(fileURLToPath(import.meta.url)), '__update', '--job', jobId], {
+            cwd: prefix,
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', logHandle, logHandle],
+            env: { ...process.env, ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: home },
+        });
+    } finally {
+        closeSync(logHandle);
+    }
+    child.on('error', () => {});
+    child.unref();
+    if (!Number.isInteger(child.pid) || child.pid <= 0) {
+        throw new Error(`The component updater could not be started. See ${log}`);
+    }
+    return child.pid;
+}
+
+async function waitForJob(prefix, jobId, timeoutMilliseconds = 15 * 60 * 1000) {
+    const deadline = Date.now() + timeoutMilliseconds;
+    let last = null;
+    let deadSince = null;
+    let takeoverGrace = Date.now() + 20000;
+    while (Date.now() < deadline) {
+        try {
+            last = await readJob(prefix, jobId);
+        } catch {
+            await delay(500);
+            continue;
+        }
+        if (TERMINAL_JOB_STATUSES.has(last.status)) {
+            return last;
+        }
+        const pid = Number(last.pid);
+        if (pid === process.pid) {
+            if (Date.now() > takeoverGrace) {
+                await updateJob(prefix, jobId, {
+                    status: 'failed',
+                    phase: 'failed',
+                    error: 'The component updater did not take over the job.',
+                    finishedAt: new Date().toISOString()
+                }).catch(() => {});
+                return await readJob(prefix, jobId).catch(() => last);
+            }
+            deadSince = null;
+        } else if (!isAlive(pid)) {
+            deadSince ??= Date.now();
+            if (Date.now() - deadSince > 3000) {
+                await updateJob(prefix, jobId, {
+                    status: 'failed',
+                    phase: 'failed',
+                    error: `The component updater process ${pid} exited without a terminal status.`,
+                    finishedAt: new Date().toISOString()
+                }).catch(() => {});
+                return await readJob(prefix, jobId).catch(() => last);
+            }
+        } else {
+            deadSince = null;
+            takeoverGrace = Date.now() + 20000;
+        }
+        await delay(500);
+    }
+    await updateJob(prefix, jobId, {
+        status: 'failed',
+        phase: 'failed',
+        error: `Timed out waiting for the component updater after ${Math.round(timeoutMilliseconds / 1000)} seconds.`,
+        finishedAt: new Date().toISOString()
+    }).catch(() => {});
+    return await readJob(prefix, jobId).catch(() => last);
+}
+
+function printJobResult(prefix, job) {
+    if (!job) {
+        process.stderr.write('arkcode: the component update job disappeared.\n');
+        return 1;
+    }
+    process.stdout.write(`job         ${job.jobId}\n`);
+    process.stdout.write(`status      ${job.status}\n`);
+    process.stdout.write(`phase       ${job.phase}\n`);
+    if (job.targetVersion) {
+        process.stdout.write(`target      ${job.targetVersion}\n`);
+    }
+    if (job.error) {
+        process.stderr.write(`arkcode: ${job.error}\n`);
+    }
+    const log = job.logPath ?? job.log ?? jobLogPath(prefix, job.jobId);
+    const tail = readLogTailFrom(log, 60);
+    if (tail.text) {
+        process.stdout.write(`\nUpdate log (${log}):\n${tail.text}\n`);
+    } else {
+        process.stdout.write(`\nUpdate log: ${log}\n`);
+    }
+    return job.status === 'succeeded' || job.status === 'rolled-back' ? 0 : 1;
+}
+
+async function createAndRunJob(context, options) {
+    const prefix = requireInstalledContext(context);
+    const registry = await readComponents(prefix);
+    if (options.action === 'rollback' && !options.to) {
+        const entry = registry.components[options.component];
+        if (!entry.previous) {
+            fail(`The registry has no previous ${options.component} release to roll back to.`);
+        }
+    }
+    const job = await createJob(prefix, {
+        component: options.component,
+        action: options.action,
+        targetVersion: options.to ?? null
+    });
+    if (options.allowPrerelease) {
+        await updateJob(prefix, job.jobId, { allowPrerelease: true });
+    }
+    mkdirSync(dirname(jobLogPath(prefix, job.jobId)), { recursive: true });
+    let pid;
+    try {
+        pid = spawnUpdater(prefix, job.jobId);
+    } catch (error) {
+        await updateJob(prefix, job.jobId, {
+            status: 'failed',
+            phase: 'failed',
+            error: error.message,
+            finishedAt: new Date().toISOString()
+        }).catch(() => {});
+        fail(error.message);
+    }
+    process.stdout.write(`jobId       ${job.jobId}\n`);
+    process.stdout.write(`logPath     ${jobLogPath(prefix, job.jobId)}\n`);
+    process.stdout.write(`component   ${options.component}\n`);
+    process.stdout.write(`action      ${options.action}\n`);
+    process.stdout.write(`target      ${options.to ?? 'automatic'}\n`);
+    process.stdout.write(`updaterPid  ${pid}\n`);
+    if (!options.wait) {
+        return 0;
+    }
+    const finished = await waitForJob(prefix, job.jobId);
+    return printJobResult(prefix, finished);
+}
+
+async function runUpdateCommand(context, argumentsList) {
+    const options = parseComponentActionArguments('update', argumentsList);
+    requireInstalledContext(context);
+    if (options.check) {
+        return await checkComponentUpdate(context, options);
+    }
+    return await createAndRunJob(context, options);
+}
+
+async function runRollbackCommand(context, argumentsList) {
+    const options = parseComponentActionArguments('rollback', argumentsList);
+    requireInstalledContext(context);
+    return await createAndRunJob(context, options);
+}
+
+function parseUpdaterArguments(argumentsList) {
+    let jobId = null;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--job' || argument.startsWith('--job=')) {
+            const value = argument === '--job' ? argumentsList[index + 1] : argument.slice('--job='.length);
+            if (argument === '--job') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('__update --job needs a job id.');
+            }
+            jobId = value;
+            continue;
+        }
+        fail(`__update does not take ${argument}. Usage: arkcode __update --job <jobId>`);
+    }
+    if (!jobId) {
+        fail('Usage: arkcode __update --job <jobId>');
+    }
+    return { jobId };
+}
+
+function parseInstallArguments(argumentsList) {
+    let prefix = null;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--prefix' || argument.startsWith('--prefix=')) {
+            const value = argument === '--prefix' ? argumentsList[index + 1] : argument.slice('--prefix='.length);
+            if (argument === '--prefix') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('install --prefix needs a path.');
+            }
+            prefix = value;
+            continue;
+        }
+        fail(`install does not take ${argument}. Usage: arkcode install [--prefix <path>]`);
+    }
+    return { prefix };
+}
+
+function isSourceCheckout() {
+    return existsSync(servicePackagePath) && existsSync(webPackagePath) && existsSync(join(appRoot, 'bin', 'platform.mjs'));
+}
+
+function readServicePiCoreVersion() {
+    const installedPath = join(serviceDir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json');
+    if (existsSync(installedPath)) {
+        return readPackageVersion(installedPath);
+    }
+    return readDependencyVersion(servicePackagePath, '@earendil-works/pi-coding-agent');
+}
+
+function linkServiceNodeModules(releaseDirectory) {
+    // npm workspaces hoist most service dependencies to the app root. A source-checkout install
+    // links the hoisted tree so the staged release can resolve the same modules as the build.
+    const candidates = [join(appRoot, 'node_modules'), join(serviceDir, 'node_modules')];
+    const source = candidates.find(candidate => existsSync(candidate));
+    if (!source) {
+        fail(`Service dependencies not found at ${candidates.join(' or ')}. Run: npm install`);
+    }
+    const link = join(releaseDirectory, 'node_modules');
+    if (existsSync(link)) {
+        return;
+    }
+    if (process.platform === 'win32') {
+        symlinkSync(source, link, 'junction');
+    } else {
+        symlinkSync(relative(releaseDirectory, source), link, 'dir');
+    }
+}
+
+function manifestMatches(existing, expected) {
+    return existing?.schemaVersion === expected.schemaVersion
+        && existing?.component === expected.component
+        && existing?.version === expected.version
+        && existing?.platform === expected.platform
+        && existing?.architecture === expected.architecture
+        && JSON.stringify(existing?.provides ?? {}) === JSON.stringify(expected.provides ?? {});
+}
+
+async function stageComponentRelease({ directory, manifest, stage, requiredFiles, writeManifest }) {
+    if (existsSync(directory)) {
+        let existing;
+        try {
+            existing = await readManifest(directory);
+        } catch (error) {
+            fail(`Refusing to overwrite ${directory}: ${error.message}`);
+        }
+        if (!manifestMatches(existing, manifest)) {
+            fail(`Refusing to overwrite ${directory}: its RELEASE.json does not match ${manifest.component} ${manifest.version}.`);
+        }
+        for (const file of requiredFiles) {
+            if (!existsSync(join(directory, file))) {
+                fail(`Existing release ${directory} is missing ${file}.`);
+            }
+        }
+        return { directory, reused: true };
+    }
+    await stage();
+    const manifestFile = await writeManifest(directory, manifest);
+    return { directory, reused: false, manifestFile };
+}
+
+async function installComponents(argumentsList) {
+    const { prefix: requestedPrefix } = parseInstallArguments(argumentsList);
+    if (!isSourceCheckout()) {
+        fail('arkcode install must run from a source checkout with app/packages/agent-service and app/packages/agents-web.');
+    }
+    if (!existsSync(componentReleaseScript)) {
+        fail(`Component release helper not found at ${componentReleaseScript}.`);
+    }
+    const prefix = resolve(requestedPrefix ?? await resolvePrefix({ env: process.env, home }));
+    if (existsSync(prefix) && !statSync(prefix).isDirectory()) {
+        fail(`The install prefix is not a directory: ${prefix}`);
+    }
+    if (!existsSync(serviceEntry)) {
+        fail(`Service build not found at ${serviceEntry}. Run: arkcode build`);
+    }
+    if (!existsSync(join(webDir, 'index.html'))) {
+        fail(`Web build not found at ${join(webDir, 'index.html')}. Run: arkcode build`);
+    }
+    const { writeManifest, gitState, agentServiceRange } = await import(pathToFileURL(componentReleaseScript).href);
+    const serviceVersion = readPackageVersion(servicePackagePath);
+    const webVersion = readPackageVersion(webPackagePath);
+    try {
+        validateVersion(serviceVersion);
+        validateVersion(webVersion);
+    } catch (error) {
+        fail(`Cannot install component versions: ${error.message}`);
+    }
+    const triple = platformTriple(process.platform, process.arch);
+    const builtAt = new Date().toISOString();
+    const git = gitState(appRoot);
+    const sourceDirty = typeof git?.dirty === 'boolean' ? git.dirty : true;
+    const serviceManifest = {
+        schemaVersion: SCHEMA_VERSION,
+        component: 'agent-service',
+        version: serviceVersion,
+        builtAt,
+        platform: triple.platform,
+        architecture: triple.architecture,
+        provides: { serviceApi: 1 },
+        requires: {},
+        piCoreVersion: readServicePiCoreVersion(),
+        sourceCommit: git?.commit ?? 'unknown',
+        sourceDirty,
+    };
+    const webManifest = {
+        schemaVersion: SCHEMA_VERSION,
+        component: 'agent-web',
+        version: webVersion,
+        builtAt,
+        platform: 'any',
+        architecture: 'any',
+        provides: {},
+        requires: { serviceApi: [1], agentService: agentServiceRange(serviceVersion) },
+    };
+    const serviceRelease = componentReleaseDir(prefix, 'agent-service', serviceVersion);
+    const serviceResult = await stageComponentRelease({
+        directory: serviceRelease,
+        manifest: serviceManifest,
+        requiredFiles: ['dist/index.js', 'package.json', 'node_modules'],
+        writeManifest,
+        stage: async () => {
+            mkdirSync(serviceRelease, { recursive: true });
+            cpSync(join(serviceDir, 'dist'), join(serviceRelease, 'dist'), { recursive: true });
+            copyFileSync(servicePackagePath, join(serviceRelease, 'package.json'));
+            linkServiceNodeModules(serviceRelease);
+        },
+    });
+    const webRelease = componentReleaseDir(prefix, 'agent-web', webVersion);
+    const webResult = await stageComponentRelease({
+        directory: webRelease,
+        manifest: webManifest,
+        requiredFiles: ['index.html'],
+        writeManifest,
+        stage: async () => {
+            mkdirSync(webRelease, { recursive: true });
+            cpSync(webDir, webRelease, { recursive: true });
+        },
+    });
+    const prefixBin = join(prefix, 'bin');
+    mkdirSync(prefixBin, { recursive: true });
+    const cliTarget = join(prefixBin, 'arkcode.mjs');
+    const platformTarget = join(prefixBin, 'platform.mjs');
+    copyFileSync(realpathSync(fileURLToPath(import.meta.url)), cliTarget);
+    copyFileSync(fileURLToPath(new URL('./platform.mjs', import.meta.url)), platformTarget);
+    const now = new Date().toISOString();
+    await writeComponents(prefix, {
+        schemaVersion: SCHEMA_VERSION,
+        servicePrefix: prefix,
+        updatedAt: now,
+        components: {
+            'agent-service': {
+                version: serviceVersion,
+                serviceApi: 1,
+                current: serviceRelease,
+                previous: null,
+                installedAt: now,
+                failed: null,
+            },
+            'agent-web': {
+                version: webVersion,
+                serviceApi: null,
+                current: webRelease,
+                previous: null,
+                installedAt: now,
+                failed: null,
+            },
+        },
+        pending: null,
+    });
+    const ideRoot = resolve(appRoot, '..');
+    await writeInstallRecord(home, { servicePrefix: prefix, ideRoot, writtenBy: 'arkcode install' });
+    const files = [cliTarget, platformTarget, registryPath(prefix), installRecordPath(home)];
+    if (!serviceResult.reused) {
+        files.push(join(serviceRelease, 'RELEASE.json'));
+    }
+    if (!webResult.reused) {
+        files.push(join(webRelease, 'RELEASE.json'));
+    }
+    const lines = [
+        'Ark Code components installed.',
+        `prefix         ${prefix}`,
+        `agent-service  ${serviceVersion}  ${serviceRelease}${serviceResult.reused ? ' (reused)' : ''}`,
+        `agent-web      ${webVersion}  ${webRelease}${webResult.reused ? ' (reused)' : ''}`,
+        'files',
+        ...files.map(file => `  ${file}`),
+    ];
+    process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+function parseReleaseArguments(argumentsList) {
+    let component = null;
+    let from = null;
+    let feed = null;
+    let notes = null;
+    let publish = true;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--no-publish') {
+            publish = false;
+            continue;
+        }
+        if (argument === '--from' || argument.startsWith('--from=')) {
+            const value = argument === '--from' ? argumentsList[index + 1] : argument.slice('--from='.length);
+            if (argument === '--from') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('release --from needs a release directory.');
+            }
+            from = value;
+            continue;
+        }
+        if (argument === '--feed' || argument.startsWith('--feed=')) {
+            const value = argument === '--feed' ? argumentsList[index + 1] : argument.slice('--feed='.length);
+            if (argument === '--feed') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('release --feed needs a directory.');
+            }
+            feed = value;
+            continue;
+        }
+        if (argument === '--notes' || argument.startsWith('--notes=')) {
+            const value = argument === '--notes' ? argumentsList[index + 1] : argument.slice('--notes='.length);
+            if (argument === '--notes') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0) {
+                fail('release --notes needs text.');
+            }
+            notes = value;
+            continue;
+        }
+        if (argument.startsWith('--')) {
+            fail(`release does not take ${argument}. Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]`);
+        }
+        if (component) {
+            fail(`release expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+        }
+        if (!['service', 'web', 'ide'].includes(argument)) {
+            fail(`release expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+        }
+        component = argument;
+    }
+    if (!component) {
+        fail('Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]');
+    }
+    return { component, from, feed, notes, publish };
+}
+
+async function runReleaseCommand(argumentsList) {
+    const options = parseReleaseArguments(argumentsList);
+    if (!existsSync(appPackagePath) || !existsSync(servicePackagePath) || !existsSync(webPackagePath) || !existsSync(componentReleaseScript)) {
+        fail('arkcode release requires a source checkout with app/package.json, packages/agent-service and packages/agents-web.');
+    }
+    const workspaceRoot = basename(appRoot).toLowerCase() === 'app' ? dirname(appRoot) : appRoot;
+    const feed = options.feed ? resolve(options.feed) : join(workspaceRoot, 'data', 'releases');
+    const { releaseComponent } = await import(pathToFileURL(componentReleaseScript).href);
+    const result = await releaseComponent({
+        appRoot,
+        component: options.component,
+        from: options.from ? resolve(options.from) : null,
+        feed,
+        publish: options.publish,
+        notes: options.notes,
+        allowPrerelease: process.env.ARKCODE_RELEASE_ALLOW_PRERELEASE === '1',
+        build: async (script) => runNpmScript(script)
+    });
+    const lines = [
+        `released ${result.component} ${result.version}`,
+        `source     ${result.source}${result.built ? ' (built)' : ''}`,
+        `archive    ${result.archive}`,
+        `size       ${result.size} bytes`,
+        `sha256     ${result.sha256}`,
+        `index      ${result.index}`
+    ];
+    if (result.published) {
+        lines.push(`tag        ${result.tag} (created and pushed)`);
+        lines.push(`release    ${result.title} (created)`);
+    } else {
+        lines.push(`tag        ${result.tag} (not created; --no-publish)`);
+        lines.push(`release    ${result.title} (not created; --no-publish)`);
+    }
+    process.stdout.write(`${lines.join('\n')}\n`);
 }
 
 async function printStatus() {
@@ -642,7 +2535,7 @@ switch (command) {
         if (forwardedArguments.length > 0) {
             fail('start takes no arguments.');
         }
-        await startService();
+        await startService(await loadContext());
         break;
     case 'stop':
         if (forwardedArguments.length > 0) {
@@ -655,7 +2548,7 @@ switch (command) {
             fail('restart takes no arguments.');
         }
         await stopService();
-        await startService();
+        await startService(await loadContext());
         break;
     case 'status':
         if (forwardedArguments.length > 0) {
@@ -670,7 +2563,7 @@ switch (command) {
         if (forwardedArguments.length > 0) {
             fail('serve takes no arguments.');
         }
-        await runServe();
+        await runServe(await loadContext());
         break;
     case 'setup':
         runSetup(forwardedArguments);
@@ -679,7 +2572,50 @@ switch (command) {
         if (forwardedArguments.length > 0) {
             fail('build takes no arguments.');
         }
-        await runBuild();
+        await runBuild(await loadContext());
+        break;
+    case 'install':
+        try {
+            await installComponents(forwardedArguments);
+        } catch (error) {
+            fail(`install failed: ${error.message}`);
+        }
+        break;
+    case 'components':
+        try {
+            await printComponents(forwardedArguments);
+        } catch (error) {
+            fail(`components failed: ${error.message}`);
+        }
+        break;
+    case 'release':
+        try {
+            await runReleaseCommand(forwardedArguments);
+        } catch (error) {
+            fail(`release failed: ${error.message}`);
+        }
+        break;
+    case 'update':
+        try {
+            process.exitCode = await runUpdateCommand(await loadContext(), forwardedArguments);
+        } catch (error) {
+            fail(`update failed: ${error.message}`);
+        }
+        break;
+    case 'rollback':
+        try {
+            process.exitCode = await runRollbackCommand(await loadContext(), forwardedArguments);
+        } catch (error) {
+            fail(`rollback failed: ${error.message}`);
+        }
+        break;
+    case '__update':
+        try {
+            const { jobId } = parseUpdaterArguments(forwardedArguments);
+            process.exitCode = await runUpdater(jobId);
+        } catch (error) {
+            fail(`__update failed: ${error.message}`);
+        }
         break;
     case 'desktop':
         runDesktop(forwardedArguments);
@@ -688,7 +2624,7 @@ switch (command) {
         if (forwardedArguments.length > 0) {
             fail('version takes no arguments.');
         }
-        printVersion();
+        printVersion(await loadContext());
         break;
     default:
         process.stderr.write(`arkcode: unknown command: ${command}\n\n`);

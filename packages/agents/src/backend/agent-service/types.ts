@@ -32,6 +32,8 @@ import type { SubagentSessionState } from '../../common/subagent-types';
 export interface ServiceHealth {
     status?: string;
     version?: string;
+    /** API version of the service; absent on services that predate the component release model. */
+    serviceApi?: number;
     home?: string;
 }
 

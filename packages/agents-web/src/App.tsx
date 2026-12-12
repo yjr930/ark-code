@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, Link2, LoaderCircle, Menu, MessageSquare, Plus, TerminalSquare } from "lucide-react";
+import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, Link2, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, TerminalSquare } from "lucide-react";
 import { api } from "./api";
 import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import { Chat } from "./components/Chat";
@@ -19,6 +19,7 @@ import { SessionPrefetcher, type SessionPrefetchTarget } from "./session-prefetc
 import { resolveActiveSessionId } from "./session-selection";
 import { acknowledgeSessionStatus, countWorkingSessions, mergeSessionStatuses, readViewedRevisions, saveViewedRevision, type SessionStatusMap } from "./session-status";
 import { readAppearance, saveAppearance, subscribeAppearance, type AppearanceSettings } from "./appearance";
+import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "./version";
 import type { SessionInfo, Workspace } from "./types";
 
 const Files = lazy(() => import("./components/Files").then((module) => ({ default: module.Files })));
@@ -28,6 +29,24 @@ const Terminal = lazy(() => import("./components/Terminal").then((module) => ({ 
 const Settings = lazy(() => import("./components/Settings").then((module) => ({ default: module.Settings })));
 type Page = AppPage;
 type MemoryTarget = { workspaceId?: string; proposalId?: string; notebookText?: string };
+type ServiceGate = { state: "ok" } | { state: "unknown" } | { state: "incompatible"; version: string; serviceApi: number };
+
+function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVersion: string; serviceApi: number }) {
+  return <main className="service-incompatible">
+    <div className="service-incompatible-card">
+      <div className="service-incompatible-icon"><RotateCw size={20} /></div>
+      <h1>This Ark Code web bundle does not support the running agent service</h1>
+      <p>The agent service reports a serviceApi version outside the range that this web bundle supports. Update agent web to a compatible release, update the agent service, then reload this page.</p>
+      <dl className="service-incompatible-details">
+        <div><dt>Service version</dt><dd>{serviceVersion}</dd></div>
+        <div><dt>Service serviceApi</dt><dd>{serviceApi}</dd></div>
+        <div><dt>Web version</dt><dd>{WEB_VERSION}</dd></div>
+        <div><dt>Supported serviceApi</dt><dd>{formatServiceApiRange(WEB_SERVICE_API)}</dd></div>
+      </dl>
+      <button type="button" className="primary-button" onClick={() => window.location.reload()}><RotateCw size={15} />Reload</button>
+    </div>
+  </main>;
+}
 
 export default function App() {
   const initialPermalink = useRef(readPermalink());
@@ -42,6 +61,7 @@ export default function App() {
   const currentWorkspaceId = useRef("");
   const [viewedScope, setViewedScope] = useState("");
   const [auth, setAuth] = useState<"loading" | "in" | "out">("loading");
+  const [serviceGate, setServiceGate] = useState<ServiceGate>({ state: "ok" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [appearance, setAppearance] = useState<AppearanceSettings>(readAppearance);
@@ -95,6 +115,15 @@ export default function App() {
     await loadWorkspaces();
   }, [loadWorkspaces]);
   useEffect(() => { void startSession().catch(() => setAuth("out")); }, [startSession]);
+  useEffect(() => {
+    let current = true;
+    api.health().then((health) => {
+      if (!current) return;
+      const serviceApi = health.serviceApi;
+      setServiceGate(typeof serviceApi === "number" && !supportsServiceApi(serviceApi) ? { state: "incompatible", version: health.version, serviceApi } : { state: "ok" });
+    }).catch(() => { if (current) setServiceGate({ state: "unknown" }); });
+    return () => { current = false; };
+  }, []);
   useEffect(() => subscribeAppearance(setAppearance), []);
   const changeAppearance = useCallback((next: AppearanceSettings) => { setAppearance(saveAppearance(next)); }, []);
   useEffect(() => {
@@ -474,6 +503,7 @@ export default function App() {
     });
   }
 
+  if (serviceGate.state === "incompatible") return <ServiceIncompatibleScreen serviceVersion={serviceGate.version} serviceApi={serviceGate.serviceApi} />;
   if (auth === "loading") return <div className="app-loading"><Box size={28} /><span>Ark Code</span></div>;
   if (auth === "out") return <Login onLogin={() => { void startSession().catch(() => setAuth("out")); }} />;
 

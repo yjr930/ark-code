@@ -165,7 +165,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             command: AGENT_SERVICE_COMMANDS.status.id,
             tooltip: statusTooltip(status)
         };
-        if (status.phase === 'unreachable' || status.phase === 'unauthorized') {
+        if (status.phase === 'unreachable' || status.phase === 'unauthorized' || status.phase === 'incompatible') {
             entry.color = AGENT_SERVICE_WARNING_COLOR;
         }
         try {
@@ -179,6 +179,10 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
 
     protected async connectCommand(): Promise<void> {
         if (this.busy) {
+            return;
+        }
+        if (this.frontendStatus.current.phase === 'incompatible') {
+            void this.messageService.warn(incompatibleText(this.frontendStatus.current));
             return;
         }
         this.busy = true;
@@ -381,11 +385,21 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             { id: 'phase', label: `Phase: ${phaseName(status.phase)}` },
             { id: 'url', label: `URL: ${status.url || 'not set'}` },
             { id: 'version', label: `Version: ${status.version || 'unknown'}` },
+            { id: 'serviceApi', label: `Service API: ${serviceApiLabel(status)}` },
+            { id: 'clientVersion', label: `IDE version: ${status.clientVersion || 'unknown'}` },
             { id: 'home', label: `Home: ${status.home || 'unknown'}` },
             { id: 'workspace', label: `Workspace: ${status.workspace?.path || 'not bound'}` }
         ];
         if (status.error) {
             items.push({ id: 'error', label: `Error: ${status.error}` });
+        }
+        if (status.phase === 'incompatible') {
+            // Connecting cannot succeed until one of the two versions changes, so the dialog only retries.
+            items.push(
+                { type: 'separator' },
+                { id: 'refresh', label: '重试探测' }
+            );
+            return items;
         }
         items.push(
             { type: 'separator' },
@@ -407,6 +421,8 @@ function statusBarText(phase: AgentServicePhase): string {
             return 'Agent 服务: 未登录';
         case 'stopped':
             return 'Agent 服务: 未运行';
+        case 'incompatible':
+            return 'Agent 服务: 版本不兼容';
         default:
             return 'Agent 服务: 不可用';
     }
@@ -422,9 +438,26 @@ function phaseName(phase: AgentServicePhase): string {
             return 'Not running';
         case 'unreachable':
             return 'Unreachable';
+        case 'incompatible':
+            return 'Incompatible';
         default:
             return 'Unknown';
     }
+}
+
+/** Service API of the running service and the range of this IDE, for the status views. */
+function serviceApiLabel(status: AgentServiceStatus): string {
+    const service = status.serviceApi === undefined ? 'not reported' : String(status.serviceApi);
+    const supported = status.supportedServiceApi?.length ? status.supportedServiceApi.join(', ') : 'unknown';
+    return `${service} (IDE supports ${supported})`;
+}
+
+function incompatibleText(status: AgentServiceStatus): string {
+    const error = status.error?.trim();
+    if (error) {
+        return error;
+    }
+    return `The agent service provides serviceApi ${status.serviceApi ?? 'unknown'}, and ${status.clientVersion || 'this IDE'} supports ${status.supportedServiceApi?.join(', ') || 'an unknown range'}.`;
 }
 
 function statusTooltip(status: AgentServiceStatus): string {
@@ -434,6 +467,12 @@ function statusTooltip(status: AgentServiceStatus): string {
     }
     if (status.version) {
         lines.push(`Version: ${status.version}`);
+    }
+    if (status.phase === 'incompatible' || status.serviceApi !== undefined) {
+        lines.push(`Service API: ${serviceApiLabel(status)}`);
+    }
+    if (status.clientVersion) {
+        lines.push(`IDE version: ${status.clientVersion}`);
     }
     if (status.home) {
         lines.push(`Home: ${status.home}`);

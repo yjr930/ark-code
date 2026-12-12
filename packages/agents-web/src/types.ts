@@ -399,6 +399,74 @@ export interface ReleaseInfo {
   commands: Record<string, string>;
 }
 
+export interface HealthInfo {
+  status: "ok";
+  version: string;
+  home?: string;
+  serviceApi?: number;
+  webVersion?: string | null;
+}
+
+export interface ComponentServiceState {
+  version: string;
+  serviceApi: number;
+  current: string | null;
+  previous: string | null;
+  channel: string;
+  installedRelease: boolean;
+}
+
+export interface ComponentWebState {
+  version: string | null;
+  current: string | null;
+  previous: string | null;
+  requiresServiceApi: number[];
+  compatible: boolean;
+}
+
+export interface ComponentClient {
+  id: string;
+  version: string;
+  requiresServiceApi: number[];
+  lastSeen: string;
+}
+
+export interface ComponentJob {
+  jobId: string;
+  component: string;
+  action: string;
+  status: string;
+  phase: string;
+  targetVersion?: string;
+  message?: string;
+  error?: string;
+  logPath?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface ComponentJobStart {
+  jobId: string;
+  logPath: string;
+  component: string;
+  action: string;
+}
+
+export interface ComponentsFeed {
+  configured: boolean;
+  source: string;
+}
+
+export interface ComponentsResponse {
+  installed: boolean;
+  service: ComponentServiceState;
+  web: ComponentWebState;
+  clients: ComponentClient[];
+  pending: Record<string, unknown> | null;
+  jobs: ComponentJob[];
+  feed: ComponentsFeed;
+}
+
 export interface GlobalSettings extends GlobalPreferences {
   provider: string;
   model: string;

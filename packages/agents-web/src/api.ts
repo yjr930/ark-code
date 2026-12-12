@@ -53,6 +53,10 @@ export const api = {
   updateRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/update", { method: "POST" }),
   restartRelease: () => request<{ restartScheduled: boolean }>("/api/settings/release/restart", { method: "POST" }),
   rollbackRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/rollback", { method: "POST" }),
+  health: () => request<import("./types").HealthInfo>("/api/health"),
+  components: () => request<import("./types").ComponentsResponse>("/api/components"),
+  updateComponent: (component: "agent-service" | "agents-web", action: "update" | "rollback", version?: string) => request<import("./types").ComponentJobStart>(`/api/components/${component}/${action}`, { method: "POST", body: JSON.stringify(version ? { version } : {}) }),
+  componentJob: (jobId: string) => request<import("./types").ComponentJob>(`/api/components/jobs/${encodeURIComponent(jobId)}`),
   saveGlobalSettings: (settings: Omit<import("./types").GlobalSettings, "providers"> & { apiKey?: string }) => request<import("./types").GlobalSettings>("/api/settings/global", { method: "PUT", body: JSON.stringify(settings) }),
   saveGlobalAgentDefaults: (settings: Pick<import("./types").GlobalSettings, "steeringMode" | "followUpMode" | "compactionEnabled" | "retryEnabled">) => request<typeof settings>("/api/settings/agent-defaults", { method: "PUT", body: JSON.stringify(settings) }),
   providerModels: (provider: string) => request<{ models: import("./types").ModelOption[] }>(`/api/settings/models?provider=${encodeURIComponent(provider)}`),
@@ -136,6 +140,10 @@ export const api = {
   fileImageUrl: (workspaceId: string, path: string) => withBasePath(`/api/workspaces/${encodeURIComponent(workspaceId)}/image?path=${encodeURIComponent(path)}`),
   fileDownloadUrl: (workspaceId: string, path: string) => withBasePath(`/api/workspaces/${encodeURIComponent(workspaceId)}/download?path=${encodeURIComponent(path)}`),
 };
+
+export function componentEventsUrl(): string {
+  return withBasePath("/api/components/events");
+}
 
 export function websocketUrl(path: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";

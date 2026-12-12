@@ -9,9 +9,10 @@ export const agentServiceConnectionPath = '/services/arkcode-agent-service';
  * `unknown` is the state before the first probe; `stopped` means the configured
  * service is not listening; `unreachable` means the probe failed for another
  * reason; `unauthorized` means the service is listening but the stored login is
- * missing or expired; `connected` means REST and WebSocket calls can proceed.
+ * missing or expired; `incompatible` means the service reports a `serviceApi` that
+ * this IDE does not support; `connected` means REST and WebSocket calls can proceed.
  */
-export type AgentServicePhase = 'unknown' | 'stopped' | 'unreachable' | 'unauthorized' | 'connected';
+export type AgentServicePhase = 'unknown' | 'stopped' | 'unreachable' | 'unauthorized' | 'incompatible' | 'connected';
 
 export interface AgentServiceStatus {
     phase: AgentServicePhase;
@@ -20,6 +21,12 @@ export interface AgentServiceStatus {
     username?: string;
     /** Version reported by `/api/health`. */
     version?: string;
+    /** `serviceApi` reported by `/api/health`; absent while the service does not report it. */
+    serviceApi?: number;
+    /** `serviceApi` values this IDE supports. */
+    supportedServiceApi?: number[];
+    /** Version of this IDE, read from its `package.json`. */
+    clientVersion?: string;
     /** Data directory reported by `/api/health`. */
     home?: string;
     /** Workspace bound to the current IDE window, when a workspace is selected. */

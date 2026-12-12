@@ -1,0 +1,685 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { arkHome } from "./config.js";
+
+/** The service interface version this build provides. */
+export const SERVICE_API = 1;
+
+const SCHEMA_VERSION = 1;
+const CLIENT_MAX_AGE_MS = 60_000;
+const CLIENTS_WRITE_INTERVAL_MS = 2_000;
+const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
+export type ComponentName = "agent-service" | "agent-web";
+export type ComponentAction = "update" | "rollback";
+
+export interface ComponentEntry {
+  version: string | null;
+  serviceApi: number | null;
+  current: string | null;
+  previous: string | null;
+  installedAt: string | null;
+  failed: Record<string, unknown> | null;
+}
+
+export interface ComponentsRegistry {
+  schemaVersion: number;
+  servicePrefix: string;
+  updatedAt: string;
+  components: Record<ComponentName, ComponentEntry>;
+  pending: Record<string, unknown> | null;
+}
+
+export interface ClientRecord {
+  id: string;
+  version: string;
+  requiresServiceApi: number[];
+  lastSeen: string;
+}
+
+export interface ComponentJob {
+  jobId: string;
+  component: ComponentName;
+  action: ComponentAction;
+  status: string;
+  phase: string;
+  targetVersion?: string;
+  message?: string;
+  error?: string;
+  logPath?: string;
+  startedAt: string;
+  finishedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface WebRootInfo {
+  version: string;
+  requiresServiceApi: number[];
+}
+
+export interface ReleaseManifest {
+  version: string;
+  piCoreVersion?: string;
+  component?: string;
+  [key: string]: unknown;
+}
+
+export interface ComponentsView {
+  installed: boolean;
+  service: {
+    version: string;
+    serviceApi: number;
+    current: string | null;
+    previous: string | null;
+    channel: string;
+    installedRelease: boolean;
+  };
+  web: {
+    version: string | null;
+    current: string | null;
+    previous: string | null;
+    requiresServiceApi: number[];
+    compatible: boolean;
+  };
+  clients: ClientRecord[];
+  pending: Record<string, unknown> | null;
+  jobs: ComponentJob[];
+  feed: { configured: boolean; source: "local" | "github" };
+}
+
+export interface ManagementRequest {
+  ip?: string;
+  socket?: { remoteAddress?: string };
+  headers: Record<string, string | string[] | undefined>;
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isSemVerVersion(value: unknown): value is string {
+  return typeof value === "string" && SEMVER_PATTERN.test(value);
+}
+
+function pathKey(value: string): string {
+  const resolved = resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isPathInside(parent: string, candidate: string): boolean {
+  const nested = relative(pathKey(parent), pathKey(candidate));
+  return nested !== "" && nested !== ".." && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
+}
+
+function headerText(headers: ManagementRequest["headers"], name: string): string | undefined {
+  const value = headers[name];
+  const text = Array.isArray(value) ? value[0] : value;
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  return trimmed || undefined;
+}
+
+function parseRequiresServiceApi(value: string | undefined): number[] | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+    if (!parsed.every((entry) => Number.isInteger(entry) && (entry as number) >= 1)) return undefined;
+    return parsed as number[];
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const value = address.toLowerCase();
+  return value === "::1" || value === "::ffff:127.0.0.1" || value === "127.0.0.1" || value.startsWith("127.");
+}
+
+function tokensMatch(provided: string, expected: string): boolean {
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function readJsonFile(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+async function atomicJson(path: string, value: unknown): Promise<void> {
+  const directory = dirname(path);
+  await mkdir(directory, { recursive: true });
+  const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    const deadline = Date.now() + 5000;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await rename(temporary, path);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code ?? "") || Date.now() >= deadline) throw error;
+        await delay(Math.min(attempt * 10, 100));
+      }
+    }
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
+function normalizeJob(raw: Record<string, unknown>): ComponentJob {
+  const component: ComponentName = raw.component === "agent-web" ? "agent-web" : "agent-service";
+  const action: ComponentAction = raw.action === "rollback" ? "rollback" : "update";
+  const startedAt = typeof raw.startedAt === "string" ? raw.startedAt : typeof raw.createdAt === "string" ? raw.createdAt : new Date(0).toISOString();
+  return {
+    ...raw,
+    jobId: typeof raw.jobId === "string" ? raw.jobId : "",
+    component,
+    action,
+    status: typeof raw.status === "string" ? raw.status : "unknown",
+    phase: typeof raw.phase === "string" ? raw.phase : "unknown",
+    targetVersion: typeof raw.targetVersion === "string" ? raw.targetVersion : undefined,
+    message: typeof raw.message === "string" ? raw.message : undefined,
+    error: typeof raw.error === "string" ? raw.error : undefined,
+    logPath: typeof raw.logPath === "string" ? raw.logPath : typeof raw.log === "string" ? raw.log : undefined,
+    startedAt,
+    finishedAt: typeof raw.finishedAt === "string" ? raw.finishedAt : undefined,
+  };
+}
+
+function timeValue(value: string | undefined): number {
+  const parsed = value ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** Reads a registry and validates the release pointers used by this service. */
+export async function readValidatedRegistry(prefix: string): Promise<ComponentsRegistry | undefined> {
+  const raw = await readJsonFile(join(prefix, "components.json"));
+  if (!isPlainObject(raw)) return undefined;
+  if (raw.schemaVersion !== SCHEMA_VERSION) return undefined;
+  if (typeof raw.servicePrefix !== "string" || !isAbsolute(raw.servicePrefix) || pathKey(raw.servicePrefix) !== pathKey(prefix)) return undefined;
+  if (!isPlainObject(raw.components)) return undefined;
+  const names = Object.keys(raw.components);
+  if (names.some((name) => name !== "agent-service" && name !== "agent-web")) return undefined;
+  const releasesRoot = join(prefix, "releases");
+  const components = {} as Record<ComponentName, ComponentEntry>;
+  for (const name of ["agent-service", "agent-web"] as const) {
+    const entry = raw.components[name];
+    if (!isPlainObject(entry)) return undefined;
+    const version = entry.version;
+    if (version !== null && version !== undefined && !isSemVerVersion(version)) return undefined;
+    const serviceApi = entry.serviceApi;
+    if (name === "agent-service") {
+      if (!Number.isInteger(serviceApi) || (serviceApi as number) < 1) return undefined;
+    } else if (serviceApi !== null && serviceApi !== undefined) {
+      return undefined;
+    }
+    for (const key of ["current", "previous"] as const) {
+      const value = entry[key];
+      if (value === null || value === undefined) continue;
+      if (typeof value !== "string" || !isAbsolute(value) || !isPathInside(releasesRoot, value)) return undefined;
+    }
+    components[name] = {
+      version: typeof version === "string" ? version : null,
+      serviceApi: name === "agent-service" ? (serviceApi as number) : null,
+      current: typeof entry.current === "string" ? entry.current : null,
+      previous: typeof entry.previous === "string" ? entry.previous : null,
+      installedAt: typeof entry.installedAt === "string" ? entry.installedAt : null,
+      failed: isPlainObject(entry.failed) ? entry.failed : null,
+    };
+  }
+  let pending: Record<string, unknown> | null = null;
+  if (raw.pending !== null && raw.pending !== undefined) {
+    if (!isPlainObject(raw.pending)) return undefined;
+    pending = raw.pending;
+  }
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    servicePrefix: resolve(prefix),
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date(0).toISOString(),
+    components,
+    pending,
+  };
+}
+
+/** Reads the RELEASE.json of a release directory, or undefined when it is missing or invalid. */
+export async function readReleaseManifest(directory: string): Promise<ReleaseManifest | undefined> {
+  const raw = await readJsonFile(join(directory, "RELEASE.json"));
+  if (!isPlainObject(raw) || !isSemVerVersion(raw.version)) return undefined;
+  return {
+    ...raw,
+    version: raw.version,
+    piCoreVersion: typeof raw.piCoreVersion === "string" ? raw.piCoreVersion : undefined,
+    component: typeof raw.component === "string" ? raw.component : undefined,
+  };
+}
+
+/**
+ * Reads the web manifest. A missing or malformed manifest keeps the fallback version and the
+ * default serviceApi range.
+ */
+export async function readWebRootInfo(directory: string, fallbackVersion?: string | null): Promise<WebRootInfo> {
+  const fallback: WebRootInfo = {
+    version: typeof fallbackVersion === "string" && fallbackVersion.length > 0 ? fallbackVersion : "unknown",
+    requiresServiceApi: [SERVICE_API],
+  };
+  const raw = await readJsonFile(join(directory, "RELEASE.json"));
+  if (!isPlainObject(raw) || raw.component !== "agent-web") return fallback;
+  const version = isSemVerVersion(raw.version) ? raw.version : fallback.version;
+  let requires = fallback.requiresServiceApi;
+  if (isPlainObject(raw.requires)) {
+    const declared = raw.requires.serviceApi;
+    if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => Number.isInteger(entry) && (entry as number) >= 1)) {
+      requires = declared as number[];
+    }
+  }
+  return { version, requiresServiceApi: requires };
+}
+
+async function readManifestWebVersion(directory: string): Promise<string | null> {
+  const raw = await readJsonFile(join(directory, "RELEASE.json"));
+  if (!isPlainObject(raw) || raw.component !== "agent-web" || !isSemVerVersion(raw.version)) return null;
+  return raw.version;
+}
+
+async function readAgentsWebPackageVersion(serverDir: string): Promise<string | undefined> {
+  const candidates = [
+    resolve(serverDir, "../../../packages/agents-web/package.json"),
+    resolve(serverDir, "../../packages/agents-web/package.json"),
+    resolve(process.cwd(), "packages/agents-web/package.json"),
+  ];
+  for (const candidate of candidates) {
+    const raw = await readJsonFile(candidate);
+    if (isPlainObject(raw) && isSemVerVersion(raw.version)) return raw.version;
+  }
+  return undefined;
+}
+
+async function readInstallServicePrefix(): Promise<string | undefined> {
+  const raw = await readJsonFile(join(arkHome, "install.json"));
+  if (!isPlainObject(raw)) return undefined;
+  if (typeof raw.servicePrefix !== "string" || !isAbsolute(raw.servicePrefix)) return undefined;
+  return resolve(raw.servicePrefix);
+}
+
+/** Resolves the install prefix in the documented order, or undefined for a source checkout. */
+export async function resolveInstallPrefix(): Promise<string | undefined> {
+  const explicit = typeof process.env.ARKCODE_INSTALL_PREFIX === "string" ? process.env.ARKCODE_INSTALL_PREFIX.trim() : "";
+  if (explicit) return resolve(explicit);
+  return readInstallServicePrefix();
+}
+
+/** The installed layout, web root, clients, jobs, control token and event data of the service. */
+export class ComponentService {
+  prefix?: string;
+  installed = false;
+  registry?: ComponentsRegistry;
+
+  private readonly clients = new Map<string, ClientRecord>();
+  private controlToken?: string;
+  private webRootPath?: string;
+  private webInfo: WebRootInfo = { version: "unknown", requiresServiceApi: [SERVICE_API] };
+  private manifestWebVersion: string | null = null;
+  private lastClientsWriteAt = 0;
+  private clientsDirty = false;
+  private clientsTimer?: NodeJS.Timeout;
+  private lastRegistryStamp?: string;
+
+  static async create(): Promise<ComponentService> {
+    const service = new ComponentService();
+    await service.initialize();
+    return service;
+  }
+
+  private async initialize(): Promise<void> {
+    this.prefix = await resolveInstallPrefix();
+    this.installed = Boolean(this.prefix && existsSync(join(this.prefix, "components.json")));
+    if (!this.installed || !this.prefix) return;
+    this.registry = await readValidatedRegistry(this.prefix);
+    this.lastRegistryStamp = await this.registryStamp();
+    await this.initializeControlToken();
+    await this.loadClients();
+  }
+
+  private async initializeControlToken(): Promise<void> {
+    if (!this.prefix) return;
+    this.controlToken = randomBytes(32).toString("hex");
+    try {
+      const runDirectory = join(this.prefix, "run");
+      await mkdir(runDirectory, { recursive: true });
+      const tokenPath = join(runDirectory, "control.token");
+      await writeFile(tokenPath, `${this.controlToken}\n`, { mode: 0o600 });
+      if (process.platform !== "win32") await chmod(tokenPath, 0o600);
+    } catch (error) {
+      console.warn(`component service: cannot write control token: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async loadClients(): Promise<void> {
+    if (!this.prefix) return;
+    const raw = await readJsonFile(join(this.prefix, "run", "clients.json"));
+    if (!isPlainObject(raw) || !Array.isArray(raw.clients)) return;
+    const cutoff = Date.now() - CLIENT_MAX_AGE_MS;
+    for (const entry of raw.clients) {
+      if (!isPlainObject(entry)) continue;
+      if (typeof entry.id !== "string" || typeof entry.version !== "string" || typeof entry.lastSeen !== "string") continue;
+      const lastSeen = Date.parse(entry.lastSeen);
+      if (Number.isNaN(lastSeen) || lastSeen < cutoff) continue;
+      const requires = Array.isArray(entry.requiresServiceApi) && entry.requiresServiceApi.every((value) => Number.isInteger(value) && (value as number) >= 1)
+        ? entry.requiresServiceApi as number[]
+        : [SERVICE_API];
+      this.clients.set(entry.id, { id: entry.id, version: entry.version, requiresServiceApi: requires, lastSeen: entry.lastSeen });
+    }
+  }
+
+  private async registryStamp(): Promise<string> {
+    if (!this.prefix) return "";
+    try {
+      const info = await stat(join(this.prefix, "components.json"));
+      return `${info.mtimeMs}:${info.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  /** Re-reads components.json when its modification stamp changed. Returns true on a change. */
+  async refreshRegistry(): Promise<boolean> {
+    if (!this.installed || !this.prefix) return false;
+    const stamp = await this.registryStamp();
+    if (stamp === this.lastRegistryStamp) return false;
+    this.lastRegistryStamp = stamp;
+    const registry = await readValidatedRegistry(this.prefix);
+    if (!registry) return false;
+    this.registry = registry;
+    return true;
+  }
+
+  /** Initializes the current web root from the registry, an explicit directory, or the build. */
+  async initializeWebRoot(options: { serverDir: string; envDir?: string; bundledDir: string; sourceDir: string }): Promise<WebRootInfo> {
+    const installedWeb = this.installed ? this.registry?.components["agent-web"].current : undefined;
+    const envDirectory = options.envDir?.trim() ? resolve(options.envDir) : undefined;
+    if (installedWeb && existsSync(join(installedWeb, "index.html"))) {
+      this.webRootPath = resolve(installedWeb);
+    } else if (envDirectory) {
+      this.webRootPath = envDirectory;
+    } else if (existsSync(join(options.bundledDir, "index.html"))) {
+      this.webRootPath = resolve(options.bundledDir);
+    } else {
+      this.webRootPath = resolve(options.sourceDir);
+    }
+    const fallback = this.registry?.components["agent-web"].version ?? await readAgentsWebPackageVersion(options.serverDir);
+    this.webInfo = await readWebRootInfo(this.webRootPath, fallback);
+    this.manifestWebVersion = await readManifestWebVersion(this.webRootPath);
+    return this.webInfo;
+  }
+
+  currentWebRoot(): string {
+    return this.webRootPath ?? resolve(process.cwd());
+  }
+
+  webRootInfo(): WebRootInfo {
+    return this.webInfo;
+  }
+
+  webVersion(): string | null {
+    if (this.webInfo.version && this.webInfo.version !== "unknown") return this.webInfo.version;
+    return this.registry?.components["agent-web"].version ?? null;
+  }
+
+  /** The web version reported by /api/health: only a real RELEASE.json counts. */
+  healthWebVersion(): string | null {
+    return this.manifestWebVersion;
+  }
+
+  /** Switches the in-memory web root to an installed agent-web release. */
+  async reloadWeb(version: string): Promise<{ version: string; previousVersion: string | null }> {
+    if (!this.installed || !this.prefix) throw Object.assign(new Error("Ark Code web reloads require an installed release"), { statusCode: 409 });
+    if (!isSemVerVersion(version)) throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
+    const directory = join(this.prefix, "releases", "agents-web", version);
+    if (!isPathInside(join(this.prefix, "releases"), directory)) throw Object.assign(new Error("The web release path is invalid"), { statusCode: 400 });
+    if (!existsSync(directory)) throw Object.assign(new Error(`The agent web release does not exist: ${version}`), { statusCode: 404 });
+    if (!existsSync(join(directory, "index.html"))) throw Object.assign(new Error(`The agent web release has no index.html: ${version}`), { statusCode: 400 });
+    const manifest = await readJsonFile(join(directory, "RELEASE.json"));
+    if (!isPlainObject(manifest) || manifest.component !== "agent-web" || manifest.version !== version) {
+      throw Object.assign(new Error(`The agent web release manifest does not match ${version}`), { statusCode: 400 });
+    }
+    const previousVersion = this.webVersion();
+    this.webRootPath = resolve(directory);
+    this.webInfo = await readWebRootInfo(directory, this.registry?.components["agent-web"].version ?? version);
+    this.manifestWebVersion = await readManifestWebVersion(directory);
+    return { version, previousVersion };
+  }
+
+  serviceManifest(): Promise<ReleaseManifest | undefined> {
+    const current = this.registry?.components["agent-service"].current;
+    return current ? readReleaseManifest(current) : Promise.resolve(undefined);
+  }
+
+  async previousServiceVersion(): Promise<string | undefined> {
+    const previous = this.registry?.components["agent-service"].previous;
+    if (!previous) return undefined;
+    return (await readReleaseManifest(previous))?.version;
+  }
+
+  feedView(): { configured: boolean; source: "local" | "github" } {
+    const feed = typeof process.env.ARKCODE_RELEASE_FEED === "string" ? process.env.ARKCODE_RELEASE_FEED.trim() : "";
+    return { configured: Boolean(feed), source: feed ? "local" : "github" };
+  }
+
+  /** Builds the /api/components view, re-reading the registry when another process committed. */
+  async view(packageVersion: string): Promise<ComponentsView> {
+    await this.refreshRegistry();
+    const serviceEntry = this.registry?.components["agent-service"];
+    const webEntry = this.registry?.components["agent-web"];
+    const serviceVersion = serviceEntry?.version ?? packageVersion;
+    const requiresServiceApi = this.webInfo.requiresServiceApi;
+    return {
+      installed: this.installed,
+      service: {
+        version: serviceVersion,
+        serviceApi: SERVICE_API,
+        current: serviceEntry?.current ?? null,
+        previous: serviceEntry?.previous ?? null,
+        channel: serviceVersion.includes("-") ? "development" : "stable",
+        installedRelease: this.installed,
+      },
+      web: {
+        version: this.webVersion(),
+        current: webEntry?.current ?? null,
+        previous: webEntry?.previous ?? null,
+        requiresServiceApi,
+        compatible: requiresServiceApi.includes(SERVICE_API),
+      },
+      clients: this.listClients(),
+      pending: this.registry?.pending ?? null,
+      jobs: this.installed ? await this.listJobs() : [],
+      feed: this.feedView(),
+    };
+  }
+
+  readControlToken(): string | undefined {
+    return this.controlToken;
+  }
+
+  managementAuthorized(request: ManagementRequest): boolean {
+    if (!this.controlToken) return false;
+    const address = request.ip || request.socket?.remoteAddress;
+    if (!isLoopbackAddress(address)) return false;
+    const authorization = request.headers.authorization;
+    const value = Array.isArray(authorization) ? authorization[0] : authorization;
+    if (typeof value !== "string" || !value.startsWith("Bearer ")) return false;
+    return tokensMatch(value.slice("Bearer ".length).trim(), this.controlToken);
+  }
+
+  recordClient(headers: ManagementRequest["headers"]): void {
+    const id = headerText(headers, "x-arkcode-client-id");
+    const version = headerText(headers, "x-arkcode-client-version");
+    if (!id || !version) return;
+    const requires = parseRequiresServiceApi(headerText(headers, "x-arkcode-requires-service-api")) ?? [SERVICE_API];
+    this.clients.set(id.slice(0, 200), {
+      id: id.slice(0, 200),
+      version: version.slice(0, 200),
+      requiresServiceApi: requires,
+      lastSeen: new Date().toISOString(),
+    });
+    this.scheduleClientsWrite();
+  }
+
+  listClients(): ClientRecord[] {
+    const cutoff = Date.now() - CLIENT_MAX_AGE_MS;
+    for (const [id, client] of this.clients) {
+      if (Date.parse(client.lastSeen) < cutoff) this.clients.delete(id);
+    }
+    return [...this.clients.values()].sort((left, right) => right.lastSeen.localeCompare(left.lastSeen));
+  }
+
+  private scheduleClientsWrite(): void {
+    if (!this.installed || !this.prefix) return;
+    this.clientsDirty = true;
+    if (this.clientsTimer) return;
+    const wait = Math.max(0, CLIENTS_WRITE_INTERVAL_MS - (Date.now() - this.lastClientsWriteAt));
+    this.clientsTimer = setTimeout(() => {
+      this.clientsTimer = undefined;
+      void this.flushClients();
+    }, wait);
+    this.clientsTimer.unref();
+  }
+
+  async flushClients(): Promise<void> {
+    if (!this.installed || !this.prefix || !this.clientsDirty) return;
+    this.clientsDirty = false;
+    this.lastClientsWriteAt = Date.now();
+    try {
+      await atomicJson(join(this.prefix, "run", "clients.json"), {
+        schemaVersion: SCHEMA_VERSION,
+        updatedAt: new Date().toISOString(),
+        clients: this.listClients(),
+      });
+    } catch (error) {
+      console.warn(`component service: cannot write clients.json: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async listJobs(limit = 10): Promise<ComponentJob[]> {
+    if (!this.installed || !this.prefix) return [];
+    const directory = join(this.prefix, "run", "jobs");
+    let names: string[];
+    try {
+      names = await readdir(directory);
+    } catch {
+      return [];
+    }
+    const jobs: ComponentJob[] = [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const jobId = name.slice(0, -".json".length);
+      if (!JOB_ID_PATTERN.test(jobId)) continue;
+      const raw = await readJsonFile(join(directory, name));
+      if (isPlainObject(raw)) jobs.push(normalizeJob(raw));
+    }
+    jobs.sort((left, right) => timeValue(right.startedAt) - timeValue(left.startedAt));
+    return jobs.slice(0, limit);
+  }
+
+  async readJob(jobId: string): Promise<ComponentJob | undefined> {
+    if (!this.installed || !this.prefix || !JOB_ID_PATTERN.test(jobId) || jobId.includes("..")) return undefined;
+    const raw = await readJsonFile(join(this.prefix, "run", "jobs", `${jobId}.json`));
+    return isPlainObject(raw) ? normalizeJob(raw) : undefined;
+  }
+
+  async createJob(input: { component: ComponentName; action: ComponentAction; targetVersion?: string; allowPrerelease?: boolean }): Promise<ComponentJob> {
+    if (!this.installed || !this.prefix) throw Object.assign(new Error("Ark Code updates require an installed release"), { statusCode: 409 });
+    if (input.targetVersion !== undefined && !isSemVerVersion(input.targetVersion)) throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
+    const now = new Date().toISOString();
+    const directory = join(this.prefix, "run", "jobs");
+    await mkdir(directory, { recursive: true });
+    const base = `${now.replace(/[:.]/g, "-")}-${input.component}`;
+    let jobId = base;
+    for (let counter = 1; existsSync(join(directory, `${jobId}.json`)); counter += 1) jobId = `${base}-${counter}`;
+    const logPath = join(this.prefix, "logs", `update-${jobId}.log`);
+    const record: Record<string, unknown> = {
+      schemaVersion: SCHEMA_VERSION,
+      jobId,
+      component: input.component,
+      action: input.action,
+      status: "queued",
+      phase: "resolving",
+      targetVersion: input.targetVersion ?? null,
+      targetPath: null,
+      rollbackVersion: null,
+      rollbackPath: null,
+      allowPrerelease: input.allowPrerelease === true,
+      message: null,
+      error: null,
+      log: logPath,
+      logPath,
+      createdAt: now,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      pid: process.pid,
+    };
+    await atomicJson(join(directory, `${jobId}.json`), record);
+    return normalizeJob(record);
+  }
+
+  async updateJob(jobId: string, patch: Record<string, unknown>): Promise<ComponentJob | undefined> {
+    if (!this.installed || !this.prefix || !JOB_ID_PATTERN.test(jobId) || jobId.includes("..")) return undefined;
+    const path = join(this.prefix, "run", "jobs", `${jobId}.json`);
+    const current = await readJsonFile(path);
+    if (!isPlainObject(current)) return undefined;
+    const next = { ...current, ...patch, jobId: current.jobId ?? jobId, updatedAt: new Date().toISOString() };
+    await atomicJson(path, next);
+    return normalizeJob(next);
+  }
+
+  /** Marks a job failed only when the updater never took it over. */
+  async markJobFailedIfQueued(jobId: string, message: string): Promise<void> {
+    const job = await this.readJob(jobId);
+    if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    await this.updateJob(jobId, {
+      status: "failed",
+      phase: "failed",
+      message: "The component update failed",
+      error: message,
+      finishedAt: new Date().toISOString(),
+    });
+  }
+
+  /** Modification stamps used by the event stream to notice updater progress. */
+  async jobStamps(): Promise<Map<string, string>> {
+    const stamps = new Map<string, string>();
+    if (!this.installed || !this.prefix) return stamps;
+    const directory = join(this.prefix, "run", "jobs");
+    let names: string[];
+    try {
+      names = await readdir(directory);
+    } catch {
+      return stamps;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const jobId = name.slice(0, -".json".length);
+      if (!JOB_ID_PATTERN.test(jobId)) continue;
+      try {
+        const info = await stat(join(directory, name));
+        stamps.set(jobId, `${info.mtimeMs}:${info.size}`);
+      } catch {
+        // A job removed between readdir and stat is simply not part of this snapshot.
+      }
+    }
+    return stamps;
+  }
+}

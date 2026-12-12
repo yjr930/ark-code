@@ -8,9 +8,12 @@
  *                                Run the app build in the background, then snapshot app/lib as
  *                                versions/<name>. The fast path skips rebuild:electron and
  *                                download:plugins; --full runs the app's full npm run build.
- *   finish --label <name>        Build with the fast path, snapshot the version, mark it good,
+ *   finish --bump <major|minor|patch> [--label <name>] [--publish]
+ *                                Build with the fast path, snapshot the version, mark it good,
  *                                rotate the latest and backup roles, archive the previous backup,
- *                                then commit and push the app repository. Running instances keep
+ *                                then commit and push the app repository. With --publish, run the
+ *                                component release command for service, web and ide after the
+ *                                commit. Running instances keep
  *                                running; the operator switches versions with
  *                                start-arkcode-update (.cmd on Windows, .command on macOS). A previous backup that is running stays
  *                                in place, and a failed rename does not abort the release; both
@@ -26,6 +29,16 @@
  *                                Start the version through the same path as `start`.
  *   rollback [--to <name>] [--cdp <port>]
  *                                Start the backup version (or the chosen version).
+ *   update ide [--to <version>] [--check] [--allow-prerelease] [--wait] [--rollback]
+ *                                Install an Ark Code IDE release from the release feed and restart
+ *                                the recorded instances on the new latest. --check reports the
+ *                                feed candidate, the serviceApi compatibility and the current latest
+ *                                without taking versions/update.lock or changing any file.
+ *                                --rollback swaps latest and backup instead of installing a feed
+ *                                release. Requires an installed IDE root (versions/index.json).
+ *   rollback ide [--to <version>] [--wait]
+ *                                Swap latest and backup and restart the recorded instances.
+ *                                The plain `rollback` command still starts a version snapshot.
  *   mark-good <name>             Set status 'good' in versions/index.json.
  *   mark-stable <name>           Set status 'good' and the single stable flag.
  *   focus <port>                 Bring a development instance window to the front over CDP.
@@ -58,6 +71,20 @@
  * then work over CDP. A missing option keeps the two-argument launch unchanged. The user start
  * scripts never pass it.
  *
+ * The IDE root defaults to the workspace root. ARKCODE_IDE_ROOT points the launcher at another IDE
+ * root, so a test root with its own versions/ directory works without an installed application.
+ *
+ * `update ide` and `rollback ide` read the release feed from ARKCODE_RELEASE_FEED (a local
+ * directory or an HTTP base URL) or from the GitHub Releases of ARKCODE_RELEASE_REPOSITORY
+ * (default yjr930/ark-code, tag ide-<version>), verify the archive with SHA256SUMS, check
+ * RELEASE.json against the reachable or installed agent service serviceApi, stage the payload
+ * under versions/.install-<jobId>, run the node-pty load check with the payload Electron in
+ * ELECTRON_RUN_AS_NODE mode, then switch versions/index.json. The launcher stops the instances
+ * that belong to this versions root, restarts `latest` for their workspaces and waits for the
+ * ready marker. A failed start restores the previous roles and records the failure in
+ * versions/index.json. ARKCODE_IDE_SKIP_NATIVE_CHECK=1 skips the node-pty load check for fake
+ * payload tests alone.
+ *
  * The three user scripts sit side by side in the workspace root: start-arkcode starts the latest
  * role, start-arkcode-backup starts the backup role, and start-arkcode-update runs
  * `restart latest <workspace>`, which stops the running instance, waits 5 seconds and starts the
@@ -78,10 +105,33 @@
  * (installed, enabled through `plugins enable`).
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import http from 'node:http';
+import https from 'node:https';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { agentServiceRange, writeManifest } from '../component-release.mjs';
+import {
+    MAX_LOCK_AGE_MS,
+    compareVersions,
+    downloadToFile,
+    extractArchive,
+    isStableVersion,
+    jobIdFor,
+    materializeReleaseArchive,
+    parseSha256Sums,
+    platformTriple,
+    readComponents,
+    readInstallRecord,
+    readManifest,
+    readManifestFromArchive,
+    releaseFeedSettings,
+    sha256File,
+    validateManifest,
+    validateVersion
+} from '../../bin/platform.mjs';
 
 const isWindows = process.platform === 'win32';
 /** Extension of the user start scripts in the workspace root. */
@@ -91,7 +141,11 @@ const updateScriptName = `start-arkcode-update${userScriptExtension}`;
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDirectory, '..', '..');
 const workspaceRoot = resolve(appRoot, '..');
-const versionsRoot = join(workspaceRoot, 'versions');
+// The IDE root holds the user start scripts and versions/. An installed IDE root can differ from
+// the workspace root, so ARKCODE_IDE_ROOT selects it; without the variable the launcher keeps
+// using the workspace root that contains app/.
+const ideRoot = process.env.ARKCODE_IDE_ROOT ? resolve(process.env.ARKCODE_IDE_ROOT) : workspaceRoot;
+const versionsRoot = join(ideRoot, 'versions');
 const indexPath = join(versionsRoot, 'index.json');
 const runningPath = join(versionsRoot, 'running.json');
 const electronCli = join(appRoot, 'node_modules', 'electron', 'cli.js');
@@ -476,7 +530,7 @@ function runPluginCommand(action, name, options) {
     fail('Usage: arkcode.mjs plugins [list|sync|enable <name>|disable <name>] [--version <name>]');
 }
 
-const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 function isSemver(value) {
     return typeof value === 'string' && semverPattern.test(value);
@@ -523,6 +577,32 @@ function writeAppVersion(version) {
         lock.packages[''].version = version;
     }
     writeJson(lockPath, lock);
+}
+
+/**
+ * Aligns the agent-service and agents-web package versions with a coordinated finish label.
+ * The root package and root lock entry are written by writeAppVersion; this helper updates the
+ * two component packages and their workspace entries in package-lock.json.
+ */
+function writeComponentVersions(version) {
+    const lockPath = join(appRoot, 'package-lock.json');
+    const lock = readJson(lockPath, null);
+    for (const directory of ['agent-service', 'agents-web']) {
+        const packagePath = join(appRoot, 'packages', directory, 'package.json');
+        const packageJson = readJson(packagePath, null);
+        if (!packageJson) {
+            fail(`Cannot read ${packagePath} to write the ${version} version.`);
+        }
+        packageJson.version = version;
+        writeJson(packagePath, packageJson);
+        const lockKey = `packages/${directory}`;
+        if (lock && lock.packages && lock.packages[lockKey]) {
+            lock.packages[lockKey].version = version;
+        }
+    }
+    if (lock) {
+        writeJson(lockPath, lock);
+    }
 }
 
 function moveVersionToArchive(name) {
@@ -875,7 +955,30 @@ async function finishVersion(options) {
     const oldLatest = before.roles?.latest ?? null;
     const oldBackup = before.roles?.backup ?? null;
     writeAppVersion(label);
+    writeComponentVersions(label);
     await runBuild({ label, full: false });
+    const versionDirectory = join(versionsRoot, label);
+    for (const required of [join('lib', 'backend', 'electron-main.js'), 'package.json']) {
+        if (!existsSync(join(versionDirectory, required))) {
+            fail(`The ${label} snapshot is missing ${required}, so the IDE release manifest was not written.`);
+        }
+    }
+    // The advisory service range follows the release label: 0.x uses >=label <0.(minor+3).0,
+    // and 1.x and later uses >=label <(major+1).0.0. The helper documents the derivation.
+    const ideTriple = platformTriple(process.platform, process.arch);
+    await writeManifest(versionDirectory, {
+        schemaVersion: 1,
+        component: 'ide',
+        version: label,
+        builtAt: new Date().toISOString(),
+        platform: ideTriple.platform,
+        architecture: ideTriple.architecture,
+        provides: {},
+        requires: {
+            serviceApi: [1],
+            agentService: agentServiceRange(label)
+        }
+    });
     const index = readJson(indexPath, { versions: [], roles: {} });
     const archived = [];
     const archiveSkipped = [];
@@ -916,10 +1019,26 @@ async function finishVersion(options) {
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
     const submission = submitVersion(label);
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission }, null, 2)}\n`);
     if (!submission.ok) {
         fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
     }
+    const published = [];
+    if (options.publish) {
+        // Component publication stays explicit. The release command builds the local archive and
+        // creates the component tag and GitHub Release; finish only commits and pushes first.
+        for (const component of ['service', 'web', 'ide']) {
+            const result = spawnSync(process.execPath, [join(appRoot, 'bin', 'arkcode.mjs'), 'release', component, '--publish'], {
+                cwd: appRoot,
+                encoding: 'utf8',
+                maxBuffer: 32 * 1024 * 1024
+            });
+            if (result.status !== 0) {
+                fail(`The ${label} snapshot is committed and pushed, and publishing ${component} failed: ${(result.stderr || result.stdout || '').trim()}`);
+            }
+            published.push(component);
+        }
+    }
+    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission, published }, null, 2)}\n`);
 }
 
 function listState() {
@@ -1254,31 +1373,48 @@ async function waitForReady(logPath, pid, timeoutMilliseconds = 180000) {
     return { ready: false, reason: 'timeout', ...parsePluginCounts(readLogText(logPath)) };
 }
 
-async function startUserVersion(target, workspaceDirectory, cdpPort) {
+async function startUserVersion(target, workspaceDirectory, cdpPort, settings = {}) {
+    const exitOnFailure = settings.exitOnFailure !== false;
+    const allowOtherInstances = settings.allowOtherInstances === true;
+    // The IDE update restarts every recorded workspace after it stopped those instances, so it
+    // needs a variant that reports a failed start instead of exiting inside the transaction.
+    const abort = message => {
+        if (exitOnFailure) {
+            fail(message);
+        }
+        throw new Error(message);
+    };
     const name = resolveVersionTarget(target);
     const versionDirectory = join(versionsRoot, name);
     const entryPoint = join(versionDirectory, 'lib', 'backend', 'electron-main.js');
     if (!existsSync(entryPoint)) {
-        fail(`Version ${name} has no lib/backend/electron-main.js at ${entryPoint}.`);
+        abort(`Version ${name} has no lib/backend/electron-main.js at ${entryPoint}.`);
     }
-    if (!existsSync(electronCli)) {
-        fail(`Electron CLI not found at ${electronCli}.`);
+    const cliPath = electronCliFor(versionDirectory);
+    if (!existsSync(cliPath)) {
+        abort(`Electron CLI not found at ${cliPath}.`);
     }
     const workspace = resolve(workspaceDirectory ?? workspaceRoot);
     if (!existsSync(workspace)) {
-        fail(`Workspace does not exist: ${workspace}`);
+        abort(`Workspace does not exist: ${workspace}`);
     }
     const live = aliveInstances();
-    if (live.length > 0) {
+    if (live.length > 0 && !allowOtherInstances) {
         const targetInstance = live.find(entry => entry.name === name);
         if (targetInstance) {
-            process.stdout.write(`${JSON.stringify({ action: 'already-running', ...instanceSummary(targetInstance) }, null, 2)}\n`);
-            process.exit(0);
+            if (exitOnFailure) {
+                process.stdout.write(`${JSON.stringify({ action: 'already-running', ...instanceSummary(targetInstance) }, null, 2)}\n`);
+                process.exit(0);
+            }
+            abort(`Version ${name} is already running (pid ${targetInstance.pid}).`);
         }
         const running = live.map(instanceSummary);
-        process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-        process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run ${updateScriptName} to switch to ${name}.\n`);
-        process.exit(1);
+        if (exitOnFailure) {
+            process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
+            process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run ${updateScriptName} to switch to ${name}.\n`);
+            process.exit(1);
+        }
+        abort(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.`);
     }
     const layout = ensurePluginLayout(versionDirectory);
     // All 93 plugins stay installed in app/plugins. plugins-enabled holds one junction per
@@ -1308,10 +1444,10 @@ async function startUserVersion(target, workspaceDirectory, cdpPort) {
     if (cdpPort !== undefined) {
         argumentsForElectron.push(`--remote-debugging-port=${cdpPort}`);
     }
-    const command = [process.execPath, electronCli, ...argumentsForElectron].map(part => (part.includes(' ') ? `"${part}"` : part)).join(' ');
+    const command = [process.execPath, cliPath, ...argumentsForElectron].map(part => (part.includes(' ') ? `"${part}"` : part)).join(' ');
     const logPath = join(versionDirectory, 'run.log');
     const logHandle = openSync(logPath, 'w');
-    const child = spawn(process.execPath, [electronCli, ...argumentsForElectron], {
+    const child = spawn(process.execPath, [cliPath, ...argumentsForElectron], {
         cwd: versionDirectory,
         detached: true,
         stdio: ['ignore', logHandle, logHandle],
@@ -1356,9 +1492,22 @@ async function startUserVersion(target, workspaceDirectory, cdpPort) {
         killProcessTree(child.pid);
         running.instances = running.instances.filter(entry => entry.pid !== child.pid);
         writeJson(runningPath, running);
-        fail(`Version ${name} did not reach the ready state (${readyState.reason}). Log: ${logPath}\n${readLogTail(logPath, 20)}`);
+        record.readyFailure = readyState.reason;
+        if (exitOnFailure) {
+            fail(`Version ${name} did not reach the ready state (${readyState.reason}). Log: ${logPath}\n${readLogTail(logPath, 20)}`);
+        }
     }
     return record;
+}
+
+/**
+ * Resolves the Electron CLI for a version directory. An installed IDE release carries its own
+ * Electron under node_modules/electron; a source snapshot links app/node_modules, so both resolve
+ * to the app Electron CLI.
+ */
+function electronCliFor(versionDirectory) {
+    const versionCli = join(versionDirectory, 'node_modules', 'electron', 'cli.js');
+    return existsSync(versionCli) ? versionCli : electronCli;
 }
 
 async function switchVersion(target, cdpPort) {
@@ -1567,64 +1716,1544 @@ function stopInstance(target) {
     process.stdout.write(`Stopped ${matches.map(entry => entry.pid).join(', ')}\n`);
 }
 
-const [command, ...rest] = process.argv.slice(2);
-const { positional, options } = parseOptions(rest);
+// ---------------------------------------------------------------------------------------------
+// IDE component updates (design section 7.4)
+//
+// `update ide` installs an IDE release into <ide-root>/versions/<version>, validates it, stops the
+// instances that run from this versions root, switches the latest and backup roles, writes
+// versions/<version>/version.json and starts the new latest for the recorded workspaces.
+// `rollback ide` swaps latest and backup instead of installing a feed release. Both commands hold
+// <ide-root>/versions/update.lock, write <ide-root>/versions/logs/update-<jobId>.log, and record
+// pending, update and failed fields in versions/index.json. The agent service is never modified:
+// sessions stay on the service and the restarted IDE connects to it again.
+// ---------------------------------------------------------------------------------------------
 
-switch (command) {
-    case 'create':
-        await createVersion(positional[0]);
-        break;
-    case 'build':
-        await runBuild(options);
-        break;
-    case 'finish':
-        await finishVersion(options);
-        break;
-    case 'restart':
-        await restartVersion(options, positional);
-        break;
-    case 'switch': {
-        const unknownSwitchOptions = Object.keys(options).filter(key => key !== 'cdp');
-        if (unknownSwitchOptions.length > 0) {
-            fail('switch takes only a version name and --cdp <port>.');
-        }
-        await switchVersion(positional[0], parseCdpPort(options.cdp));
-        break;
+const IDE_COMPONENT = 'ide';
+const IDE_FEED_SCHEMA_VERSION = 1;
+const IDE_GITHUB_API_ORIGIN = 'https://api.github.com';
+const IDE_UPDATE_LOCK_PATH = join(versionsRoot, 'update.lock');
+const IDE_UPDATE_LOGS_ROOT = join(versionsRoot, 'logs');
+const IDE_STOP_TIMEOUT_MS = 30000;
+/** Skips the node-pty load check for fake payload tests alone. */
+const IDE_NATIVE_CHECK_SKIP_ENV = 'ARKCODE_IDE_SKIP_NATIVE_CHECK';
+
+function requireInstalledIdeRoot(usage) {
+    if (!existsSync(indexPath)) {
+        fail(`${usage} requires an installed Ark Code IDE release: ${indexPath} is missing. Run the command from an installed IDE root, or set ARKCODE_IDE_ROOT to that root.`);
     }
-    case 'rollback':
-        await rollbackVersion(options);
-        break;
-    case 'mark-good':
-        markVersion(positional[0], 'good');
-        break;
-    case 'mark-stable':
-        markVersion(positional[0], 'stable');
-        break;
-    case 'focus':
-        await focusTarget(positional[0]);
-        break;
-    case 'list':
-        listState();
-        break;
-    case 'start': {
-        const unknownStartOptions = Object.keys(options).filter(key => key !== 'cdp');
-        if (unknownStartOptions.length > 0) {
-            fail('start takes only <latest|backup|name> [workspace] [--cdp <port>].');
-        }
-        if (positional.length > 2) {
-            fail('Usage: arkcode.mjs start <latest|backup|name> [workspace] [--cdp <port>]');
-        }
-        const cdpPort = parseCdpPort(options.cdp);
-        process.stdout.write(`${JSON.stringify(await startUserVersion(positional[0], positional[1], cdpPort), null, 2)}\n`);
-        break;
+}
+
+function arkHomeDirectory() {
+    const configured = typeof process.env.ARKCODE_HOME === 'string' ? process.env.ARKCODE_HOME.trim() : '';
+    return configured ? resolve(configured) : join(homedir(), '.arkcode');
+}
+
+function isPathInsideDirectory(parent, candidate) {
+    const relativePath = relative(resolve(parent), resolve(candidate));
+    return relativePath !== '' && !relativePath.startsWith('..') && !isAbsolute(relativePath);
+}
+
+/** Probes /api/health. The service uses a self-signed certificate, so the probe accepts it. */
+function probeServiceHealth({ host, port, useTls, timeoutMilliseconds = 2000 }) {
+    return new Promise(resolvePromise => {
+        let settled = false;
+        const finish = value => {
+            if (!settled) {
+                settled = true;
+                resolvePromise(value);
+            }
+        };
+        const client = useTls ? https : http;
+        const request = client.request({
+            host,
+            port,
+            path: '/api/health',
+            method: 'GET',
+            rejectUnauthorized: false,
+            timeout: timeoutMilliseconds
+        }, response => {
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', chunk => {
+                body += chunk;
+            });
+            response.on('end', () => {
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(body);
+                } catch {
+                    parsed = null;
+                }
+                finish({ reachable: response.statusCode === 200 && parsed?.status === 'ok', statusCode: response.statusCode ?? 0, body: parsed });
+            });
+            response.on('error', () => finish({ reachable: false, statusCode: 0, body: null }));
+        });
+        request.on('timeout', () => {
+            request.destroy();
+            finish({ reachable: false, statusCode: 0, body: null });
+        });
+        request.on('error', () => finish({ reachable: false, statusCode: 0, body: null }));
+        request.end();
+    });
+}
+
+/**
+ * Resolves the serviceApi of the agent service an IDE release has to work with. The reachable
+ * service wins; when it does not answer /api/health the installed release recorded in
+ * components.json provides the value. Throws when neither source reports an integer.
+ */
+async function resolveAgentServiceApi() {
+    const home = arkHomeDirectory();
+    const config = readJson(join(home, 'config.json'), null);
+    const configuredHost = typeof config?.listen?.host === 'string' && config.listen.host.trim() ? config.listen.host.trim() : '127.0.0.1';
+    // A wildcard listen address is probed on the loopback address the client uses.
+    const host = configuredHost === '0.0.0.0' || configuredHost === '::' ? '127.0.0.1' : configuredHost;
+    const port = Number.isInteger(config?.listen?.port) ? config.listen.port : 8444;
+    const useTls = Boolean(config?.tls && typeof config.tls === 'object');
+    const health = await probeServiceHealth({ host, port, useTls });
+    const context = {
+        home,
+        host,
+        port,
+        useTls,
+        prefix: null,
+        serviceApi: null,
+        serviceVersion: null,
+        servicePath: null,
+        source: null,
+        reachable: health.reachable,
+        installError: null,
+        registryError: null
+    };
+    let install = null;
+    try {
+        install = await readInstallRecord(home);
+    } catch (error) {
+        context.installError = error.message;
     }
-    case 'stop':
-        stopInstance(positional[0]);
-        break;
-    case 'plugins':
-    case 'plugin-set':
-        runPluginCommand(positional[0], positional[1], options);
-        break;
-    default:
-        fail('Usage: arkcode.mjs <create|build|finish|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins> ...');
+    context.prefix = install?.servicePrefix ? resolve(install.servicePrefix) : null;
+    if (health.reachable && Number.isInteger(health.body?.serviceApi)) {
+        context.serviceApi = health.body.serviceApi;
+        context.serviceVersion = typeof health.body.version === 'string' ? health.body.version : null;
+        context.source = 'service';
+        return context;
+    }
+    if (context.prefix) {
+        const registry = await readComponents(context.prefix);
+        const entry = registry.components?.['agent-service'];
+        if (entry && typeof entry.current === 'string') {
+            try {
+                const manifest = await readManifest(entry.current);
+                if (Number.isInteger(manifest.provides?.serviceApi)) {
+                    context.serviceApi = manifest.provides.serviceApi;
+                    context.serviceVersion = manifest.version;
+                    context.servicePath = entry.current;
+                    context.source = 'registry';
+                    return context;
+                }
+            } catch (error) {
+                context.registryError = error.message;
+            }
+        }
+    }
+    const serviceUrl = `${useTls ? 'https' : 'http'}://${host}:${port}/api/health`;
+    const reasons = [];
+    if (health.reachable) {
+        reasons.push(`the service at ${serviceUrl} does not report serviceApi`);
+    } else {
+        reasons.push(`the service at ${serviceUrl} is not reachable`);
+    }
+    if (!context.prefix) {
+        reasons.push(`install.json is missing${context.installError ? ` (${context.installError})` : ''}`);
+    } else if (context.registryError) {
+        reasons.push(`the installed agent-service release cannot be read: ${context.registryError}`);
+    } else {
+        reasons.push(`components.json in ${context.prefix} has no current agent-service release`);
+    }
+    const error = new Error(`Cannot determine the agent service serviceApi: ${reasons.join('; ')}. Start the agent service, then run the IDE update again.`);
+    error.preflight = true;
+    throw error;
+}
+
+/** Returns the rejection message for a candidate that does not support the service serviceApi. */
+function ideServiceApiRejection(manifest, context) {
+    const supported = manifest?.requires?.serviceApi ?? [];
+    if (supported.includes(context.serviceApi)) {
+        return null;
+    }
+    const serviceLabel = context.source === 'service' ? 'reachable' : 'installed';
+    const versionText = context.serviceVersion ? ` ${context.serviceVersion}` : '';
+    return `Ark Code IDE ${manifest.version} requires serviceApi [${supported.join(', ')}], but the ${serviceLabel} agent service${versionText} provides serviceApi ${context.serviceApi}. Update the agent service first.`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Release feed readers for the ide component
+//
+// The platform feed helpers select agent-service and agent-web releases; they reject the ide
+// component in both the feed index and the archive naming rules. This reader applies the same
+// rules to arckode-ide-<version>-<platform>-<arch> archives and the ide-<version> GitHub tag.
+// ---------------------------------------------------------------------------------------------
+
+async function fetchFeedText(url, { headers = {}, allowHttp = true, timeoutMilliseconds = 30000 } = {}) {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && allowHttp)) {
+        throw new Error(`Refusing to read ${url}: the release feed uses HTTPS or a local directory.`);
+    }
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMilliseconds) });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status} from ${url}.`);
+    }
+    return await response.text();
+}
+
+async function fetchFeedJson(url, options = {}) {
+    const text = await fetchFeedText(url, options);
+    try {
+        return JSON.parse(text);
+    } catch (error) {
+        throw new Error(`Invalid JSON from ${url}: ${error.message}`);
+    }
+}
+
+/** Like fetchFeedJson, and returns null for HTTP 404. */
+async function fetchFeedJsonOrNull(url, options = {}) {
+    try {
+        return await fetchFeedJson(url, options);
+    } catch (error) {
+        if (/^HTTP 404\b/.test(error.message)) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+function ideGithubHeaders(feed, extra = {}) {
+    const headers = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'arkcode-ide-updater',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...extra
+    };
+    if (feed.token) {
+        headers.Authorization = `Bearer ${feed.token}`;
+    }
+    return headers;
+}
+
+async function ideGithubJson(feed, path) {
+    const url = `${IDE_GITHUB_API_ORIGIN}/repos/${feed.repository}${path}`;
+    const response = await fetch(url, { headers: ideGithubHeaders(feed), signal: AbortSignal.timeout(30000) });
+    if (response.status === 404) {
+        return null;
+    }
+    if (!response.ok) {
+        throw new Error(`GitHub API ${url} returned HTTP ${response.status}.`);
+    }
+    try {
+        return await response.json();
+    } catch (error) {
+        throw new Error(`Invalid JSON from GitHub API ${url}: ${error.message}`);
+    }
+}
+
+/** Download request for a release asset; a token switches to the asset API URL. */
+function ideAssetRequest(feed, asset) {
+    if (feed.token && typeof asset.url === 'string') {
+        return { url: asset.url, headers: ideGithubHeaders(feed, { Accept: 'application/octet-stream' }) };
+    }
+    return { url: asset.browser_download_url, headers: null };
+}
+
+function ideVersionsFromIndex(index, origin) {
+    if (!index || typeof index !== 'object') {
+        throw new Error(`Invalid release feed index at ${origin}.`);
+    }
+    if (index.schemaVersion !== IDE_FEED_SCHEMA_VERSION) {
+        throw new Error(`Feed index ${origin} schemaVersion must be ${IDE_FEED_SCHEMA_VERSION}, and got ${JSON.stringify(index.schemaVersion)}.`);
+    }
+    const components = index.components ?? {};
+    const versions = components[IDE_COMPONENT];
+    if (versions === undefined) {
+        return [];
+    }
+    if (!Array.isArray(versions)) {
+        throw new Error(`Feed index ${origin} components.ide must be an array.`);
+    }
+    const seen = new Set();
+    const result = [];
+    for (const version of versions) {
+        validateVersion(version);
+        if (seen.has(version)) {
+            throw new Error(`Feed index ${origin} lists ide ${version} twice.`);
+        }
+        seen.add(version);
+        result.push({ version, prerelease: !isStableVersion(version) });
+    }
+    return result;
+}
+
+async function listIdeFeedVersions(feed) {
+    if (feed.source === 'local') {
+        const path = join(feed.location, 'index.json');
+        const index = readJson(path, null);
+        if (!index) {
+            throw new Error(`Cannot read the local release feed index ${path}.`);
+        }
+        return ideVersionsFromIndex(index, path);
+    }
+    if (feed.source === 'http') {
+        const url = `${feed.location}/index.json`;
+        return ideVersionsFromIndex(await fetchFeedJson(url), url);
+    }
+    const releases = [];
+    for (let page = 1; page <= 5; page += 1) {
+        const batch = await ideGithubJson(feed, `/releases?per_page=100&page=${page}`);
+        if (!Array.isArray(batch)) {
+            throw new Error(`GitHub did not return a release list for ${feed.repository}.`);
+        }
+        releases.push(...batch);
+        if (batch.length < 100) {
+            break;
+        }
+    }
+    const seen = new Map();
+    for (const release of releases) {
+        const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+        if (!tag.startsWith('ide-')) {
+            continue;
+        }
+        const version = tag.slice('ide-'.length);
+        try {
+            validateVersion(version);
+        } catch {
+            continue;
+        }
+        if (release.draft === true) {
+            continue;
+        }
+        if (seen.has(version)) {
+            throw new Error(`The GitHub feed lists ${tag} twice.`);
+        }
+        seen.set(version, { version, prerelease: release.prerelease === true || !isStableVersion(version) });
+    }
+    return [...seen.values()];
+}
+
+function ideArchiveNames(version, triple) {
+    return [
+        `arckode-ide-${version}-${triple.platform}-${triple.architecture}.zip`,
+        `arckode-ide-${version}-${triple.platform}-${triple.architecture}.tar.gz`
+    ];
+}
+
+function pickIdeArchiveName(sums, version, triple, exists) {
+    for (const name of ideArchiveNames(version, triple)) {
+        if (sums.has(name) && exists(name)) {
+            return name;
+        }
+    }
+    const archives = [...sums.keys()].filter(name => /\.(zip|tar\.gz)$/i.test(name) && exists(name));
+    if (archives.length === 1) {
+        return archives[0];
+    }
+    if (archives.length === 0) {
+        throw new Error(`No IDE archive listed in SHA256SUMS exists for ide ${version} (${triple.name}).`);
+    }
+    throw new Error(`SHA256SUMS for ide ${version} lists several archives for ${triple.name}: ${archives.join(', ')}.`);
+}
+
+async function readLocalIdeCandidate(feed, version, triple, inspectionRoot) {
+    const versionDirectory = resolve(feed.location, IDE_COMPONENT, version);
+    if (!isPathInsideDirectory(feed.location, versionDirectory)) {
+        throw new Error(`The feed path for ide ${version} escapes the feed directory.`);
+    }
+    const sumsPath = join(versionDirectory, 'SHA256SUMS');
+    let sumsText;
+    try {
+        sumsText = readFileSync(sumsPath, 'utf8');
+    } catch (error) {
+        throw new Error(`Cannot read ${sumsPath}: ${error.message}`);
+    }
+    const sums = parseSha256Sums(sumsText, sumsPath);
+    const archiveName = pickIdeArchiveName(sums, version, triple, name => existsSync(join(versionDirectory, name)));
+    const archivePath = join(versionDirectory, archiveName);
+    const archiveInfo = statSync(archivePath);
+    if (!archiveInfo.isFile()) {
+        throw new Error(`The local feed archive ${archivePath} must be a regular file.`);
+    }
+    const manifestPath = join(versionDirectory, 'RELEASE.json');
+    let manifest;
+    if (existsSync(manifestPath)) {
+        const raw = readJson(manifestPath, null);
+        if (!raw) {
+            throw new Error(`Cannot parse ${manifestPath}.`);
+        }
+        manifest = validateManifest(raw);
+    } else {
+        manifest = await readManifestFromArchive(archivePath, inspectionRoot);
+    }
+    return {
+        component: IDE_COMPONENT,
+        version,
+        manifest,
+        archiveName,
+        archivePath,
+        downloadUrl: null,
+        downloadHeaders: null,
+        sha256: sums.get(archiveName),
+        size: archiveInfo.size,
+        source: 'local'
+    };
+}
+
+async function readHttpIdeCandidate(feed, version, triple, tmpRoot) {
+    const directory = `${feed.location}/${IDE_COMPONENT}/${version}`;
+    const sumsUrl = `${directory}/SHA256SUMS`;
+    const sums = parseSha256Sums(await fetchFeedText(sumsUrl), sumsUrl);
+    const archiveName = pickIdeArchiveName(sums, version, triple, name => sums.has(name));
+    const downloadUrl = `${directory}/${archiveName}`;
+    const sha256 = sums.get(archiveName);
+    const manifestUrl = `${directory}/RELEASE.json`;
+    let manifest = null;
+    const rawManifest = await fetchFeedJsonOrNull(manifestUrl);
+    if (rawManifest !== null) {
+        manifest = validateManifest(rawManifest);
+    }
+    if (!manifest) {
+        mkdirSync(tmpRoot, { recursive: true });
+        const archivePath = join(tmpRoot, archiveName);
+        if (!existsSync(archivePath)) {
+            await downloadToFile(downloadUrl, archivePath, { expectedSha256: sha256, allowHttp: true, timeout: 600000 });
+        }
+        manifest = await readManifestFromArchive(archivePath, join(tmpRoot, 'inspect'));
+        return { component: IDE_COMPONENT, version, manifest, archiveName, archivePath, downloadUrl, downloadHeaders: null, sha256, size: null, source: 'http' };
+    }
+    return { component: IDE_COMPONENT, version, manifest, archiveName, archivePath: null, downloadUrl, downloadHeaders: null, sha256, size: null, source: 'http' };
+}
+
+async function readGithubIdeCandidate(feed, version, triple, tmpRoot) {
+    const tag = `ide-${version}`;
+    const release = await ideGithubJson(feed, `/releases/tags/${encodeURIComponent(tag)}`);
+    if (!release) {
+        throw new Error(`The GitHub release tag ${tag} was not found in ${feed.repository}.`);
+    }
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const sumsAsset = assets.find(asset => asset.name === 'SHA256SUMS' && typeof asset.browser_download_url === 'string');
+    if (!sumsAsset) {
+        throw new Error(`GitHub release ${tag} has no SHA256SUMS asset.`);
+    }
+    const sumsRequest = ideAssetRequest(feed, sumsAsset);
+    const sums = parseSha256Sums(await fetchFeedText(sumsRequest.url, { headers: sumsRequest.headers ?? {} }), `${tag}/SHA256SUMS`);
+    let archiveAsset = ideArchiveNames(version, triple).map(name => assets.find(asset => asset.name === name)).find(Boolean);
+    if (!archiveAsset) {
+        const archives = assets.filter(asset => /\.(zip|tar\.gz)$/i.test(asset.name) && sums.has(asset.name) && typeof asset.browser_download_url === 'string');
+        if (archives.length === 1) {
+            archiveAsset = archives[0];
+        }
+    }
+    if (!archiveAsset) {
+        throw new Error(`GitHub release ${tag} has no IDE archive for ${triple.name}.`);
+    }
+    const sha256 = sums.get(archiveAsset.name);
+    const archiveRequest = ideAssetRequest(feed, archiveAsset);
+    if (!archiveRequest.url) {
+        throw new Error(`GitHub release ${tag} asset ${archiveAsset.name} has no download URL.`);
+    }
+    const downloadUrl = archiveRequest.url;
+    const downloadHeaders = archiveRequest.headers;
+    const manifestAsset = assets.find(asset => asset.name === 'RELEASE.json' && typeof asset.browser_download_url === 'string');
+    let manifest = null;
+    let archivePath = null;
+    if (manifestAsset) {
+        const manifestRequest = ideAssetRequest(feed, manifestAsset);
+        manifest = validateManifest(await fetchFeedJson(manifestRequest.url, { headers: manifestRequest.headers ?? {} }));
+    } else {
+        mkdirSync(tmpRoot, { recursive: true });
+        archivePath = join(tmpRoot, archiveAsset.name);
+        if (!existsSync(archivePath)) {
+            await downloadToFile(downloadUrl, archivePath, {
+                headers: downloadHeaders ?? {},
+                expectedSha256: sha256,
+                expectedSize: Number.isInteger(archiveAsset.size) ? archiveAsset.size : undefined,
+                timeout: 600000
+            });
+        }
+        manifest = await readManifestFromArchive(archivePath, join(tmpRoot, 'inspect'));
+    }
+    return {
+        component: IDE_COMPONENT,
+        version,
+        manifest,
+        archiveName: archiveAsset.name,
+        archivePath,
+        downloadUrl,
+        downloadHeaders,
+        sha256,
+        size: Number.isInteger(archiveAsset.size) ? archiveAsset.size : null,
+        source: 'github'
+    };
+}
+
+async function loadIdeCandidate(feed, version, triple, tmpRoot) {
+    if (feed.source === 'local') {
+        return await readLocalIdeCandidate(feed, version, triple, join(tmpRoot, 'inspect'));
+    }
+    if (feed.source === 'http') {
+        return await readHttpIdeCandidate(feed, version, triple, tmpRoot);
+    }
+    return await readGithubIdeCandidate(feed, version, triple, tmpRoot);
+}
+
+async function verifyIdeCandidate({ feed, version, triple, context, tmpRoot, writeLog }) {
+    const candidate = await loadIdeCandidate(feed, version, triple, tmpRoot);
+    validateManifest(candidate.manifest, { component: IDE_COMPONENT, version, platform: triple.platform, architecture: triple.architecture });
+    const rejection = ideServiceApiRejection(candidate.manifest, context);
+    if (rejection) {
+        const error = new Error(rejection);
+        error.candidateVersion = version;
+        error.requiresServiceApi = candidate.manifest.requires?.serviceApi ?? [];
+        throw error;
+    }
+    writeLog(`resolved ide ${version}: ${candidate.archiveName}, platform ${triple.name}, sha256 ${candidate.sha256}, requires serviceApi [${(candidate.manifest.requires?.serviceApi ?? []).join(', ')}]`);
+    return candidate;
+}
+
+/**
+ * Selects the release to install: strictly newer than the current latest, stable unless
+ * allowPrerelease, matching the host platform and architecture, and compatible with the service
+ * serviceApi. An explicit version must exist in the feed and pass the same checks.
+ */
+async function selectIdeCandidate({ feed, currentLatest, explicitVersion, allowPrerelease, context, triple, tmpRoot, writeLog }) {
+    const versions = await listIdeFeedVersions(feed);
+    if (versions.length === 0) {
+        throw new Error(`The release feed lists no ide versions.`);
+    }
+    const ordered = versions.slice().sort((left, right) => compareVersions(right.version, left.version));
+    if (explicitVersion) {
+        validateVersion(explicitVersion);
+        if (!ordered.some(entry => entry.version === explicitVersion)) {
+            throw new Error(`Release ide ${explicitVersion} was not found in the feed.`);
+        }
+        if (compareVersions(explicitVersion, currentLatest) <= 0) {
+            throw new Error(`Release ide ${explicitVersion} is not newer than the installed latest ${currentLatest}.`);
+        }
+        if (!allowPrerelease && !isStableVersion(explicitVersion)) {
+            throw new Error(`Release ide ${explicitVersion} is a prerelease. Pass --allow-prerelease to install it.`);
+        }
+        return await verifyIdeCandidate({ feed, version: explicitVersion, triple, context, tmpRoot, writeLog });
+    }
+    const rejections = [];
+    for (const entry of ordered) {
+        if (compareVersions(entry.version, currentLatest) <= 0) {
+            continue;
+        }
+        if (!allowPrerelease && entry.prerelease) {
+            continue;
+        }
+        try {
+            return await verifyIdeCandidate({ feed, version: entry.version, triple, context, tmpRoot, writeLog });
+        } catch (error) {
+            rejections.push(error.message);
+            writeLog(`skipped ide ${entry.version}: ${error.message}`);
+        }
+    }
+    const channel = allowPrerelease ? '' : 'stable ';
+    const detail = rejections.length > 0 ? ` ${rejections[rejections.length - 1]}` : '';
+    const error = new Error(`No ${channel}Ark Code IDE release newer than ${currentLatest} is compatible with serviceApi ${context.serviceApi}.${detail}`);
+    error.noCandidate = true;
+    throw error;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Payload validation
+// ---------------------------------------------------------------------------------------------
+
+function requirePayloadFile(path, description) {
+    let info;
+    try {
+        info = statSync(path);
+    } catch (error) {
+        throw new Error(`The Ark Code IDE payload is missing ${description}: ${error.message}`);
+    }
+    if (!info.isFile()) {
+        throw new Error(`The Ark Code IDE payload has no ${description}: ${path} is not a regular file.`);
+    }
+}
+
+/** Validates the extracted payload: manifest, entry point, package.json and Electron. */
+async function validateIdePayload(directory, { version, triple }) {
+    const manifest = await readManifest(directory);
+    validateManifest(manifest, { component: IDE_COMPONENT, version, platform: triple.platform, architecture: triple.architecture });
+    requirePayloadFile(join(directory, 'lib', 'backend', 'electron-main.js'), 'lib/backend/electron-main.js');
+    requirePayloadFile(join(directory, 'package.json'), 'package.json');
+    const electronDirectory = join(directory, 'node_modules', 'electron');
+    const electronPackage = join(electronDirectory, 'package.json');
+    const electronCliPath = join(electronDirectory, 'cli.js');
+    if (!existsSync(electronPackage) && !existsSync(electronCliPath)) {
+        throw new Error(`The Ark Code IDE payload has no Electron runtime: ${electronPackage} and ${electronCliPath} are missing.`);
+    }
+    return manifest;
+}
+
+function ideElectronBinary(electronDirectory) {
+    const candidates = process.platform === 'win32'
+        ? [join(electronDirectory, 'dist', 'electron.exe')]
+        : process.platform === 'darwin'
+            ? [join(electronDirectory, 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron')]
+            : [join(electronDirectory, 'dist', 'electron')];
+    return candidates.find(candidate => existsSync(candidate)) ?? null;
+}
+
+/**
+ * Loads node-pty with the payload Electron in ELECTRON_RUN_AS_NODE mode. The check catches native
+ * modules that were built for another ABI before the version directory is put into service.
+ */
+function runIdeNativeCheck(directory, writeLog) {
+    if (process.env[IDE_NATIVE_CHECK_SKIP_ENV] === '1') {
+        writeLog(`native node-pty check skipped (${IDE_NATIVE_CHECK_SKIP_ENV}=1); the payload test environment sets this variable`);
+        return;
+    }
+    const electronDirectory = join(directory, 'node_modules', 'electron');
+    const cliPath = join(electronDirectory, 'cli.js');
+    const binary = existsSync(cliPath) ? null : ideElectronBinary(electronDirectory);
+    const command = existsSync(cliPath) ? process.execPath : binary;
+    if (!command) {
+        throw new Error(`The Ark Code IDE payload has no Electron CLI at ${cliPath} and no Electron binary under ${join(electronDirectory, 'dist')}.`);
+    }
+    const argumentsList = existsSync(cliPath) ? [cliPath, '-e', "require('node-pty')"] : ['-e', "require('node-pty')"];
+    const result = spawnSync(command, argumentsList, {
+        cwd: directory,
+        encoding: 'utf8',
+        timeout: 120000,
+        windowsHide: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: join(directory, 'node_modules') }
+    });
+    const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().slice(0, 1200);
+    if (result.error || result.status !== 0) {
+        throw new Error(`The Ark Code IDE payload cannot load node-pty with its Electron runtime in ELECTRON_RUN_AS_NODE mode${detail ? `: ${detail}` : ''}.`);
+    }
+    writeLog('the payload Electron runtime loaded node-pty in ELECTRON_RUN_AS_NODE mode');
+}
+
+/** Compares the release identity fields of two manifests. */
+function ideManifestIdentity(manifest) {
+    return JSON.stringify({
+        schemaVersion: manifest?.schemaVersion,
+        component: manifest?.component,
+        version: manifest?.version,
+        platform: manifest?.platform,
+        architecture: manifest?.architecture,
+        provides: manifest?.provides ?? {},
+        requires: manifest?.requires ?? {}
+    });
+}
+
+function ideInstanceUsesVersion(version) {
+    const directory = join(versionsRoot, version);
+    return aliveInstances().some(entry => typeof entry.versionPath === 'string' && samePath(entry.versionPath, directory));
+}
+
+/**
+ * Moves the staged payload to versions/<version>. An existing directory is reused only when it is
+ * identical and complete and holds neither the latest nor the backup role; a referenced version
+ * is never overwritten.
+ */
+async function promoteIdeVersion(staged, version, manifest, index, writeLog) {
+    const target = join(versionsRoot, version);
+    if (pathEntryExists(target)) {
+        const roles = index.roles ?? {};
+        const role = roles.latest === version ? 'latest' : roles.backup === version ? 'backup' : null;
+        if (role) {
+            const hint = role === 'backup' ? ` Run \`arkcode.mjs update ide --rollback\` to switch back to it.` : '';
+            throw new Error(`Refusing to install Ark Code IDE ${version}: versions/${version} holds the ${role} role.${hint}`);
+        }
+        if (ideInstanceUsesVersion(version)) {
+            throw new Error(`Refusing to install Ark Code IDE ${version}: an instance started from versions/${version} is running.`);
+        }
+        let existing = null;
+        try {
+            existing = await readManifest(target);
+        } catch {
+            existing = null;
+        }
+        if (!existing || ideManifestIdentity(existing) !== ideManifestIdentity(manifest)) {
+            throw new Error(`Refusing to overwrite versions/${version}: the directory exists with a different RELEASE.json. Move it out of ${versionsRoot} and run the update again.`);
+        }
+        await validateIdePayload(target, { version, triple: platformTriple(process.platform, process.arch) });
+        rmSync(staged, { recursive: true, force: true, maxRetries: 3 });
+        writeLog(`reused the complete versions/${version} because it matches the feed payload`);
+        return { directory: target, reused: true };
+    }
+    renameSync(staged, target);
+    writeLog(`promoted the staged payload to versions/${version}`);
+    return { directory: target, reused: false };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Update lock and job log
+// ---------------------------------------------------------------------------------------------
+
+function ideJobLogPath(jobId) {
+    return join(IDE_UPDATE_LOGS_ROOT, `update-${jobId}.log`);
+}
+
+function createIdeJobLog(logPath, jobId) {
+    mkdirSync(dirname(logPath), { recursive: true });
+    writeFileSync(logPath, '');
+    const write = message => {
+        appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
+    };
+    write(`job ${jobId} started: component ${IDE_COMPONENT}, ide root ${ideRoot}, pid ${process.pid}`);
+    return write;
+}
+
+function readUpdateLockRecord(path) {
+    if (!pathEntryExists(path)) {
+        return null;
+    }
+    try {
+        return JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+        return null;
+    }
+}
+
+function updateLockIsStale(path, record) {
+    let startedAt = typeof record?.startedAt === 'string' ? Date.parse(record.startedAt) : Number.NaN;
+    if (Number.isNaN(startedAt)) {
+        try {
+            startedAt = statSync(path).mtimeMs;
+        } catch {
+            return true;
+        }
+    }
+    if (Date.now() - startedAt > MAX_LOCK_AGE_MS) {
+        return true;
+    }
+    if (record && Number.isInteger(record.pid)) {
+        return !isAlive(record.pid);
+    }
+    return false;
+}
+
+function acquireIdeUpdateLock(jobId, writeLog) {
+    mkdirSync(versionsRoot, { recursive: true });
+    const record = { jobId, component: IDE_COMPONENT, pid: process.pid, startedAt: new Date().toISOString() };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+            const handle = openSync(IDE_UPDATE_LOCK_PATH, 'wx');
+            try {
+                writeFileSync(handle, `${JSON.stringify(record, null, 2)}\n`);
+            } finally {
+                closeSync(handle);
+            }
+            writeLog(`acquired ${IDE_UPDATE_LOCK_PATH}`);
+            return {
+                path: IDE_UPDATE_LOCK_PATH,
+                record,
+                release() {
+                    const current = readJson(IDE_UPDATE_LOCK_PATH, null);
+                    if (current?.jobId === jobId) {
+                        try {
+                            unlinkSync(IDE_UPDATE_LOCK_PATH);
+                            writeLog(`released ${IDE_UPDATE_LOCK_PATH}`);
+                        } catch (error) {
+                            writeLog(`cannot release ${IDE_UPDATE_LOCK_PATH}: ${error.message}`);
+                        }
+                    }
+                }
+            };
+        } catch (error) {
+            if (error.code !== 'EEXIST') {
+                throw error;
+            }
+            const existing = readUpdateLockRecord(IDE_UPDATE_LOCK_PATH);
+            if (!updateLockIsStale(IDE_UPDATE_LOCK_PATH, existing)) {
+                fail(`Another Ark Code IDE update is running (job ${existing?.jobId ?? 'unknown'}, pid ${existing?.pid ?? 'unknown'}). Wait for it to finish, then run the update again.`);
+            }
+            writeLog(`removing the stale ${IDE_UPDATE_LOCK_PATH} (job ${existing?.jobId ?? 'unknown'}, pid ${existing?.pid ?? 'unknown'})`);
+            try {
+                unlinkSync(IDE_UPDATE_LOCK_PATH);
+            } catch (unlinkError) {
+                if (unlinkError.code !== 'ENOENT') {
+                    throw unlinkError;
+                }
+            }
+        }
+    }
+    fail(`Cannot create ${IDE_UPDATE_LOCK_PATH}. Remove the stale lock file and run the update again.`);
+}
+
+/** Rejects an IDE update while the agent service or web holds <prefix>/update.lock. */
+function ensureNoComponentUpdateRunning(context, writeLog) {
+    if (!context?.prefix) {
+        return;
+    }
+    const path = join(context.prefix, 'update.lock');
+    if (!pathEntryExists(path)) {
+        return;
+    }
+    const record = readUpdateLockRecord(path);
+    if (!updateLockIsStale(path, record)) {
+        const error = new Error(`An agent service or agent web update is running (job ${record?.jobId ?? 'unknown'}, pid ${record?.pid ?? 'unknown'}). Wait for it to finish, then run the Ark Code IDE update again.`);
+        error.preflight = true;
+        throw error;
+    }
+    writeLog(`ignoring the stale agent component lock ${path}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Instances, index and version.json
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Stops every live instance whose version path is under this versions root and records the
+ * workspace and CDP port needed to start it again. Instances from other IDE roots stay untouched.
+ */
+async function stopIdeInstances(writeLog) {
+    const running = readJson(runningPath, { instances: [] });
+    const instances = running.instances ?? [];
+    const matches = instances.filter(entry => typeof entry.versionPath === 'string' && isPathInsideDirectory(versionsRoot, entry.versionPath) && isAlive(entry.pid));
+    const records = matches.map(entry => ({
+        name: entry.name,
+        pid: entry.pid,
+        versionPath: entry.versionPath,
+        workspace: entry.workspace ?? workspaceRoot,
+        cdpPort: entry.cdpPort
+    }));
+    for (const entry of matches) {
+        writeLog(`stopping ${entry.name} (pid ${entry.pid}) for workspace ${entry.workspace ?? workspaceRoot}${entry.cdpPort ? ` with cdp ${entry.cdpPort}` : ''}`);
+        killProcessTree(entry.pid);
+    }
+    const deadline = Date.now() + IDE_STOP_TIMEOUT_MS;
+    while (Date.now() < deadline && matches.some(entry => isAlive(entry.pid))) {
+        await delay(250);
+    }
+    const stillAlive = matches.filter(entry => isAlive(entry.pid));
+    if (stillAlive.length > 0) {
+        throw new Error(`Instances ${stillAlive.map(entry => `${entry.name} (pid ${entry.pid})`).join(', ')} did not exit within ${Math.round(IDE_STOP_TIMEOUT_MS / 1000)}s.`);
+    }
+    running.instances = instances.filter(entry => !matches.includes(entry) && isAlive(entry.pid));
+    writeJson(runningPath, running);
+    return records;
+}
+
+/** Starts `latest` for every recorded workspace and waits for the ready marker. */
+async function restartIdeInstances(records, writeLog) {
+    const results = [];
+    for (const record of records) {
+        const workspace = record.workspace && existsSync(record.workspace) ? record.workspace : workspaceRoot;
+        writeLog(`starting latest for workspace ${workspace}${record.cdpPort ? ` with cdp ${record.cdpPort}` : ''}`);
+        try {
+            const started = await startUserVersion('latest', workspace, record.cdpPort, { allowOtherInstances: true, exitOnFailure: false });
+            results.push({ workspace, name: started.name, pid: started.pid, ready: started.ready === true, log: started.log });
+            if (started.ready !== true) {
+                writeLog(`latest did not reach the ready state for workspace ${workspace} (${started.readyFailure ?? 'unknown'}); log ${started.log}`);
+            }
+        } catch (error) {
+            results.push({ workspace, name: null, pid: null, ready: false, error: error.message });
+            writeLog(`starting latest for workspace ${workspace} failed: ${error.message}`);
+        }
+    }
+    return results;
+}
+
+/** Removes a temporary directory this update created; keeps the run log in place. */
+function removeIdeWorkDirectory(path, writeLog) {
+    if (!path || !pathEntryExists(path)) {
+        return;
+    }
+    try {
+        rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+        writeLog(`removed the temporary directory ${path}`);
+    } catch (error) {
+        writeLog(`cannot remove the temporary directory ${path}: ${error.message}`);
+    }
+}
+
+function recordIdeVersionInIndex(index, { version, directory, jobId = null, installedAt = null, status = 'good', manifest = null }) {
+    index.versions = index.versions ?? [];
+    const existing = index.versions.find(entry => entry.name === version) ?? null;
+    const entry = {
+        ...(existing ?? {}),
+        name: version,
+        version,
+        path: directory,
+        createdAt: existing?.createdAt ?? installedAt ?? new Date().toISOString(),
+        status
+    };
+    if (installedAt) {
+        entry.installedAt = installedAt;
+    }
+    if (jobId) {
+        entry.jobId = jobId;
+    }
+    if (manifest) {
+        entry.release = {
+            component: manifest.component,
+            version: manifest.version,
+            platform: manifest.platform,
+            architecture: manifest.architecture,
+            requiresServiceApi: manifest.requires?.serviceApi ?? []
+        };
+    }
+    index.versions = index.versions.filter(candidate => candidate.name !== version);
+    index.versions.push(entry);
+    return entry;
+}
+
+function writeIdeVersionJson(directory, { version, jobId, installedAt, manifest, action }) {
+    const path = join(directory, 'version.json');
+    const existing = readJson(path, null);
+    const record = {
+        ...(existing ?? {}),
+        name: version,
+        version,
+        path: directory,
+        createdAt: existing?.createdAt ?? installedAt,
+        installedAt,
+        jobId,
+        status: 'good',
+        component: IDE_COMPONENT,
+        source: 'release-feed',
+        action,
+        release: {
+            component: manifest.component,
+            version: manifest.version,
+            platform: manifest.platform,
+            architecture: manifest.architecture,
+            requiresServiceApi: manifest.requires?.serviceApi ?? []
+        }
+    };
+    writeJson(path, record);
+    return record;
+}
+
+/** Moves the previous backup into versions/archive unless a live instance uses it. */
+function archiveOldIdeBackup(backup, targetVersion, previousLatest, writeLog) {
+    if (!backup || backup === targetVersion || backup === previousLatest) {
+        return null;
+    }
+    if (ideInstanceUsesVersion(backup)) {
+        writeLog(`versions/${backup} stays in place because an instance is running from it`);
+        return null;
+    }
+    try {
+        const archived = moveVersionToArchive(backup);
+        if (archived) {
+            writeLog(`archived versions/${backup} to ${archived}`);
+            return backup;
+        }
+    } catch (error) {
+        writeLog(`archiving versions/${backup} failed: ${error.message}`);
+    }
+    return null;
+}
+
+function readIdeRoles() {
+    const index = readJson(indexPath, { versions: [], roles: {} });
+    index.versions = index.versions ?? [];
+    return index;
+}
+
+function requireIdeLatestVersion(index) {
+    const latest = index.roles?.latest ?? null;
+    if (!latest) {
+        fail(`${indexPath} has no latest IDE version.`);
+    }
+    try {
+        validateVersion(latest);
+    } catch (error) {
+        fail(`${indexPath} records an invalid latest version ${JSON.stringify(latest)}: ${error.message}`);
+    }
+    return latest;
+}
+
+/**
+ * Restores the roles after a failed start, restarts the previous latest for the recorded
+ * workspaces, and records the failure in versions/index.json.
+ */
+async function finishIdeFailure({ action, failure, originalRoles, originalNames, records, switched, targetVersion, jobId, startedAt, logPath, writeLog }) {
+    writeLog(`failed: ${failure.message}`);
+    const restored = readIdeRoles();
+    restored.roles = { ...originalRoles };
+    restored.pending = null;
+    if (switched && targetVersion && !originalNames.has(targetVersion)) {
+        const entry = restored.versions.find(candidate => candidate.name === targetVersion);
+        if (entry) {
+            entry.status = 'failed';
+        }
+    }
+    writeJson(indexPath, restored);
+    let restarted = [];
+    if (records.length > 0 && originalRoles.latest) {
+        writeLog(`restarting the previous latest ${originalRoles.latest} for ${records.length} recorded workspace(s)`);
+        restarted = await restartIdeInstances(records, writeLog);
+        const notReady = restarted.filter(entry => entry.ready !== true);
+        if (notReady.length > 0) {
+            writeLog(`the previous latest ${originalRoles.latest} did not reach the ready state for ${notReady.map(entry => entry.workspace).join(', ')}; this needs manual attention. Log: ${logPath}`);
+        }
+    }
+    const finalIndex = readIdeRoles();
+    const at = new Date().toISOString();
+    finalIndex.update = {
+        jobId,
+        component: IDE_COMPONENT,
+        action,
+        status: switched ? 'rolled-back' : 'failed',
+        version: targetVersion ?? null,
+        phase: switched ? 'rolled-back' : 'failed',
+        startedAt,
+        finishedAt: at,
+        log: logPath
+    };
+    finalIndex.failed = { version: targetVersion ?? null, error: failure.message, at };
+    writeJson(indexPath, finalIndex);
+    writeLog(`update state written to ${indexPath}; log ${logPath}`);
+    process.stderr.write(`${failure.message}\nLog: ${logPath}\n`);
+    process.exitCode = 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------
+
+function parseIdeCommandOptions(args, usage, mode) {
+    const options = { to: null, check: false, allowPrerelease: false, wait: false, rollback: false };
+    for (let index = 0; index < args.length; index += 1) {
+        const argument = args[index];
+        if (argument === '--to') {
+            const value = args[index + 1];
+            if (value === undefined || value.startsWith('--')) {
+                fail(`${usage} --to needs a version like 0.5.1.`);
+            }
+            options.to = value;
+            index += 1;
+            continue;
+        }
+        if (argument === '--wait') {
+            options.wait = true;
+            continue;
+        }
+        if (argument === '--check') {
+            if (mode !== 'update') {
+                fail(`${usage} does not take --check. Use update ide --check to inspect the feed.`);
+            }
+            options.check = true;
+            continue;
+        }
+        if (argument === '--allow-prerelease') {
+            if (mode !== 'update') {
+                fail(`${usage} does not take --allow-prerelease.`);
+            }
+            options.allowPrerelease = true;
+            continue;
+        }
+        if (argument === '--rollback') {
+            if (mode !== 'update') {
+                fail(`${usage} does not take --rollback.`);
+            }
+            options.rollback = true;
+            continue;
+        }
+        fail(`${usage} does not take ${argument}. Usage: ${usage} [--to <version>]${mode === 'update' ? ' [--check] [--allow-prerelease] [--rollback]' : ''} [--wait]`);
+    }
+    return options;
+}
+
+async function checkIdeUpdate(options) {
+    requireInstalledIdeRoot('update ide --check');
+    const index = readIdeRoles();
+    const currentLatest = requireIdeLatestVersion(index);
+    const triple = platformTriple(process.platform, process.arch);
+    const feed = releaseFeedSettings(process.env);
+    const report = {
+        action: 'check',
+        component: IDE_COMPONENT,
+        ideRoot,
+        versionsRoot,
+        currentLatest,
+        candidate: null,
+        compatible: false,
+        upToDate: false,
+        platform: triple.name,
+        feed: { source: feed.source, location: feed.location, repository: feed.repository ?? null },
+        serviceApi: null,
+        serviceApiSource: null,
+        agentServiceVersion: null,
+        requiresServiceApi: null,
+        archive: null,
+        installedDirectory: false,
+        installedRole: null,
+        reason: null
+    };
+    let context;
+    try {
+        context = await resolveAgentServiceApi();
+    } catch (error) {
+        report.reason = error.message;
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        // The feed client may hold an open socket, so the command sets the exit code instead of
+        // calling process.exit while the socket closes.
+        process.stderr.write(`${error.message}\n`);
+        process.exitCode = 1;
+        return;
+    }
+    report.serviceApi = context.serviceApi;
+    report.serviceApiSource = context.source;
+    report.agentServiceVersion = context.serviceVersion ?? null;
+    const checkRoot = join(tmpdir(), `arkcode-ide-check-${process.pid}-${Date.now()}`);
+    let checkFailure = null;
+    try {
+        const candidate = await selectIdeCandidate({
+            feed,
+            currentLatest,
+            explicitVersion: options.to,
+            allowPrerelease: options.allowPrerelease,
+            context,
+            triple,
+            tmpRoot: checkRoot,
+            writeLog: () => {}
+        });
+        report.candidate = candidate.version;
+        report.compatible = true;
+        report.requiresServiceApi = candidate.manifest.requires?.serviceApi ?? [];
+        report.archive = candidate.archiveName;
+        report.installedDirectory = pathEntryExists(join(versionsRoot, candidate.version));
+        const roles = index.roles ?? {};
+        report.installedRole = roles.latest === candidate.version ? 'latest' : roles.backup === candidate.version ? 'backup' : null;
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } catch (error) {
+        report.reason = error.message;
+        report.upToDate = error.noCandidate === true;
+        if (error.candidateVersion) {
+            report.candidate = error.candidateVersion;
+        }
+        report.requiresServiceApi = error.requiresServiceApi ?? null;
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        if (!error.noCandidate) {
+            checkFailure = error;
+        }
+    } finally {
+        rmSync(checkRoot, { recursive: true, force: true, maxRetries: 3 });
+    }
+    if (checkFailure) {
+        process.stderr.write(`${checkFailure.message}\n`);
+        process.exitCode = 1;
+    }
+}
+
+async function applyIdeUpdate(options) {
+    requireInstalledIdeRoot('update ide');
+    const index = readIdeRoles();
+    const originalRoles = { ...(index.roles ?? {}) };
+    const originalNames = new Set(index.versions.map(entry => entry.name));
+    const currentLatest = requireIdeLatestVersion(index);
+    const jobId = jobIdFor(IDE_COMPONENT);
+    const logPath = ideJobLogPath(jobId);
+    const writeLog = createIdeJobLog(logPath, jobId);
+    const lock = acquireIdeUpdateLock(jobId, writeLog);
+    const startedAt = new Date().toISOString();
+    if (options.wait) {
+        writeLog('--wait given: the launcher waits for the ready marker after the restart');
+    }
+    let targetVersion = options.to ?? null;
+    let records = [];
+    let switched = false;
+    let outcome = null;
+    let failure = null;
+    const tmpRoot = join(versionsRoot, '.tmp', jobId);
+    const staged = join(versionsRoot, `.install-${jobId}`);
+    try {
+        const context = await resolveAgentServiceApi();
+        writeLog(`agent service serviceApi ${context.serviceApi} from ${context.source}${context.serviceVersion ? ` (agent service ${context.serviceVersion}${context.servicePath ? ` at ${context.servicePath}` : ''})` : ''}`);
+        ensureNoComponentUpdateRunning(context, writeLog);
+        writeLog('phase resolving');
+        const triple = platformTriple(process.platform, process.arch);
+        let candidate;
+        try {
+            candidate = await selectIdeCandidate({
+                feed: releaseFeedSettings(process.env),
+                currentLatest,
+                explicitVersion: options.to,
+                allowPrerelease: options.allowPrerelease,
+                context,
+                triple,
+                tmpRoot,
+                writeLog
+            });
+        } catch (error) {
+            // Feed and compatibility refusals leave versions/index.json untouched.
+            error.preflight = true;
+            throw error;
+        }
+        targetVersion = candidate.version;
+        const targetDirectory = join(versionsRoot, targetVersion);
+        if (pathEntryExists(targetDirectory)) {
+            const role = originalRoles.latest === targetVersion ? 'latest' : originalRoles.backup === targetVersion ? 'backup' : null;
+            if (role) {
+                const hint = role === 'backup' ? ' Run `arkcode.mjs update ide --rollback` to switch back to it.' : '';
+                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: versions/${targetVersion} holds the ${role} role.${hint}`);
+                error.preflight = true;
+                throw error;
+            }
+            if (ideInstanceUsesVersion(targetVersion)) {
+                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: an instance started from versions/${targetVersion} is running.`);
+                error.preflight = true;
+                throw error;
+            }
+        }
+        writeLog('phase downloading');
+        mkdirSync(tmpRoot, { recursive: true });
+        const archivePath = await materializeReleaseArchive(candidate, tmpRoot);
+        const archiveInfo = statSync(archivePath);
+        if (candidate.size !== null && candidate.size !== undefined && archiveInfo.size !== candidate.size) {
+            throw new Error(`${archivePath} is ${archiveInfo.size} bytes, and ${candidate.size} bytes were expected.`);
+        }
+        writeLog('phase verifying');
+        const digest = await sha256File(archivePath);
+        if (digest !== String(candidate.sha256).toLowerCase()) {
+            throw new Error(`SHA-256 of ${basename(archivePath)} is ${digest}, and SHA256SUMS lists ${candidate.sha256}.`);
+        }
+        writeLog(`verified ${basename(archivePath)} (${archiveInfo.size} bytes, sha256 ${digest})`);
+        writeLog('phase staging');
+        if (pathEntryExists(staged)) {
+            rmSync(staged, { recursive: true, force: true, maxRetries: 3 });
+        }
+        await extractArchive(archivePath, staged);
+        writeLog('phase validating');
+        const manifest = await validateIdePayload(staged, { version: targetVersion, triple });
+        runIdeNativeCheck(staged, writeLog);
+        const promoted = await promoteIdeVersion(staged, targetVersion, manifest, index, writeLog);
+        writeLog('phase switching');
+        const installedAt = new Date().toISOString();
+        index.pending = {
+            jobId,
+            component: IDE_COMPONENT,
+            action: 'update',
+            targetVersion,
+            targetPath: join(versionsRoot, targetVersion),
+            rollbackVersion: originalRoles.latest ?? null,
+            rollbackPath: originalRoles.latest ? join(versionsRoot, originalRoles.latest) : null,
+            previousVersion: originalRoles.backup ?? null,
+            previousPath: originalRoles.backup ? join(versionsRoot, originalRoles.backup) : null,
+            startedAt,
+            pid: process.pid,
+            log: logPath
+        };
+        writeJson(indexPath, index);
+        records = await stopIdeInstances(writeLog);
+        const archivedBackup = archiveOldIdeBackup(originalRoles.backup, targetVersion, originalRoles.latest, writeLog);
+        index.roles = { latest: targetVersion, backup: originalRoles.latest ?? null, archived: archivedBackup ? [archivedBackup] : [] };
+        recordIdeVersionInIndex(index, { version: targetVersion, directory: promoted.directory, jobId, installedAt, status: 'good', manifest });
+        if (archivedBackup) {
+            index.versions = index.versions.filter(entry => entry.name !== archivedBackup);
+        }
+        index.pending = null;
+        index.failed = null;
+        index.update = {
+            jobId,
+            component: IDE_COMPONENT,
+            action: 'update',
+            status: 'succeeded',
+            version: targetVersion,
+            phase: 'committed',
+            startedAt,
+            finishedAt: installedAt,
+            log: logPath
+        };
+        writeJson(indexPath, index);
+        switched = true;
+        writeIdeVersionJson(promoted.directory, { version: targetVersion, jobId, installedAt, manifest, action: 'update' });
+        writeLog(`roles switched: latest ${targetVersion}, backup ${originalRoles.latest ?? 'none'}${archivedBackup ? `, archived ${archivedBackup}` : ''}`);
+        writeLog('phase health-check');
+        const restarted = records.length > 0 ? await restartIdeInstances(records, writeLog) : [];
+        const notReady = restarted.filter(entry => entry.ready !== true);
+        if (notReady.length > 0) {
+            throw new Error(`Ark Code IDE ${targetVersion} did not reach the ready state for ${notReady.map(entry => entry.workspace).join(', ')}. Log: ${logPath}`);
+        }
+        writeLog('phase committed');
+        outcome = {
+            action: 'updated',
+            component: IDE_COMPONENT,
+            jobId,
+            ideRoot,
+            versionsRoot,
+            previousLatest: originalRoles.latest ?? null,
+            latest: targetVersion,
+            backup: originalRoles.latest ?? null,
+            previousBackup: originalRoles.backup ?? null,
+            archivedBackup,
+            versionDirectory: promoted.directory,
+            reused: promoted.reused,
+            serviceApi: context.serviceApi,
+            serviceApiSource: context.source,
+            restarted,
+            log: logPath
+        };
+    } catch (error) {
+        failure = error;
+    } finally {
+        removeIdeWorkDirectory(tmpRoot, writeLog);
+        removeIdeWorkDirectory(staged, writeLog);
+        lock.release();
+    }
+    if (failure) {
+        if (failure.noCandidate) {
+            process.stdout.write(`Ark Code IDE is up to date. ${failure.message}\n`);
+            return;
+        }
+        if (failure.preflight) {
+            process.stderr.write(`${failure.message}\nLog: ${logPath}\n`);
+            process.exitCode = 1;
+            return;
+        }
+        await finishIdeFailure({ action: 'update', failure, originalRoles, originalNames, records, switched, targetVersion, jobId, startedAt, logPath, writeLog });
+        return;
+    }
+    process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
+}
+
+function requireIdeRollbackTarget(directory, version) {
+    const entryPoint = join(directory, 'lib', 'backend', 'electron-main.js');
+    if (!existsSync(entryPoint)) {
+        fail(`Ark Code IDE ${version} cannot be started: ${entryPoint} is missing.`);
+    }
+    const manifestPath = join(directory, 'RELEASE.json');
+    if (!existsSync(manifestPath)) {
+        fail(`Ark Code IDE ${version} cannot be started: ${manifestPath} is missing.`);
+    }
+    const manifest = readJson(manifestPath, null);
+    if (!manifest) {
+        fail(`Cannot parse the Ark Code IDE manifest ${manifestPath}.`);
+    }
+    try {
+        validateManifest(manifest, { component: IDE_COMPONENT, version });
+    } catch (error) {
+        fail(`Ark Code IDE ${version} has an invalid RELEASE.json: ${error.message}`);
+    }
+    return manifest;
+}
+
+async function rollbackIdeVersion(options) {
+    requireInstalledIdeRoot('rollback ide');
+    const index = readIdeRoles();
+    const originalRoles = { ...(index.roles ?? {}) };
+    const originalNames = new Set(index.versions.map(entry => entry.name));
+    const currentLatest = requireIdeLatestVersion(index);
+    const target = options.to ?? originalRoles.backup ?? null;
+    if (!target) {
+        fail(`No Ark Code IDE backup version is recorded in ${indexPath}. Pass --to <version> to choose a version directory.`);
+    }
+    if (target === currentLatest) {
+        fail(`Ark Code IDE ${target} is already the latest version.`);
+    }
+    if (!isSemver(target)) {
+        fail(`rollback ide needs a SemVer version directory, and got ${JSON.stringify(target)}.`);
+    }
+    const targetDirectory = join(versionsRoot, target);
+    const manifest = requireIdeRollbackTarget(targetDirectory, target);
+    const jobId = jobIdFor(IDE_COMPONENT);
+    const logPath = ideJobLogPath(jobId);
+    const writeLog = createIdeJobLog(logPath, jobId);
+    const lock = acquireIdeUpdateLock(jobId, writeLog);
+    const startedAt = new Date().toISOString();
+    if (options.wait) {
+        writeLog('--wait given: the launcher waits for the ready marker after the restart');
+    }
+    let records = [];
+    let switched = false;
+    let outcome = null;
+    let failure = null;
+    try {
+        // A rollback keeps the running agent service untouched; the compatibility check of the
+        // target is limited to the version directory, as the design requires for this command.
+        const context = await resolveAgentServiceApi().catch(error => {
+            writeLog(`agent service serviceApi is unknown: ${error.message}`);
+            return null;
+        });
+        if (context) {
+            writeLog(`agent service serviceApi ${context.serviceApi} from ${context.source}`);
+            ensureNoComponentUpdateRunning(context, writeLog);
+        }
+        writeLog('phase switching');
+        index.pending = {
+            jobId,
+            component: IDE_COMPONENT,
+            action: 'rollback',
+            targetVersion: target,
+            targetPath: targetDirectory,
+            rollbackVersion: currentLatest,
+            rollbackPath: join(versionsRoot, currentLatest),
+            previousVersion: originalRoles.backup ?? null,
+            previousPath: originalRoles.backup ? join(versionsRoot, originalRoles.backup) : null,
+            startedAt,
+            pid: process.pid,
+            log: logPath
+        };
+        writeJson(indexPath, index);
+        records = await stopIdeInstances(writeLog);
+        const installedAt = new Date().toISOString();
+        index.roles = { latest: target, backup: currentLatest, archived: [] };
+        recordIdeVersionInIndex(index, { version: target, directory: targetDirectory, jobId, installedAt, status: 'good', manifest });
+        recordIdeVersionInIndex(index, { version: currentLatest, directory: join(versionsRoot, currentLatest) });
+        index.pending = null;
+        index.failed = null;
+        index.update = {
+            jobId,
+            component: IDE_COMPONENT,
+            action: 'rollback',
+            status: 'rolled-back',
+            version: target,
+            phase: 'committed',
+            startedAt,
+            finishedAt: installedAt,
+            log: logPath
+        };
+        writeJson(indexPath, index);
+        switched = true;
+        writeIdeVersionJson(targetDirectory, { version: target, jobId, installedAt, manifest, action: 'rollback' });
+        writeLog(`roles switched: latest ${target}, backup ${currentLatest}`);
+        writeLog('phase health-check');
+        const restarted = records.length > 0 ? await restartIdeInstances(records, writeLog) : [];
+        const notReady = restarted.filter(entry => entry.ready !== true);
+        if (notReady.length > 0) {
+            throw new Error(`Ark Code IDE ${target} did not reach the ready state for ${notReady.map(entry => entry.workspace).join(', ')}. Log: ${logPath}`);
+        }
+        writeLog('phase committed');
+        outcome = {
+            action: 'rolled-back',
+            component: IDE_COMPONENT,
+            jobId,
+            ideRoot,
+            versionsRoot,
+            latest: target,
+            backup: currentLatest,
+            versionDirectory: targetDirectory,
+            serviceApi: context?.serviceApi ?? null,
+            restarted,
+            log: logPath
+        };
+    } catch (error) {
+        failure = error;
+    } finally {
+        lock.release();
+    }
+    if (failure) {
+        if (failure.preflight) {
+            process.stderr.write(`${failure.message}\nLog: ${logPath}\n`);
+            process.exitCode = 1;
+            return;
+        }
+        await finishIdeFailure({ action: 'rollback', failure, originalRoles, originalNames, records, switched, targetVersion: target, jobId, startedAt, logPath, writeLog });
+        return;
+    }
+    process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
+}
+
+async function updateCommand(args) {
+    const component = args[0];
+    if (component !== IDE_COMPONENT) {
+        fail(`update takes the ide component. The agent service and agent web update through app/bin/arkcode.mjs: node app/bin/arkcode.mjs update service|web.`);
+    }
+    const options = parseIdeCommandOptions(args.slice(1), 'update ide', 'update');
+    if (options.to) {
+        try {
+            validateVersion(options.to);
+        } catch {
+            fail(`update ide --to takes a SemVer version like 0.5.1, and got ${JSON.stringify(options.to)}.`);
+        }
+    }
+    if (options.check && options.rollback) {
+        fail('update ide takes --check or --rollback, and not both.');
+    }
+    if (options.check) {
+        await checkIdeUpdate(options);
+        return;
+    }
+    if (options.rollback) {
+        await rollbackIdeVersion({ to: options.to, wait: options.wait });
+        return;
+    }
+    await applyIdeUpdate(options);
+}
+
+async function rollbackIdeCommand(args) {
+    const options = parseIdeCommandOptions(args, 'rollback ide', 'rollback');
+    if (options.to) {
+        try {
+            validateVersion(options.to);
+        } catch {
+            fail(`rollback ide --to takes a SemVer version like 0.5.1, and got ${JSON.stringify(options.to)}.`);
+        }
+    }
+    await rollbackIdeVersion(options);
+}
+
+const [command, ...rest] = process.argv.slice(2);
+if (command === 'update') {
+    await updateCommand(rest);
+} else if (command === 'rollback' && rest[0] === IDE_COMPONENT) {
+    await rollbackIdeCommand(rest.slice(1));
+} else {
+    const { positional, options } = parseOptions(rest);
+
+    switch (command) {
+        case 'create':
+            await createVersion(positional[0]);
+            break;
+        case 'build':
+            await runBuild(options);
+            break;
+        case 'finish':
+            await finishVersion(options);
+            break;
+        case 'restart':
+            await restartVersion(options, positional);
+            break;
+        case 'switch': {
+            const unknownSwitchOptions = Object.keys(options).filter(key => key !== 'cdp');
+            if (unknownSwitchOptions.length > 0) {
+                fail('switch takes only a version name and --cdp <port>.');
+            }
+            await switchVersion(positional[0], parseCdpPort(options.cdp));
+            break;
+        }
+        case 'rollback':
+            await rollbackVersion(options);
+            break;
+        case 'mark-good':
+            markVersion(positional[0], 'good');
+            break;
+        case 'mark-stable':
+            markVersion(positional[0], 'stable');
+            break;
+        case 'focus':
+            await focusTarget(positional[0]);
+            break;
+        case 'list':
+            listState();
+            break;
+        case 'start': {
+            const unknownStartOptions = Object.keys(options).filter(key => key !== 'cdp');
+            if (unknownStartOptions.length > 0) {
+                fail('start takes only <latest|backup|name> [workspace] [--cdp <port>].');
+            }
+            if (positional.length > 2) {
+                fail('Usage: arkcode.mjs start <latest|backup|name> [workspace] [--cdp <port>]');
+            }
+            const cdpPort = parseCdpPort(options.cdp);
+            process.stdout.write(`${JSON.stringify(await startUserVersion(positional[0], positional[1], cdpPort), null, 2)}\n`);
+            break;
+        }
+        case 'stop':
+            stopInstance(positional[0]);
+            break;
+        case 'plugins':
+        case 'plugin-set':
+            runPluginCommand(positional[0], positional[1], options);
+            break;
+        default:
+            fail('Usage: arkcode.mjs <create|build|finish|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
+    }
 }

@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import cookie from "@fastify/cookie";
@@ -7,6 +9,7 @@ import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { AgentService } from "./agents.js";
 import { AuthFlowService } from "./auth-flows.js";
+import { ComponentService, SERVICE_API, isSemVerVersion, type ComponentAction, type ComponentName } from "./components.js";
 import { AuthService } from "./auth.js";
 import { arkHome, ensurePiArkAgentState, ensureWorkspaceState, loadConfig, loadGlobalPreferences, loadMemoryDefaults, migrateLegacyDesktopData, piArkAgentDir, saveApprovalSettings, saveCacheRetentionPreference, saveWorkspaceDefinitions, saveGlobalPreferences, saveGlobalProjectInstructions, saveGlobalSystemPrompt, saveMemoryDefaults, saveTerminalSettings, type TerminalSettings, type GlobalPreferences, type WorkspaceDefinition } from "./config.js";
 import { createSessionGroup, deleteSessionGroup, listSessionGroups, moveSessionGroup, renameSessionGroup } from "./session-metadata.js";
@@ -35,6 +38,16 @@ import { installSseEventNameNormalization } from "./sse-event-names.js";
 installSseEventNameNormalization();
 
 const packageVersion = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")) as { version?: string }).version ?? "0.0.0";
+const serverDir = dirname(fileURLToPath(import.meta.url));
+const componentService = await ComponentService.create();
+const bundledWebDist = join(serverDir, "agents-web");
+const sourceWebDist = resolve(serverDir, "../../../lib/agents-web");
+await componentService.initializeWebRoot({
+  serverDir,
+  envDir: process.env.ARKCODE_WEB_DIR,
+  bundledDir: bundledWebDist,
+  sourceDir: sourceWebDist,
+});
 
 const previousAgentDir = process.env.ARKCODE_MIGRATE_AGENT_DIR || process.env.PI_CODING_AGENT_DIR;
 await ensurePiArkAgentState(previousAgentDir);
@@ -50,7 +63,7 @@ const workspaces = new WorkspaceService(config.workspaces);
 const terminals = new TerminalService(workspaces);
 app.addHook("onClose", async () => terminals.dispose());
 const settings = await SettingsService.create(config.workspaces[0]?.path || process.cwd());
-const piCore = new PiCoreService();
+const piCore = new PiCoreService(componentService);
 const authFlows = new AuthFlowService((providerId, interaction) => settings.loginSubscription(providerId, interaction));
 let workspaceUpdate: Promise<void> = Promise.resolve();
 function updateWorkspaces<T>(action: () => Promise<T>): Promise<T> {
@@ -95,10 +108,21 @@ function contentDispositionFilename(name: string): string {
 await app.register(cookie);
 await app.register(websocket, { options: { maxPayload: 28 * 1024 * 1024 } });
 
+const sseSubscribers = new Set<ServerResponse>();
+function broadcast(event: string, data: unknown): void {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const subscriber of sseSubscribers) {
+    if (!subscriber.writableEnded) subscriber.write(frame);
+  }
+}
+
 app.addHook("onRequest", async (request, reply) => {
+  if (request.url.startsWith("/api/")) componentService.recordClient(request.headers);
   const protectedPath = request.url.startsWith("/api/") || request.url.startsWith("/ws/");
   const publicPath = request.url === "/api/health" || request.url === "/api/auth/login";
-  if (protectedPath && !publicPath && !auth.authenticated(request, reply)) await reply.code(401).send({ error: "Authentication required" });
+  if (!protectedPath || publicPath) return;
+  if (request.url.startsWith("/api/components") && componentService.managementAuthorized(request)) return;
+  if (!auth.authenticated(request, reply)) await reply.code(401).send({ error: "Authentication required" });
 });
 
 app.setErrorHandler((error, _request, reply) => {
@@ -108,7 +132,7 @@ app.setErrorHandler((error, _request, reply) => {
   reply.code(statusCode).send({ error: statusCode === 500 ? "Internal server error" : appError.message });
 });
 
-app.get("/api/health", async () => ({ status: "ok", version: packageVersion, home: arkHome }));
+app.get("/api/health", async () => ({ status: "ok", version: packageVersion, home: arkHome, serviceApi: SERVICE_API, webVersion: componentService.healthWebVersion() }));
 app.post<{ Body: { username?: string; password?: string } }>("/api/auth/login", async (request, reply) => {
   const { username = "", password = "" } = request.body || {};
   if (!(await auth.login(username, password, reply))) return reply.code(401).send({ error: "Invalid username or password" });
@@ -177,9 +201,128 @@ app.get("/api/settings/global", async () => settings.getGlobal());
 app.get("/api/settings/session-automation", async () => ({ settings: (await loadGlobalPreferences()).sessionAutomation, defaultPrompt: DEFAULT_AUTO_NAME_PROMPT }));
 app.put<{ Body: unknown }>("/api/settings/session-automation", async (request) => ({ settings: await settings.saveSessionAutomation(request.body), defaultPrompt: DEFAULT_AUTO_NAME_PROMPT }));
 app.get<{ Querystring: { latest?: string } }>("/api/settings/release", async (request) => piCore.info(request.query.latest === "true"));
-app.post("/api/settings/release/update", async () => piCore.update());
-app.post("/api/settings/release/restart", async () => piCore.restartAfterUpdate());
-app.post("/api/settings/release/rollback", async () => piCore.rollback());
+app.post("/api/settings/release/update", async () => { throw Object.assign(new Error("Ark Code service updates use /api/components/agent-service/update"), { statusCode: 409 }); });
+app.post("/api/settings/release/restart", async () => { throw Object.assign(new Error("Ark Code service restarts use /api/components"), { statusCode: 409 }); });
+app.post("/api/settings/release/rollback", async () => { throw Object.assign(new Error("Ark Code service rollbacks use /api/components/agent-service/rollback"), { statusCode: 409 }); });
+
+function componentJobPayload(job: { jobId: string; logPath?: string; action: string; component: string; targetVersion?: string }) {
+  return {
+    jobId: job.jobId,
+    logPath: job.logPath,
+    action: job.action,
+    component: job.component,
+    ...(job.targetVersion ? { targetVersion: job.targetVersion } : {}),
+  };
+}
+
+async function startComponentJob(component: ComponentName, action: ComponentAction, body: { version?: unknown; allowPrerelease?: unknown }) {
+  if (!componentService.installed || !componentService.prefix) {
+    throw Object.assign(new Error("Ark Code updates require an installed release"), { statusCode: 409 });
+  }
+  const active = (await componentService.listJobs(100)).find((job) => job.status === "queued" || job.status === "running");
+  if (active) throw Object.assign(new Error(`Another Ark Code component update is running (job ${active.jobId}).`), { statusCode: 409 });
+  const requested = body.version;
+  if (requested !== undefined && requested !== null && requested !== "" && !isSemVerVersion(requested)) {
+    throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
+  }
+  const targetVersion = typeof requested === "string" && requested.length > 0 ? requested : undefined;
+  const job = await componentService.createJob({ component, action, targetVersion, allowPrerelease: body.allowPrerelease === true });
+  const logPath = job.logPath;
+  if (!logPath) throw Object.assign(new Error("The component job has no log path"), { statusCode: 500 });
+  const prefix = componentService.prefix;
+  try {
+    mkdirSync(join(prefix, "logs"), { recursive: true });
+    const logHandle = openSync(logPath, "a");
+    let child;
+    try {
+      const environment: NodeJS.ProcessEnv = { ...process.env, ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: arkHome };
+      if (process.env.ARKCODE_RELEASE_FEED) environment.ARKCODE_RELEASE_FEED = process.env.ARKCODE_RELEASE_FEED;
+      child = spawn(process.execPath, [join(prefix, "bin", "arkcode.mjs"), "__update", "--job", job.jobId], {
+        cwd: prefix,
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", logHandle, logHandle],
+        env: environment,
+      });
+    } finally {
+      closeSync(logHandle);
+    }
+    child.on("error", (error) => {
+      void componentService.markJobFailedIfQueued(job.jobId, `The component updater could not start: ${error.message}`).catch((failure) => app.log.warn(failure));
+    });
+    child.on("close", (code) => {
+      if (code !== 0) void componentService.markJobFailedIfQueued(job.jobId, `The component updater exited with code ${code}.`).catch((failure) => app.log.warn(failure));
+    });
+    child.unref();
+  } catch (error) {
+    await componentService.markJobFailedIfQueued(job.jobId, error instanceof Error ? error.message : String(error)).catch(() => undefined);
+    throw Object.assign(new Error("The component updater could not be started"), { statusCode: 500 });
+  }
+  broadcast("job-changed", job);
+  return componentJobPayload({ ...job, logPath });
+}
+
+app.get("/api/components", async () => componentService.view(packageVersion));
+app.get<{ Params: { jobId: string } }>("/api/components/jobs/:jobId", async (request, reply) => {
+  const job = await componentService.readJob(request.params.jobId);
+  if (!job) return reply.code(404).send({ error: "Job not found" });
+  return job;
+});
+app.get("/api/components/events", async (request, reply) => {
+  reply.hijack();
+  const response = reply.raw;
+  response.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  response.write(": connected\n\n");
+  sseSubscribers.add(response);
+  const heartbeat = setInterval(() => {
+    if (!response.writableEnded) response.write(": heartbeat\n\n");
+  }, 15000);
+  heartbeat.unref();
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    sseSubscribers.delete(response);
+  };
+  request.raw.once("close", cleanup);
+  response.once("close", cleanup);
+  response.once("error", cleanup);
+});
+app.post<{ Body: { version?: unknown; allowPrerelease?: unknown } }>("/api/components/agent-service/update", async (request, reply) => {
+  const job = await startComponentJob("agent-service", "update", request.body ?? {});
+  return reply.code(202).send(job);
+});
+app.post<{ Body: { version?: unknown } }>("/api/components/agent-service/rollback", async (request, reply) => {
+  const job = await startComponentJob("agent-service", "rollback", request.body ?? {});
+  return reply.code(202).send(job);
+});
+app.post<{ Body: { version?: unknown; allowPrerelease?: unknown } }>("/api/components/agents-web/update", async (request, reply) => {
+  const job = await startComponentJob("agent-web", "update", request.body ?? {});
+  return reply.code(202).send(job);
+});
+app.post<{ Body: { version?: unknown } }>("/api/components/agents-web/rollback", async (request, reply) => {
+  const job = await startComponentJob("agent-web", "rollback", request.body ?? {});
+  return reply.code(202).send(job);
+});
+app.post<{ Body: { version?: unknown } }>("/api/components/agents-web/reload", async (request, reply) => {
+  if (!componentService.installed) return reply.code(409).send({ error: "Ark Code web reloads require an installed release" });
+  if (!componentService.managementAuthorized(request)) return reply.code(403).send({ error: "A loopback management token is required" });
+  const version = request.body?.version;
+  if (!isSemVerVersion(version)) throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
+  const result = await componentService.reloadWeb(version);
+  broadcast("components-changed", { webVersion: result.version });
+  return result;
+});
+app.post("/api/components/agent-service/shutdown", async (request, reply) => {
+  if (!componentService.installed) return reply.code(409).send({ error: "Ark Code service shutdowns require an installed release" });
+  if (!componentService.managementAuthorized(request)) return reply.code(403).send({ error: "A loopback management token is required" });
+  const timer = setTimeout(() => process.emit("SIGTERM", "SIGTERM"), 200);
+  timer.unref();
+  return reply.code(202).send({ restarting: true });
+});
 app.get<{ Querystring: { provider: string } }>("/api/settings/models", async (request) => ({ models: settings.getModels(request.query.provider) }));
 app.get("/api/settings/provider-plugins", async () => settings.getProviderPlugins());
 app.post("/api/settings/provider-plugins/reload", async () => {
@@ -440,10 +583,6 @@ app.get<{ Params: { workspaceId: string; terminalId: string }; Querystring: { of
   }
 });
 
-const serverDir = dirname(fileURLToPath(import.meta.url));
-const bundledWebDist = join(serverDir, "agents-web");
-const sourceWebDist = resolve(serverDir, "../../../lib/agents-web");
-const webDist = process.env.ARKCODE_WEB_DIR ? resolve(process.env.ARKCODE_WEB_DIR) : existsSync(join(bundledWebDist, "index.html")) ? bundledWebDist : sourceWebDist;
 const mimeTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -456,14 +595,15 @@ const mimeTypes: Record<string, string> = {
 };
 
 async function serveWebAsset(pathname: string, reply: import("fastify").FastifyReply) {
+  const webRoot = componentService.currentWebRoot();
   const clean = pathname.replace(/^\/+/, "");
-  let target = resolve(webDist, clean || "index.html");
-  if (target !== webDist && !target.startsWith(webDist + sep)) return reply.code(404).send();
+  let target = resolve(webRoot, clean || "index.html");
+  if (target !== webRoot && !target.startsWith(webRoot + sep)) return reply.code(404).send();
   try {
     if (!(await stat(target)).isFile()) throw new Error("Not a file");
   } catch {
     if (extname(clean)) return reply.code(404).send();
-    target = join(webDist, "index.html");
+    target = join(webRoot, "index.html");
   }
   reply.type(mimeTypes[extname(target)] || "application/octet-stream");
   if (/\.[a-f0-9]{8,}\./.test(target)) reply.header("Cache-Control", "public, max-age=31536000, immutable");
@@ -473,8 +613,26 @@ async function serveWebAsset(pathname: string, reply: import("fastify").FastifyR
 app.get("/", async (_request, reply) => serveWebAsset("", reply));
 app.get<{ Params: { "*": string } }>("/*", async (request, reply) => serveWebAsset(request.params["*"], reply));
 
+let lastJobStamps = await componentService.jobStamps();
+const componentWatcher = setInterval(() => {
+  void (async () => {
+    const registryChanged = await componentService.refreshRegistry();
+    if (registryChanged) broadcast("components-changed", { webVersion: componentService.webVersion() });
+    const stamps = await componentService.jobStamps();
+    for (const [jobId, stamp] of stamps) {
+      if (lastJobStamps.get(jobId) === stamp) continue;
+      const job = await componentService.readJob(jobId);
+      if (job) broadcast("job-changed", job);
+    }
+    lastJobStamps = stamps;
+  })().catch((error) => app.log.warn(error));
+}, 2000);
+componentWatcher.unref();
+
 let shutdownPromise: Promise<void> | undefined;
 const shutdown = () => shutdownPromise ??= (async () => {
+  clearInterval(componentWatcher);
+  await componentService.flushClients().catch(() => undefined);
   terminals.dispose();
   await agents.dispose();
   await app.close();

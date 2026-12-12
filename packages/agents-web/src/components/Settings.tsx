@@ -1,14 +1,14 @@
-import { BookOpen, Check, CircleAlert, Cpu, Download, Eye, FileText, HardDrive, KeyRound, Layers, LoaderCircle, LogOut, MessageSquareText, PackageOpen, Palette, PanelLeft, Plug, Plus, Puzzle, RefreshCw, RotateCcw, RotateCw, Save, Search, SlidersHorizontal, Sparkles, Star, TerminalSquare, Timer, Trash2, Type, Unplug } from "lucide-react";
+import { BookOpen, Check, CircleAlert, Cpu, Download, Eye, FileText, HardDrive, KeyRound, Layers, LoaderCircle, LogOut, MessageSquareText, PackageOpen, Palette, PanelLeft, Plug, Plus, Puzzle, RefreshCw, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Star, TerminalSquare, Timer, Trash2, Type, Unplug } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, componentEventsUrl } from "../api";
 import { clearSessionCache, flushSessionCache, formatCacheSize, getSessionCacheSummary } from "../session-cache";
 import { themes } from "../theme";
 import { FONT_LEVELS, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, levelPixels } from "../typography";
 import type { AppearanceSettings } from "../appearance";
-import type { GlobalSettings, ModelPreferences, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace } from "../types";
+import type { GlobalSettings, ModelPreferences, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentJob, ComponentsResponse } from "../types";
+import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "../version";
 import { Select } from "./Select";
 import { ModelPresetEditor } from "./ModelPresetSettings";
-import { ReleaseUpdateDialog } from "./ReleaseUpdateDialog";
 import { McpSettings } from "./McpSettings";
 import { MemorySettings, type MemorySettingsHandle } from "./MemorySettings";
 import { ApprovalSettings, type ApprovalSettingsHandle } from "./ApprovalSettings";
@@ -42,6 +42,29 @@ function closestThinkingLevel(levels: GlobalSettings["thinkingLevel"][], request
   if (levels.includes(requested)) return requested;
   const requestedIndex = thinkingOrder.indexOf(requested);
   return thinkingOrder.slice(requestedIndex).find((level) => levels.includes(level)) || [...thinkingOrder.slice(0, requestedIndex)].reverse().find((level) => levels.includes(level)) || levels[0] || "off";
+}
+
+const componentJobTerminalStatuses = new Set(["succeeded", "failed", "rolled-back", "rolled_back", "cancelled", "canceled"]);
+
+function isComponentJobActive(job: ComponentJob): boolean {
+  return !componentJobTerminalStatuses.has(job.status) && !componentJobTerminalStatuses.has(job.phase) && job.phase !== "committed";
+}
+
+function formatComponentTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function ComponentJobStatus({ job }: { job: ComponentJob }) {
+  const failed = job.status === "failed" || Boolean(job.error);
+  return <div className={`components-job ${failed ? "error" : job.status === "succeeded" ? "success" : ""}`}>
+    <strong>{job.action === "rollback" ? "Rollback" : "Update"} · {job.component} · {job.status}</strong>
+    <span>Phase {job.phase}{job.targetVersion ? ` · target ${job.targetVersion}` : ""}</span>
+    {job.message && <span>{job.message}</span>}
+    {job.error && <span className="components-job-error">{job.error}</span>}
+    {job.logPath && <span>Log <code>{job.logPath}</code></span>}
+    <span>{`Started ${formatComponentTimestamp(job.startedAt)}${job.finishedAt ? ` · finished ${formatComponentTimestamp(job.finishedAt)}` : ""}`}</span>
+  </div>;
 }
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label?: string }) {
@@ -79,9 +102,11 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [release, setRelease] = useState<ReleaseInfo | null>(null);
   const [releaseChecking, setReleaseChecking] = useState(false);
-  const [releaseUpdating, setReleaseUpdating] = useState(false);
-  const [releaseUpdateOpen, setReleaseUpdateOpen] = useState(false);
-  const [releaseRollbackOpen, setReleaseRollbackOpen] = useState(false);
+  const [components, setComponents] = useState<ComponentsResponse | null>(null);
+  const [componentsLoading, setComponentsLoading] = useState(false);
+  const [componentsNotice, setComponentsNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [componentBusy, setComponentBusy] = useState("");
+  const [componentJob, setComponentJob] = useState<ComponentJob | null>(null);
   const [globalSystemPrompt, setGlobalSystemPrompt] = useState({ content: "", systemPromptPath: "", appendSystemPromptPath: "" });
   const [projectInstructions, setProjectInstructions] = useState<ProjectInstructionsResponse | null>(null);
   const [promptRefreshing, setPromptRefreshing] = useState(false);
@@ -112,6 +137,11 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const contentRef = useRef<HTMLElement>(null);
   const tabsRef = useRef<HTMLElement>(null);
   const scrollPositions = useRef<Partial<Record<SettingsCategory, number>>>({});
+  const visibleComponentJob = componentJob && isComponentJobActive(componentJob) ? componentJob : components?.jobs[0] ?? componentJob;
+  const visibleComponentJobId = visibleComponentJob?.jobId;
+  const visibleComponentJobActive = visibleComponentJob ? isComponentJobActive(visibleComponentJob) : false;
+  const serviceComponentJob = visibleComponentJob?.component === "agent-service" ? visibleComponentJob : null;
+  const webComponentJob = visibleComponentJob && (visibleComponentJob.component === "agent-web" || visibleComponentJob.component === "agents-web") ? visibleComponentJob : null;
 
   useLayoutEffect(() => { if (active && contentRef.current) contentRef.current.scrollTop = scrollPositions.current[category] || 0; }, [active, category, loading]);
   useLayoutEffect(() => {
@@ -145,7 +175,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   }, []);
 
   useEffect(() => {
-    if (!active) { setApiKey(""); setDisconnectOpen(false); setReleaseUpdateOpen(false); setReleaseRollbackOpen(false); setCacheClearOpen(false); }
+    if (!active) { setApiKey(""); setDisconnectOpen(false); setCacheClearOpen(false); }
     if (active && category === "maintenance") {
       setCacheSummary(getSessionCacheSummary());
       void flushSessionCache().then(() => setCacheSummary(getSessionCacheSummary()));
@@ -154,8 +184,49 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
         setReleaseChecking(true);
         void api.releaseInfo().then(setRelease).catch((reason) => setNotice({ kind: "error", text: reason.message })).finally(() => setReleaseChecking(false));
       }
+      setComponentsLoading(true);
+      void api.components().then(setComponents).catch(() => undefined).finally(() => setComponentsLoading(false));
     }
   }, [active, category]);
+
+  useEffect(() => {
+    if (!active || category !== "maintenance") return;
+    let disposed = false;
+    let source: EventSource | null = null;
+    let pollTimer: number | null = null;
+    const reload = () => { void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined); };
+    const startPolling = () => { if (pollTimer === null) pollTimer = window.setInterval(reload, 5000); };
+    if (typeof EventSource === "undefined") startPolling();
+    else {
+      try {
+        const stream = new EventSource(componentEventsUrl());
+        source = stream;
+        stream.addEventListener("components-changed", reload);
+        stream.addEventListener("job-changed", reload);
+        stream.onerror = () => { stream.close(); if (source === stream) source = null; startPolling(); };
+      } catch { startPolling(); }
+    }
+    return () => { disposed = true; source?.close(); if (pollTimer !== null) window.clearInterval(pollTimer); };
+  }, [active, category]);
+
+  useEffect(() => {
+    if (!active || category !== "maintenance" || !visibleComponentJobId || !visibleComponentJobActive) return;
+    let disposed = false;
+    const timer = window.setInterval(() => {
+      void api.componentJob(visibleComponentJobId).then((job) => {
+        if (disposed) return;
+        setComponentJob(job);
+        if (!isComponentJobActive(job)) void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined);
+      }).catch(() => undefined);
+    }, 2000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [active, category, visibleComponentJobId, visibleComponentJobActive]);
+
+  useEffect(() => {
+    if (!active || category !== "maintenance" || !visibleComponentJobActive) return;
+    const timer = window.setInterval(() => { void api.components().then(setComponents).catch(() => undefined); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [active, category, visibleComponentJobActive]);
 
   useEffect(() => {
     if (!active || category !== "maintenance") return;
@@ -172,7 +243,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
       const [result, models, instructions] = await Promise.all([api.globalSettings(), api.modelPreferences(), category === "agent" ? api.projectInstructions() : Promise.resolve(null)]);
       setGlobal(result); setModelPreferences(models); setPromptDraft(result.agent.systemPrompt.append);
       if (instructions) setProjectInstructions(instructions);
-      if (category === "maintenance") setRelease(await api.releaseInfo());
+      if (category === "maintenance") { setRelease(await api.releaseInfo()); await api.components().then(setComponents).catch(() => undefined); }
     } catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot refresh settings" }); }
     finally { setSaving(false); }
   }
@@ -432,26 +503,36 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     finally { setSaving(false); }
   }
 
-  async function checkReleaseUpdate() {
-    setReleaseChecking(true); setNotice(null);
-    try { setRelease(await api.releaseInfo(true)); }
-    catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot check for Ark Code updates" }); }
+  async function loadReleaseInfo() {
+    setReleaseChecking(true);
+    try { setRelease(await api.releaseInfo()); }
+    catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot load Ark Code release information" }); }
     finally { setReleaseChecking(false); }
   }
 
-  function closeReleaseUpdate() {
-    setReleaseUpdateOpen(false);
-    void api.releaseInfo().then(setRelease).catch(() => undefined);
+  async function checkComponentUpdates() {
+    setComponentBusy("check"); setComponentsNotice(null); setComponentsLoading(true);
+    try {
+      const result = await api.components();
+      setComponents(result);
+      const source = result.feed.configured ? result.feed.source : "";
+      setComponentsNotice({ kind: "success", text: source ? `Checked for component updates from the ${source} feed. Agent service ${result.service.version}, agent web ${result.web.version || "not installed"}.` : "No release feed is configured. The installed component versions are current." });
+    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot read component versions" }); }
+    finally { setComponentBusy(""); setComponentsLoading(false); }
   }
 
-  async function rollbackRelease() {
-    setReleaseUpdating(true); setNotice(null);
+  async function runComponentAction(component: "agent-service" | "agents-web", action: "update" | "rollback") {
+    const key = `${component}:${action}`;
+    const label = component === "agent-service" ? "Agent service" : "Agent web";
+    setComponentBusy(key); setComponentsNotice(null);
     try {
-      const result = await api.rollbackRelease();
-      setRelease(result); setReleaseRollbackOpen(false);
-      setNotice({ kind: "success", text: `Ark Code rollback is ready. The service will restart in ${result.restartDelaySeconds} seconds.` });
-    } catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot roll back Ark Code" }); }
-    finally { setReleaseUpdating(false); }
+      const started = await api.updateComponent(component, action);
+      setComponentJob({ jobId: started.jobId, component: started.component, action: started.action, status: "running", phase: "queued", message: `${action === "update" ? "Update" : "Rollback"} started.`, logPath: started.logPath, startedAt: new Date().toISOString() });
+      const reloadHint = component === "agents-web" ? " Reload this page after the job finishes to load the new bundle." : "";
+      setComponentsNotice({ kind: "success", text: `${label} ${action === "update" ? "update" : "rollback"} started. Log: ${started.logPath}.${reloadHint}` });
+      void api.components().then(setComponents).catch(() => undefined);
+    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : `Cannot start the ${label.toLowerCase()} ${action}` }); }
+    finally { setComponentBusy(""); }
   }
 
   async function refreshGlobalPrompt() {
@@ -604,12 +685,54 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
           </section>
           </div>
           <div className="settings-category" hidden={category !== "maintenance"}>
-          {!release && <div className="settings-inline-loading">{releaseChecking ? <><LoaderCircle size={16} />Loading release information</> : <button type="button" className="secondary-button" onClick={() => void checkReleaseUpdate()}>Load release information</button>}</div>}
+          <section className="settings-section components-section">
+            <div className="settings-section-title"><Layers size={17} /><div><h3>Ark Code components</h3><p>The agent service, this agent web bundle, and connected IDE clients have independent versions. One component updates at a time.</p></div></div>
+            {componentsNotice && <div role="status" className={`settings-notice ${componentsNotice.kind}`}>{componentsNotice.kind === "success" ? <Check size={15} /> : <CircleAlert size={15} />}{componentsNotice.text}</div>}
+            {!components && <div className="settings-inline-loading">{componentsLoading ? <><LoaderCircle size={16} />Loading component versions</> : <button type="button" className="secondary-button" onClick={() => void checkComponentUpdates()}>Load component versions</button>}</div>}
+            {components && <>
+              <p className="components-hint">This web bundle is version {WEB_VERSION} and supports serviceApi {formatServiceApiRange(WEB_SERVICE_API)}.{!components.installed ? " Versions come from the working tree, and component updates require an installed release." : ""}</p>
+              <div className="settings-rows components-rows">
+                <div className="settings-row components-row">
+                  <div>
+                    <strong>Agent service</strong>
+                    <span>{components.service.version} · serviceApi {components.service.serviceApi} · <span className={`components-badge ${supportsServiceApi(components.service.serviceApi) ? "compatible" : "incompatible"}`}>{supportsServiceApi(components.service.serviceApi) ? "Compatible" : "Incompatible"}</span></span>
+                    <div className="components-meta"><span>Current <code>{components.service.current || "Source checkout"}</code></span>{components.service.previous && <span>Previous <code>{components.service.previous}</code></span>}<span>Channel <code>{components.service.channel}</code></span></div>
+                  </div>
+                  {components.installed && <div className="components-actions">
+                    <button type="button" className="secondary-button" disabled={componentBusy !== ""} onClick={() => void checkComponentUpdates()}>{componentBusy === "check" ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}Check for updates</button>
+                    <button type="button" className="primary-button" disabled={componentBusy !== ""} onClick={() => void runComponentAction("agent-service", "update")}>{componentBusy === "agent-service:update" ? <LoaderCircle size={13} /> : <Download size={13} />}Update</button>
+                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || !components.service.previous} onClick={() => void runComponentAction("agent-service", "rollback")}>{componentBusy === "agent-service:rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Roll back</button>
+                  </div>}
+                  {serviceComponentJob && <ComponentJobStatus job={serviceComponentJob} />}
+                </div>
+                <div className="settings-row components-row">
+                  <div>
+                    <strong>Agent web</strong>
+                    <span>{components.web.version || "Not installed"} · requires serviceApi {formatServiceApiRange(components.web.requiresServiceApi)} · <span className={`components-badge ${components.web.compatible ? "compatible" : "incompatible"}`}>{components.web.compatible ? "Compatible" : "Incompatible"}</span></span>
+                    <div className="components-meta"><span>Current <code>{components.web.current || "Source checkout"}</code></span>{components.web.previous && <span>Previous <code>{components.web.previous}</code></span>}</div>
+                  </div>
+                  {components.installed && <div className="components-actions">
+                    <button type="button" className="secondary-button" disabled={componentBusy !== ""} onClick={() => void checkComponentUpdates()}>{componentBusy === "check" ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}Check for updates</button>
+                    <button type="button" className="primary-button" disabled={componentBusy !== ""} onClick={() => void runComponentAction("agents-web", "update")}>{componentBusy === "agents-web:update" ? <LoaderCircle size={13} /> : <Download size={13} />}Update</button>
+                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || !components.web.previous} onClick={() => void runComponentAction("agents-web", "rollback")}>{componentBusy === "agents-web:rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Roll back</button>
+                  </div>}
+                  {webComponentJob && <ComponentJobStatus job={webComponentJob} />}
+                </div>
+                <div className="settings-row components-row">
+                  <div>
+                    <strong>Online IDE clients</strong>
+                    {components.clients.length === 0 ? <span>No online Ark Code IDE client reported to this service in the last 60 seconds.</span> : <div className="components-clients">{components.clients.map((client) => <div className="components-client" key={client.id}><span><code>{client.id}</code> · {client.version}</span><span>requires {formatServiceApiRange(client.requiresServiceApi)}</span><span className={`components-badge ${client.requiresServiceApi.includes(components.service.serviceApi) ? "compatible" : "incompatible"}`}>{client.requiresServiceApi.includes(components.service.serviceApi) ? "Compatible" : "Incompatible"}</span><span>Last seen {formatComponentTimestamp(client.lastSeen)}</span></div>)}</div>}
+                    <span className="components-note">IDE updates start from the IDE menu.</span>
+                  </div>
+                </div>
+              </div>
+            </>}
+          </section>
+          {!release && <div className="settings-inline-loading">{releaseChecking ? <><LoaderCircle size={16} />Loading release information</> : <button type="button" className="secondary-button" onClick={() => void loadReleaseInfo()}>Load release information</button>}</div>}
           {release && <section className="settings-section pi-core-section">
-            <div className="settings-section-title"><PackageOpen size={17} /><div><h3>Ark Code release</h3><p>Ark Code and its bundled, compatible pi core are updated together.</p></div></div>
+            <div className="settings-section-title"><PackageOpen size={17} /><div><h3>Ark Code installation</h3><p>Ark Code, its bundled pi core package, and the paths and commands used by this service.</p></div></div>
             <div className="pi-core-details"><div><span>Ark Code version</span><strong>{release.version}</strong></div><div><span>Bundled pi core</span><strong>{release.coreVersion}</strong></div><div><span>Install mode</span><strong>{release.installedRelease ? `Release · ${release.channel}` : "Development checkout"}</strong></div>{release.latestVersion && <div><span>Latest release</span><strong>{release.latestVersion}</strong></div>}{release.previousVersion && <div><span>Previous release</span><strong>{release.previousVersion}</strong></div>}<div className="path"><span>Install path</span><code>{release.installPath}</code></div><div className="path"><span>Data path</span><code>{release.dataDir}</code></div><div className="path"><span>Ark Code agent data</span><code>{release.agentDir}</code></div><div className="path"><span>Pi core package</span><code>{release.corePath}</code></div></div>
             <div className="maintenance-commands"><span>Service management commands</span>{Object.entries(release.commands).map(([name, command]) => <div key={name}><strong>{name}</strong><code>{command}</code></div>)}</div>
-            <div className="pi-core-actions">{release.installedRelease && <button type="button" className="secondary-button" disabled={releaseChecking || releaseUpdating} onClick={() => void checkReleaseUpdate()}>{releaseChecking ? <LoaderCircle size={14} /> : <RefreshCw size={14} />}Check for updates</button>}{release.rollbackAvailable && <button type="button" className="secondary-button" disabled={releaseUpdating} onClick={() => setReleaseRollbackOpen(true)}><RotateCcw size={14} />Roll back</button>}{release.updateProgress?.stage === "ready" && !release.updateProgress.error && <button type="button" className="primary-button" onClick={() => setReleaseUpdateOpen(true)}><RotateCw size={14} />Restart to update</button>}{release.channel === "stable" && release.latestVersion && release.updateAvailable && release.updateProgress?.stage !== "ready" && <button type="button" className="primary-button" disabled={!release.installedRelease} onClick={() => setReleaseUpdateOpen(true)}><Download size={14} />Update to {release.latestVersion}</button>}{release.channel === "stable" && release.latestVersion && !release.updateAvailable && <span className="pi-core-current"><Check size={13} />Up to date</span>}{release.channel === "development" && <span className="pi-core-current">Development build</span>}</div>
           </section>}
           <section className="settings-section">
             <div className="settings-section-title"><HardDrive size={17} /><div><h3>Browser cache</h3><p>Recent conversations and composer state stored in this browser for faster reopening.</p></div></div>
@@ -660,8 +783,6 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     {addProviderOpen && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !providerBusy) closeAddProvider(); }}><div className="dialog-card compact-dialog" role="dialog" aria-modal="true" aria-labelledby="add-provider-title"><div className="dialog-header no-close"><div className="dialog-icon"><Plus size={18} /></div><div><h2 id="add-provider-title">Add custom provider</h2><p>Choose an installed provider plugin, name the channel, and save its API key.</p></div></div><div className="dialog-provider-form"><label className="dialog-field"><span>Provider type</span><Select ariaLabel="Provider type" value={providerPluginId} onChange={setProviderPluginId} options={(providerPlugins?.plugins || []).map((plugin) => ({ value: plugin.id, label: plugin.name, description: plugin.description || plugin.baseUrl }))} disabled={providerBusy || !providerPlugins?.plugins.length} placeholder={providerPlugins ? "No provider plugins" : "Loading plugins…"} /></label><label className="dialog-field"><span>Provider name</span><input value={providerName} maxLength={80} onChange={(event) => setProviderName(event.target.value)} placeholder="e.g. RightCode Claude" disabled={providerBusy} /></label><label className="dialog-field"><span>API key</span><input type="password" autoComplete="off" value={providerApiKey} onChange={(event) => setProviderApiKey(event.target.value)} placeholder="Enter API key" disabled={providerBusy} /></label>{providerPlugins && providerPlugins.plugins.length === 0 && <div className="dialog-error">No provider plugins are installed. Ask the Agent to add a plugin in <code>{providerPlugins.directory}</code>.</div>}{providerPlugins && providerPlugins.errors.length > 0 && <div className="dialog-error">{providerPlugins.errors[0].message}</div>}</div><div className="dialog-actions"><button type="button" className="secondary-button" disabled={providerBusy} onClick={closeAddProvider}>Cancel</button><button type="button" className="primary-button" disabled={providerBusy || !providerPluginId || !providerName.trim()} onClick={() => void createCustomProvider()}>{providerBusy ? <LoaderCircle size={14} /> : <Plus size={14} />}Add provider</button></div></div></div>}
     {deleteProviderOpen && selectedProvider?.custom && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !providerBusy) setDeleteProviderOpen(false); }}><div className="dialog-card compact-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-provider-title"><div className="dialog-header no-close"><div className="dialog-icon danger"><Trash2 size={18} /></div><div><h2 id="delete-provider-title">Delete {selectedProvider.name}?</h2><p>Ark Code removes this custom provider, its saved API key, and its model selections. The provider plugin stays installed.</p></div></div><div className="dialog-actions"><button type="button" className="secondary-button" disabled={providerBusy} onClick={() => setDeleteProviderOpen(false)}>Cancel</button><button type="button" className="danger-button" disabled={providerBusy} onClick={() => void deleteCustomProvider()}>{providerBusy ? <LoaderCircle size={14} /> : <Trash2 size={14} />}Delete provider</button></div></div></div>}
     {disconnectOpen && selectedProvider && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setDisconnectOpen(false); }}><div className="dialog-card compact-dialog" role="dialog" aria-modal="true" aria-labelledby="disconnect-provider-title"><div className="dialog-header no-close"><div className="dialog-icon danger"><Unplug size={18} /></div><div><h2 id="disconnect-provider-title">Disconnect {selectedProvider.name}?</h2><p>Ark Code will remove this Provider's saved credential. Sessions that need this Provider will require authentication again.</p></div></div><div className="dialog-actions"><button type="button" className="secondary-button" disabled={saving} onClick={() => setDisconnectOpen(false)}>Cancel</button><button type="button" className="danger-button" disabled={saving} onClick={() => void disconnectProvider()}>{saving ? <LoaderCircle size={14} /> : <Unplug size={14} />}Disconnect Provider</button></div></div></div>}
-    {releaseUpdateOpen && <ReleaseUpdateDialog version={release?.latestVersion ?? release?.updateProgress?.targetVersion} initialProgress={release?.updateProgress} onClose={closeReleaseUpdate} />}
-    {releaseRollbackOpen && release && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !releaseUpdating) setReleaseRollbackOpen(false); }}><div className="dialog-card compact-dialog" role="dialog" aria-modal="true" aria-labelledby="release-rollback-title"><div className="dialog-header no-close"><div className="dialog-icon"><RotateCcw size={18} /></div><div><h2 id="release-rollback-title">Roll back Ark Code?</h2><p>Ark Code will switch from {release.version} to {release.previousVersion}, preserve this data directory, and restart the service.</p></div></div><div className="dialog-actions"><button type="button" className="secondary-button" disabled={releaseUpdating} onClick={() => setReleaseRollbackOpen(false)}>Cancel</button><button type="button" className="primary-button" disabled={releaseUpdating} onClick={() => void rollbackRelease()}>{releaseUpdating ? <LoaderCircle size={14} /> : <RotateCcw size={14} />}Roll back</button></div></div></div>}
     {cacheClearOpen && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !cacheClearing) setCacheClearOpen(false); }}><div className="dialog-card compact-dialog" role="dialog" aria-modal="true" aria-labelledby="cache-clear-title"><div className="dialog-header no-close"><div className="dialog-icon"><HardDrive size={18} /></div><div><h2 id="cache-clear-title">Clear browser cache?</h2><p>Ark Code will remove cached conversations, unsent drafts, and attachments from this browser. Session history stored on the server stays unchanged.</p></div></div><div className="dialog-actions"><button type="button" className="secondary-button" disabled={cacheClearing} onClick={() => setCacheClearOpen(false)}>Cancel</button><button type="button" className="danger-button" disabled={cacheClearing} onClick={() => void clearBrowserCache()}>{cacheClearing ? <LoaderCircle size={14} /> : <Trash2 size={14} />}Clear cache</button></div></div></div>}
   </section>;
 }

@@ -1,0 +1,2019 @@
+#!/usr/bin/env node
+/**
+ * Stable platform and release helpers for Ark Code.
+ *
+ * The module is self-contained and uses Node built-ins only, so the service CLI can copy it to
+ * <prefix>/bin/platform.mjs and load it with `./platform.mjs` from the installed bootstrap CLI.
+ *
+ * Layout under a service prefix:
+ *   bin/arkcode.mjs
+ *   bin/platform.mjs
+ *   components.json
+ *   update.lock
+ *   run/jobs/<jobId>.json
+ *   logs/update-<jobId>.log
+ *   releases/agent-service/<version>/
+ *   releases/agents-web/<version>/
+ *
+ * The registry is the authority for the installed service and web versions. The IDE keeps its
+ * own versions/index.json under the IDE root.
+ *
+ * JSON helpers are asynchronous. Version, path, prefix and quoting helpers are synchronous and
+ * pure apart from the Linux writability probe in defaultPrefix.
+ */
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { appendFile, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+
+/** Registry and release manifest schema version implemented by this module. */
+export const SCHEMA_VERSION = 1;
+
+/** Component names used by manifests, the registry and the CLI. */
+export const COMPONENTS = Object.freeze(['agent-service', 'agent-web']);
+
+/** Release directory names under <prefix>/releases. Web keeps the package directory name. */
+export const COMPONENT_DIRECTORIES = Object.freeze({
+    'agent-service': 'agent-service',
+    'agent-web': 'agents-web'
+});
+
+/** Supported manifests platforms and architectures. Web manifests use "any". */
+export const PLATFORMS = Object.freeze(['win32', 'linux', 'darwin']);
+export const ARCHITECTURES = Object.freeze(['x64', 'arm64']);
+
+/** A lock older than this is stale even when the recorded process still exists. */
+export const MAX_LOCK_AGE_MS = 2 * 60 * 60 * 1000;
+
+const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// ---------------------------------------------------------------------------------------------
+// Version helpers
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Validates a SemVer 2.0.0 version string and returns it.
+ * Build metadata is allowed; prerelease identifiers follow the SemVer rules.
+ */
+export function validateVersion(version) {
+    if (typeof version !== 'string' || !SEMVER_PATTERN.test(version)) {
+        throw new Error(`Invalid SemVer version: ${JSON.stringify(version)}. Expected MAJOR.MINOR.PATCH with an optional prerelease and build metadata.`);
+    }
+    return version;
+}
+
+function parseVersion(version) {
+    const match = SEMVER_PATTERN.exec(validateVersion(version));
+    return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        patch: Number(match[3]),
+        prerelease: match[4] ? match[4].split('.') : [],
+        build: match[5] ?? ''
+    };
+}
+
+function comparePrereleaseIdentifiers(left, right) {
+    const leftIsNumber = /^\d+$/.test(left);
+    const rightIsNumber = /^\d+$/.test(right);
+    if (leftIsNumber && rightIsNumber) {
+        const leftNumber = Number(left);
+        const rightNumber = Number(right);
+        return leftNumber === rightNumber ? 0 : leftNumber < rightNumber ? -1 : 1;
+    }
+    if (leftIsNumber) {
+        return -1;
+    }
+    if (rightIsNumber) {
+        return 1;
+    }
+    return left === right ? 0 : left < right ? -1 : 1;
+}
+
+/**
+ * Compares two SemVer versions by precedence. Build metadata is ignored.
+ * Returns -1, 0 or 1. Prerelease versions sort before the matching release.
+ */
+export function compareVersions(left, right) {
+    const a = parseVersion(left);
+    const b = parseVersion(right);
+    for (const key of ['major', 'minor', 'patch']) {
+        if (a[key] !== b[key]) {
+            return a[key] < b[key] ? -1 : 1;
+        }
+    }
+    if (a.prerelease.length === 0 && b.prerelease.length === 0) {
+        return 0;
+    }
+    if (a.prerelease.length === 0) {
+        return 1;
+    }
+    if (b.prerelease.length === 0) {
+        return -1;
+    }
+    const length = Math.max(a.prerelease.length, b.prerelease.length);
+    for (let index = 0; index < length; index += 1) {
+        const leftPart = a.prerelease[index];
+        const rightPart = b.prerelease[index];
+        if (leftPart === undefined) {
+            return -1;
+        }
+        if (rightPart === undefined) {
+            return 1;
+        }
+        const result = comparePrereleaseIdentifiers(leftPart, rightPart);
+        if (result !== 0) {
+            return result;
+        }
+    }
+    return 0;
+}
+
+/** A stable version has no prerelease segment. */
+export function isStableVersion(version) {
+    return parseVersion(version).prerelease.length === 0;
+}
+
+/**
+ * Returns the next SemVer version for a bump.
+ * A prerelease version bumps to the next release of its own core when bump is "patch", and to
+ * the usual next minor or major version otherwise.
+ */
+export function nextVersion(version, bump = 'patch') {
+    if (!['major', 'minor', 'patch'].includes(bump)) {
+        throw new Error(`Invalid version bump: ${JSON.stringify(bump)}. Expected major, minor or patch.`);
+    }
+    const parsed = parseVersion(version);
+    if (bump === 'major') {
+        return `${parsed.major + 1}.0.0`;
+    }
+    if (bump === 'minor') {
+        return `${parsed.major}.${parsed.minor + 1}.0`;
+    }
+    if (parsed.prerelease.length > 0) {
+        return `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+    }
+    return `${parsed.major}.${parsed.minor}.${parsed.patch + 1}`;
+}
+
+function normalizeArchitecture(architecture) {
+    if (architecture === 'amd64') {
+        return 'x64';
+    }
+    if (architecture === 'aarch64') {
+        return 'arm64';
+    }
+    return architecture;
+}
+
+/**
+ * Normalizes a host platform and architecture into the manifest pair.
+ * Returns { platform, architecture, name }, where name is "<platform>-<architecture>".
+ */
+export function platformTriple(platform = process.platform, architecture = process.arch) {
+    if (!PLATFORMS.includes(platform)) {
+        throw new Error(`Unsupported platform: ${JSON.stringify(platform)}. Expected win32, linux or darwin.`);
+    }
+    const normalizedArchitecture = normalizeArchitecture(architecture);
+    if (!ARCHITECTURES.includes(normalizedArchitecture)) {
+        throw new Error(`Unsupported architecture: ${JSON.stringify(architecture)}. Expected x64 or arm64.`);
+    }
+    return {
+        platform,
+        architecture: normalizedArchitecture,
+        name: `${platform}-${normalizedArchitecture}`
+    };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prefix helpers
+// ---------------------------------------------------------------------------------------------
+
+function canWriteDirectory(path) {
+    try {
+        accessSync(path, constants.W_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Default service prefix for a platform.
+ * Windows uses %LOCALAPPDATA%\ArkCode, Linux uses /opt/arkcode when it is writable and falls
+ * back to ~/.local/share/arkcode, and macOS uses ~/Library/Application Support/ArkCode.
+ */
+export function defaultPrefix(platform = process.platform, env = process.env, homeDir = homedir()) {
+    if (platform === 'win32') {
+        const localAppData = typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim() ? env.LOCALAPPDATA : win32.join(homeDir, 'AppData', 'Local');
+        return win32.join(localAppData, 'ArkCode');
+    }
+    if (platform === 'darwin') {
+        return posix.join(homeDir, 'Library', 'Application Support', 'ArkCode');
+    }
+    if (platform === 'linux') {
+        const fallback = posix.join(homeDir, '.local', 'share', 'arkcode');
+        if (existsSync('/opt/arkcode')) {
+            return canWriteDirectory('/opt/arkcode') ? '/opt/arkcode' : fallback;
+        }
+        return canWriteDirectory('/opt') ? '/opt/arkcode' : fallback;
+    }
+    throw new Error(`Unsupported platform: ${JSON.stringify(platform)}. Expected win32, linux or darwin.`);
+}
+
+/**
+ * Resolves the service prefix in this order:
+ * ARKCODE_INSTALL_PREFIX, <home>/install.json servicePrefix, the platform default.
+ */
+export async function resolvePrefix({ env = process.env, home = homedir() } = {}) {
+    const explicit = typeof env.ARKCODE_INSTALL_PREFIX === 'string' ? env.ARKCODE_INSTALL_PREFIX.trim() : '';
+    if (explicit) {
+        return resolve(explicit);
+    }
+    const record = await readInstallRecord(home);
+    if (record && record.servicePrefix) {
+        return resolve(record.servicePrefix);
+    }
+    return defaultPrefix(process.platform, env, home);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Installed layout paths
+// ---------------------------------------------------------------------------------------------
+
+function requirePathText(value, name) {
+    if (typeof value !== 'string' || value.length === 0) {
+        throw new Error(`${name} needs a non-empty path.`);
+    }
+    return value;
+}
+
+/** Absolute directory for one component release: <prefix>/releases/<dir>/<version>. */
+export function componentReleaseDir(prefix, component, version) {
+    requirePathText(prefix, 'componentReleaseDir prefix');
+    const directory = COMPONENT_DIRECTORIES[component];
+    if (!directory) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service or agent-web.`);
+    }
+    validateVersion(version);
+    return join(prefix, 'releases', directory, version);
+}
+
+/** RELEASE.json path inside a release directory. */
+export function manifestPath(directory) {
+    return join(requirePathText(directory, 'manifestPath directory'), 'RELEASE.json');
+}
+
+/** <prefix>/components.json. */
+export function registryPath(prefix) {
+    return join(requirePathText(prefix, 'registryPath prefix'), 'components.json');
+}
+
+/** <prefix>/run/jobs. */
+export function jobsDir(prefix) {
+    return join(requirePathText(prefix, 'jobsDir prefix'), 'run', 'jobs');
+}
+
+/** <prefix>/logs. */
+export function logsDir(prefix) {
+    return join(requirePathText(prefix, 'logsDir prefix'), 'logs');
+}
+
+/** <prefix>/update.lock. */
+export function lockPath(prefix) {
+    return join(requirePathText(prefix, 'lockPath prefix'), 'update.lock');
+}
+
+/** <home>/install.json. */
+export function installRecordPath(home) {
+    return join(requirePathText(home, 'installRecordPath home'), 'install.json');
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------------------------
+
+/** Reads and parses a JSON file with a clear error. Missing files keep error.code === "ENOENT". */
+export async function readJson(path) {
+    let text;
+    try {
+        text = await readFile(path, 'utf8');
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            const notFound = new Error(`File not found: ${path}`);
+            notFound.code = 'ENOENT';
+            notFound.path = path;
+            throw notFound;
+        }
+        throw new Error(`Cannot read ${path}: ${error.message}`);
+    }
+    try {
+        return JSON.parse(text);
+    } catch (error) {
+        throw new Error(`Invalid JSON in ${path}: ${error.message}`);
+    }
+}
+
+function sleep(milliseconds) {
+    return new Promise(resolvePromise => setTimeout(resolvePromise, milliseconds));
+}
+
+/**
+ * Writes JSON through a temporary file in the same directory, then renames it over the target.
+ * The temporary file uses mode 0600. Windows retries EPERM, EACCES and EBUSY for up to 5 seconds.
+ */
+export async function atomicJson(path, value) {
+    const directory = dirname(path);
+    await mkdir(directory, { recursive: true });
+    const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+    try {
+        await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+        const deadline = Date.now() + 5000;
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                await rename(temporary, path);
+                return;
+            } catch (error) {
+                if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() >= deadline) {
+                    throw new Error(`Cannot write ${path}: ${error.message}`);
+                }
+                await sleep(Math.min(attempt * 10, 100));
+            }
+        }
+    } finally {
+        await rm(temporary, { force: true }).catch(() => {});
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Registry helpers
+// ---------------------------------------------------------------------------------------------
+
+function isPlainObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function requireObject(value, name) {
+    if (!isPlainObject(value)) {
+        throw new Error(`${name} must be an object.`);
+    }
+    return value;
+}
+
+function requireAbsolutePath(value, name) {
+    if (typeof value !== 'string' || !isAbsolute(value)) {
+        throw new Error(`${name} must be an absolute path, and got ${JSON.stringify(value)}.`);
+    }
+    return resolve(value);
+}
+
+function isPathInside(parent, candidate) {
+    const nested = relative(resolve(parent), resolve(candidate));
+    return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
+}
+
+function requireServiceApi(value, name) {
+    if (!Number.isInteger(value) || value < 1) {
+        throw new Error(`${name} must be a whole number from 1, and got ${JSON.stringify(value)}.`);
+    }
+    return value;
+}
+
+/** Empty registry used before the first install and when components.json is missing or corrupt. */
+export function emptyComponents(prefix, serviceApi = 1) {
+    if (typeof prefix !== 'string' || prefix.length === 0) {
+        throw new Error('emptyComponents needs a prefix path.');
+    }
+    requireServiceApi(serviceApi, 'serviceApi');
+    const now = new Date().toISOString();
+    return {
+        schemaVersion: SCHEMA_VERSION,
+        servicePrefix: resolve(prefix),
+        updatedAt: now,
+        components: {
+            'agent-service': {
+                version: null,
+                serviceApi,
+                current: null,
+                previous: null,
+                installedAt: null,
+                failed: null
+            },
+            'agent-web': {
+                version: null,
+                serviceApi: null,
+                current: null,
+                previous: null,
+                installedAt: null,
+                failed: null
+            }
+        },
+        pending: null
+    };
+}
+
+function validateRegistryPending(pending, prefix) {
+    const value = requireObject(pending, 'pending');
+    if (typeof value.jobId !== 'string' || value.jobId.length === 0) {
+        throw new Error('pending.jobId must be a non-empty string.');
+    }
+    if (!COMPONENTS.includes(value.component)) {
+        throw new Error(`pending.component must be agent-service or agent-web, and got ${JSON.stringify(value.component)}.`);
+    }
+    if (typeof value.action !== 'string' || value.action.length === 0) {
+        throw new Error('pending.action must be a non-empty string.');
+    }
+    for (const [versionKey, pathKey] of [['targetVersion', 'targetPath'], ['rollbackVersion', 'rollbackPath']]) {
+        if (value[versionKey] === undefined || value[versionKey] === null) {
+            throw new Error(`pending.${versionKey} is required.`);
+        }
+        validateVersion(value[versionKey]);
+        const target = requireAbsolutePath(value[pathKey], `pending.${pathKey}`);
+        if (!isPathInside(join(prefix, 'releases'), target)) {
+            throw new Error(`pending.${pathKey} must be inside ${join(prefix, 'releases')}, and got ${target}.`);
+        }
+    }
+    if (value.previousPath !== undefined && value.previousPath !== null) {
+        const previous = requireAbsolutePath(value.previousPath, 'pending.previousPath');
+        if (!isPathInside(join(prefix, 'releases'), previous)) {
+            throw new Error(`pending.previousPath must be inside ${join(prefix, 'releases')}, and got ${previous}.`);
+        }
+    }
+    if (value.previousVersion !== undefined && value.previousVersion !== null) {
+        validateVersion(value.previousVersion);
+    }
+    if (value.startedAt !== undefined && (typeof value.startedAt !== 'string' || Number.isNaN(Date.parse(value.startedAt)))) {
+        throw new Error(`pending.startedAt must be an ISO 8601 timestamp, and got ${JSON.stringify(value.startedAt)}.`);
+    }
+    if (value.pid !== undefined && (!Number.isInteger(value.pid) || value.pid <= 0)) {
+        throw new Error(`pending.pid must be a positive whole number, and got ${JSON.stringify(value.pid)}.`);
+    }
+    if (value.log !== undefined && (typeof value.log !== 'string' || value.log.length === 0)) {
+        throw new Error('pending.log must be a non-empty path.');
+    }
+}
+
+/**
+ * Validates a components.json value. Paths must be absolute and inside <prefix>/releases.
+ * The prefix argument defaults to registry.servicePrefix.
+ */
+export function validateRegistry(registry, prefix = registry?.servicePrefix) {
+    requireObject(registry, 'components.json');
+    if (registry.schemaVersion !== SCHEMA_VERSION) {
+        throw new Error(`components.json schemaVersion must be ${SCHEMA_VERSION}, and got ${JSON.stringify(registry.schemaVersion)}.`);
+    }
+    const registryPrefix = requireAbsolutePath(registry.servicePrefix, 'components.json servicePrefix');
+    if (prefix !== undefined && requireAbsolutePath(prefix, 'components.json servicePrefix') !== registryPrefix) {
+        throw new Error(`components.json servicePrefix ${registry.servicePrefix} does not match ${prefix}.`);
+    }
+    const components = requireObject(registry.components, 'components.json components');
+    for (const name of Object.keys(components)) {
+        if (!COMPONENTS.includes(name)) {
+            throw new Error(`Unknown component in components.json: ${name}.`);
+        }
+    }
+    for (const name of COMPONENTS) {
+        const entry = requireObject(components[name], `components.${name}`);
+        if (entry.version !== undefined && entry.version !== null) {
+            validateVersion(entry.version);
+        }
+        if (name === 'agent-service') {
+            requireServiceApi(entry.serviceApi, `${name}.serviceApi`);
+        } else if (entry.serviceApi !== null && entry.serviceApi !== undefined) {
+            throw new Error(`${name}.serviceApi must be null.`);
+        }
+        for (const key of ['current', 'previous']) {
+            const value = entry[key];
+            if (value === undefined || value === null) {
+                continue;
+            }
+            const target = requireAbsolutePath(value, `${name}.${key}`);
+            if (!isPathInside(join(registryPrefix, 'releases'), target)) {
+                throw new Error(`${name}.${key} must be inside ${join(registryPrefix, 'releases')}, and got ${target}.`);
+            }
+        }
+        if (entry.installedAt !== undefined && entry.installedAt !== null && typeof entry.installedAt !== 'string') {
+            throw new Error(`${name}.installedAt must be a string or null.`);
+        }
+        if (entry.failed !== undefined && entry.failed !== null) {
+            requireObject(entry.failed, `${name}.failed`);
+        }
+    }
+    if (registry.pending !== undefined && registry.pending !== null) {
+        validateRegistryPending(registry.pending, registryPrefix);
+    }
+    return registry;
+}
+
+/** Reads components.json. A missing or corrupt registry yields the empty default. */
+export async function readComponents(prefix) {
+    try {
+        const registry = await readJson(registryPath(prefix));
+        return validateRegistry(registry, prefix);
+    } catch {
+        return emptyComponents(prefix, 1);
+    }
+}
+
+/** Validates and atomically writes components.json with a fresh updatedAt. */
+export async function writeComponents(prefix, state) {
+    requirePathText(prefix, 'writeComponents prefix');
+    requireObject(state, 'components.json');
+    const normalized = {
+        ...state,
+        schemaVersion: SCHEMA_VERSION,
+        servicePrefix: resolve(prefix),
+        updatedAt: new Date().toISOString(),
+        components: { ...(state.components ?? {}) },
+        pending: state.pending ?? null
+    };
+    validateRegistry(normalized, prefix);
+    await atomicJson(registryPath(prefix), normalized);
+    return normalized;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Release manifest helpers
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Validates a RELEASE.json value.
+ * Expectations can pin component, version, platform and architecture. Web manifests always
+ * require platform and architecture "any".
+ */
+export function validateManifest(manifest, expectation = {}) {
+    requireObject(manifest, 'RELEASE.json');
+    if (manifest.schemaVersion !== SCHEMA_VERSION) {
+        throw new Error(`RELEASE.json schemaVersion must be ${SCHEMA_VERSION}, and got ${JSON.stringify(manifest.schemaVersion)}.`);
+    }
+    if (!COMPONENTS.includes(manifest.component) && manifest.component !== 'ide') {
+        throw new Error(`Unknown RELEASE.json component: ${JSON.stringify(manifest.component)}.`);
+    }
+    if (expectation.component && manifest.component !== expectation.component) {
+        throw new Error(`RELEASE.json component is ${manifest.component}, and ${expectation.component} was expected.`);
+    }
+    validateVersion(manifest.version);
+    if (expectation.version && manifest.version !== expectation.version) {
+        throw new Error(`RELEASE.json version is ${manifest.version}, and ${expectation.version} was expected.`);
+    }
+    if (typeof manifest.builtAt !== 'string' || Number.isNaN(Date.parse(manifest.builtAt))) {
+        throw new Error(`RELEASE.json builtAt must be an ISO 8601 timestamp, and got ${JSON.stringify(manifest.builtAt)}.`);
+    }
+
+    const isWeb = manifest.component === 'agent-web';
+    if (isWeb) {
+        if (manifest.platform !== 'any' || manifest.architecture !== 'any') {
+            throw new Error(`RELEASE.json for agent-web requires platform "any" and architecture "any", and got ${JSON.stringify(manifest.platform)} and ${JSON.stringify(manifest.architecture)}.`);
+        }
+    } else {
+        if (!PLATFORMS.includes(manifest.platform)) {
+            throw new Error(`RELEASE.json platform must be win32, linux or darwin, and got ${JSON.stringify(manifest.platform)}.`);
+        }
+        if (!ARCHITECTURES.includes(manifest.architecture)) {
+            throw new Error(`RELEASE.json architecture must be x64 or arm64, and got ${JSON.stringify(manifest.architecture)}.`);
+        }
+        if (expectation.platform && manifest.platform !== expectation.platform) {
+            throw new Error(`RELEASE.json platform is ${manifest.platform}, and ${expectation.platform} was expected.`);
+        }
+        if (expectation.architecture && manifest.architecture !== expectation.architecture) {
+            throw new Error(`RELEASE.json architecture is ${manifest.architecture}, and ${expectation.architecture} was expected.`);
+        }
+    }
+
+    const provides = requireObject(manifest.provides, 'RELEASE.json provides');
+    const requires = requireObject(manifest.requires, 'RELEASE.json requires');
+    if (manifest.component === 'agent-service') {
+        requireServiceApi(provides.serviceApi, 'RELEASE.json provides.serviceApi');
+        if (typeof manifest.piCoreVersion !== 'string' || manifest.piCoreVersion.length === 0) {
+            throw new Error('RELEASE.json piCoreVersion must be a non-empty string for agent-service.');
+        }
+        if (typeof manifest.sourceCommit !== 'string' || manifest.sourceCommit.length === 0) {
+            throw new Error('RELEASE.json sourceCommit must be a non-empty string for agent-service.');
+        }
+        if (typeof manifest.sourceDirty !== 'boolean') {
+            throw new Error('RELEASE.json sourceDirty must be a boolean for agent-service.');
+        }
+    } else {
+        const supported = requires.serviceApi;
+        if (!Array.isArray(supported) || supported.length === 0) {
+            throw new Error(`RELEASE.json requires.serviceApi must be a non-empty integer array for ${manifest.component}.`);
+        }
+        for (const value of supported) {
+            requireServiceApi(value, `RELEASE.json requires.serviceApi entry for ${manifest.component}`);
+        }
+        if (requires.agentService !== undefined && (typeof requires.agentService !== 'string' || requires.agentService.trim().length === 0)) {
+            throw new Error(`RELEASE.json requires.agentService must be a non-empty string for ${manifest.component}.`);
+        }
+    }
+    return manifest;
+}
+
+/** Reads and structurally validates RELEASE.json from a release directory. */
+export async function readManifest(directory) {
+    const path = manifestPath(directory);
+    let manifest;
+    try {
+        manifest = await readJson(path);
+    } catch (error) {
+        throw new Error(`Cannot read release manifest ${path}: ${error.message}`);
+    }
+    return validateManifest(manifest);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hashing
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the lowercase SHA-256 hex digest of a file. */
+export async function sha256File(path) {
+    try {
+        await stat(path);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            throw new Error(`Cannot hash missing file: ${path}`);
+        }
+        throw new Error(`Cannot read ${path} for hashing: ${error.message}`);
+    }
+    const hash = createHash('sha256');
+    await pipeline(createReadStream(path), hash);
+    return hash.digest('hex');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Locks
+// ---------------------------------------------------------------------------------------------
+
+function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) {
+        return false;
+    }
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return error.code === 'EPERM';
+    }
+}
+
+function validateJobId(jobId) {
+    if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId) || jobId.includes('..')) {
+        throw new Error(`Invalid job id: ${JSON.stringify(jobId)}.`);
+    }
+    return jobId;
+}
+
+/** Builds a job id from the current UTC time and the component name. */
+export function jobIdFor(component = 'agent-service', date = new Date()) {
+    if (typeof component !== 'string' || !/^[a-z0-9-]+$/.test(component)) {
+        throw new Error(`Invalid job component: ${JSON.stringify(component)}.`);
+    }
+    return `${date.toISOString().replace(/[:.]/g, '-')}-${component}`;
+}
+
+/** Log path for a component update job. */
+export function jobLogPath(prefix, jobId) {
+    return join(logsDir(prefix), `update-${validateJobId(jobId)}.log`);
+}
+
+async function lockIsStale(path, record) {
+    let startedAt = record && typeof record.startedAt === 'string' ? Date.parse(record.startedAt) : Number.NaN;
+    if (Number.isNaN(startedAt)) {
+        try {
+            startedAt = (await stat(path)).mtimeMs;
+        } catch {
+            return true;
+        }
+    }
+    if (Date.now() - startedAt > MAX_LOCK_AGE_MS) {
+        return true;
+    }
+    return !isProcessAlive(Number(record?.pid));
+}
+
+/**
+ * Acquires <prefix>/update.lock with exclusive create.
+ * The lock records { jobId, component, pid, startedAt }. A lock is stale when its process does
+ * not exist or it is older than two hours. A live lock throws the documented conflict error.
+ */
+export async function acquireLock(prefix, job = {}) {
+    const record = {
+        jobId: job.jobId ?? jobIdFor(job.component ?? 'agent-service'),
+        component: job.component ?? null,
+        pid: Number.isInteger(job.pid) ? job.pid : process.pid,
+        startedAt: job.startedAt ?? new Date().toISOString()
+    };
+    validateJobId(record.jobId);
+    const path = lockPath(prefix);
+    await mkdir(prefix, { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+            return record;
+        } catch (error) {
+            if (!['EEXIST', 'EPERM', 'EACCES'].includes(error.code)) {
+                throw new Error(`Cannot acquire the update lock at ${path}: ${error.message}`);
+            }
+            let existing = null;
+            try {
+                existing = await readJson(path);
+            } catch {
+                existing = null;
+            }
+            if (existing && !(await lockIsStale(path, existing))) {
+                throw new Error(`Another Ark Code component update is running (job ${existing.jobId ?? 'unknown'}, pid ${existing.pid ?? 'unknown'}).`);
+            }
+            await rm(path, { force: true });
+        }
+    }
+    throw new Error(`Cannot acquire the update lock at ${path}.`);
+}
+
+/** Releases the update lock when it belongs to jobId, or when no job id is given. */
+export async function releaseLock(prefix, jobId) {
+    const path = lockPath(prefix);
+    let existing = null;
+    try {
+        existing = await readJson(path);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return false;
+        }
+    }
+    if (jobId !== undefined && existing?.jobId !== jobId) {
+        return false;
+    }
+    await rm(path, { force: true });
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Update jobs and logs
+// ---------------------------------------------------------------------------------------------
+
+/** Creates <prefix>/run/jobs/<jobId>.json and returns the job record. */
+export async function createJob(prefix, job = {}) {
+    const component = job.component ?? 'agent-service';
+    if (!COMPONENTS.includes(component)) {
+        throw new Error(`Invalid job component: ${JSON.stringify(component)}. Expected agent-service or agent-web.`);
+    }
+    const action = job.action ?? 'update';
+    if (typeof action !== 'string' || action.length === 0) {
+        throw new Error('Job action must be a non-empty string.');
+    }
+    const baseId = validateJobId(job.jobId ?? jobIdFor(component));
+    const directory = jobsDir(prefix);
+    await mkdir(directory, { recursive: true });
+    let jobId = baseId;
+    for (let counter = 1; existsSync(join(directory, `${jobId}.json`)); counter += 1) {
+        jobId = `${baseId}-${counter}`;
+    }
+    const now = new Date().toISOString();
+    if (job.targetVersion !== undefined && job.targetVersion !== null) {
+        validateVersion(job.targetVersion);
+    }
+    if (job.rollbackVersion !== undefined && job.rollbackVersion !== null) {
+        validateVersion(job.rollbackVersion);
+    }
+    const record = {
+        schemaVersion: SCHEMA_VERSION,
+        jobId,
+        component,
+        action,
+        status: job.status ?? 'running',
+        phase: job.phase ?? 'resolving',
+        targetVersion: job.targetVersion ?? null,
+        targetPath: job.targetPath ?? null,
+        rollbackVersion: job.rollbackVersion ?? null,
+        rollbackPath: job.rollbackPath ?? null,
+        createdAt: job.createdAt ?? now,
+        startedAt: job.startedAt ?? now,
+        updatedAt: now,
+        finishedAt: job.finishedAt ?? null,
+        pid: Number.isInteger(job.pid) ? job.pid : process.pid,
+        log: job.log ?? jobLogPath(prefix, jobId),
+        error: job.error ?? null
+    };
+    await atomicJson(join(directory, `${jobId}.json`), record);
+    return record;
+}
+
+/** Reads one job record. */
+export async function readJob(prefix, jobId) {
+    validateJobId(jobId);
+    return await readJson(join(jobsDir(prefix), `${jobId}.json`));
+}
+
+/** Merges a patch into a job record and writes it atomically. */
+export async function updateJob(prefix, jobId, patch = {}) {
+    validateJobId(jobId);
+    const current = await readJob(prefix, jobId);
+    const next = {
+        ...current,
+        ...patch,
+        schemaVersion: current.schemaVersion ?? SCHEMA_VERSION,
+        jobId: current.jobId,
+        updatedAt: new Date().toISOString()
+    };
+    await atomicJson(join(jobsDir(prefix), `${jobId}.json`), next);
+    return next;
+}
+
+/** Appends one timestamped line to <prefix>/logs/update-<jobId>.log. */
+export async function appendLog(prefix, jobId, message) {
+    const path = jobLogPath(prefix, jobId);
+    await mkdir(dirname(path), { recursive: true });
+    const text = String(message).replace(/\r\n/g, '\n').replace(/\n$/, '');
+    await appendFile(path, `${new Date().toISOString()} ${text}\n`, { mode: 0o600 });
+    return path;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Install record
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Reads <home>/install.json. Returns null when the file is missing and throws when it is
+ * malformed.
+ */
+export async function readInstallRecord(home) {
+    const path = installRecordPath(home);
+    let record;
+    try {
+        record = await readJson(path);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return null;
+        }
+        throw new Error(`Cannot read install record ${path}: ${error.message}`);
+    }
+    requireObject(record, `install record ${path}`);
+    if (record.schemaVersion !== SCHEMA_VERSION) {
+        throw new Error(`Install record ${path} schemaVersion must be ${SCHEMA_VERSION}.`);
+    }
+    requireAbsolutePath(record.servicePrefix, `install record ${path} servicePrefix`);
+    if (record.ideRoot !== undefined && record.ideRoot !== null) {
+        requireAbsolutePath(record.ideRoot, `install record ${path} ideRoot`);
+    }
+    return record;
+}
+
+/** Writes <home>/install.json atomically with mode 0600. */
+export async function writeInstallRecord(home, { servicePrefix, ideRoot = null, writtenBy = 'arkcode' } = {}) {
+    const record = {
+        schemaVersion: SCHEMA_VERSION,
+        servicePrefix: requireAbsolutePath(servicePrefix, 'install record servicePrefix'),
+        ideRoot: ideRoot === null || ideRoot === undefined ? null : requireAbsolutePath(ideRoot, 'install record ideRoot'),
+        writtenAt: new Date().toISOString(),
+        writtenBy: String(writtenBy)
+    };
+    await atomicJson(installRecordPath(home), record);
+    return record;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Release feeds
+// ---------------------------------------------------------------------------------------------
+
+const SHA256_PATTERN = /^[0-9a-fA-F]{64}$/;
+const GITHUB_DEFAULT_REPOSITORY = 'yjr930/ark-code';
+const GITHUB_API_HOST = 'api.github.com';
+const FEED_INDEX_SCHEMA_VERSION = 1;
+
+function isHttpUrl(value) {
+    try {
+        const parsed = new URL(value);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Reads the release feed configuration from the environment.
+ * ARKCODE_RELEASE_FEED selects a local directory (or an HTTP base URL). Without it the GitHub
+ * Release feed of ARKCODE_RELEASE_REPOSITORY is used. ARKCODE_RELEASE_TOKEN is optional.
+ */
+export function releaseFeedSettings(env = process.env) {
+    const configured = typeof env.ARKCODE_RELEASE_FEED === 'string' ? env.ARKCODE_RELEASE_FEED.trim() : '';
+    const token = typeof env.ARKCODE_RELEASE_TOKEN === 'string' && env.ARKCODE_RELEASE_TOKEN.trim() ? env.ARKCODE_RELEASE_TOKEN.trim() : null;
+    if (configured) {
+        return {
+            source: isHttpUrl(configured) ? 'http' : 'local',
+            location: isHttpUrl(configured) ? configured.replace(/\/+$/, '') : resolve(configured),
+            repository: null,
+            token
+        };
+    }
+    const repository = (typeof env.ARKCODE_RELEASE_REPOSITORY === 'string' && env.ARKCODE_RELEASE_REPOSITORY.trim()) || GITHUB_DEFAULT_REPOSITORY;
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+        throw new Error(`ARKCODE_RELEASE_REPOSITORY must be owner/name, and got ${JSON.stringify(repository)}.`);
+    }
+    return { source: 'github', location: repository, repository, token };
+}
+
+function normalizeFeedIndex(value, origin) {
+    requireObject(value, `Feed index ${origin}`);
+    if (value.schemaVersion !== FEED_INDEX_SCHEMA_VERSION) {
+        throw new Error(`Feed index ${origin} schemaVersion must be ${FEED_INDEX_SCHEMA_VERSION}, and got ${JSON.stringify(value.schemaVersion)}.`);
+    }
+    const components = requireObject(value.components, `Feed index ${origin} components`);
+    const result = {};
+    // The IDE release shares the feed index with the service and web components. Service and web
+    // readers ignore the ide entry; the desktop launcher reads it. Keeping one index means a
+    // coordinated release writes every component version in one place.
+    const knownComponents = [...COMPONENTS, 'ide'];
+    for (const name of Object.keys(components)) {
+        if (!knownComponents.includes(name)) {
+            throw new Error(`Unknown component in feed index ${origin}: ${JSON.stringify(name)}.`);
+        }
+        const versions = components[name];
+        if (!Array.isArray(versions)) {
+            throw new Error(`Feed index ${origin} components.${name} must be an array.`);
+        }
+        const seen = new Set();
+        for (const version of versions) {
+            validateVersion(version);
+            if (seen.has(version)) {
+                throw new Error(`Feed index ${origin} lists ${name} ${version} twice.`);
+            }
+            seen.add(version);
+        }
+        result[name] = versions.slice();
+    }
+    for (const name of knownComponents) {
+        if (components[name] !== undefined) result[name] ??= [];
+    }
+    for (const name of COMPONENTS) {
+        result[name] ??= [];
+    }
+    return result;
+}
+
+async function readLocalFeedIndex(directory) {
+    const root = resolve(directory);
+    const indexPath = join(root, 'index.json');
+    let raw;
+    try {
+        raw = await readJson(indexPath);
+    } catch (error) {
+        throw new Error(`Cannot read the local release feed index ${indexPath}: ${error.message}`);
+    }
+    return normalizeFeedIndex(raw, indexPath);
+}
+
+async function readHttpFeedIndex(baseUrl) {
+    const url = `${baseUrl}/index.json`;
+    const response = await requestBuffer(url, { allowHttp: true, timeout: 30000 });
+    if (response.statusCode !== 200) {
+        throw new Error(`Cannot read the HTTP release feed index ${url}: HTTP ${response.statusCode}.`);
+    }
+    let raw;
+    try {
+        raw = JSON.parse(response.body.toString('utf8'));
+    } catch (error) {
+        throw new Error(`Invalid JSON in the HTTP release feed index ${url}: ${error.message}`);
+    }
+    return normalizeFeedIndex(raw, url);
+}
+
+/** Lists feed versions for one component as [{ version, prerelease }]. */
+export async function listReleaseVersions(feed, component) {
+    if (!COMPONENTS.includes(component)) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
+    }
+    if (feed.source === 'local') {
+        const index = await readLocalFeedIndex(feed.location);
+        return index[component].map(version => ({ version, prerelease: !isStableVersion(version) }));
+    }
+    if (feed.source === 'http') {
+        const index = await readHttpFeedIndex(feed.location);
+        return index[component].map(version => ({ version, prerelease: !isStableVersion(version) }));
+    }
+    const releases = await listGithubReleases(feed);
+    const prefix = githubTagPrefix(component);
+    const seen = new Map();
+    for (const release of releases) {
+        const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+        if (!tag.startsWith(prefix)) {
+            continue;
+        }
+        const version = tag.slice(prefix.length);
+        try {
+            validateVersion(version);
+        } catch {
+            continue;
+        }
+        if (release.draft === true) {
+            continue;
+        }
+        if (seen.has(version)) {
+            throw new Error(`The GitHub feed lists ${tag} twice.`);
+        }
+        seen.set(version, { version, prerelease: release.prerelease === true || !isStableVersion(version) });
+    }
+    return [...seen.values()];
+}
+
+function githubTagPrefix(component) {
+    return component === 'agent-service' ? 'service-' : 'web-';
+}
+
+function githubHeaders(feed, extra = {}) {
+    const headers = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'arkcode-updater',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...extra
+    };
+    if (feed.token) {
+        headers.Authorization = `Bearer ${feed.token}`;
+    }
+    return headers;
+}
+
+async function githubJson(feed, path) {
+    const url = `https://${GITHUB_API_HOST}/repos/${feed.repository}${path}`;
+    const response = await requestBuffer(url, { headers: githubHeaders(feed), timeout: 30000 });
+    if (response.statusCode === 404) {
+        return null;
+    }
+    if (response.statusCode !== 200) {
+        const detail = response.body.toString('utf8').trim().slice(0, 300);
+        throw new Error(`GitHub API ${url} returned HTTP ${response.statusCode}${detail ? `: ${detail}` : ''}.`);
+    }
+    try {
+        return JSON.parse(response.body.toString('utf8'));
+    } catch (error) {
+        throw new Error(`Invalid JSON from GitHub API ${url}: ${error.message}`);
+    }
+}
+
+async function listGithubReleases(feed) {
+    const releases = [];
+    for (let page = 1; page <= 5; page += 1) {
+        const batch = await githubJson(feed, `/releases?per_page=100&page=${page}`);
+        if (!Array.isArray(batch)) {
+            throw new Error(`GitHub did not return a release list for ${feed.repository}.`);
+        }
+        releases.push(...batch);
+        if (batch.length < 100) {
+            break;
+        }
+    }
+    return releases;
+}
+
+function archiveNameCandidates(component, version, platform, architecture) {
+    if (component === 'agent-service') {
+        return [
+            `arckode-service-${version}-${platform}-${architecture}.zip`,
+            `arckode-service-${version}-${platform}-${architecture}.tar.gz`
+        ];
+    }
+    return [`arckode-web-${version}.zip`, `arckode-web-${version}.tar.gz`];
+}
+
+/** Parses SHA256SUMS text into a Map of file name to lowercase hex digest. */
+export function parseSha256Sums(text, source = 'SHA256SUMS') {
+    if (typeof text !== 'string') {
+        throw new Error(`${source} must be text.`);
+    }
+    const entries = new Map();
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) {
+            continue;
+        }
+        const match = /^([^\s]+)\s+\*?(.+)$/.exec(trimmed);
+        if (!match || !SHA256_PATTERN.test(match[1])) {
+            throw new Error(`Malformed ${source} line: ${JSON.stringify(trimmed.slice(0, 160))}.`);
+        }
+        const hash = match[1].toLowerCase();
+        const file = match[2].trim();
+        if (!file || file === '.' || file === '..' || file.includes('/') || file.includes('\\') || basename(file) !== file) {
+            throw new Error(`Rejected ${source} file name ${JSON.stringify(file)}: archives must be plain file names.`);
+        }
+        if (entries.has(file)) {
+            throw new Error(`${source} lists ${file} twice.`);
+        }
+        entries.set(file, hash);
+    }
+    if (entries.size === 0) {
+        throw new Error(`${source} lists no files.`);
+    }
+    return entries;
+}
+
+function pickArchiveName(sums, component, version, platform, architecture, exists) {
+    const preferred = archiveNameCandidates(component, version, platform, architecture);
+    for (const name of preferred) {
+        if (sums.has(name) && exists(name)) {
+            return name;
+        }
+    }
+    const archives = [...sums.keys()].filter(name => /\.(zip|tar\.gz)$/i.test(name) && exists(name));
+    if (archives.length === 1) {
+        return archives[0];
+    }
+    if (archives.length === 0) {
+        throw new Error(`No release archive listed in SHA256SUMS exists for ${component} ${version} (${platform}-${architecture}).`);
+    }
+    throw new Error(`SHA256SUMS for ${component} ${version} lists several archives for ${platform}-${architecture}: ${archives.join(', ')}.`);
+}
+
+async function readFeedManifest(directory, archivePath, inspectionRoot) {
+    for (const candidate of [join(directory, 'RELEASE.json'), join(directory, 'payload', 'RELEASE.json')]) {
+        if (existsSync(candidate)) {
+            const value = await readJson(candidate);
+            return validateManifest(value);
+        }
+    }
+    if (!archivePath) {
+        throw new Error(`The feed entry ${directory} has neither RELEASE.json nor an archive.`);
+    }
+    const root = inspectionRoot ?? join(tmpdir(), `arkcode-feed-inspect-${process.pid}-${randomBytes(4).toString('hex')}`);
+    const created = inspectionRoot === undefined;
+    await mkdir(root, { recursive: true });
+    try {
+        return await readManifestFromArchive(archivePath, root);
+    } finally {
+        if (created) {
+            await rm(root, { recursive: true, force: true }).catch(() => {});
+        }
+    }
+}
+
+async function readLocalReleaseCandidate(feed, component, version, triple, options) {
+    const root = resolve(feed.location);
+    const versionDirectory = resolve(root, component, version);
+    if (!isPathInside(root, versionDirectory)) {
+        throw new Error(`The feed path for ${component} ${version} escapes the feed directory.`);
+    }
+    const sumsPath = join(versionDirectory, 'SHA256SUMS');
+    let sumsText;
+    try {
+        sumsText = await readFile(sumsPath, 'utf8');
+    } catch (error) {
+        throw new Error(`Cannot read ${sumsPath}: ${error.message}`);
+    }
+    const sums = parseSha256Sums(sumsText, sumsPath);
+    const archiveName = pickArchiveName(sums, component, version, triple.platform, triple.architecture, name => existsSync(join(versionDirectory, name)));
+    const archivePath = join(versionDirectory, archiveName);
+    const archiveInfo = await lstat(archivePath);
+    if (!archiveInfo.isFile() || archiveInfo.isSymbolicLink()) {
+        throw new Error(`The local feed archive ${archivePath} must be a regular file.`);
+    }
+    const hash = sums.get(archiveName);
+    const size = archiveInfo.size;
+    const manifest = await readFeedManifest(versionDirectory, archivePath, options?.inspectionRoot);
+    return {
+        component,
+        version,
+        manifest,
+        archiveName,
+        archivePath,
+        sha256: hash,
+        size,
+        assetUrl: null,
+        downloadUrl: null,
+        downloadHeaders: null,
+        source: 'local'
+    };
+}
+
+async function readHttpReleaseCandidate(feed, component, version, triple, options) {
+    const directory = `${feed.location}/${component}/${version}`;
+    const sumsUrl = `${directory}/SHA256SUMS`;
+    const response = await requestBuffer(sumsUrl, { allowHttp: true, timeout: 30000 });
+    if (response.statusCode !== 200) {
+        throw new Error(`Cannot read ${sumsUrl}: HTTP ${response.statusCode}.`);
+    }
+    const sums = parseSha256Sums(response.body.toString('utf8'), sumsUrl);
+    const archiveName = pickArchiveName(sums, component, version, triple.platform, triple.architecture, name => sums.has(name));
+    const downloadUrl = `${directory}/${archiveName}`;
+    const hash = sums.get(archiveName);
+    let manifest;
+    const manifestUrl = `${directory}/RELEASE.json`;
+    const manifestResponse = await requestBuffer(manifestUrl, { allowHttp: true, timeout: 30000 });
+    if (manifestResponse.statusCode === 200) {
+        try {
+            manifest = validateManifest(JSON.parse(manifestResponse.body.toString('utf8')));
+        } catch (error) {
+            throw new Error(`Invalid ${manifestUrl}: ${error.message}`);
+        }
+    } else {
+        const archivePath = join(options.tmpDir ?? tmpdir(), `${randomBytes(6).toString('hex')}-${archiveName}`);
+        await downloadToFile(downloadUrl, archivePath, { expectedSha256: hash, allowHttp: true, timeout: 120000 });
+        manifest = await readManifestFromArchive(archivePath, options.inspectionRoot ?? join(dirname(archivePath), 'inspect'));
+        return { component, version, manifest, archiveName, archivePath, sha256: hash, size: null, assetUrl: downloadUrl, downloadUrl, downloadHeaders: null, source: 'http' };
+    }
+    return { component, version, manifest, archiveName, archivePath: null, sha256: hash, size: null, assetUrl: downloadUrl, downloadUrl, downloadHeaders: null, source: 'http' };
+}
+
+function assetDownloadRequest(feed, asset) {
+    if (feed.token && typeof asset.url === 'string') {
+        return {
+            url: asset.url,
+            headers: githubHeaders(feed, { Accept: 'application/octet-stream' })
+        };
+    }
+    return { url: asset.browser_download_url, headers: null };
+}
+
+async function readGithubReleaseCandidate(feed, component, version, triple, options) {
+    const tag = `${githubTagPrefix(component)}${version}`;
+    const release = await githubJson(feed, `/releases/tags/${encodeURIComponent(tag)}`);
+    if (!release) {
+        throw new Error(`The GitHub release tag ${tag} was not found in ${feed.repository}.`);
+    }
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const sumsAsset = assets.find(asset => asset.name === 'SHA256SUMS' && typeof asset.browser_download_url === 'string');
+    if (!sumsAsset) {
+        throw new Error(`GitHub release ${tag} has no SHA256SUMS asset.`);
+    }
+    const sumsRequest = assetDownloadRequest(feed, sumsAsset);
+    const sumsResponse = await requestBuffer(sumsRequest.url, { headers: sumsRequest.headers ?? {}, timeout: 30000 });
+    if (sumsResponse.statusCode !== 200) {
+        throw new Error(`Cannot read SHA256SUMS for ${tag}: HTTP ${sumsResponse.statusCode}.`);
+    }
+    const sums = parseSha256Sums(sumsResponse.body.toString('utf8'), `${tag}/SHA256SUMS`);
+    const preferred = archiveNameCandidates(component, version, triple.platform, triple.architecture);
+    let archiveAsset = preferred.map(name => assets.find(asset => asset.name === name)).find(Boolean);
+    if (!archiveAsset) {
+        const archives = assets.filter(asset => /\.(zip|tar\.gz)$/i.test(asset.name) && sums.has(asset.name) && typeof asset.browser_download_url === 'string');
+        if (archives.length === 1) {
+            archiveAsset = archives[0];
+        }
+    }
+    if (!archiveAsset) {
+        throw new Error(`GitHub release ${tag} has no archive for ${triple.name}.`);
+    }
+    const hash = sums.get(archiveAsset.name);
+    if (typeof hash !== 'string' || !SHA256_PATTERN.test(hash)) {
+        throw new Error(`SHA256SUMS for ${tag} does not list a valid hash for ${archiveAsset.name}.`);
+    }
+    const request = assetDownloadRequest(feed, archiveAsset);
+    if (!request.url) {
+        throw new Error(`GitHub release ${tag} asset ${archiveAsset.name} has no download URL.`);
+    }
+    const manifestAsset = assets.find(asset => asset.name === 'RELEASE.json' && typeof asset.browser_download_url === 'string');
+    let manifest;
+    let archivePath = null;
+    if (manifestAsset) {
+        const manifestRequest = assetDownloadRequest(feed, manifestAsset);
+        const manifestResponse = await requestBuffer(manifestRequest.url, { headers: manifestRequest.headers ?? {}, timeout: 30000 });
+        if (manifestResponse.statusCode !== 200) {
+            throw new Error(`Cannot read RELEASE.json for ${tag}: HTTP ${manifestResponse.statusCode}.`);
+        }
+        try {
+            manifest = validateManifest(JSON.parse(manifestResponse.body.toString('utf8')));
+        } catch (error) {
+            throw new Error(`Invalid RELEASE.json for ${tag}: ${error.message}`);
+        }
+    } else {
+        const directory = options.tmpDir ?? tmpdir();
+        await mkdir(directory, { recursive: true });
+        archivePath = join(directory, `${randomBytes(6).toString('hex')}-${archiveAsset.name}`);
+        await downloadToFile(request.url, archivePath, {
+            headers: request.headers,
+            expectedSha256: hash,
+            expectedSize: Number.isInteger(archiveAsset.size) ? archiveAsset.size : undefined,
+            timeout: 120000
+        });
+        manifest = await readManifestFromArchive(archivePath, options.inspectionRoot ?? join(directory, 'inspect'));
+    }
+    return {
+        component,
+        version,
+        manifest,
+        archiveName: archiveAsset.name,
+        archivePath,
+        sha256: hash,
+        size: Number.isInteger(archiveAsset.size) ? archiveAsset.size : null,
+        assetUrl: request.url,
+        downloadUrl: request.url,
+        downloadHeaders: request.headers,
+        source: 'github'
+    };
+}
+
+async function loadReleaseCandidate(feed, component, version, options = {}) {
+    const triple = platformTriple(options.platform, options.architecture);
+    if (feed.source === 'local') {
+        return readLocalReleaseCandidate(feed, component, version, triple, options);
+    }
+    if (feed.source === 'http') {
+        return readHttpReleaseCandidate(feed, component, version, triple, options);
+    }
+    return readGithubReleaseCandidate(feed, component, version, triple, options);
+}
+
+function validateCandidateManifest(candidate, expectation, options) {
+    const manifest = validateManifest(candidate.manifest, expectation);
+    if (options.allowPlatformMismatch !== true) {
+        const triple = platformTriple(options.platform, options.architecture);
+        if (manifest.component === 'agent-service' && (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture)) {
+            throw new Error(`RELEASE.json for ${candidate.component} ${candidate.version} targets ${manifest.platform}-${manifest.architecture}, and this host is ${triple.name}.`);
+        }
+    }
+    return manifest;
+}
+
+/**
+ * Selects a feed release. Entries strictly newer than currentVersion are considered; stable
+ * versions are required unless allowPrerelease is true. The compatibility callback receives the
+ * release manifest and returns a rejection message or null.
+ * An explicit version must exist in the feed and pass the same checks.
+ */
+export async function selectReleaseCandidate(options) {
+    const {
+        feed,
+        component,
+        currentVersion,
+        explicitVersion = null,
+        allowPrerelease = false,
+        compatibility = null,
+        serviceApi = null
+    } = options;
+    if (!COMPONENTS.includes(component)) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
+    }
+    validateVersion(currentVersion);
+    const versions = await listReleaseVersions(feed, component);
+    if (versions.length === 0) {
+        throw new Error(`The release feed lists no ${component} versions.`);
+    }
+    const ordered = versions.slice().sort((left, right) => compareVersions(right.version, left.version));
+    if (explicitVersion !== null && explicitVersion !== undefined) {
+        validateVersion(explicitVersion);
+        if (!ordered.some(entry => entry.version === explicitVersion)) {
+            throw new Error(`Release ${component} ${explicitVersion} was not found in the feed.`);
+        }
+        if (compareVersions(explicitVersion, currentVersion) <= 0) {
+            throw new Error(`Release ${component} ${explicitVersion} is not newer than the installed ${currentVersion}.`);
+        }
+        if (!allowPrerelease && !isStableVersion(explicitVersion)) {
+            throw new Error(`Release ${component} ${explicitVersion} is a prerelease. Pass --allow-prerelease to use it.`);
+        }
+        const candidate = await loadReleaseCandidate(feed, component, explicitVersion, options);
+        validateCandidateManifest(candidate, { component, version: explicitVersion, platform: options.platform, architecture: options.architecture }, options);
+        const rejection = compatibility ? await compatibility(candidate.manifest) : null;
+        if (rejection) {
+            throw new Error(rejection);
+        }
+        return candidate;
+    }
+    let lastRejection = null;
+    for (const entry of ordered) {
+        if (compareVersions(entry.version, currentVersion) <= 0) {
+            continue;
+        }
+        if (!allowPrerelease && !isStableVersion(entry.version)) {
+            continue;
+        }
+        let candidate;
+        try {
+            candidate = await loadReleaseCandidate(feed, component, entry.version, options);
+            validateCandidateManifest(candidate, { component, version: entry.version, platform: options.platform, architecture: options.architecture }, options);
+        } catch (error) {
+            if (options.skipInvalidCandidates === true) {
+                lastRejection = error.message;
+                continue;
+            }
+            throw error;
+        }
+        const rejection = compatibility ? await compatibility(candidate.manifest) : null;
+        if (rejection) {
+            lastRejection = rejection;
+            continue;
+        }
+        return candidate;
+    }
+    const channel = allowPrerelease ? '' : 'stable ';
+    const apiText = serviceApi !== null && serviceApi !== undefined ? ` is compatible with serviceApi ${serviceApi}` : '';
+    const detail = lastRejection ? ` ${lastRejection}` : '';
+    throw new Error(`No ${channel}${component} release newer than ${currentVersion}${apiText}.${detail}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP and archive helpers
+// ---------------------------------------------------------------------------------------------
+
+function requestOnce(url, { method = 'GET', headers = {}, timeout = 30000 } = {}) {
+    return new Promise((resolvePromise, rejectPromise) => {
+        let parsed;
+        try {
+            parsed = new URL(url);
+        } catch (error) {
+            rejectPromise(new Error(`Invalid URL ${JSON.stringify(url)}: ${error.message}`));
+            return;
+        }
+        const client = parsed.protocol === 'https:' ? https : parsed.protocol === 'http:' ? http : null;
+        if (!client) {
+            rejectPromise(new Error(`Unsupported URL protocol ${parsed.protocol} in ${url}.`));
+            return;
+        }
+        const request = client.request(parsed, { method, headers, timeout }, (response) => {
+            const chunks = [];
+            let total = 0;
+            response.on('data', (chunk) => {
+                total += chunk.length;
+                if (total > 32 * 1024 * 1024) {
+                    request.destroy(new Error(`Response body from ${url} is larger than 32 MiB.`));
+                    return;
+                }
+                chunks.push(chunk);
+            });
+            response.on('end', () => resolvePromise({ statusCode: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
+            response.on('error', rejectPromise);
+        });
+        request.on('timeout', () => request.destroy(new Error(`Request timed out after ${timeout} ms: ${url}`)));
+        request.on('error', rejectPromise);
+        request.end();
+    });
+}
+
+async function requestBuffer(url, { headers = {}, timeout = 30000, redirects = 5, allowHttp = false } = {}) {
+    let currentUrl = url;
+    let currentHeaders = { ...headers };
+    for (let attempt = 0; attempt <= redirects; attempt += 1) {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
+            throw new Error(`Refusing a non-HTTPS request to ${currentUrl}.`);
+        }
+        const response = await requestOnce(currentUrl, { headers: currentHeaders, timeout });
+        if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
+            const location = response.headers.location;
+            if (typeof location !== 'string' || location.length === 0) {
+                throw new Error(`HTTP ${response.statusCode} from ${currentUrl} has no Location header.`);
+            }
+            const nextUrl = new URL(location, currentUrl);
+            if (nextUrl.protocol !== 'https:' && !(allowHttp && nextUrl.protocol === 'http:')) {
+                throw new Error(`Refusing a redirect to ${nextUrl.toString()}: only HTTPS is allowed.`);
+            }
+            if (nextUrl.origin !== parsed.origin) {
+                const filtered = { ...currentHeaders };
+                for (const key of Object.keys(filtered)) {
+                    if (key.toLowerCase() === 'authorization') {
+                        delete filtered[key];
+                    }
+                }
+                currentHeaders = filtered;
+            }
+            currentUrl = nextUrl.toString();
+            continue;
+        }
+        return { ...response, url: currentUrl };
+    }
+    throw new Error(`Too many redirects while requesting ${url}.`);
+}
+
+/** Downloads a file with redirects, optional byte-size and SHA-256 checks, and an atomic rename. */
+export async function downloadToFile(url, destination, options = {}) {
+    const { headers = {}, expectedSha256 = null, expectedSize = null, redirects = 5, timeout = 120000, allowHttp = false } = options;
+    await mkdir(dirname(destination), { recursive: true });
+    const temporary = `${destination}.${process.pid}.${randomBytes(6).toString('hex')}.part`;
+    let currentUrl = url;
+    let currentHeaders = { ...headers };
+    try {
+        for (let attempt = 0; attempt <= redirects; attempt += 1) {
+            const parsed = new URL(currentUrl);
+            if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
+                throw new Error(`Refusing a non-HTTPS download from ${currentUrl}.`);
+            }
+            const response = await new Promise((resolvePromise, rejectPromise) => {
+                const client = parsed.protocol === 'https:' ? https : http;
+                const request = client.request(parsed, { method: 'GET', headers: currentHeaders, timeout }, resolvePromise);
+                request.on('timeout', () => request.destroy(new Error(`Download timed out after ${timeout} ms: ${currentUrl}`)));
+                request.on('error', rejectPromise);
+                request.end();
+            });
+            if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
+                const location = response.headers.location;
+                response.resume();
+                if (typeof location !== 'string' || location.length === 0) {
+                    throw new Error(`HTTP ${response.statusCode} from ${currentUrl} has no Location header.`);
+                }
+                const nextUrl = new URL(location, currentUrl);
+                if (nextUrl.protocol !== 'https:' && !(allowHttp && nextUrl.protocol === 'http:')) {
+                    throw new Error(`Refusing a redirect to ${nextUrl.toString()}: only HTTPS is allowed.`);
+                }
+                if (nextUrl.origin !== parsed.origin) {
+                    const filtered = { ...currentHeaders };
+                    for (const key of Object.keys(filtered)) {
+                        if (key.toLowerCase() === 'authorization') {
+                            delete filtered[key];
+                        }
+                    }
+                    currentHeaders = filtered;
+                }
+                currentUrl = nextUrl.toString();
+                continue;
+            }
+            if (response.statusCode !== 200) {
+                const chunks = [];
+                for await (const chunk of response) {
+                    chunks.push(chunk);
+                    if (chunks.reduce((total, entry) => total + entry.length, 0) > 64 * 1024) {
+                        break;
+                    }
+                }
+                const detail = Buffer.concat(chunks).toString('utf8').trim().slice(0, 300);
+                throw new Error(`Download ${url} returned HTTP ${response.statusCode}${detail ? `: ${detail}` : ''}.`);
+            }
+            await pipeline(response, createWriteStream(temporary, { mode: 0o600 }));
+            const size = (await stat(temporary)).size;
+            if (expectedSize !== null && expectedSize !== undefined && size !== expectedSize) {
+                throw new Error(`Downloaded ${size} bytes from ${url}, and ${expectedSize} bytes were expected.`);
+            }
+            if (expectedSha256) {
+                const hash = await sha256File(temporary);
+                if (hash !== expectedSha256.toLowerCase()) {
+                    throw new Error(`SHA-256 mismatch for ${url}: got ${hash}, and ${expectedSha256.toLowerCase()} was expected.`);
+                }
+            }
+            await rename(temporary, destination);
+            return { path: destination, size };
+        }
+        throw new Error(`Too many redirects while downloading ${url}.`);
+    } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+    }
+}
+
+/** Copies or downloads a selected candidate archive into the job temporary directory and verifies it. */
+export async function materializeReleaseArchive(candidate, tmpDir) {
+    await mkdir(tmpDir, { recursive: true });
+    const name = candidate.archiveName ?? (candidate.archivePath ? basename(candidate.archivePath) : 'release-archive');
+    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+        throw new Error(`Invalid archive name: ${JSON.stringify(name)}.`);
+    }
+    const target = join(tmpDir, name);
+    if (candidate.archivePath) {
+        const source = resolve(candidate.archivePath);
+        if (resolve(dirname(source)) === resolve(tmpDir)) {
+            const size = (await stat(source)).size;
+            const hash = await sha256File(source);
+            if (candidate.sha256 && hash !== candidate.sha256.toLowerCase()) {
+                throw new Error(`SHA-256 mismatch for ${source}: got ${hash}, and ${candidate.sha256} was expected.`);
+            }
+            if (candidate.size !== null && candidate.size !== undefined && size !== candidate.size) {
+                throw new Error(`${source} is ${size} bytes, and ${candidate.size} bytes were expected.`);
+            }
+            return source;
+        }
+        await copyFile(source, target);
+    } else if (candidate.downloadUrl) {
+        await downloadToFile(candidate.downloadUrl, target, {
+            headers: candidate.downloadHeaders ?? {},
+            expectedSha256: candidate.sha256,
+            expectedSize: candidate.size,
+            allowHttp: candidate.source === 'http'
+        });
+        return target;
+    } else {
+        throw new Error(`The feed candidate ${candidate.component} ${candidate.version} has no archive.`);
+    }
+    const hash = await sha256File(target);
+    if (hash !== candidate.sha256.toLowerCase()) {
+        throw new Error(`SHA-256 mismatch for ${target}: got ${hash}, and ${candidate.sha256} was expected.`);
+    }
+    const size = (await stat(target)).size;
+    if (candidate.size !== null && candidate.size !== undefined && size !== candidate.size) {
+        throw new Error(`${target} is ${size} bytes, and ${candidate.size} bytes were expected.`);
+    }
+    return target;
+}
+
+function runCommand(command, argumentsList, options = {}) {
+    const result = spawnSync(command, argumentsList, {
+        encoding: 'utf8',
+        timeout: options.timeout ?? 300000,
+        windowsHide: true,
+        cwd: options.cwd,
+        env: options.env ?? process.env
+    });
+    if (result.error) {
+        throw new Error(`Cannot run ${command}: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+        const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().slice(0, 1200);
+        throw new Error(`${command} exited with ${result.status}${detail ? `: ${detail}` : ''}`);
+    }
+    return result;
+}
+
+function powershellScript(script) {
+    return ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+}
+
+function powershellLiteral(value) {
+    return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+async function assertNoEscapingSymlinks(root) {
+    const base = resolve(root);
+    async function walk(directory) {
+        const entries = await readdir(directory, { withFileTypes: true });
+        for (const entry of entries) {
+            const path = join(directory, entry.name);
+            if (entry.isSymbolicLink()) {
+                const target = await readlink(path);
+                const resolvedTarget = resolve(dirname(path), target);
+                if (!isPathInside(base, resolvedTarget) && resolve(resolvedTarget) !== base) {
+                    throw new Error(`The archive contains a symbolic link that escapes the payload: ${path} -> ${target}.`);
+                }
+                continue;
+            }
+            if (entry.isDirectory()) {
+                await walk(path);
+            }
+        }
+    }
+    await walk(base);
+}
+
+/** Extracts a .zip or .tar.gz archive into destination and rejects escaping symlinks. */
+export async function extractArchive(archivePath, destination) {
+    await mkdir(destination, { recursive: true });
+    const lower = archivePath.toLowerCase();
+    if (lower.endsWith('.zip')) {
+        if (process.platform !== 'win32') {
+            runCommand('unzip', ['-q', archivePath, '-d', destination]);
+        } else {
+            const script = `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${powershellLiteral(archivePath)} -DestinationPath ${powershellLiteral(destination)} -Force`;
+            runCommand('powershell.exe', powershellScript(script));
+        }
+    } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+        runCommand('tar', ['-xzf', archivePath, '-C', destination]);
+    } else {
+        throw new Error(`Unsupported archive type: ${archivePath}. Expected .zip, .tar.gz or .tgz.`);
+    }
+    await assertNoEscapingSymlinks(destination);
+    return destination;
+}
+
+/** Reads and validates RELEASE.json inside an archive without extracting the whole payload. */
+export async function readManifestFromArchive(archivePath, destination) {
+    await mkdir(destination, { recursive: true });
+    const lower = archivePath.toLowerCase();
+    if (lower.endsWith('.zip')) {
+        if (process.platform !== 'win32') {
+            runCommand('unzip', ['-q', '-o', archivePath, 'RELEASE.json', '-d', destination]);
+        } else {
+            const script = [
+                "$ErrorActionPreference = 'Stop'",
+                'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+                `$archive = [System.IO.Compression.ZipFile]::OpenRead(${powershellLiteral(archivePath)})`,
+                'try {',
+                "  $entry = $archive.Entries | Where-Object { $_.FullName -eq 'RELEASE.json' -or $_.FullName -eq './RELEASE.json' } | Select-Object -First 1",
+                "  if (-not $entry) { throw 'RELEASE.json is missing from the archive root' }",
+                `  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, ${powershellLiteral(join(destination, 'RELEASE.json'))}, $true)`,
+                '} finally {',
+                '  $archive.Dispose()',
+                '}'
+            ].join('; ');
+            runCommand('powershell.exe', powershellScript(script), { timeout: 120000 });
+        }
+    } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+        const listing = runCommand('tar', ['-tzf', archivePath]);
+        const entries = listing.stdout.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
+        const entry = entries.find(name => name === 'RELEASE.json' || name === './RELEASE.json');
+        if (!entry) {
+            throw new Error(`RELEASE.json is missing from the archive root of ${archivePath}.`);
+        }
+        runCommand('tar', ['-xzf', archivePath, '-C', destination, entry]);
+    } else {
+        throw new Error(`Unsupported archive type: ${archivePath}.`);
+    }
+    return await readManifest(destination);
+}
+
+async function copyDirectorySafe(source, destination) {
+    const root = resolve(source);
+    await mkdir(destination, { recursive: true });
+    const entries = await readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+        const from = join(root, entry.name);
+        const to = join(destination, entry.name);
+        const info = await lstat(from);
+        if (info.isSymbolicLink()) {
+            const target = await readlink(from);
+            const resolvedTarget = resolve(dirname(from), target);
+            if (!isPathInside(root, resolvedTarget) && resolve(resolvedTarget) !== root) {
+                throw new Error(`The feed payload contains a symbolic link that escapes the payload: ${from} -> ${target}.`);
+            }
+            const targetInfo = lstatSync(resolvedTarget);
+            const type = targetInfo.isDirectory() ? (process.platform === 'win32' ? 'junction' : 'dir') : (process.platform === 'win32' ? 'file' : 'file');
+            await symlink(resolvedTarget, to, type);
+            continue;
+        }
+        if (info.isDirectory()) {
+            await copyDirectorySafe(from, to);
+            continue;
+        }
+        if (info.isFile()) {
+            await copyFile(from, to);
+            continue;
+        }
+        throw new Error(`Cannot copy the feed payload entry ${from}: only files, directories and symlinks are supported.`);
+    }
+}
+
+const SERVICE_REQUIRED_FILES = Object.freeze([
+    'dist/index.js',
+    'package.json',
+    'node_modules/@earendil-works/pi-coding-agent/package.json',
+    'node_modules/node-pty'
+]);
+const WEB_REQUIRED_FILES = Object.freeze(['index.html', 'assets', 'RELEASE.json']);
+
+/** Checks the files a release needs at runtime. */
+export async function checkRequiredFiles(component, directory) {
+    const required = component === 'agent-service' ? SERVICE_REQUIRED_FILES : component === 'agent-web' ? WEB_REQUIRED_FILES : null;
+    if (!required) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
+    }
+    for (const file of required) {
+        const path = join(directory, file);
+        try {
+            const info = await lstat(path);
+            if (!info.isFile() && !info.isDirectory() && !info.isSymbolicLink()) {
+                throw new Error(`not a file or directory`);
+            }
+        } catch (error) {
+            throw new Error(`The ${component} release ${directory} is missing ${file}: ${error.message}`);
+        }
+    }
+    if (component === 'agent-web') {
+        const assets = join(directory, 'assets');
+        const info = await lstat(assets);
+        if (!info.isDirectory() && !info.isSymbolicLink()) {
+            throw new Error(`The agent-web release ${directory} has no assets directory.`);
+        }
+    }
+    return true;
+}
+
+function manifestIdentity(manifest) {
+    return JSON.stringify({
+        schemaVersion: manifest.schemaVersion,
+        component: manifest.component,
+        version: manifest.version,
+        platform: manifest.platform,
+        architecture: manifest.architecture,
+        provides: manifest.provides ?? {},
+        requires: manifest.requires ?? {}
+    });
+}
+
+function nativeModulesCheck(directory, log) {
+    const result = spawnSync(process.execPath, ['-e', "require('node-pty')"], {
+        cwd: directory,
+        encoding: 'utf8',
+        timeout: 30000,
+        windowsHide: true,
+        env: { ...process.env, NODE_PATH: join(directory, 'node_modules') }
+    });
+    if (result.error || result.status !== 0) {
+        const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().slice(0, 1200);
+        throw new Error(`The host Node cannot load node-pty from ${directory}${detail ? `: ${detail}` : ''}.`);
+    }
+    if (log) {
+        void log('Host Node loaded node-pty from the staged release.');
+    }
+}
+
+/**
+ * Stages an extracted payload and moves it to releases/<component>/<version>.
+ * A service payload without node_modules links the current release node_modules (source-linked
+ * install). Existing identical complete releases are reused; anything else is an error.
+ */
+export async function stageReleasePayload(options) {
+    const { prefix, component, version, manifest, archivePath = null, payloadPath = null, tmpDir, currentReleasePath = null, log = null } = options;
+    if (!COMPONENTS.includes(component)) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
+    }
+    validateVersion(version);
+    const payload = join(tmpDir, 'payload');
+    await rm(payload, { recursive: true, force: true });
+    await mkdir(payload, { recursive: true });
+    if (payloadPath) {
+        await copyDirectorySafe(payloadPath, payload);
+    } else if (archivePath) {
+        await extractArchive(archivePath, payload);
+    } else {
+        throw new Error(`No payload or archive was supplied for ${component} ${version}.`);
+    }
+
+    const staged = await readManifest(payload);
+    const expectation = { component, version };
+    if (component === 'agent-service') {
+        const triple = platformTriple();
+        expectation.platform = triple.platform;
+        expectation.architecture = triple.architecture;
+    }
+    validateManifest(staged, expectation);
+    validateManifest(manifest, expectation);
+    if (manifestIdentity(staged) !== manifestIdentity(manifest)) {
+        throw new Error(`The staged RELEASE.json does not match the selected ${component} ${version} manifest.`);
+    }
+
+    if (component === 'agent-service' && !existsSync(join(payload, 'node_modules')) && currentReleasePath) {
+        const currentModules = join(currentReleasePath, 'node_modules');
+        if (existsSync(currentModules)) {
+            const source = realpathSync(currentModules);
+            const link = join(payload, 'node_modules');
+            await symlink(source, link, process.platform === 'win32' ? 'junction' : 'dir');
+            if (log) {
+                await log(`The service payload has no node_modules; linked ${source} from ${currentReleasePath}. This is a source-linked install.`);
+            }
+        }
+    }
+
+    await checkRequiredFiles(component, payload);
+    if (component === 'agent-service') {
+        nativeModulesCheck(payload, log);
+    }
+
+    const target = componentReleaseDir(prefix, component, version);
+    if (existsSync(target)) {
+        const existing = await readManifest(target);
+        if (manifestIdentity(existing) !== manifestIdentity(manifest)) {
+            throw new Error(`Refusing to reuse ${target}: its RELEASE.json does not match ${component} ${version}.`);
+        }
+        await checkRequiredFiles(component, target);
+        await rm(payload, { recursive: true, force: true });
+        if (log) {
+            await log(`Reused the complete ${component} ${version} release at ${target}.`);
+        }
+        return { directory: target, reused: true };
+    }
+    await mkdir(dirname(target), { recursive: true });
+    try {
+        await rename(payload, target);
+    } catch (error) {
+        if (existsSync(target)) {
+            const existing = await readManifest(target);
+            if (manifestIdentity(existing) !== manifestIdentity(manifest)) {
+                throw new Error(`Refusing to reuse ${target}: its RELEASE.json does not match ${component} ${version}.`);
+            }
+            await checkRequiredFiles(component, target);
+            await rm(payload, { recursive: true, force: true }).catch(() => {});
+            return { directory: target, reused: true };
+        }
+        throw new Error(`Cannot move the staged ${component} ${version} release into ${target}: ${error.message}`);
+    }
+    if (log) {
+        await log(`Staged ${component} ${version} at ${target}.`);
+    }
+    return { directory: target, reused: false };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pending transactions
+// ---------------------------------------------------------------------------------------------
+
+/** Validates and normalizes a pending registry entry. */
+export function normalizePending(prefix, value) {
+    const pending = {
+        jobId: value.jobId,
+        component: value.component,
+        action: value.action,
+        targetVersion: value.targetVersion,
+        targetPath: resolve(value.targetPath),
+        rollbackVersion: value.rollbackVersion,
+        rollbackPath: resolve(value.rollbackPath),
+        previousVersion: value.previousVersion ?? null,
+        previousPath: value.previousPath ? resolve(value.previousPath) : null,
+        startedAt: value.startedAt ?? new Date().toISOString(),
+        pid: Number.isInteger(value.pid) ? value.pid : process.pid,
+        log: value.log ?? jobLogPath(prefix, value.jobId)
+    };
+    const registry = emptyComponents(prefix, 1);
+    registry.pending = pending;
+    validateRegistry(registry, prefix);
+    return pending;
+}
+
+/** Writes the pending transaction into components.json. */
+export async function writePending(prefix, value) {
+    const registry = await readComponents(prefix);
+    const pending = normalizePending(prefix, value);
+    registry.pending = pending;
+    await writeComponents(prefix, registry);
+    return pending;
+}
+
+/** Commits pending: current=target, previous=rollback, pending=null. */
+export async function commitPending(prefix, { jobId = null } = {}) {
+    const registry = await readComponents(prefix);
+    const pending = registry.pending;
+    if (!pending) {
+        throw new Error(`No pending component transaction exists in ${registryPath(prefix)}.`);
+    }
+    if (jobId !== null && pending.jobId !== jobId) {
+        throw new Error(`The pending component transaction belongs to job ${pending.jobId}, and ${jobId} was expected.`);
+    }
+    const entry = registry.components[pending.component];
+    if (!entry) {
+        throw new Error(`The registry has no entry for ${pending.component}.`);
+    }
+    const manifest = await readManifest(pending.targetPath);
+    validateManifest(manifest, { component: pending.component, version: pending.targetVersion });
+    entry.version = pending.targetVersion;
+    if (pending.component === 'agent-service') {
+        entry.serviceApi = manifest.provides.serviceApi;
+    }
+    entry.current = pending.targetPath;
+    entry.previous = pending.rollbackPath;
+    entry.installedAt = new Date().toISOString();
+    entry.failed = null;
+    registry.pending = null;
+    await writeComponents(prefix, registry);
+    return registry;
+}
+
+/**
+ * Abandons pending: current=rollback, previous=previousPath, pending=null, and the target version
+ * is recorded in failed.
+ */
+export async function abandonPending(prefix, { jobId = null, error = 'The component update failed.' } = {}) {
+    const registry = await readComponents(prefix);
+    const pending = registry.pending;
+    if (!pending) {
+        throw new Error(`No pending component transaction exists in ${registryPath(prefix)}.`);
+    }
+    if (jobId !== null && pending.jobId !== jobId) {
+        throw new Error(`The pending component transaction belongs to job ${pending.jobId}, and ${jobId} was expected.`);
+    }
+    const entry = registry.components[pending.component];
+    if (!entry) {
+        throw new Error(`The registry has no entry for ${pending.component}.`);
+    }
+    entry.version = pending.rollbackVersion;
+    entry.current = pending.rollbackPath;
+    entry.previous = pending.previousPath ?? null;
+    if (pending.component === 'agent-service') {
+        try {
+            const manifest = await readManifest(pending.rollbackPath);
+            entry.serviceApi = manifest.provides.serviceApi;
+        } catch {
+            // Keep the recorded serviceApi when the rollback release cannot be read.
+        }
+    }
+    entry.failed = {
+        version: pending.targetVersion,
+        error: String(error),
+        at: new Date().toISOString()
+    };
+    registry.pending = null;
+    await writeComponents(prefix, registry);
+    return registry;
+}
+
+/** Records a failed component version in the registry. */
+export async function writeFailed(prefix, component, failure) {
+    const registry = await readComponents(prefix);
+    const entry = registry.components[component];
+    if (!entry) {
+        throw new Error(`The registry has no entry for ${component}.`);
+    }
+    entry.failed = {
+        version: failure.version ?? null,
+        error: String(failure.error ?? 'The component update failed.'),
+        at: failure.at ?? new Date().toISOString()
+    };
+    await writeComponents(prefix, registry);
+    return registry;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command quoting
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Quotes a CLI invocation exactly like the service pi-core command prefix.
+ * Windows uses PowerShell call syntax; POSIX uses single quotes.
+ */
+export function commandPrefix(cliPath, nodePath = process.execPath, platform = process.platform) {
+    if (typeof cliPath !== 'string' || cliPath.length === 0) {
+        throw new Error('commandPrefix needs a CLI path.');
+    }
+    if (typeof nodePath !== 'string' || nodePath.length === 0) {
+        throw new Error('commandPrefix needs a Node path.');
+    }
+    if (platform === 'win32') {
+        return `& '${nodePath.replaceAll("'", "''")}' '${cliPath.replaceAll("'", "''")}'`;
+    }
+    const quote = value => `'${value.replaceAll("'", `'\\''`)}'`;
+    return `${quote(nodePath)} ${quote(cliPath)}`;
+}

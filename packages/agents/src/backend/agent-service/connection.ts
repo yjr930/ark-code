@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -18,9 +19,23 @@ import { AgentServiceClient } from './service-client';
 import type { ServiceHealth, ServiceSessionAuth } from './types';
 
 const PROBE_INTERVAL_MS = 5_000;
+const PROBE_TIMEOUT_MS = 5_000;
 const START_TIMEOUT_MS = 180_000;
 const STOP_TIMEOUT_MS = 30_000;
 const OUTPUT_TAIL_CHARS = 4_000;
+
+/**
+ * `serviceApi` values this IDE speaks.
+ *
+ * The service reports its value in `/api/health`; a value outside this list makes the IDE
+ * enter the `incompatible` phase and skip the session probe.
+ */
+export const SUPPORTED_SERVICE_API: readonly number[] = [1];
+
+/** Client id, client version and required API sent with every health and session probe. */
+const CLIENT_ID_HEADER = 'X-ArkCode-Client-Id';
+const CLIENT_VERSION_HEADER = 'X-ArkCode-Client-Version';
+const REQUIRES_SERVICE_API_HEADER = 'X-ArkCode-Requires-Service-Api';
 
 export type AgentServiceChangeReason = 'probe' | 'connect' | 'disconnect' | 'start' | 'stop';
 
@@ -38,6 +53,8 @@ interface ConnectionHints {
     username?: string;
     cookie?: string;
     remember?: boolean;
+    /** Persistent id of this IDE in the client list of the service. */
+    clientId?: string;
 }
 
 interface CliInvocation {
@@ -72,6 +89,10 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     protected statusValue: AgentServiceStatus;
     protected clientValue: AgentServiceHttp | undefined;
     protected hints: ConnectionHints = {};
+    /** Raw content of `ide-service.json`, so writing the client id keeps the other entries. */
+    protected storedHints: Record<string, unknown> = {};
+    /** Version of this IDE from `<appRoot>/package.json`. */
+    protected readonly clientVersion: string;
     protected readonly initializeTask: Promise<void>;
     protected probeTimer: NodeJS.Timeout | undefined;
     protected probing: Promise<AgentServiceStatus> | undefined;
@@ -85,13 +106,16 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         this.home = resolveAgentServiceHome();
         this.logPath = join(this.home, 'logs', 'arkcode.log');
         this.preferences = new AgentIdePreferences(this.home);
+        this.clientVersion = readClientVersion(this.resolveAppRoot());
         this.statusValue = {
             phase: 'unknown',
             url: readConfiguredServiceUrl(this.home),
+            clientVersion: this.clientVersion,
+            supportedServiceApi: [...SUPPORTED_SERVICE_API],
             logPath: this.logPath,
             updatedAt: Date.now()
         };
-        this.initializeTask = this.loadHints();
+        this.initializeTask = this.loadHints().then(() => this.ensureClientId()).then(() => undefined);
     }
 
     onStart(): void {
@@ -377,37 +401,52 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     protected async runProbe(): Promise<AgentServiceStatus> {
         const url = this.statusValue.url;
         const http = this.httpFor(url);
-        const client = new AgentServiceClient(http);
-        const base = {
+        const base: AgentServiceStatus = {
             ...this.statusValue,
             url,
+            clientVersion: this.clientVersion,
+            supportedServiceApi: [...SUPPORTED_SERVICE_API],
             logPath: this.logPath,
             updatedAt: Date.now()
         };
+        const headers = await this.probeHeaders();
 
         let health: ServiceHealth;
         try {
-            health = await client.health();
+            health = await http.request<ServiceHealth>('GET', '/api/health', undefined, { timeoutMs: PROBE_TIMEOUT_MS, headers });
         } catch (error) {
             return {
                 ...base,
                 phase: isConnectionRefused(error) ? 'stopped' : 'unreachable',
                 version: '',
+                serviceApi: undefined,
                 home: '',
                 error: describeError(error)
             };
         }
         const version = typeof health.version === 'string' ? health.version : '';
         const home = typeof health.home === 'string' ? health.home : '';
+        const serviceApi = typeof health.serviceApi === 'number' && Number.isInteger(health.serviceApi) ? health.serviceApi : undefined;
+        if (serviceApi !== undefined && !SUPPORTED_SERVICE_API.includes(serviceApi)) {
+            return {
+                ...base,
+                phase: 'incompatible',
+                version,
+                serviceApi,
+                home,
+                error: incompatibleServiceApiMessage(version, serviceApi, this.clientVersion)
+            };
+        }
         if (!http.cookie) {
-            return { ...base, phase: 'unauthorized', version, home, error: undefined };
+            return { ...base, phase: 'unauthorized', version, serviceApi, home, error: undefined };
         }
         try {
-            const session: ServiceSessionAuth = await client.session();
+            const session: ServiceSessionAuth = await http.request<ServiceSessionAuth>('GET', '/api/auth/session', undefined, { timeoutMs: PROBE_TIMEOUT_MS, headers });
             return {
                 ...base,
                 phase: 'connected',
                 version,
+                serviceApi,
                 home,
                 ...(session.username ? { username: session.username } : {}),
                 error: undefined
@@ -418,12 +457,27 @@ export class AgentServiceConnection implements BackendApplicationContribution {
                     ...base,
                     phase: 'unauthorized',
                     version,
+                    serviceApi,
                     home,
                     error: 'The Ark Code agent service login expired. Connect again.'
                 };
             }
-            return { ...base, phase: 'unreachable', version, home, error: describeError(error) };
+            return { ...base, phase: 'unreachable', version, serviceApi, home, error: describeError(error) };
         }
+    }
+
+    /**
+     * Request headers that identify this IDE to the service.
+     *
+     * `Requires-Service-Api` lets the service keep the list of connected clients before it
+     * updates; the id stays the same across restarts of the IDE.
+     */
+    protected async probeHeaders(): Promise<Record<string, string>> {
+        return {
+            [CLIENT_ID_HEADER]: await this.ensureClientId(),
+            [CLIENT_VERSION_HEADER]: this.clientVersion,
+            [REQUIRES_SERVICE_API_HEADER]: JSON.stringify([...SUPPORTED_SERVICE_API])
+        };
     }
 
     protected httpFor(url: string): AgentServiceHttp {
@@ -437,7 +491,10 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     protected applyStatus(next: AgentServiceStatus, reason: AgentServiceChangeReason, force = false): void {
         const previous = this.statusValue;
         this.statusValue = { ...next, workspace: previous.workspace };
-        const changed = previous.phase !== next.phase || previous.url !== next.url || previous.version !== next.version;
+        const changed = previous.phase !== next.phase
+            || previous.url !== next.url
+            || previous.version !== next.version
+            || previous.serviceApi !== next.serviceApi;
         if (!changed && !force) {
             return;
         }
@@ -455,6 +512,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
             if (!isRecord(parsed)) {
                 return;
             }
+            this.storedHints = parsed;
             const hints: ConnectionHints = {};
             if (typeof parsed.url === 'string' && parsed.url.trim()) {
                 try {
@@ -471,6 +529,9 @@ export class AgentServiceConnection implements BackendApplicationContribution {
             }
             if (typeof parsed.remember === 'boolean') {
                 hints.remember = parsed.remember;
+            }
+            if (typeof parsed.clientId === 'string' && parsed.clientId.trim()) {
+                hints.clientId = parsed.clientId.trim();
             }
             this.hints = hints;
             if (hints.url) {
@@ -489,13 +550,34 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         }
     }
 
+    /**
+     * Returns the persistent client id and creates it in `ide-service.json` when absent.
+     * The file keeps the URL, the username, the remembered cookie and this id together.
+     */
+    protected async ensureClientId(): Promise<string> {
+        if (this.hints.clientId) {
+            return this.hints.clientId;
+        }
+        const clientId = randomUUID();
+        this.hints = { ...this.hints, clientId };
+        this.storedHints = { ...this.storedHints, clientId };
+        await this.writeHints(this.storedHints);
+        return clientId;
+    }
+
     protected async saveHints(): Promise<void> {
-        const hints: ConnectionHints = {
+        const hints: Record<string, unknown> = {
             url: this.hints.url ?? this.statusValue.url,
             username: this.hints.username ?? this.statusValue.username,
             remember: Boolean(this.hints.remember),
-            ...(this.hints.remember && this.hints.cookie ? { cookie: this.hints.cookie } : {})
+            ...(this.hints.remember && this.hints.cookie ? { cookie: this.hints.cookie } : {}),
+            ...(this.hints.clientId ? { clientId: this.hints.clientId } : {})
         };
+        this.storedHints = hints;
+        await this.writeHints(hints);
+    }
+
+    protected async writeHints(hints: Record<string, unknown>): Promise<void> {
         const path = join(this.home, 'ide-service.json');
         try {
             await mkdir(this.home, { recursive: true, mode: 0o700 });
@@ -637,6 +719,25 @@ export function readConfiguredServiceUrl(home: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/** Version of this IDE from `<appRoot>/package.json`; `0.0.0` when the file is unreadable. */
+function readClientVersion(appRoot: string): string {
+    try {
+        const parsed = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as unknown;
+        if (isRecord(parsed) && typeof parsed.version === 'string' && parsed.version.trim()) {
+            return parsed.version.trim();
+        }
+    } catch {
+        // A bundled application without a readable package.json keeps the fallback version.
+    }
+    return '0.0.0';
+}
+
+/** Error text of the `incompatible` phase, shown by the status dialog and the blocking panel. */
+function incompatibleServiceApiMessage(serviceVersion: string, serviceApi: number, clientVersion: string): string {
+    const service = serviceVersion ? `${serviceVersion} ` : '';
+    return `The Ark Code agent service ${service}provides serviceApi ${serviceApi}, and IDE ${clientVersion} supports ${SUPPORTED_SERVICE_API.join(', ')}. Update the IDE or the service to matching versions.`;
 }
 
 function describeError(error: unknown): string {
