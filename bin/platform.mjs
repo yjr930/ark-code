@@ -1645,6 +1645,15 @@ async function assertNoEscapingSymlinks(root) {
     await walk(base);
 }
 
+/** Uses the Windows system tar for .tar.gz paths; the Git tar treats D: as a remote host. */
+function tarExecutable() {
+    if (process.platform === 'win32') {
+        const candidate = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+        if (existsSync(candidate)) return candidate;
+    }
+    return 'tar';
+}
+
 /** Extracts a .zip or .tar.gz archive into destination and rejects escaping symlinks. */
 export async function extractArchive(archivePath, destination) {
     await mkdir(destination, { recursive: true });
@@ -1657,7 +1666,7 @@ export async function extractArchive(archivePath, destination) {
             runCommand('powershell.exe', powershellScript(script));
         }
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
-        runCommand('tar', ['-xzf', archivePath, '-C', destination]);
+        runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination]);
     } else {
         throw new Error(`Unsupported archive type: ${archivePath}. Expected .zip, .tar.gz or .tgz.`);
     }
@@ -1688,13 +1697,13 @@ export async function readManifestFromArchive(archivePath, destination) {
             runCommand('powershell.exe', powershellScript(script), { timeout: 120000 });
         }
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
-        const listing = runCommand('tar', ['-tzf', archivePath]);
+        const listing = runCommand(tarExecutable(), ['-tzf', archivePath]);
         const entries = listing.stdout.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
         const entry = entries.find(name => name === 'RELEASE.json' || name === './RELEASE.json');
         if (!entry) {
             throw new Error(`RELEASE.json is missing from the archive root of ${archivePath}.`);
         }
-        runCommand('tar', ['-xzf', archivePath, '-C', destination, entry]);
+        runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, entry]);
     } else {
         throw new Error(`Unsupported archive type: ${archivePath}.`);
     }
