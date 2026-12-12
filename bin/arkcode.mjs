@@ -13,8 +13,9 @@
  * <prefix>/components.json exists, `start` launches the current agent-service release and points
  * ARKCODE_WEB_DIR at the current agent-web release. Without a prefix or registry the CLI keeps the
  * source checkout behavior: app/packages/agent-service/dist/index.js and app/lib/agents-web.
- * The `release` command builds one component artifact and optionally publishes its tag and GitHub
- * Release; `--no-publish` keeps the artifacts local.
+ * The `release` command writes one component artifact and the local release feed. It never creates
+ * a tag or a GitHub Release, and `--no-publish` stays accepted for compatibility. Formal agent
+ * releases run through `npm run release:prepare` and `npm run release:publish`.
  *
  * The script uses Node built-ins only.
  */
@@ -97,8 +98,9 @@ Commands:
   components [--prefix <path>] [--json]
                         Print component versions and the installed registry.
   release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]
-                        Archive one component and merge the local release feed. Publishes the
-                        component tag and GitHub Release unless --no-publish is set.
+                        Archive one component and merge the local release feed. Writes local
+                        artifacts alone; formal releases use npm run release:prepare and
+                        npm run release:publish, and --no-publish stays accepted.
   update <service|web> [--to <version>] [--check] [--allow-prerelease] [--wait]
                         Update an installed component from the release feed.
   rollback <service|web> [--to <version>] [--wait]
@@ -111,8 +113,6 @@ Environment:
   ARKCODE_HOME          Service home directory. Default: ${join(homedir(), '.arkcode')}
   ARKCODE_INSTALL_PREFIX
                         Installed service prefix. Overrides <home>/install.json.
-  ARKCODE_RELEASE_ALLOW_PRERELEASE
-                        Set to 1 to release a prerelease component version.
 
 Files:
   config                ${configPath}
@@ -2313,12 +2313,13 @@ function parseReleaseArguments(argumentsList) {
     let from = null;
     let feed = null;
     let notes = null;
-    let publish = true;
     for (let index = 0; index < argumentsList.length; index += 1) {
         const argument = argumentsList[index];
         if (argument === '--no-publish') {
-            publish = false;
             continue;
+        }
+        if (argument === '--publish') {
+            fail('release does not publish any more. Run npm run release:prepare and then npm run release:publish for a formal agent release.');
         }
         if (argument === '--from' || argument.startsWith('--from=')) {
             const value = argument === '--from' ? argumentsList[index + 1] : argument.slice('--from='.length);
@@ -2367,7 +2368,7 @@ function parseReleaseArguments(argumentsList) {
     if (!component) {
         fail('Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]');
     }
-    return { component, from, feed, notes, publish };
+    return { component, from, feed, notes };
 }
 
 async function runReleaseCommand(argumentsList) {
@@ -2383,9 +2384,8 @@ async function runReleaseCommand(argumentsList) {
         component: options.component,
         from: options.from ? resolve(options.from) : null,
         feed,
-        publish: options.publish,
+        publish: false,
         notes: options.notes,
-        allowPrerelease: process.env.ARKCODE_RELEASE_ALLOW_PRERELEASE === '1',
         build: async (script) => runNpmScript(script)
     });
     const lines = [
@@ -2394,15 +2394,10 @@ async function runReleaseCommand(argumentsList) {
         `archive    ${result.archive}`,
         `size       ${result.size} bytes`,
         `sha256     ${result.sha256}`,
-        `index      ${result.index}`
+        `index      ${result.index}`,
+        `tag        ${result.tag} (metadata only; formal releases use npm run release:prepare and npm run release:publish)`,
+        `release    ${result.title} (metadata only; no GitHub Release is created)`
     ];
-    if (result.published) {
-        lines.push(`tag        ${result.tag} (created and pushed)`);
-        lines.push(`release    ${result.title} (created)`);
-    } else {
-        lines.push(`tag        ${result.tag} (not created; --no-publish)`);
-        lines.push(`release    ${result.title} (not created; --no-publish)`);
-    }
     process.stdout.write(`${lines.join('\n')}\n`);
 }
 

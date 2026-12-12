@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.5.0",
+  "version": "0.5.0-dev.1",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -25,7 +25,12 @@
     "build:agent-service": "npm run build --workspace @arkcode/agent-service",
     "build:agents-web": "npm run build --workspace @arkcode/agents-web",
     "setup:agent-service": "npm run setup --workspace @arkcode/agent-service --",
-    "start:agent-service": "npm run start --workspace @arkcode/agent-service"
+    "start:agent-service": "npm run start --workspace @arkcode/agent-service",
+    "release:prepare": "node scripts/release-process.mjs prepare",
+    "release:status": "node scripts/release-process.mjs status",
+    "release:publish": "node scripts/release-process.mjs publish",
+    "release:build": "node scripts/build-release.mjs",
+    "release:check": "node scripts/check-release.mjs"
   },
   "theia": {
     "target": "electron",

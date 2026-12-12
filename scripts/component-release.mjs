@@ -18,6 +18,8 @@
  *
  * The module also exports releaseComponent(), which builds one component artifact, writes
  * SHA256SUMS and merges the local feed index. The `arkcode release` command calls that function.
+ * The function writes local artifacts alone; a formal agent release runs through
+ * `npm run release:prepare` and `npm run release:publish`.
  */
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
@@ -27,7 +29,6 @@ import { pathToFileURL } from 'node:url';
 import {
     atomicJson,
     compareVersions,
-    isStableVersion,
     manifestPath,
     platformTriple,
     readManifest,
@@ -183,7 +184,7 @@ const RELEASE_SPECS = Object.freeze({
         directory: 'agent-service',
         packageDirectory: 'packages/agent-service',
         buildScript: 'build:agent-service',
-        tagPrefix: 'service-',
+        tagPrefix: 'agent-',
         archivePrefix: 'arckode-service',
         platformArchive: true
     },
@@ -193,7 +194,7 @@ const RELEASE_SPECS = Object.freeze({
         directory: 'agent-web',
         packageDirectory: 'packages/agents-web',
         buildScript: 'build:agents-web',
-        tagPrefix: 'web-',
+        tagPrefix: 'agent-',
         archivePrefix: 'arckode-web',
         platformArchive: false
     },
@@ -251,19 +252,18 @@ async function readVersionsForRelease(appRoot) {
     };
 }
 
+/**
+ * Returns the coordinated agent version. The agent-service and agent-web packages must carry the
+ * same version. The root IDE package keeps its own development version and stays out of this
+ * comparison.
+ */
 function coordinatedVersion(versions) {
-    const entries = Object.entries(versions);
-    const unique = new Set(entries.map(([, version]) => version));
-    if (unique.size !== 1) {
-        throw new Error(`release needs one coordinated version for ${entries.map(([name]) => name).join(', ')}, and found ${entries.map(([name, version]) => `${name} ${version}`).join(', ')}. Run finish to align the component versions.`);
+    const service = versions['agent-service'];
+    const web = versions['agent-web'];
+    if (service !== web) {
+        throw new Error(`release needs one agent version for agent-service and agent-web, and found agent-service ${service} and agent-web ${web}. Run npm run release:prepare for a formal release, or align the two package versions.`);
     }
-    return entries[0][1];
-}
-
-function requireStableVersion(version, allowPrerelease) {
-    if (!allowPrerelease && !isStableVersion(version)) {
-        throw new Error(`release requires a stable SemVer version, and ${version} has a prerelease suffix. Set ARKCODE_RELEASE_ALLOW_PRERELEASE=1 to release it.`);
-    }
+    return service;
 }
 
 function requireDirectory(path, label) {
@@ -600,81 +600,13 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
     }
 }
 
-function runPublishCommand(command, args, { appRoot = null, timeout = 120000 } = {}) {
-    return spawnSync(command, args, {
-        cwd: appRoot ?? undefined,
-        encoding: 'utf8',
-        timeout,
-        windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
-    });
-}
-
-function commandFailure(result) {
-    return (result.stderr || result.stdout || result.error?.message || '').trim();
-}
-
-function assertCleanGit(appRoot) {
-    const result = runPublishCommand('git', ['-C', appRoot, 'status', '--porcelain'], { timeout: 30000 });
-    if (result.error) {
-        throw new Error(`publish step status failed: ${result.error.message}`);
-    }
-    if (result.status !== 0) {
-        throw new Error(`publish step status failed: ${commandFailure(result)}`);
-    }
-    if (result.stdout.trim().length > 0) {
-        throw new Error(`publish requires a clean git status in ${appRoot}. Commit or stash the changes, or run with --no-publish.`);
-    }
-}
-
-function assertTagAbsent(appRoot, tag) {
-    const result = runPublishCommand('git', ['-C', appRoot, 'rev-parse', '-q', '--verify', `refs/tags/${tag}`], { timeout: 30000 });
-    if (result.error) {
-        throw new Error(`publish step tag failed: ${result.error.message}`);
-    }
-    if (result.status === 0) {
-        throw new Error(`publish step tag failed: the tag ${tag} already exists.`);
-    }
-}
-
-function assertGhAvailable() {
-    const result = runPublishCommand('gh', ['--version'], { timeout: 30000 });
-    if (result.error || result.status !== 0) {
-        const detail = commandFailure(result);
-        throw new Error(`publish step release failed: the GitHub CLI (gh) is not available${detail ? `: ${detail}` : ''}. Install gh and sign in, or run with --no-publish.`);
-    }
-}
-
-function publishRelease({ appRoot, spec, version, archive, sums, notes }) {
-    const tag = `${spec.tagPrefix}${version}`;
-    const title = `${spec.display} ${version}`;
-    assertCleanGit(appRoot);
-    assertTagAbsent(appRoot, tag);
-    assertGhAvailable();
-    const tagged = runPublishCommand('git', ['-C', appRoot, 'tag', tag], { timeout: 30000 });
-    if (tagged.error || tagged.status !== 0) {
-        throw new Error(`publish step tag failed for ${tag}: ${commandFailure(tagged)}`);
-    }
-    const pushed = runPublishCommand('git', ['-C', appRoot, 'push', 'origin', tag], { timeout: 120000 });
-    if (pushed.error || pushed.status !== 0) {
-        throw new Error(`publish step push failed for ${tag}: ${commandFailure(pushed)}`);
-    }
-    const created = runPublishCommand('gh', [
-        'release', 'create', tag,
-        '--title', title,
-        '--notes', notes,
-        archive, sums
-    ], { appRoot, timeout: 300000 });
-    if (created.error || created.status !== 0) {
-        throw new Error(`publish step release failed for ${tag}: ${commandFailure(created)}`);
-    }
-    return { tag, title, published: true, steps: ['tag', 'push', 'release'] };
-}
-
 /**
- * Builds one component artifact and optionally publishes it.
- * The coordinated version comes from the three package.json files; a release is rejected when they
- * differ. With --from the release directory package.json and RELEASE.json must match that version.
+ * Builds one component artifact, writes SHA256SUMS and merges the local feed index.
+ * The version comes from the agent-service and agents-web package.json files, which must carry the
+ * same version; the root IDE package version stays out of the comparison. Prerelease versions such
+ * as 0.5.0-dev.1 are accepted, because stability belongs to the formal release process.
+ * The function writes local artifacts alone: a formal agent release runs through
+ * `npm run release:prepare` and `npm run release:publish`.
  */
 export async function releaseComponent(options) {
     const {
@@ -682,20 +614,18 @@ export async function releaseComponent(options) {
         component,
         from = null,
         feed = null,
-        publish = true,
+        publish = false,
         notes = null,
-        allowPrerelease = false,
         build = null
     } = options;
     const spec = releaseSpec(component);
+    if (publish) {
+        throw new Error('releaseComponent writes local artifacts alone. Run npm run release:prepare and then npm run release:publish for a formal agent release.');
+    }
     const releaseFeed = feed ? resolve(feed) : resolve(appRoot, '..', 'data', 'releases');
     const triple = platformTriple();
     const versions = await readVersionsForRelease(appRoot);
     const version = coordinatedVersion(versions);
-    requireStableVersion(version, allowPrerelease);
-    if (publish) {
-        assertCleanGit(appRoot);
-    }
     const prepared = await prepareReleaseSource({ appRoot, spec, component, from, build, version, triple });
     const artifact = await writeArtifact({
         appRoot,
@@ -706,32 +636,16 @@ export async function releaseComponent(options) {
         feed: releaseFeed,
         triple
     });
-    const tag = `${spec.tagPrefix}${version}`;
-    const title = `${spec.display} ${version}`;
-    const result = {
+    return {
         component: spec.component,
         version,
         source: prepared.directory,
         built: prepared.built,
         ...artifact,
-        tag,
-        title,
-        published: false,
-        wouldPublish: true,
+        tag: `${spec.tagPrefix}${version}`,
+        title: `${spec.display} ${version}`,
         notes: notes ?? `Ark Code ${spec.display} ${version}`
     };
-    if (publish) {
-        const published = publishRelease({
-            appRoot,
-            spec,
-            version,
-            archive: artifact.archive,
-            sums: artifact.sums,
-            notes: result.notes
-        });
-        Object.assign(result, published, { wouldPublish: false });
-    }
-    return result;
 }
 
 // ---------------------------------------------------------------------------------------------

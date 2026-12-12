@@ -1020,8 +1020,12 @@ export async function listReleaseVersions(feed, component) {
     return [...seen.values()];
 }
 
+/**
+ * Returns the GitHub tag prefix for a component. Agent service and agent web share one release
+ * tag of the form agent-<version>, and the IDE keeps ide-<version>.
+ */
 function githubTagPrefix(component) {
-    return component === 'agent-service' ? 'service-' : 'web-';
+    return component === 'ide' ? 'ide-' : 'agent-';
 }
 
 function githubHeaders(feed, extra = {}) {

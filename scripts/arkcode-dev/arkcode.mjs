@@ -8,12 +8,17 @@
  *                                Run the app build in the background, then snapshot app/lib as
  *                                versions/<name>. The fast path skips rebuild:electron and
  *                                download:plugins; --full runs the app's full npm run build.
- *   finish --bump <major|minor|patch> [--label <name>] [--publish]
- *                                Build with the fast path, snapshot the version, mark it good,
- *                                rotate the latest and backup roles, archive the previous backup,
- *                                then commit and push the app repository. With --publish, run the
- *                                component release command for service, web and ide after the
- *                                commit. Running instances keep
+ *   finish [--dev] [--bump <major|minor|patch>] [--label <name>] [--dry-run]
+ *                                Build with the fast path, snapshot the next development version,
+ *                                mark it good, rotate the latest and backup roles, archive the
+ *                                previous backup, then commit and push the app repository. Without
+ *                                --bump the label increases the current dev iteration, so
+ *                                0.5.0-dev.1 becomes 0.5.0-dev.2, and a stable version becomes
+ *                                <current>-dev.1. --bump moves the core version and writes
+ *                                <new core>-dev.1. --label wins over both. --dev names the default
+ *                                behavior. --dry-run prints { current, label, dev } and changes
+ *                                nothing. Formal releases run through `npm run release:prepare`
+ *                                and `npm run release:publish`. Running instances keep
  *                                running; the operator switches versions with
  *                                start-arkcode-update (.cmd on Windows, .command on macOS). A previous backup that is running stays
  *                                in place, and a failed rename does not abort the release; both
@@ -532,6 +537,13 @@ function runPluginCommand(action, name, options) {
 
 const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
+const booleanOptionNames = new Set(['from-lib', 'full', 'dev', 'dry-run', 'publish']);
+
+/** Turns an option name such as dry-run into the camelCase option key dryRun. */
+function optionKey(name) {
+    return name.replace(/-([a-z])/g, (match, letter) => letter.toUpperCase());
+}
+
 function isSemver(value) {
     return typeof value === 'string' && semverPattern.test(value);
 }
@@ -551,15 +563,47 @@ function appVersion() {
     return packageJson.version;
 }
 
-function nextSemver(version, bump) {
-    const [major, minor, patch] = version.split('.').map(Number);
+function nextSemver(version, bump = null) {
+    const parsed = parseSemver(version);
+    if (bump === null) {
+        const iteration = devIteration(parsed.prerelease);
+        return iteration > 0
+            ? `${parsed.major}.${parsed.minor}.${parsed.patch}-dev.${iteration + 1}`
+            : `${parsed.major}.${parsed.minor}.${parsed.patch}-dev.1`;
+    }
     if (bump === 'major') {
-        return `${major + 1}.0.0`;
+        return `${parsed.major + 1}.0.0-dev.1`;
     }
     if (bump === 'patch') {
-        return `${major}.${minor}.${patch + 1}`;
+        return `${parsed.major}.${parsed.minor}.${parsed.patch + 1}-dev.1`;
     }
-    return `${major}.${minor + 1}.0`;
+    return `${parsed.major}.${parsed.minor + 1}.0-dev.1`;
+}
+
+/** Splits a SemVer version into numbers plus the prerelease and build identifiers. */
+function parseSemver(version) {
+    const match = semverPattern.exec(version);
+    if (!match) {
+        fail(`Cannot read the SemVer version ${JSON.stringify(version)}.`);
+    }
+    return {
+        major: Number(match[1]),
+        minor: Number(match[2]),
+        patch: Number(match[3]),
+        prerelease: match[4] ?? null,
+        build: match[5] ?? null
+    };
+}
+
+/** Returns the dev iteration of a prerelease such as dev.2, and 0 for every other version. */
+function devIteration(prerelease) {
+    const match = prerelease ? /^dev\.(0|[1-9]\d*)$/.exec(prerelease) : null;
+    return match ? Number(match[1]) : 0;
+}
+
+/** Reports whether a label carries a dev.<n> prerelease. */
+function isDevLabel(label) {
+    return /-dev\.(0|[1-9]\d*)$/.test(label);
 }
 
 function writeAppVersion(version) {
@@ -707,8 +751,8 @@ function parseOptions(args) {
             continue;
         }
         const name = argument.slice(2);
-        if (name === 'from-lib' || name === 'full') {
-            options[name === 'full' ? 'full' : 'fromLib'] = true;
+        if (booleanOptionNames.has(name)) {
+            options[optionKey(name)] = true;
             continue;
         }
         const value = args[index + 1];
@@ -939,12 +983,19 @@ async function runBuild(options) {
 }
 
 async function finishVersion(options) {
-    const bump = options.bump ?? 'minor';
-    if (!['major', 'minor', 'patch'].includes(bump)) {
+    if (options.publish) {
+        fail('finish does not publish any more. Run npm run release:prepare and then npm run release:publish for a formal agent release.');
+    }
+    const bump = options.bump ?? null;
+    if (bump !== null && !['major', 'minor', 'patch'].includes(bump)) {
         fail('finish --bump takes major, minor or patch.');
     }
     const current = appVersion();
     const label = options.label ? requireSemver(options.label, 'finish --label') : nextSemver(current, bump);
+    if (options.dryRun) {
+        process.stdout.write(`${JSON.stringify({ current, label, dev: isDevLabel(label) }, null, 2)}\n`);
+        return;
+    }
     if (label === current) {
         fail(`finish needs a version different from the current version ${current}.`);
     }
@@ -1022,23 +1073,7 @@ async function finishVersion(options) {
     if (!submission.ok) {
         fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
     }
-    const published = [];
-    if (options.publish) {
-        // Component publication stays explicit. The release command builds the local archive and
-        // creates the component tag and GitHub Release; finish only commits and pushes first.
-        for (const component of ['service', 'web', 'ide']) {
-            const result = spawnSync(process.execPath, [join(appRoot, 'bin', 'arkcode.mjs'), 'release', component, '--publish'], {
-                cwd: appRoot,
-                encoding: 'utf8',
-                maxBuffer: 32 * 1024 * 1024
-            });
-            if (result.status !== 0) {
-                fail(`The ${label} snapshot is committed and pushed, and publishing ${component} failed: ${(result.stderr || result.stdout || '').trim()}`);
-            }
-            published.push(component);
-        }
-    }
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission, published }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission }, null, 2)}\n`);
 }
 
 function listState() {
