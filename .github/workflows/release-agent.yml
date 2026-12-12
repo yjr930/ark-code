@@ -60,6 +60,11 @@ jobs:
           node-version: 22.19.0
           architecture: ${{ matrix.architecture }}
           cache: npm
+      - name: Install Linux native build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev libxkbfile-dev libsecret-1-dev libudev-dev
       - name: Verify the native runner platform and architecture
         run: |
           node --input-type=module <<'NODE'
@@ -128,6 +133,10 @@ jobs:
         with:
           node-version: 22.19.0
           cache: npm
+      - name: Install Linux native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libx11-dev libxkbfile-dev libsecret-1-dev libudev-dev
       - run: npm ci
       - run: npm run build:agents-web
       - name: Build and smoke the web archive
