@@ -66,14 +66,18 @@ const requiredEntries = [
     'bin/arkcode-ide.mjs'
 ];
 
-const usageLine = 'Usage: node install.mjs [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]';
+const usageLine = 'Usage: install.sh [options] on Linux and macOS, or install.ps1 [options] on Windows.';
+const usageText = `Usage:
+  install.sh [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]   Linux and macOS
+  install.ps1 [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]  Windows PowerShell
+  install.cmd [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]  Windows Command Prompt`;
 
 const helpText = `Ark Code agent install
 
 Installs the extracted agent-service release into a service prefix. Both the agent-service and the
 agent-web payload come from this archive.
 
-${usageLine}
+${usageText}
 
 Options:
   --prefix <path>   Install prefix. Default: $HOME/.local/share/arkcode on Unix and

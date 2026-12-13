@@ -31,7 +31,7 @@ const workspacePath = resolve(args.workspace || process.cwd());
 const home = resolve(process.env.ARKCODE_HOME || join(homedir(), ".arkcode"));
 
 if (!username || !password) {
-  console.error("Usage: npm run setup -- --username <name> --password <password> --workspace </absolute/path>");
+  console.error("Usage: arkcode setup --username <name> --password <password> --workspace <absolute/path>");
   process.exit(1);
 }
 if (!isAbsolute(workspacePath)) throw new Error("Workspace path must be absolute");
