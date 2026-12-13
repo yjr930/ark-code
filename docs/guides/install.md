@@ -134,7 +134,7 @@ install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 
 安装器始终在前缀的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
 
-省略 `--bin-dir` 时，把实际前缀的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
+安装器不会修改 `PATH`。省略 `--bin-dir` 时，用户需要把实际前缀的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
 
 ```sh
 export PATH="$HOME/.local/share/arkcode/bin:$PATH"
@@ -144,7 +144,7 @@ export PATH="$HOME/.local/share/arkcode/bin:$PATH"
 
 Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin`。使用自定义前缀时，用户把路径改为 `<prefix>\bin`。打开新的终端后，新的 `PATH` 生效。
 
-`--bin-dir <目录>` 让安装器额外在指定目录创建 `arkcode` 与 `arkcode-ide` 的命令入口。这个目录需要已经位于 `PATH` 中：
+`--bin-dir <目录>` 让安装器额外在指定目录创建 `arkcode` 与 `arkcode-ide` 的命令入口。目录不存在时安装器会创建它；这个目录需要已经位于 `PATH` 中：
 
 ```sh
 ./install.sh --bin-dir "$HOME/.local/bin"
@@ -227,7 +227,13 @@ arkcode restart
 arkcode setup --username <用户名> --password <密码> --workspace <工作区绝对路径> --host 0.0.0.0
 ```
 
-重新执行初始化会重建服务运行数据（配置、证书与密码哈希）。工作区列表按本次参数重建。
+重新执行初始化会重建服务配置、证书与密码哈希。工作区列表按本次参数重建。
+
+初始化只更新配置文件。重启服务使新的监听地址生效：
+
+```sh
+arkcode restart
+```
 
 然后在主机防火墙上允许 TCP 8444 入站。使用其他端口时，改为对应端口。从局域网内的其他设备访问 `https://<主机地址>:8444`。局域网访问范围应限制在可信网络。
 
@@ -259,9 +265,9 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
   logs/
 ```
 
-Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
+`run/` 与 `logs/` 在服务启动后出现。Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
 
-`components.json` 记录组件管理数据（当前版本、上一版本、服务接口版本与最近任务）。
+`components.json` 记录组件管理数据（当前版本、上一版本、服务接口版本与待处理事务）。
 
 `<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
 
@@ -276,7 +282,9 @@ arkcode rollback web
 
 这些命令属于安装布局的管理命令。首次安装不执行这些命令。命令从更新源读取组件归档，校验清单与 SHA-256 后切换版本。更新源由 `ARKCODE_RELEASE_FEED` 指定为本地 feed 目录或 HTTP feed 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。默认仓库为 `yjr930/ark-code`。使用前先确认目标版本已经出现在更新源中。
 
-0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装，或者从源码检出执行 `arkcode build` 与 `arkcode install`，让安装前缀中的更新器同步到新版本。
+`arkcode update web` 与 `arkcode rollback web` 需要服务正在运行。Web 切换依赖服务启动时生成的 `<prefix>/run/control.token`。`arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
+
+0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。已有安装记录时，源码检出中的 `arkcode build` 会按已安装模式运行并拒绝构建；需要源码安装时，先使用独立的 `ARKCODE_HOME` 或移走 `<ARKCODE_HOME>/install.json`。
 
 本地 feed 使用 `<feed>/<component>/<version>/` 目录与 `<feed>/index.json` 索引。
 
@@ -304,17 +312,17 @@ arkcode rollback web
 chmod +x "<prefix>/releases/agent-service/<version>/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
 ```
 
-Intel Mac 把路径中的 `darwin-arm64` 改为 `darwin-x64`。如果这个路径不存在，检查当前服务版本的 `node_modules/node-pty/build/Release/spawn-helper`。
+Intel Mac 把路径中的 `darwin-arm64` 改为 `darwin-x64`。确认 `spawn-helper` 与 `pty.node` 位于同一个 `prebuilds/darwin-*` 目录。源码构建的实例可能在 `node_modules/node-pty/build/Release/` 下生成 `spawn-helper`。
 
 ### Windows 启动时报原生模块加载错误
 
-`node-pty` 依赖 Microsoft Visual C++ Redistributable。安装 x64 版本的运行库，然后重新执行 `arkcode start`：
+如果 `arkcode start` 报告缺少运行库 DLL，安装 x64 版本的 Microsoft Visual C++ Redistributable，然后重新执行 `arkcode start`：
 
 https://aka.ms/vs/17/release/vc_redist.x64.exe
 
 ### Linux 启动时报 `GLIBC_... not found`
 
-Linux 归档在 Ubuntu 24.04 环境中构建。运行环境需要 glibc 2.39 或更新版本。使用更旧的发行版时，可以在目标环境从源码构建服务，或者升级发行版。
+Linux 归档在 Ubuntu 24.04 环境中构建，并在该环境验证。归档中的 Linux 原生模块引用的最高 glibc 符号为 `GLIBC_2.34`，完整运行环境还需要目标机器上的 Node.js 与系统库，最低 glibc 版本没有完整验证。使用更旧的发行版时，先在目标环境执行 `arkcode start` 并查看 `arkcode logs`；如果原生模块加载失败，可以在目标环境从源码构建服务，或者升级发行版。
 
 ### 其他启动问题
 
@@ -322,6 +330,6 @@ Linux 归档在 Ubuntu 24.04 环境中构建。运行环境需要 glibc 2.39 或
 
 ## 开发与调试入口
 
-`node dist/index.js` 与 `node scripts/setup.mjs` 属于开发与调试入口。这两个命令依赖源码检出目录，以及开发构建产物与开发依赖。
+`node dist/index.js` 与 `node scripts/setup.mjs` 属于开发与调试入口。发行版用户使用 `arkcode setup` 与 `arkcode start`；这两个 Node.js 命令用于源码检出中的调试。
 
 发行版的初始化入口为 `arkcode setup`，启动入口为 `arkcode start`。源码开发与调试流程见 [项目管理规范](../standard/README.md)。
