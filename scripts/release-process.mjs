@@ -7,7 +7,7 @@
  *            agent package versions and the matching lock entries, commits and pushes the branch.
  *   status   Reports the Release Agent workflow run of the candidate (or of the release tag) and
  *            verifies the six uploaded artifacts or the published GitHub Release.
- *   publish  Verifies the candidate run and creates the annotated agent-<version> tag.
+ *   publish  Verifies the candidate run and creates the annotated service-<version> tag.
  *
  * The script uses git and the GitHub REST API only. It does not call the `gh` command.
  */
@@ -17,7 +17,7 @@ import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { AGENT_TAG_PREFIX, AGENT_WORKFLOW, findVerifiedCandidate, githubJson, releaseArchiveNames } from "./release-candidate.mjs";
+import { AGENT_WORKFLOW, SERVICE_TAG_PREFIX, findVerifiedCandidate, githubJson, releaseArchiveNames } from "./release-candidate.mjs";
 
 const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -248,7 +248,7 @@ async function readState(paths) {
   } catch (error) {
     throw new Error(`Cannot parse the release state ${paths.statePath}: ${error.message}`, { cause: error });
   }
-  if (state?.schemaVersion !== 1 || typeof state.version !== "string" || state.branch !== `release/${state.version}` || state.tag !== `${AGENT_TAG_PREFIX}${state.version}` || state.candidate !== paths.candidate || typeof state.repository !== "string" || typeof state.workflow !== "string") throw new Error(`The release state needs attention: ${paths.statePath}`);
+  if (state?.schemaVersion !== 1 || typeof state.version !== "string" || state.branch !== `release/${state.version}` || state.tag !== `${SERVICE_TAG_PREFIX}${state.version}` || state.candidate !== paths.candidate || typeof state.repository !== "string" || typeof state.workflow !== "string") throw new Error(`The release state needs attention: ${paths.statePath}`);
   if (state.releaseCommit !== undefined && !commitPattern.test(state.releaseCommit)) throw new Error(`The release state has no valid candidate commit: ${paths.statePath}`);
   if (state.sourceCommit !== undefined && !commitPattern.test(state.sourceCommit)) throw new Error(`The release state has no valid source commit: ${paths.statePath}`);
   return state;
@@ -346,7 +346,7 @@ async function prepare(options) {
   return withLock(paths, async () => {
     const version = options.version;
     const branch = `release/${version}`;
-    const tag = `${AGENT_TAG_PREFIX}${version}`;
+    const tag = `${SERVICE_TAG_PREFIX}${version}`;
     const localTag = await localRef(`refs/tags/${tag}`);
     if (localTag) throw new Error(`The local tag ${tag} already exists at ${localTag}; confirm the existing release before preparing ${version} again.`);
     const remoteTag = options.dryRun ? undefined : await remoteRef(`refs/tags/${tag}`);
@@ -475,7 +475,7 @@ async function reportFailures(jobs) {
 
 async function releaseFor(version) {
   try {
-    return await api(`/releases/tags/${AGENT_TAG_PREFIX}${version}`);
+    return await api(`/releases/tags/${SERVICE_TAG_PREFIX}${version}`);
   } catch (error) {
     if (error.status === 404) return undefined;
     throw error;

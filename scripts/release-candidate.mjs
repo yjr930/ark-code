@@ -15,8 +15,8 @@ import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** The tag prefix shared by the agent-service and agent-web release. */
-export const AGENT_TAG_PREFIX = "agent-";
+/** The tag prefix shared by the merged agent-service and agent-web release, used as service-<version>. */
+export const SERVICE_TAG_PREFIX = "service-";
 /** The workflow file that builds and publishes the release. */
 export const AGENT_WORKFLOW = "release-agent.yml";
 /** The GitHub repository that hosts the release. */

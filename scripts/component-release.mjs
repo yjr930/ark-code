@@ -184,7 +184,7 @@ const RELEASE_SPECS = Object.freeze({
         directory: 'agent-service',
         packageDirectory: 'packages/agent-service',
         buildScript: 'build:agent-service',
-        tagPrefix: 'agent-',
+        tagPrefix: 'service-',
         archivePrefix: 'arckode-service',
         platformArchive: true
     },
@@ -194,7 +194,7 @@ const RELEASE_SPECS = Object.freeze({
         directory: 'agent-web',
         packageDirectory: 'packages/agents-web',
         buildScript: 'build:agents-web',
-        tagPrefix: 'agent-',
+        tagPrefix: 'service-',
         archivePrefix: 'arckode-web',
         platformArchive: false
     },

@@ -1,7 +1,7 @@
 /**
  * Generates the Chinese release notes of an agent release.
  *
- * The notes list the commits since the previous `agent-<version>` tag and link to the full
+ * The notes list the commits since the previous `service-<version>` tag and link to the full
  * comparison. Release preparation commits are filtered out.
  *
  * CLI (run from the app repository):
@@ -12,8 +12,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_REPOSITORY = "yjr930/ark-code";
-const TAG_PREFIX = "agent-";
-const TAG_PATTERN = /^agent-(\d+)\.(\d+)\.(\d+)$/;
+const TAG_PREFIX = "service-";
+const TAG_PATTERN = /^service-(\d+)\.(\d+)\.(\d+)$/;
 const STABLE_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PREPARATION_SUBJECT = /^(?:Prepare|Refresh) release\b/i;
 
