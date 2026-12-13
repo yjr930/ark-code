@@ -23,6 +23,7 @@
     "@theia/workspace": "1.74.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
+    "lucide-react": "^0.468.0",
     "react-markdown": "10.1.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "4.0.1",

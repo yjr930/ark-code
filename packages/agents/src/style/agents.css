@@ -837,94 +837,6 @@
   text-decoration: underline;
 }
 
-.arkcode-agents-activity {
-  margin: -10px 0 24px;
-  border: 1px solid var(--agents-border);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--theia-sideBar-background) 48%, transparent);
-}
-
-.arkcode-agents-activity > summary {
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 12px;
-  cursor: pointer;
-  list-style: none;
-}
-
-.arkcode-agents-activity > summary::-webkit-details-marker {
-  display: none;
-}
-
-.arkcode-agents-activity > summary > span:nth-child(2) {
-  min-width: 0;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.arkcode-agents-activity > summary > .codicon-chevron-down {
-  color: var(--agents-muted);
-  transition: transform 120ms ease;
-}
-
-.arkcode-agents-activity[open] > summary > .codicon-chevron-down {
-  transform: rotate(180deg);
-}
-
-.arkcode-agents-activity-icon {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--theia-charts-blue) 14%, transparent);
-  color: var(--theia-charts-blue);
-}
-
-.arkcode-agents-activity.completed .arkcode-agents-activity-icon {
-  background: color-mix(in srgb, var(--theia-testing-iconPassed) 14%, transparent);
-  color: var(--theia-testing-iconPassed);
-}
-
-.arkcode-agents-activity.waiting .arkcode-agents-activity-icon {
-  background: color-mix(in srgb, var(--theia-notificationsWarningIcon-foreground) 15%, transparent);
-  color: var(--theia-notificationsWarningIcon-foreground);
-}
-
-.arkcode-agents-activity.error .arkcode-agents-activity-icon,
-.arkcode-agents-activity.denied .arkcode-agents-activity-icon {
-  background: color-mix(in srgb, var(--theia-errorForeground) 14%, transparent);
-  color: var(--theia-errorForeground);
-}
-
-.arkcode-agents-activity strong {
-  font-size: 12px;
-}
-
-.arkcode-agents-activity small {
-  color: var(--agents-muted);
-  font-size: 11px;
-}
-
-.arkcode-agents-activity-details {
-  padding: 0 12px 12px 50px;
-}
-
-.arkcode-agents-activity-details label {
-  display: block;
-  margin: 7px 0 4px;
-  color: var(--agents-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.arkcode-agents-activity-details pre,
 .arkcode-agents-permission pre {
   max-height: 180px;
   margin: 0;
@@ -1460,11 +1372,6 @@ button.arkcode-agents-connection:hover {
 
 .arkcode-agents-error-disclosure > .arkcode-agents-error-dismiss:hover {
   background: color-mix(in srgb, var(--theia-foreground) 10%, transparent);
-}
-
-.arkcode-agents-activity-details .arkcode-agents-error-details {
-  padding: 0 0 10px;
-  border-top: 0;
 }
 
 .arkcode-agents-toast {

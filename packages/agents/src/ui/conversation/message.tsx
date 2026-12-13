@@ -39,6 +39,8 @@ export interface MessageViewProps {
     onFileOpen: (path: string) => void;
     /** Present when the host can open provider credentials from a failed response. */
     onOpenProviderSettings?: () => void;
+    /** Opens the pending suggestion of a `memory_propose` result; the row hides the action without it. */
+    onReviewMemory?: (proposalId: string) => void;
     subagentRuns: readonly SubagentRun[];
     questions: QuestionHandlers;
 }
@@ -62,6 +64,29 @@ function ThinkingBlock(props: {
     }}>
         <summary>Reasoning</summary>
         {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
+    </details>;
+}
+
+/**
+ * Synthetic project instruction message. The text is injected by the service, so the card keeps it
+ * out of the reading flow and shows its size in the header.
+ */
+function ProjectInstructionsBlock(props: {
+    text: string;
+    open: boolean;
+    stateKey: string;
+    onDisclosureChange: (key: string, open: boolean) => void;
+}): React.ReactElement {
+    const opened = useHasOpened(props.open);
+    return <details className="arkcode-agents-instructions" open={props.open} onToggle={event => {
+        if (event.currentTarget.open !== props.open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
+    }}>
+        <summary>
+            <AgentsIcon name="file" size={14} />
+            <span>Project instructions added to this session</span>
+            <small>{props.text.length} characters</small>
+        </summary>
+        {opened && <pre>{props.text || 'No instruction text was recorded.'}</pre>}
     </details>;
 }
 
@@ -140,7 +165,7 @@ export function BranchActions(props: { entryId?: string; allowFork?: boolean; br
             aria-label="Fork from here"
             disabled={branches.busy}
             onClick={() => branches.onFork(entryId)}
-        ><AgentsIcon name="fork" size={13} /></button>}
+        ><AgentsIcon name="fork" size={14} /></button>}
         <button
             type="button"
             className="arkcode-agents-branch-button"
@@ -148,13 +173,29 @@ export function BranchActions(props: { entryId?: string; allowFork?: boolean; br
             aria-label="Roll back to here"
             disabled={branches.busy || !rollbackAllowed}
             onClick={() => branches.onRollback(entryId)}
-        ><AgentsIcon name="archive-restore" size={13} /></button>
+        ><AgentsIcon name="archive-restore" size={14} /></button>
     </>;
 }
 
 export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     const { message, messageId, target, hideReasoning, roles, disclosures, onDisclosureChange } = props;
     const identity = messageIdentity(message, messageId);
+    if (message.instructions === true) {
+        const instructionsKey = `instructions:${identity}`;
+        return <article
+            id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
+            data-message-id={messageId}
+            data-message-role="instructions"
+            className={`arkcode-agents-source-message arkcode-agents-instructions-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
+        >
+            <ProjectInstructionsBlock
+                text={messageMarkdown(message)}
+                open={disclosures[instructionsKey] ?? false}
+                stateKey={instructionsKey}
+                onDisclosureChange={onDisclosureChange}
+            />
+        </article>;
+    }
     const infoKey = `info:${identity}`;
     const infoOpen = disclosures[infoKey] ?? false;
     const contentBlocksOfMessage = contentBlocks(message.content);
@@ -208,6 +249,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     onFileOpen={props.onFileOpen}
                     subagentRuns={props.subagentRuns}
                     questions={props.questions}
+                    onReviewMemory={props.onReviewMemory}
                 />
             </div>;
         }
@@ -228,7 +270,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 </div>
                 {messageId && <div className="arkcode-agents-user-actions">
                     <button type="button" title={`Copy link to message ${messageId}`} aria-label={`Copy link to message ${messageId}`} onClick={() => props.onCopyMessageLink(messageId)}>
-                        <AgentsIcon name="link" size={13} />
+                        <AgentsIcon name="link" size={12} />
                     </button>
                 </div>}
             </div>
@@ -249,7 +291,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     const branchActions = <BranchActions entryId={message.entryId} allowFork={message.role === 'assistant'} branches={props.branches} />;
     const body = <div className="arkcode-agents-message-content">
         {contentBlocksOfMessage.map(renderBlock)}
-        {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={13} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
+        {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={14} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
     </div>;
     return <article
         hidden={!hasVisibleBlock && allCallsHidden}
@@ -267,7 +309,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                         <MessageTime timestamp={message.timestamp} />
                         {branchActions}
                         {message.entryId && <button type="button" title="Copy Markdown" aria-label="Copy Markdown" disabled={!markdown} onClick={() => props.onCopyMarkdown(markdown)}>
-                            <AgentsIcon name="copy" size={13} />
+                            <AgentsIcon name="copy" size={14} />
                         </button>}
                         <button
                             type="button"
@@ -275,7 +317,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                             aria-label={infoOpen ? 'Hide message information' : 'Show message information'}
                             aria-expanded={infoOpen}
                             onClick={() => onDisclosureChange(infoKey, !infoOpen)}
-                        ><AgentsIcon name="info" size={13} /></button>
+                        ><AgentsIcon name="info" size={14} /></button>
                     </div>
                 </div>}
             </div>

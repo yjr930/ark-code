@@ -1,0 +1,697 @@
+/*
+ * Session parity layer: approvals, background questions, the Session information rail,
+ * the sticky user message, Session activity and the project instruction card.
+ * Every color comes from an --arkcode-agents-* variable declared on the conversation surface.
+ */
+
+/* ----- conversation frame with the Session information rail ---------------- */
+
+.arkcode-agents-conversation-main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+}
+
+.arkcode-agents-conversation-column {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* The rail width also insets the header, so the header column stays over the message column. */
+.arkcode-agents-conversation {
+    --arkcode-agents-session-rail-width: clamp(260px, 26vw, 336px);
+}
+
+.arkcode-agents-session-rail {
+    flex: none;
+    width: var(--arkcode-agents-session-rail-width);
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    color: var(--arkcode-agents-text);
+    border-left: 1px solid var(--arkcode-agents-line-soft);
+    background: var(--arkcode-agents-surface);
+    scrollbar-color: var(--arkcode-agents-line) transparent;
+}
+
+.arkcode-agents-session-rail-head {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    padding: 12px 12px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--arkcode-agents-line-soft);
+    background: var(--arkcode-agents-surface);
+}
+
+.arkcode-agents-session-rail-head h3 {
+    margin: 0;
+    color: var(--arkcode-agents-text);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 650;
+    letter-spacing: .01em;
+}
+
+.arkcode-agents-session-rail-body {
+    padding: 12px 12px 16px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.arkcode-agents-session-rail-body dl {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.arkcode-agents-session-rail-body dl > div {
+    min-height: 32px;
+    padding: 6px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--arkcode-agents-line-soft);
+}
+
+.arkcode-agents-session-rail-body dt {
+    flex: none;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-session-rail-body dd {
+    margin: 0;
+    min-width: 0;
+    max-width: 66%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    overflow: hidden;
+    color: var(--arkcode-agents-text-soft);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--arkcode-agents-font-dense);
+    font-variant-numeric: tabular-nums;
+}
+
+.arkcode-agents-session-rail-body dd.arkcode-agents-rail-control {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 4px;
+    white-space: normal;
+}
+
+.arkcode-agents-session-rail-body dd.arkcode-agents-rail-speed {
+    white-space: normal;
+    text-align: right;
+    line-height: 1.35;
+}
+
+.arkcode-agents-rail-source {
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-rail-toggle-group {
+    display: inline-flex;
+    gap: 4px;
+}
+
+.arkcode-agents-rail-toggle-group > button {
+    min-height: 24px;
+    padding: 0 8px;
+    color: var(--arkcode-agents-muted);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-surface-2);
+    font-size: var(--arkcode-agents-font-caption);
+    cursor: pointer;
+}
+
+.arkcode-agents-rail-toggle-group > button:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-agents-rail-toggle-group > button.active {
+    color: var(--arkcode-agents-accent);
+    border-color: color-mix(in srgb, var(--arkcode-agents-accent) 55%, var(--arkcode-agents-line));
+    background: var(--arkcode-agents-accent-soft);
+}
+
+.arkcode-agents-rail-toggle-group > button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+.arkcode-agents-rail-select {
+    width: 100%;
+    min-width: 0;
+    min-height: 28px;
+    padding: 0 6px;
+    color: var(--arkcode-agents-text-soft);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-input);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-rail-select:disabled {
+    opacity: .55;
+}
+
+.arkcode-agents-session-rail-actions {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+}
+
+.arkcode-agents-session-rail-actions > button {
+    min-height: 28px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--arkcode-agents-muted);
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 4px;
+    background: var(--arkcode-agents-surface-2);
+    font-size: var(--arkcode-agents-font-dense);
+    cursor: pointer;
+}
+
+.arkcode-agents-session-rail-actions > button:hover {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-agents-session-rail .arkcode-agents-session-info-link {
+    margin-top: 12px;
+    max-width: 100%;
+}
+
+.arkcode-agents-model-call-time {
+    color: var(--arkcode-agents-muted-2);
+    font-variant-numeric: tabular-nums;
+}
+
+.arkcode-agents-title-action.active {
+    color: var(--arkcode-agents-accent);
+    background: var(--arkcode-agents-accent-soft);
+}
+
+@media (max-width: 960px) {
+    .arkcode-agents-conversation {
+        --arkcode-agents-session-rail-width: clamp(230px, 34vw, 280px);
+    }
+}
+
+@media (max-width: 720px) {
+    .arkcode-agents-conversation {
+        --arkcode-agents-session-rail-width: min(100%, 300px);
+    }
+}
+
+/* ----- approvals ---------------------------------------------------------- */
+
+.arkcode-agents-approval-badge {
+    flex: none;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--arkcode-agents-warning);
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-warning) 45%, var(--arkcode-agents-line));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--arkcode-agents-warning) 12%, transparent);
+    font-size: var(--arkcode-agents-font-caption);
+    white-space: nowrap;
+}
+
+.arkcode-agents-approval-block {
+    flex: none;
+    max-height: 320px;
+    margin: 8px auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    scrollbar-color: var(--arkcode-agents-line) transparent;
+}
+
+.arkcode-agents-approval-card {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-warning) 40%, var(--arkcode-agents-line));
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--arkcode-agents-warning) 6%, var(--arkcode-agents-surface));
+}
+
+.arkcode-agents-approval-header {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.arkcode-agents-approval-icon {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-warning);
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-warning) 40%, var(--arkcode-agents-line));
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--arkcode-agents-warning) 12%, var(--arkcode-agents-surface-2));
+}
+
+.arkcode-agents-approval-title {
+    min-width: 0;
+    display: grid;
+    gap: 4px;
+}
+
+.arkcode-agents-approval-title strong {
+    color: var(--arkcode-agents-text);
+    font-size: var(--arkcode-agents-font-ui);
+    font-weight: 620;
+}
+
+.arkcode-agents-approval-title span {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-approval-state {
+    padding: 4px 6px;
+    color: var(--arkcode-agents-warning);
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-warning) 45%, var(--arkcode-agents-line));
+    border-radius: 999px;
+    font-size: var(--arkcode-agents-font-micro);
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-approval-command {
+    margin: 0;
+    padding: 8px 8px;
+    max-height: 168px;
+    overflow: auto;
+    color: var(--arkcode-agents-text-soft);
+    border: 1px solid var(--arkcode-agents-tool-line);
+    border-radius: 6px;
+    background: var(--arkcode-agents-input);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-approval-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-approval-meta code {
+    color: var(--arkcode-agents-warning);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-approval-session {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--arkcode-agents-muted-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-approval-reason {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-approval-reason textarea {
+    width: 100%;
+    min-height: 54px;
+    padding: 6px 8px;
+    resize: vertical;
+    color: var(--arkcode-agents-text);
+    border: 1px solid var(--arkcode-agents-tool-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-input);
+    font-family: var(--arkcode-agents-font-family);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.5;
+}
+
+.arkcode-agents-approval-reason textarea:focus {
+    border-color: var(--arkcode-agents-accent);
+    outline: none;
+}
+
+.arkcode-agents-approval-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* ----- background questions above the composer ---------------------------- */
+
+.arkcode-agents-composer-questions {
+    flex: none;
+    max-height: 420px;
+    margin: 8px auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.arkcode-agents-composer-questions:empty {
+    display: none;
+}
+
+.arkcode-agents-composer-questions-head {
+    min-height: 30px;
+    padding: 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-input);
+}
+
+.arkcode-agents-composer-questions-toggle {
+    min-width: 0;
+    min-height: 28px;
+    padding: 0 4px;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--arkcode-agents-accent);
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-agents-composer-questions-toggle:hover {
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-agents-composer-questions-toggle strong {
+    flex: none;
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 620;
+}
+
+.arkcode-agents-composer-questions-toggle > span {
+    flex: none;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+}
+
+.arkcode-agents-composer-questions-toggle .arkcode-agents-composer-questions-preview {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--arkcode-agents-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-composer-questions-toggle > svg:last-child {
+    margin-left: auto;
+    color: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-agents-composer-questions-close {
+    flex: none;
+    min-height: 24px;
+    padding: 0 8px;
+    color: var(--arkcode-agents-muted);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface-2);
+    font-size: var(--arkcode-agents-font-caption);
+    cursor: pointer;
+}
+
+.arkcode-agents-composer-questions-close:hover:not(:disabled) {
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-hover);
+}
+
+.arkcode-agents-composer-questions-close:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+.arkcode-agents-composer-question-list {
+    min-height: 0;
+    padding-right: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    scrollbar-color: var(--arkcode-agents-line) transparent;
+}
+
+/* ----- sticky user message ------------------------------------------------ */
+
+.arkcode-agents-sticky-user {
+    position: sticky;
+    z-index: 40;
+    top: 0;
+    height: 32px;
+    margin: 0 auto -32px;
+}
+
+.arkcode-agents-sticky-user > button {
+    width: 100%;
+    height: 100%;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--arkcode-agents-text);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-surface-2);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .28);
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-agents-sticky-user > button:hover {
+    background: var(--arkcode-agents-surface-3);
+}
+
+.arkcode-agents-sticky-user-avatar {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-user-accent);
+    border: 1px solid var(--arkcode-agents-user-card-line);
+    border-radius: 6px;
+    background: var(--arkcode-agents-user-card);
+}
+
+.arkcode-agents-sticky-user-label {
+    flex: none;
+    color: var(--arkcode-agents-user-accent);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 650;
+}
+
+.arkcode-agents-sticky-user-text {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--arkcode-agents-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+/* ----- Session activity --------------------------------------------------- */
+
+.arkcode-agents-activity {
+    margin: 12px 0 0;
+    padding: 8px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--arkcode-agents-muted);
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-activity.running {
+    border-color: color-mix(in srgb, var(--arkcode-agents-warning) 38%, var(--arkcode-agents-line-soft));
+    background: color-mix(in srgb, var(--arkcode-agents-warning) 7%, var(--arkcode-agents-surface));
+}
+
+.arkcode-agents-activity.error {
+    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 45%, var(--arkcode-agents-line-soft));
+    background: color-mix(in srgb, var(--arkcode-agents-danger) 8%, var(--arkcode-agents-surface));
+}
+
+.arkcode-agents-activity-icon {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-muted);
+}
+
+.arkcode-agents-activity.running .arkcode-agents-activity-icon {
+    color: var(--arkcode-agents-warning);
+}
+
+.arkcode-agents-activity.running .arkcode-agents-activity-icon svg {
+    animation: arkcode-agents-spin 1s linear infinite;
+}
+
+.arkcode-agents-activity.done .arkcode-agents-activity-icon {
+    color: var(--arkcode-agents-session-ready);
+}
+
+.arkcode-agents-activity.error .arkcode-agents-activity-icon {
+    color: var(--arkcode-agents-danger);
+}
+
+.arkcode-agents-activity-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+}
+
+.arkcode-agents-activity-copy strong {
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 620;
+}
+
+.arkcode-agents-activity-copy span {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-activity-duration {
+    flex: none;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ----- project instructions ---------------------------------------------- */
+
+.arkcode-agents-instructions-message {
+    margin: 4px 0;
+}
+
+.arkcode-agents-instructions {
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface);
+}
+
+.arkcode-agents-instructions > summary {
+    min-height: 32px;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    list-style: none;
+    cursor: pointer;
+}
+
+.arkcode-agents-instructions > summary::-webkit-details-marker {
+    display: none;
+}
+
+.arkcode-agents-instructions > summary span {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-instructions > summary small {
+    flex: none;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+}
+
+.arkcode-agents-instructions pre {
+    margin: 0;
+    padding: 0 12px 8px;
+    max-height: 320px;
+    overflow: auto;
+    color: var(--arkcode-agents-text-soft);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* ----- parent agent bar --------------------------------------------------- */
+
+.arkcode-agents-parent-status {
+    margin-left: 4px;
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-parent-request {
+    margin-left: auto;
+    padding: 0;
+    color: var(--arkcode-agents-accent);
+    border: 0;
+    background: transparent;
+    font-size: var(--arkcode-agents-font-dense);
+    cursor: pointer;
+}
+
+.arkcode-agents-parent-request:hover {
+    text-decoration: underline;
+}

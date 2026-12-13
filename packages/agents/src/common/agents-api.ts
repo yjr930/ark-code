@@ -2,14 +2,48 @@ import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from './agent
 import type { TerminalSettings as TerminalSettingsView, TerminalSettingsResponse } from './agents-types';
 import type {
     AgentSnapshot,
+    ApprovalSettingsInput,
+    ApprovalSettingsView,
+    CacheRetentionValue,
+    ComponentAction,
+    ComponentJob,
+    ComponentJobStart,
+    ComponentName,
+    ComponentsResponse,
+    DeleteCommandApprovalSettings,
     ExtensionsResponse,
+    FileContent,
+    FileEntry,
+    GlobalMemorySettingsResponse,
     GlobalSettings,
+    McpBrowserStatus,
     McpServersResponse,
+    MemoryConfirmation,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryEntryPatch,
+    MemoryProposal,
+    MemoryProposalReview,
+    MemorySnapshot,
+    MemorySettings,
+    MemoryOverridesPatch,
     ModelOption,
     ModelPreferences,
+    ModelPresetSettings,
+    ModelSpeed,
+    NotebookContent,
+    ProjectInstructionsResponse,
+    ProjectInstructionsSettings,
+    ProviderInstanceCreateResult,
+    ProviderInstanceInput,
+    ProviderInstanceResult,
+    ProviderPluginsReloadResult,
+    ProviderPluginsResponse,
     QuestionAnswer,
     QuestionGroupState,
     QueueState,
+    SessionAutomationResponse,
+    SessionAutomationSettings,
     SessionGroup,
     SessionInfo,
     SessionModelOption,
@@ -17,7 +51,11 @@ import type {
     SkillsResponse,
     SubagentSessionState,
     SubscriptionAuthFlow,
-    Workspace
+    SystemPromptPreview,
+    WorkspaceApprovalSettingsInput,
+    Workspace,
+    WorkspaceBinaryFile,
+    WorkspaceMemorySettingsResponse
 } from './agents-types';
 
 export const agentsServicePath = '/services/arkcode-agents';
@@ -41,6 +79,7 @@ export const AGENT_COMMANDS = [
     'setSessionGroups',
     'createSession',
     'openSession',
+    'fetchSessionSnapshot',
     'closeSession',
     'renameSession',
     'deleteSession',
@@ -86,7 +125,56 @@ export const AGENT_COMMANDS = [
     'resizeTerminal',
     'closeTerminal',
     'getTerminalSettings',
-    'saveTerminalSettings'
+    'saveTerminalSettings',
+    'approveTool',
+    'denyTool',
+    'setCacheRetention',
+    'setModelPreset',
+    'reloadSession',
+    'autonameSession',
+    'listSessionSubagents',
+    'moveSessionGroup',
+    'getProjectInstructions',
+    'saveProjectInstructions',
+    'getSessionAutomation',
+    'saveSessionAutomation',
+    'getModelPresets',
+    'saveModelPresets',
+    'getApprovalSettings',
+    'saveApprovalSettings',
+    'getWorkspaceApprovalSettings',
+    'saveWorkspaceApprovalSettings',
+    'saveCacheRetentionDefault',
+    'getProviderPlugins',
+    'reloadProviderPlugins',
+    'createProviderInstance',
+    'deleteProviderInstance',
+    'getSystemPrompt',
+    'getComponents',
+    'getComponentJob',
+    'updateComponent',
+    'setComponentsWatch',
+    'setMcpAdvanced',
+    'getMcpBrowserStatus',
+    'installMcpBrowser',
+    'loadMemory',
+    'getMemoryProposal',
+    'confirmMemoryProposal',
+    'dismissMemoryProposal',
+    'createMemoryEntry',
+    'updateMemoryEntry',
+    'deleteMemoryEntry',
+    'exportMemory',
+    'getMemorySettings',
+    'saveMemorySettings',
+    'getWorkspaceMemorySettings',
+    'saveWorkspaceMemorySettings',
+    'getNotebook',
+    'saveNotebook',
+    'listWorkspaceFiles',
+    'readWorkspaceFile',
+    'readWorkspaceImage',
+    'downloadWorkspaceFile'
 ] as const;
 
 export type AgentCommandName = typeof AGENT_COMMANDS[number];
@@ -194,12 +282,21 @@ export type AgentsFrame =
     | { type: 'event'; sessionId: string; event: unknown }
     | { type: 'queue'; sessionId: string; queue: QueueState['queue']; queueRevision: number }
     | { type: 'subagents'; sessionId: string; state: SubagentSessionState }
+    | { type: 'modelSpeed'; sessionId: string; modelSpeed: ModelSpeed }
+    /** Saved preset list; every open Session uses the same catalog. */
+    | { type: 'modelPresets'; modelPresets: ModelPresetSettings }
+    /** Group ids the service assigned to a Session after automatic grouping. */
+    | { type: 'sessionMeta'; sessionId: string; groups: string[] }
     | { type: 'status'; sessions: import('./agents-types').SessionRuntimeStatus[] }
     | { type: 'notice'; sessionId?: string; message: string }
     | { type: 'warning'; message: string }
     | { type: 'sessionDeleted'; sessionId: string }
     | { type: 'auth'; flow: SubscriptionAuthFlow }
     | { type: 'questions'; sessionId: string; questions: QuestionGroupState[] }
+    /** IDE frame: the component maintenance view changed. */
+    | { type: 'components'; components: ComponentsResponse }
+    /** IDE frame: one component job changed. */
+    | { type: 'componentJob'; job: ComponentJob }
     | { type: 'terminal'; terminalId: string; event: 'data'; data: string; offset: number }
     | { type: 'terminal'; terminalId: string; event: 'exit'; exitCode: number }
     | { type: 'terminal'; terminalId: string; event: 'closed' };
@@ -226,6 +323,8 @@ export interface AgentsService {
 
     createSession(): Promise<{ id: string }>;
     openSession(id: string, options?: OpenSessionOptions): Promise<AgentSnapshot>;
+    /** Reads one snapshot over a snapshot-only connection; the list prefetch uses it for unopened Sessions. */
+    fetchSessionSnapshot(id: string): Promise<AgentSnapshot>;
     closeSession(id: string): Promise<void>;
     renameSession(id: string, name: string): Promise<SessionMetadataView>;
     deleteSession(id: string): Promise<void>;
@@ -234,7 +333,8 @@ export interface AgentsService {
 
     prompt(id: string, input: PromptInput): Promise<PromptAcceptance>;
     abort(id: string): Promise<void>;
-    compact(id: string): Promise<void>;
+    /** `instructions` are appended to the compaction request of a manual `/compact`. */
+    compact(id: string, instructions?: string): Promise<void>;
     loadEarlier(id: string, start?: number): Promise<AgentSnapshot>;
 
     updateQueue(id: string, itemId: string, change: QueueUpdate, operationId: string): Promise<QueueState>;
@@ -266,6 +366,10 @@ export interface AgentsService {
     reloadSkills(): Promise<{ reloaded: number }>;
     listMcpServers(): Promise<McpServersResponse>;
     setMcpEnabled(name: string, enabled: boolean): Promise<{ ok: true }>;
+    /** Toggles the advanced capabilities of one MCP server. */
+    setMcpAdvanced(name: string, enabled: boolean): Promise<void>;
+    getMcpBrowserStatus(): Promise<McpBrowserStatus>;
+    installMcpBrowser(): Promise<McpBrowserStatus>;
     listExtensions(): Promise<ExtensionsResponse>;
     reloadExtensions(): Promise<{ reloaded: number }>;
 
@@ -281,4 +385,72 @@ export interface AgentsService {
     closeTerminal(id: string): Promise<void>;
     getTerminalSettings(): Promise<TerminalSettingsResponse>;
     saveTerminalSettings(settings: TerminalSettingsView): Promise<TerminalSettingsResponse>;
+
+    // ----- Session details and approvals -----------------------------------
+
+    /** Approves one pending delete command and returns the snapshot that follows the decision. */
+    approveTool(id: string, approvalId: string): Promise<AgentSnapshot>;
+    denyTool(id: string, approvalId: string): Promise<AgentSnapshot>;
+    setCacheRetention(id: string, value: CacheRetentionValue): Promise<AgentSnapshot>;
+    /** `null` follows the global default preset. */
+    setModelPreset(id: string, presetId: string | null): Promise<AgentSnapshot>;
+    /** Reloads skills, extensions and MCP servers of an idle Session. */
+    reloadSession(id: string): Promise<void>;
+    autonameSession(id: string): Promise<{ name: string }>;
+    listSessionSubagents(id: string): Promise<SubagentSessionState>;
+    moveSessionGroup(id: string, direction: 'up' | 'down'): Promise<SessionGroup[]>;
+
+    // ----- Settings surfaces ----------------------------------------------
+
+    getProjectInstructions(): Promise<ProjectInstructionsResponse>;
+    saveProjectInstructions(input: ProjectInstructionsSettings): Promise<ProjectInstructionsResponse>;
+    getSessionAutomation(): Promise<SessionAutomationResponse>;
+    saveSessionAutomation(settings: SessionAutomationSettings): Promise<SessionAutomationResponse>;
+    getModelPresets(): Promise<ModelPresetSettings>;
+    saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings>;
+    getApprovalSettings(): Promise<DeleteCommandApprovalSettings>;
+    saveApprovalSettings(input: ApprovalSettingsInput): Promise<DeleteCommandApprovalSettings>;
+    /** Approval settings of the bound workspace together with the inherited global values. */
+    getWorkspaceApprovalSettings(): Promise<ApprovalSettingsView>;
+    saveWorkspaceApprovalSettings(input: WorkspaceApprovalSettingsInput): Promise<ApprovalSettingsView>;
+    /** Stores the global cache retention; a Session override still takes precedence. */
+    saveCacheRetentionDefault(value: CacheRetentionValue): Promise<{ cacheRetention: CacheRetentionValue }>;
+    getSystemPrompt(): Promise<SystemPromptPreview>;
+
+    // ----- Provider plugins and components ------------------------------
+
+    getProviderPlugins(): Promise<ProviderPluginsResponse>;
+    reloadProviderPlugins(): Promise<ProviderPluginsReloadResult>;
+    createProviderInstance(input: ProviderInstanceInput): Promise<ProviderInstanceCreateResult>;
+    deleteProviderInstance(providerId: string): Promise<ProviderInstanceResult>;
+    getComponents(): Promise<ComponentsResponse>;
+    getComponentJob(jobId: string): Promise<ComponentJob>;
+    updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart>;
+    /** Starts or stops the component change pump that feeds the `components` and `componentJob` frames. */
+    setComponentsWatch(active: boolean): Promise<void>;
+
+    // ----- Memory and notebook -------------------------------------------
+
+    loadMemory(): Promise<MemorySnapshot>;
+    getMemoryProposal(proposalId: string): Promise<MemoryProposalReview>;
+    confirmMemoryProposal(proposalId: string, input: MemoryConfirmation): Promise<MemoryProposal>;
+    dismissMemoryProposal(proposalId: string): Promise<MemoryProposal>;
+    createMemoryEntry(draft: MemoryDraft): Promise<MemoryEntry>;
+    updateMemoryEntry(entryId: string, patch: MemoryEntryPatch): Promise<MemoryEntry>;
+    deleteMemoryEntry(entryId: string, revision: number): Promise<void>;
+    /** Returns the workspace MEMORY.md content; the IDE writes it through its own save dialog. */
+    exportMemory(): Promise<string>;
+    getMemorySettings(): Promise<GlobalMemorySettingsResponse>;
+    saveMemorySettings(patch: Partial<MemorySettings>): Promise<GlobalMemorySettingsResponse>;
+    getWorkspaceMemorySettings(): Promise<WorkspaceMemorySettingsResponse>;
+    saveWorkspaceMemorySettings(patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse>;
+    getNotebook(): Promise<NotebookContent>;
+    saveNotebook(content: string): Promise<NotebookContent>;
+
+    // ----- Workspaces and files ------------------------------------------
+
+    listWorkspaceFiles(path: string): Promise<FileEntry[]>;
+    readWorkspaceFile(path: string): Promise<FileContent>;
+    readWorkspaceImage(path: string): Promise<WorkspaceBinaryFile>;
+    downloadWorkspaceFile(path: string): Promise<WorkspaceBinaryFile>;
 }

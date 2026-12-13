@@ -1,0 +1,309 @@
+import * as React from 'react';
+import type { ModelPreferences, ModelPreset, ModelPresetSettings, ModelPresetTier, PresetThinkingLevel } from '../../common/agents-types';
+import { useAgentsClientState } from '../client/agents-client';
+import { AgentsIcon } from '../icons';
+import { Field, SectionShell, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
+import { enabledModelOptions, modelReferenceValue, parseModelReference, type AgentsSettingsSectionProps } from './settings-types';
+
+function newId(): string {
+    return crypto.randomUUID();
+}
+
+/** Problems that block the save; the service rejects the same conditions. */
+function presetProblems(settings: ModelPresetSettings, levelsByModel: Map<string, PresetThinkingLevel[]>): string[] {
+    const problems: string[] = [];
+    for (const preset of settings.presets) {
+        const name = preset.name.trim();
+        if (!name) {
+            problems.push('Each preset needs a name.');
+        }
+        if (preset.tiers.length === 0) {
+            problems.push(`Preset ${name || 'unnamed'} needs at least one tier.`);
+        }
+        const tierNames = new Set<string>();
+        for (const tier of preset.tiers) {
+            const tierName = tier.name.trim();
+            if (!tierName) {
+                problems.push(`A tier in ${name || 'an unnamed preset'} needs a name.`);
+            } else if (tierNames.has(tierName.toLowerCase())) {
+                problems.push(`Preset ${name || 'unnamed'} has two tiers named ${tierName}.`);
+            }
+            tierNames.add(tierName.toLowerCase());
+            if (!tier.description.trim()) {
+                problems.push(`Tier ${tierName || 'unnamed'} needs a description.`);
+            }
+            if (tier.model) {
+                if (!tier.thinkingLevel) {
+                    problems.push(`Tier ${tierName || 'unnamed'} needs a thinking level.`);
+                } else if (!(levelsByModel.get(modelReferenceValue(tier.model)) ?? [...THINKING_LEVELS]).includes(tier.thinkingLevel)) {
+                    problems.push(`Tier ${tierName || 'unnamed'} uses a thinking level this model does not support.`);
+                }
+            }
+        }
+    }
+    return problems;
+}
+
+/** Model presets: a list selects one preset, the editor below edits it and every tier it holds. */
+export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
+    const clientState = useAgentsClientState(props.client);
+    const stored = clientState.modelPresets;
+    const [draft, setDraft] = React.useState<ModelPresetSettings>();
+    const [preferences, setPreferences] = React.useState<ModelPreferences>();
+    const [selectedId, setSelectedId] = React.useState('');
+    const [dirty, setDirty] = React.useState(false);
+    const [loading, setLoading] = React.useState(false);
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState<string>();
+    const [notice, setNotice] = React.useState<string>();
+
+    const load = React.useCallback(async (): Promise<void> => {
+        setLoading(true);
+        setError(undefined);
+        try {
+            const [, modelPreferences] = await Promise.all([
+                props.client.loadModelPresets(),
+                props.service.getModelPreferences()
+            ]);
+            setPreferences(modelPreferences);
+        } catch (reason) {
+            setError(errorText(reason));
+        } finally {
+            setLoading(false);
+        }
+    }, [props.client, props.service]);
+
+    React.useEffect(() => {
+        void load();
+    }, [load]);
+
+    React.useEffect(() => {
+        if (!stored) {
+            return;
+        }
+        setDraft(stored);
+        setDirty(false);
+        setSelectedId(current => stored.presets.some(preset => preset.id === current) ? current : stored.presets[0]?.id ?? '');
+    }, [stored]);
+
+    const busy = loading || saving;
+    const selected = draft?.presets.find(preset => preset.id === selectedId) ?? draft?.presets[0];
+    const defaultPreset = draft?.presets.find(preset => preset.id === draft.defaultPresetId);
+    const modelOptions = enabledModelOptions(preferences?.models ?? []);
+    const levelsByModel = new Map<string, PresetThinkingLevel[]>();
+    for (const model of preferences?.models ?? []) {
+        levelsByModel.set(modelReferenceValue({ provider: model.provider, id: model.id }), model.thinkingLevels);
+    }
+    const problems = draft ? presetProblems(draft, levelsByModel) : [];
+    const levelsFor = (tier: ModelPresetTier): readonly PresetThinkingLevel[] => tier.model
+        ? levelsByModel.get(modelReferenceValue(tier.model)) ?? [...THINKING_LEVELS]
+        : [...THINKING_LEVELS];
+
+    const change = (next: ModelPresetSettings): void => {
+        setDraft(next);
+        setDirty(true);
+        setError(undefined);
+        setNotice(undefined);
+    };
+
+    const updatePreset = (update: (preset: ModelPreset) => ModelPreset): void => {
+        if (!draft || !selected) {
+            return;
+        }
+        change({ ...draft, presets: draft.presets.map(preset => preset.id === selected.id ? update(preset) : preset) });
+    };
+
+    const updateTier = (tierId: string, update: (tier: ModelPresetTier) => ModelPresetTier): void => {
+        updatePreset(preset => ({ ...preset, tiers: preset.tiers.map(tier => tier.id === tierId ? update(tier) : tier) }));
+    };
+
+    const addTier = (): void => {
+        updatePreset(preset => ({ ...preset, tiers: [...preset.tiers, { id: newId(), name: `tier-${preset.tiers.length + 1}`, description: '', model: null }] }));
+    };
+
+    const removeTier = (tierId: string): void => {
+        updatePreset(preset => ({ ...preset, tiers: preset.tiers.filter(tier => tier.id !== tierId) }));
+    };
+
+    const addPreset = (): void => {
+        if (!draft) {
+            return;
+        }
+        const id = newId();
+        change({
+            ...draft,
+            presets: [...draft.presets, { id, name: `Preset ${draft.presets.length + 1}`, tiers: [{ id: newId(), name: 'tier-1', description: '', model: null }] }]
+        });
+        setSelectedId(id);
+    };
+
+    const removePreset = (): void => {
+        if (!draft || !selected) {
+            return;
+        }
+        const remaining = draft.presets.filter(preset => preset.id !== selected.id);
+        change({
+            presets: remaining,
+            defaultPresetId: draft.defaultPresetId === selected.id ? remaining[0]?.id ?? '' : draft.defaultPresetId
+        });
+        setSelectedId(remaining[0]?.id ?? '');
+    };
+
+    const makeDefault = (): void => {
+        if (!draft || !selected || selected.id === draft.defaultPresetId) {
+            return;
+        }
+        change({ ...draft, defaultPresetId: selected.id });
+    };
+
+    const save = (): void => {
+        if (!draft || problems.length > 0) {
+            return;
+        }
+        setSaving(true);
+        setError(undefined);
+        setNotice(undefined);
+        void props.client.saveModelPresets(draft).then(
+            () => {
+                setDirty(false);
+                setNotice('Model presets saved. Open sessions reload their delegation tier menu.');
+            },
+            reason => setError(errorText(reason))
+        ).finally(() => setSaving(false));
+    };
+
+    return <SectionShell
+        icon="tag"
+        title="Model presets"
+        description="Named sets of model tiers. A session picks a preset, and the Agent picks a tier for every subagent task; the tier sets the child session model and thinking level."
+        action={<button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={() => void load()}>
+            <AgentsIcon name="refresh" size={14} />{loading ? 'Loading…' : 'Reload'}
+        </button>}
+    >
+        {!draft && !error && <div className="arkcode-agents-settings-loading">Loading model presets…</div>}
+        {draft && <div className="arkcode-agents-settings-form">
+            <div className="arkcode-agents-parity-preset-bar">
+                <span>Default preset <strong>{defaultPreset?.name || 'None'}</strong></span>
+                <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={addPreset}>
+                    <AgentsIcon name="plus" size={14} />Add preset
+                </button>
+            </div>
+            {draft.presets.length > 0
+                ? <div className="arkcode-agents-parity-preset-tabs" role="tablist" aria-label="Model presets">
+                    {draft.presets.map(preset => <button
+                        type="button"
+                        role="tab"
+                        key={preset.id}
+                        aria-selected={preset.id === selected?.id}
+                        className={preset.id === selected?.id ? 'active' : undefined}
+                        disabled={busy}
+                        onClick={() => setSelectedId(preset.id)}
+                    >
+                        <span>{preset.name.trim() || 'Untitled preset'}</span>
+                        <em>{preset.tiers.length}</em>
+                        {preset.id === draft.defaultPresetId && <AgentsIcon name="star" size={12} />}
+                    </button>)}
+                </div>
+                : <p className="arkcode-agents-settings-muted">This preset list is empty. Add a preset to configure a delegation tier.</p>}
+            {selected && <div className="arkcode-agents-parity-preset">
+                <div className="arkcode-agents-parity-preset-head">
+                    <Field label="Preset name">
+                        <input value={selected.name} disabled={busy} onChange={event => updatePreset(preset => ({ ...preset, name: event.target.value }))} />
+                    </Field>
+                    <button
+                        type="button"
+                        className={`arkcode-agents-parity-star ${selected.id === draft.defaultPresetId ? 'selected' : ''}`}
+                        aria-pressed={selected.id === draft.defaultPresetId}
+                        aria-label={selected.id === draft.defaultPresetId ? `${selected.name || 'This preset'} is the default preset` : `Use ${selected.name || 'this preset'} as the default preset`}
+                        title={selected.id === draft.defaultPresetId ? 'Default preset' : 'Set as default preset'}
+                        disabled={busy}
+                        onClick={makeDefault}
+                    ><AgentsIcon name="star" size={16} /></button>
+                    <button
+                        type="button"
+                        className="arkcode-agents-settings-secondary"
+                        title="Delete preset"
+                        aria-label={`Delete preset ${selected.name || 'unnamed'}`}
+                        disabled={busy || draft.presets.length === 1}
+                        onClick={removePreset}
+                    ><AgentsIcon name="trash" size={14} /></button>
+                </div>
+                <div className="arkcode-agents-parity-tiers">
+                    <div className="arkcode-agents-parity-tier head" aria-hidden="true">
+                        <span>Tier</span><span>Description for the Agent</span><span>Model</span><span>Thinking level</span><span />
+                    </div>
+                    {selected.tiers.map(tier => <div className="arkcode-agents-parity-tier" key={tier.id}>
+                        <input
+                            aria-label={`Tier name in ${selected.name || 'this preset'}`}
+                            value={tier.name}
+                            disabled={busy}
+                            onChange={event => updateTier(tier.id, current => ({ ...current, name: event.target.value }))}
+                        />
+                        <input
+                            aria-label={`Tier description in ${selected.name || 'this preset'}`}
+                            title={tier.description}
+                            placeholder="When the Agent should choose this tier"
+                            value={tier.description}
+                            disabled={busy}
+                            onChange={event => updateTier(tier.id, current => ({ ...current, description: event.target.value }))}
+                        />
+                        <SettingsModelSelect
+                            models={modelOptions}
+                            value={modelReferenceValue(tier.model)}
+                            ariaLabel={`Tier model in ${selected.name || 'this preset'}`}
+                            inheritLabel="Same as the main session"
+                            disabled={busy}
+                            onChange={value => updateTier(tier.id, current => {
+                                const model = parseModelReference(value);
+                                if (!model) {
+                                    return { ...current, model: null, thinkingLevel: undefined };
+                                }
+                                const levels = levelsByModel.get(value) ?? [...THINKING_LEVELS];
+                                return { ...current, model, thinkingLevel: closestThinkingLevel(levels, current.thinkingLevel ?? 'medium') };
+                            })}
+                        />
+                        {tier.model
+                            ? <select
+                                aria-label={`Tier thinking level in ${selected.name || 'this preset'}`}
+                                value={tier.thinkingLevel ?? ''}
+                                disabled={busy}
+                                onChange={event => updateTier(tier.id, current => ({ ...current, thinkingLevel: event.target.value as PresetThinkingLevel }))}
+                            >
+                                <option value="" disabled>Select level…</option>
+                                {levelsFor(tier).map(level => <option key={level} value={level}>{level}</option>)}
+                            </select>
+                            : <span className="arkcode-agents-settings-muted">Inherits the main session</span>}
+                        <button
+                            type="button"
+                            className="arkcode-agents-settings-secondary"
+                            title="Delete tier"
+                            aria-label={`Delete tier ${tier.name || 'unnamed'} in ${selected.name || 'this preset'}`}
+                            disabled={busy || selected.tiers.length === 1}
+                            onClick={() => removeTier(tier.id)}
+                        ><AgentsIcon name="trash" size={14} /></button>
+                    </div>)}
+                </div>
+                <div className="arkcode-agents-parity-inline">
+                    <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={addTier}>
+                        <AgentsIcon name="plus" size={14} />Add tier
+                    </button>
+                    {problems.length > 0 && <span className="arkcode-agents-parity-problem">{problems[0]}</span>}
+                </div>
+            </div>}
+            <div className="arkcode-agents-settings-actions">
+                <button type="button" disabled={busy || !dirty} onClick={() => {
+                    if (stored) {
+                        setDraft(stored);
+                        setSelectedId(current => stored.presets.some(preset => preset.id === current) ? current : stored.presets[0]?.id ?? '');
+                    }
+                    setDirty(false);
+                    setError(undefined);
+                    setNotice(undefined);
+                }}>Cancel</button>
+                <button type="button" className="primary" disabled={busy || !dirty || problems.length > 0} onClick={save}>{saving ? 'Saving…' : 'Save presets'}</button>
+                {notice && <span className="arkcode-agents-settings-notice">{notice}</span>}
+            </div>
+        </div>}
+        {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
+    </SectionShell>;
+}

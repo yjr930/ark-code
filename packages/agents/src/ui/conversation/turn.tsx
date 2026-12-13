@@ -5,7 +5,7 @@ import { AgentsIcon } from '../icons';
 import { buildConversationSegments, buildToolCallGroups, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
 import type { ParsedSessionLink } from './markdown';
-import { ToolCallRow, type QuestionHandlers } from './tool-call';
+import { MemoryReviewAction, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
 
 type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | 'hiddenCalls' | 'resultByCall' | 'idByMessage'> & {
     onSessionLink: (link: ParsedSessionLink) => void;
@@ -26,9 +26,20 @@ function messageIdentity(message: AgentMessage, messageId: string | undefined): 
     return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
 }
 
+/** Question rows and memory suggestions keep their place outside a collapsed tool series. */
+function pinnedToolCall(call: ContentBlock): boolean {
+    return call.name === 'question' || call.name === 'question_background' || call.name === 'memory_propose';
+}
+
+/** A steering message joined the running reply; the card marks it as a steering marker. */
+function isSteeringUser(message: AgentMessage): boolean {
+    return message.role === 'user' && message.steering === true;
+}
+
 interface TranscriptModel {
     idByMessage: Map<AgentMessage, string | undefined>;
     resultByCall: Map<ContentBlock, AgentMessage>;
+    callNameByResult: Map<AgentMessage, string | undefined>;
     pairedToolResults: Set<AgentMessage>;
     segments: ConversationSegment[];
     groupsBySegment: Map<string, ToolCallGroup[]>;
@@ -42,6 +53,7 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideRea
         if (message.role === 'toolResult' && message.toolCallId) resultByToolCallId.set(message.toolCallId, message);
     }
     const resultByCall = new Map<ContentBlock, AgentMessage>();
+    const callNameByResult = new Map<AgentMessage, string | undefined>();
     const pairedToolResults = new Set<AgentMessage>();
     for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
@@ -51,6 +63,7 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideRea
             const result = call.id ? resultByToolCallId.get(call.id) : calls.length === 1 && matchesToolResult(call, messages[index + 1]) ? messages[index + 1] : undefined;
             if (result) {
                 resultByCall.set(call, result);
+                callNameByResult.set(result, call.name);
                 pairedToolResults.add(result);
             }
         }
@@ -60,7 +73,17 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideRea
     for (const segment of segments) {
         if (segment.type === 'collapsed') groupsBySegment.set(segment.key, buildToolCallGroups(segment.messages, pairedToolResults, hideReasoning));
     }
-    return { idByMessage, resultByCall, pairedToolResults, segments, groupsBySegment };
+    return { idByMessage, resultByCall, callNameByResult, pairedToolResults, segments, groupsBySegment };
+}
+
+/** Pending memory suggestions of a run, so a closed run keeps the action of its tool rows. */
+function runProposalIds(messages: AgentMessage[], callNameByResult: ReadonlyMap<AgentMessage, string | undefined>): string[] {
+    const ids = new Set<string>();
+    for (const message of messages) {
+        const proposalId = pendingMemoryProposalId(message, callNameByResult.get(message));
+        if (proposalId) ids.add(proposalId);
+    }
+    return [...ids];
 }
 
 function RunCollapse(props: {
@@ -71,6 +94,9 @@ function RunCollapse(props: {
     stateKey: string;
     disclosureOpen?: boolean;
     onDisclosureChange: (key: string, open: boolean) => void;
+    /** Pending memory suggestions of this run, kept visible while the run is closed. */
+    proposalIds: readonly string[];
+    onReviewMemory?: (proposalId: string) => void;
     children: React.ReactNode;
 }): React.ReactElement {
     const previousActiveRef = React.useRef(props.active);
@@ -87,20 +113,27 @@ function RunCollapse(props: {
         previousActiveRef.current = props.active;
     }, [props.active, props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
     const open = props.disclosureOpen ?? (props.active || props.target);
-    return <details
-        open={open}
-        className={`arkcode-agents-run-collapse ${props.active ? 'active' : ''}`}
-        onToggle={event => {
-            if (event.currentTarget.open !== open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
-        }}
-    >
-        <summary>
-            <AgentsIcon name="clock" size={13} />
-            {props.active ? 'Running' : props.duration}
-            <span>{props.toolMessages} {props.toolMessages === 1 ? 'tool message' : 'tool messages'}</span>
-        </summary>
-        <div>{props.children}</div>
-    </details>;
+    return <>
+        <details
+            open={open}
+            className={`arkcode-agents-run-collapse ${props.active ? 'active' : ''}`}
+            onToggle={event => {
+                if (event.currentTarget.open !== open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
+            }}
+        >
+            <summary>
+                <AgentsIcon name="clock" size={12} />
+                {props.active ? 'Running' : props.duration}
+                <span>{props.toolMessages} {props.toolMessages === 1 ? 'tool message' : 'tool messages'}</span>
+            </summary>
+            <div>{props.children}</div>
+        </details>
+        {!open && props.proposalIds.map(proposalId => <MemoryReviewAction
+            proposalId={proposalId}
+            onReviewMemory={props.onReviewMemory}
+            key={proposalId}
+        />)}
+    </>;
 }
 
 function ToolCallSequence(props: {
@@ -119,7 +152,7 @@ function ToolCallSequence(props: {
             if (props.disclosureOpen !== true) props.onDisclosureChange(props.stateKey, true);
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
-    const collapsedCalls = props.calls.slice(0, -3).filter(call => call.name !== 'question' && call.name !== 'question_background');
+    const collapsedCalls = props.calls.slice(0, -3).filter(call => !pinnedToolCall(call));
     // Streaming replaces the message objects, so the call blocks get new identities while their ids stay the same.
     // The hidden set therefore has to follow the current calls array, otherwise it keeps blocks that are no longer rendered.
     const hiddenCalls = React.useMemo(() => new Set(expanded ? [] : collapsedCalls), [expanded, props.calls]);
@@ -172,10 +205,11 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                     onFileOpen={props.onFileOpen}
                     subagentRuns={props.subagentRuns}
                     questions={props.questions}
+                    onReviewMemory={props.onReviewMemory}
                 />
             </article>;
         }
-        return <MessageView
+        const view = <MessageView
             {...props}
             message={message}
             messageId={messageId}
@@ -185,6 +219,13 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
             idByMessage={idByMessage}
             key={key}
         />;
+        if (!isSteeringUser(message)) return view;
+        return <div className="arkcode-agents-steering-message" data-steering="true" key={key}>
+            <div className="arkcode-agents-steering-marker" title="This message steered the running reply">
+                <AgentsIcon name="sparkles" size={12} />Steering
+            </div>
+            {view}
+        </div>;
     };
 
     const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults, hideReasoning)).map((group, groupIndex) => {
@@ -209,7 +250,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
             if (segment.type === 'message' && segment.message.role === 'user') return renderMessage(segment.message, segment.key);
             const turnHeader = segment.type !== 'warning' && segment.aiStart
                 ? <div className="arkcode-agents-ai-turn-header">
-                    <div className="arkcode-agents-ai-turn-avatar"><AgentsIcon name="sparkles" size={15} /></div>
+                    <div className="arkcode-agents-ai-turn-avatar"><AgentsIcon name="sparkles" size={16} /></div>
                     <div className="arkcode-agents-ai-turn-label">{props.roles.assistant}</div>
                 </div>
                 : null;
@@ -233,6 +274,8 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                             stateKey={stateKey}
                             disclosureOpen={disclosures[stateKey]}
                             onDisclosureChange={onDisclosureChange}
+                            proposalIds={runProposalIds(segment.messages, model.callNameByResult)}
+                            onReviewMemory={props.onReviewMemory}
                         >{renderToolGroups(segment.messages, segment.key)}</RunCollapse>
                     </div>
                 </div>;

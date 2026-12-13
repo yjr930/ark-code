@@ -21,7 +21,7 @@ const MAX_SIDEBAR = 420;
 const autoCreatedWorkspaces = new Set<string>();
 
 const connectionLabels: Record<TerminalClientState['connection'], string> = {
-    connecting: 'Connecting',
+    connecting: 'Connecting…',
     connected: 'Connected',
     disconnected: 'Disconnected',
     exited: 'Exited',
@@ -31,6 +31,14 @@ const connectionLabels: Record<TerminalClientState['connection'], string> = {
 interface Notice {
     message: string;
     error: boolean;
+}
+
+/** Last message the terminal client reported, kept with the time it arrived. */
+interface ClientMessage {
+    text: string;
+    at: number;
+    /** Connection of that state; a new connection while the text repeats refreshes the time. */
+    connection: TerminalClientState['connection'];
 }
 
 export interface TerminalPageProps {
@@ -64,6 +72,50 @@ async function writeValue(storage: TerminalStorage, key: string, value: unknown)
 
 function describeError(reason: unknown): string {
     return reason instanceof Error && reason.message ? reason.message : 'The terminal host rejected the request.';
+}
+
+function messageTime(value: number): string {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    const pad = (part: number) => String(part).padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+interface TerminalToolbarTipProps {
+    label: string;
+    hint: string;
+    disabled?: boolean;
+    onClick: () => void;
+    children: React.ReactNode;
+}
+
+/** Toolbar button with a tooltip that opens on hover and focus and closes on Escape or blur. */
+function TerminalToolbarTip(props: TerminalToolbarTipProps): React.ReactElement {
+    const id = React.useId();
+    const [open, setOpen] = React.useState(false);
+    return <span
+        className="arkcode-terminal-tip-anchor"
+        onPointerEnter={event => {
+            if (event.pointerType !== 'touch' && !props.disabled) setOpen(true);
+        }}
+        onPointerLeave={() => setOpen(false)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={event => {
+            if (event.key !== 'Escape' || !open) return;
+            event.stopPropagation();
+            setOpen(false);
+        }}
+    >
+        <button
+            type="button"
+            aria-label={props.label}
+            aria-describedby={open ? id : undefined}
+            disabled={props.disabled}
+            onClick={props.onClick}
+        >{props.children}</button>
+        {open && <span className="arkcode-terminal-tooltip" role="tooltip" id={id}>{props.hint}</span>}
+    </span>;
 }
 
 interface TerminalPaneProps {
@@ -143,6 +195,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     const [tabs, setTabs] = React.useState<TerminalInfo[]>([]);
     const [activeId, setActiveId] = React.useState('');
     const [states, setStates] = React.useState<Record<string, TerminalClientState>>({});
+    const [messages, setMessages] = React.useState<Record<string, ClientMessage>>({});
     const [notice, setNotice] = React.useState<Notice | null>(null);
     const [loading, setLoading] = React.useState(true);
     const [creating, setCreating] = React.useState(false);
@@ -225,6 +278,12 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             return next;
         });
         setStates(current => {
+            const next = { ...current };
+            delete next[id];
+            return next;
+        });
+        setMessages(current => {
+            if (!Object.prototype.hasOwnProperty.call(current, id)) return current;
             const next = { ...current };
             delete next[id];
             return next;
@@ -339,10 +398,20 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         }
     }, []);
 
-    const onState = React.useCallback((id: string, state: TerminalClientState): void => {
-        if (mounted.current) {
-            setStates(current => ({ ...current, [id]: state }));
+    const onState = React.useCallback((id: string, next: TerminalClientState): void => {
+        if (!mounted.current) {
+            return;
         }
+        setStates(current => ({ ...current, [id]: next }));
+        if (!next.message) {
+            return;
+        }
+        setMessages(current => {
+            const previous = current[id];
+            return previous?.text === next.message && previous.connection === next.connection
+                ? current
+                : { ...current, [id]: { text: next.message, at: Date.now(), connection: next.connection } };
+        });
     }, []);
 
     const closeTab = React.useCallback(async (id: string): Promise<void> => {
@@ -432,6 +501,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             ? `Exited${selected.exitCode === undefined ? '' : ` (${selected.exitCode})`}`
             : connectionLabels[connection];
     const canPaste = selected?.status === 'running' && connection === 'connected' && !closing.has(activeId);
+    const lastMessage = selected ? messages[selected.id] : undefined;
 
     return <div
         className={`arkcode-terminal-shell ${props.theme} ${resizing ? 'sidebar-resizing' : ''}`}
@@ -491,7 +561,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                 })}
             </div>
             <button type="button" className={`arkcode-terminal-sidebar-settings ${settingsOpen ? 'active' : ''}`} onClick={() => setSettingsOpen(current => !current)}>
-                <AgentsIcon name="wrench" size={15} />
+                <AgentsIcon name="wrench" size={14} />
                 <span>Settings</span>
             </button>
         </aside>
@@ -499,7 +569,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         <main className="arkcode-terminal-main">
             <header className="arkcode-terminal-head">
                 <div className="arkcode-terminal-heading">
-                    <AgentsIcon name="terminal" size={15} />
+                    <AgentsIcon name="terminal" size={14} />
                     <h2>{selected?.title ?? 'Terminal'}</h2>
                     {selected && <span className={`arkcode-terminal-status ${statusTone}`} role="status">
                         <span className="arkcode-terminal-status-dot" aria-hidden="true" />
@@ -508,17 +578,48 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     {workspacePath && <span className="arkcode-terminal-path" title={workspacePath}>{workspacePath}</span>}
                 </div>
                 <div className="arkcode-terminal-toolbar" role="toolbar" aria-label="Terminal actions">
-                    <button type="button" title={`Copy selection (${TERMINAL_COPY_SHORTCUT})`} aria-label="Copy terminal selection" disabled={!selectedState?.hasSelection} onClick={() => void clients.current.get(activeId)?.copy()}>
-                        <AgentsIcon name="copy" size={14} />
-                    </button>
-                    <button type="button" title="Paste from clipboard" aria-label="Paste into terminal" disabled={!canPaste} onClick={() => void clients.current.get(activeId)?.paste()}>
-                        <AgentsIcon name="clipboard" size={14} />
-                    </button>
-                    <button type="button" title="Fit terminal to the window" aria-label="Fit terminal" disabled={!selected} onClick={() => clients.current.get(activeId)?.fit()}>
-                        <AgentsIcon name="expand" size={14} />
-                    </button>
+                    <TerminalToolbarTip
+                        label="Copy terminal selection"
+                        hint={`Copy selection (${TERMINAL_COPY_SHORTCUT})`}
+                        disabled={!selectedState?.hasSelection}
+                        onClick={() => void clients.current.get(activeId)?.copy()}
+                    ><AgentsIcon name="copy" size={14} /></TerminalToolbarTip>
+                    <TerminalToolbarTip
+                        label="Paste into terminal"
+                        hint="Paste from clipboard"
+                        disabled={!canPaste}
+                        onClick={() => void clients.current.get(activeId)?.paste()}
+                    ><AgentsIcon name="clipboard" size={14} /></TerminalToolbarTip>
+                    <TerminalToolbarTip
+                        label="Fit terminal"
+                        hint="Fit terminal to the window"
+                        disabled={!selected}
+                        onClick={() => clients.current.get(activeId)?.fit()}
+                    ><AgentsIcon name="expand" size={14} /></TerminalToolbarTip>
                 </div>
             </header>
+            {selected && <div className={`arkcode-terminal-statusbar ${statusTone}`} role="status" aria-live="polite">
+                <span className={`arkcode-terminal-statusbar-state ${statusTone}`}>
+                    <span className="arkcode-terminal-status-dot" aria-hidden="true" />
+                    {statusText}
+                </span>
+                <span className="arkcode-terminal-statusbar-message">
+                    {lastMessage
+                        ? <>
+                            <span className="arkcode-terminal-statusbar-label">Last message</span>
+                            <span className="arkcode-terminal-statusbar-message-text">{lastMessage.text}</span>
+                            <span className="arkcode-terminal-statusbar-time">{messageTime(lastMessage.at)}</span>
+                        </>
+                        : <span className="arkcode-terminal-statusbar-message-text">No client messages yet</span>}
+                </span>
+                <button
+                    type="button"
+                    className="arkcode-terminal-statusbar-retry"
+                    aria-label="Reconnect terminal"
+                    disabled={closing.has(selected.id)}
+                    onClick={() => clients.current.get(selected.id)?.retry()}
+                ><AgentsIcon name="refresh" size={12} />Retry</button>
+            </div>}
             <div className="arkcode-terminal-panels">
                 {notice && <div className={`arkcode-terminal-notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>
                     <span>{notice.message}</span>
@@ -541,7 +642,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     onNotice={showNotice}
                 />)}
                 {tabs.length === 0 && <div className="arkcode-terminal-empty">
-                    <span className="arkcode-terminal-empty-mark"><AgentsIcon name="terminal" size={24} /></span>
+                    <span className="arkcode-terminal-empty-mark"><AgentsIcon name="terminal" size={20} /></span>
                     <h3>{loading || creating ? 'Opening terminal' : 'No terminal tabs'}</h3>
                     <p>{loading || creating ? 'Starting a shell in this workspace.' : 'Create a terminal to run commands in this workspace.'}</p>
                     {!loading && !creating && <button type="button" onClick={() => void createTab()}>

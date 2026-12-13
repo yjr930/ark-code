@@ -1,0 +1,134 @@
+/* Parity layer: conversation surfaces shared with the Web UI. */
+
+/* ----- normalized tool labels ------------------------------------------- */
+
+/* A codemode label lists the remembered inner tools, so it takes the room of the preview. */
+.arkcode-agents-tool-details > summary .arkcode-agents-codemode-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-tool-details[open] > summary .arkcode-agents-codemode-label {
+    padding: 4px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-tool-details > summary .arkcode-agents-mcp-label {
+    min-width: 0;
+    max-width: 68%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The raw tool name stays readable in the detail area of every tool call. */
+.arkcode-agents-tool-content .arkcode-agents-tool-name pre { color: var(--arkcode-agents-text-soft); }
+
+/* ----- steering messages ------------------------------------------------ */
+
+.arkcode-agents-steering-message { min-width: 0; display: flex; flex-direction: column; }
+
+.arkcode-agents-steering-message > .arkcode-agents-steering-marker {
+    align-self: flex-start;
+    margin: 0 0 4px 4px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-user-accent) 38%, var(--arkcode-agents-line));
+    border-radius: 999px;
+    color: var(--arkcode-agents-user-accent);
+    background: color-mix(in srgb, var(--arkcode-agents-user-accent) 9%, var(--arkcode-agents-bg));
+    font-size: var(--arkcode-agents-font-micro);
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+/* ----- subagent task cards ---------------------------------------------- */
+
+.arkcode-agents-subagent-call { display: flex; flex-direction: column; gap: 4px; }
+.arkcode-agents-tool-details.status-completed > summary .arkcode-agents-tool-logo,
+.arkcode-agents-tool-details.status-completed > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-saved); }
+
+.arkcode-agents-subagent-clock {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-dense);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.arkcode-agents-subagent-clock time { color: inherit; font: inherit; }
+.arkcode-agents-subagent-clock .arkcode-agents-subagent-clock-elapsed { color: var(--arkcode-agents-text-soft); }
+
+.arkcode-agents-tool-details.is-subagent-tool > summary .arkcode-agents-tool-runtime { flex: none; }
+
+.arkcode-agents-tool-content .arkcode-agents-subagent-links > div { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.arkcode-agents-subagent-action {
+    min-height: 24px;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    color: var(--arkcode-agents-text-soft);
+    background: var(--arkcode-agents-surface);
+    font-size: var(--arkcode-agents-font-caption);
+    cursor: pointer;
+}
+
+.arkcode-agents-subagent-action:hover {
+    color: var(--arkcode-agents-accent);
+    border-color: color-mix(in srgb, var(--arkcode-agents-accent) 45%, var(--arkcode-agents-line));
+}
+
+/* The task result groups its title, markdown body and truncated marker at the section inset. */
+.arkcode-agents-tool-content .arkcode-agents-subagent-result {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+}
+
+.arkcode-agents-tool-content .arkcode-agents-subagent-result > strong {
+    margin: 0;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-subagent-result > .arkcode-agents-message-markdown {
+    min-width: 0;
+    margin: 0;
+    color: var(--arkcode-agents-text-soft);
+}
+
+.arkcode-agents-subagent-result > .arkcode-agents-tool-note {
+    margin: 0;
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-tool-note { margin: 6px 0 0; color: var(--arkcode-agents-muted-2); font-size: var(--arkcode-agents-font-caption); }
+.arkcode-agents-tool-note.arkcode-agents-tool-error { color: var(--arkcode-agents-danger); }
+
+/* Raw result of a `subagent` call, kept behind a secondary disclosure. */
+.arkcode-agents-subagent-raw { border: 1px solid var(--arkcode-agents-tool-line); border-radius: 6px; background: var(--arkcode-agents-tool-surface); }
+.arkcode-agents-subagent-raw > summary { min-height: 24px; padding: 0 8px; display: flex; align-items: center; gap: 6px; color: var(--arkcode-agents-muted-2); font-size: var(--arkcode-agents-font-caption); list-style: none; cursor: pointer; }
+.arkcode-agents-subagent-raw > summary::-webkit-details-marker { display: none; }
+.arkcode-agents-subagent-raw > summary:hover { color: var(--arkcode-agents-text); background: var(--arkcode-agents-tool-surface-open); }
+.arkcode-agents-subagent-raw > pre { max-height: 320px; margin: 0; padding: 8px 8px; border-top: 1px solid var(--arkcode-agents-line-soft); color: var(--arkcode-agents-muted); background: var(--arkcode-agents-input); font: var(--arkcode-agents-font-dense)/1.55 var(--arkcode-agents-mono-family); white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+
+/* The subagent list shows the start clock and the running time instead of the last update. */
+.arkcode-agents-subagent-row .arkcode-agents-subagent-clock { color: var(--arkcode-agents-muted); font-size: var(--arkcode-agents-font-caption); }
+.arkcode-agents-subagent-row .arkcode-agents-subagent-clock .arkcode-agents-subagent-clock-elapsed { color: var(--arkcode-agents-muted-2); }

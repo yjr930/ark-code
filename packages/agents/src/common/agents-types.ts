@@ -31,6 +31,10 @@ export interface SessionRuntimeStatus {
   id: string;
   state: "ready" | "running" | "error";
   waitingForAnswer?: boolean;
+  /** A delete command of this Session or of one of its subagents waits for an approval. */
+  waitingForApproval?: boolean;
+  /** Runtime that reported the status; a service restart starts a new one. */
+  runtimeId?: string;
   statusRevision: number;
   updateRevision: number;
   errorMessage?: string;
@@ -82,6 +86,10 @@ export interface AgentMessage {
   fromId?: string | null;
   customType?: string;
   display?: boolean;
+  /** Synthetic project instruction message; the conversation shows it as a collapsible card. */
+  instructions?: boolean;
+  /** User message that steered a running turn instead of starting a new one. */
+  steering?: boolean;
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost?: { total: number } };
 }
 
@@ -102,6 +110,8 @@ export interface AgentSnapshot {
   name?: string;
   messages: AgentMessage[];
   messageNumberOffset: number;
+  /** Start of the appended message slice; set only by an incremental snapshot of the Web stream. */
+  messageSliceOffset?: number;
   totalDisplayMessages: number;
   targetMessageId?: string;
   hasEarlierMessages: boolean;
@@ -112,10 +122,24 @@ export interface AgentSnapshot {
   model: { provider: string; id: string } | null;
   thinkingLevel: string;
   availableThinkingLevels: string[];
+  /** Prompt cache retention applied to this Session's model requests. */
+  cacheRetention?: CacheRetentionStatus;
+  /** Model preset this Session delegates with; null follows the global default preset. */
+  modelPresetId?: string | null;
   queue: QueuedMessage[];
   queueRevision: number;
+  /** Compaction or resource reload that currently holds the Session. */
+  activity?: SessionActivity;
+  /** Response speed of this Session's recent model requests. */
+  modelSpeed?: ModelSpeed;
+  /** Blocking questions; they pause the turn until the user answers. */
   questions?: import("./questions").QuestionGroupState[];
+  /** Background questions; the user answers them whenever they get to them. */
+  backgroundQuestions?: import("./questions").QuestionGroupState[];
+  /** Delete commands waiting for a decision. */
+  approvals?: ToolApprovalRequest[];
   waitingForAnswer?: boolean;
+  waitingForApproval?: boolean;
   rollbackEntryId?: string;
   rollback?: { id: string; targetId: string; restoreEntryId: string; draft: string };
   stats: {
@@ -394,4 +418,367 @@ export interface GlobalPreferences {
   files: { showHiddenFiles: boolean; maxPreviewSizeMb: number };
   terminal: TerminalSettings;
   conversation: { hideReasoning: boolean; markdownLineBreaks: boolean };
+}
+
+export type CacheRetentionValue = "short" | "long";
+
+/** Prompt cache retention one Session uses. */
+export interface CacheRetentionStatus {
+  value: CacheRetentionValue;
+  /** "session" for a Session override, "default" when the global default applies. */
+  source: "session" | "default";
+}
+
+export type SessionActivityKind = "compact" | "reload";
+
+export type SessionActivityStatus = "running" | "done" | "error";
+
+/** A Session wide operation long enough to need its own row in the conversation. */
+export interface SessionActivity {
+  id: string;
+  kind: SessionActivityKind;
+  status: SessionActivityStatus;
+  detail?: string;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+}
+
+/** Response speed of one Session, measured per model request over the last few requests. */
+export interface ModelSpeed {
+  /** Median milliseconds from request start to the first output token. */
+  ttftMs?: number;
+  /** Output tokens per second across the measured requests. */
+  tokensPerSecond?: number;
+  /** Completed model requests in the measurement window. */
+  requests: number;
+  /** The newest request still streams, so its token count is estimated. */
+  live: boolean;
+  /** Milliseconds spent before the first output token, excluding tools, waiting and idle time. */
+  inputMs: number;
+  /** Milliseconds spent from the first output token to the end of the model request. */
+  outputMs: number;
+}
+
+/** Delete command of a bash call that waits for an approval decision. */
+export interface ToolApprovalRequest {
+  approvalId: string;
+  toolCallId: string;
+  /** Tool call that shows the card; a subagent call anchors to the parent `subagent` call. */
+  anchorToolCallId: string;
+  toolName: string;
+  command: string;
+  /** The detected delete command, for example `rm` or `find -delete`. */
+  matched: string;
+  /** Session that issued the command. */
+  sessionId: string;
+  sessionLink?: string;
+  sessionTitle?: string;
+  requestedAt: number;
+}
+
+export type DeleteCommandApprovalMode = "on" | "off" | "deny";
+
+export interface DeleteCommandApprovalSettings {
+  deleteCommands: DeleteCommandApprovalMode;
+  deleteCommandsDenyMessage: string;
+}
+
+/** Global approval settings with the optional workspace override. */
+export interface ApprovalSettingsView {
+  global: DeleteCommandApprovalSettings;
+  override: DeleteCommandApprovalSettings | null;
+  effective: DeleteCommandApprovalSettings;
+}
+
+export interface ApprovalSettingsInput {
+  deleteCommands?: DeleteCommandApprovalMode;
+  deleteCommandsDenyMessage?: string;
+}
+
+export interface WorkspaceApprovalSettingsInput {
+  useGlobal: boolean;
+  deleteCommands?: DeleteCommandApprovalMode;
+  deleteCommandsDenyMessage?: string;
+}
+
+export type PresetThinkingLevel = GlobalSettings["thinkingLevel"];
+
+export interface ModelPresetModelReference {
+  provider: string;
+  id: string;
+}
+
+export interface ModelPresetTier {
+  id: string;
+  /** Tier name the agent passes to the subagent tool. */
+  name: string;
+  /** Text shown to the agent so it can choose a tier for a delegation. */
+  description: string;
+  /** null uses the main Session model and thinking level. */
+  model: ModelPresetModelReference | null;
+  /** Required when the tier names a model. */
+  thinkingLevel?: PresetThinkingLevel;
+}
+
+export interface ModelPreset {
+  id: string;
+  name: string;
+  tiers: ModelPresetTier[];
+}
+
+export interface ModelPresetSettings {
+  defaultPresetId: string;
+  presets: ModelPreset[];
+}
+
+export interface SessionAutomationModelReference {
+  provider: string;
+  id: string;
+}
+
+export interface SessionAutomationSettings {
+  autoName: { enabled: boolean; prompt: string };
+  autoGroup: { enabled: boolean };
+  /** Automated context compaction of Sessions whose inactivity is inside the configured window. */
+  idleCompact: { enabled: boolean; minutes: number; maxMinutes: number };
+  /** Model for naming and grouping requests; null follows the Session model. */
+  utilityModel: SessionAutomationModelReference | null;
+}
+
+export interface SessionAutomationResponse {
+  settings: SessionAutomationSettings;
+  defaultPrompt: string;
+}
+
+export type ProjectInstructionsMode = "system" | "message";
+
+export interface ProjectInstructionsSettings {
+  /** Delivery of the project instruction files: inside the system prompt or as one hidden Session message. */
+  mode: ProjectInstructionsMode;
+  /** User text placed after the generated instruction text in message mode. */
+  append: string;
+}
+
+export interface ProjectInstructionFile {
+  path: string;
+  characters: number;
+  empty: boolean;
+}
+
+export interface ProjectInstructionsResponse {
+  settings: ProjectInstructionsSettings;
+  files: ProjectInstructionFile[];
+  /** Exact text injected into new Sessions in message mode; empty in system mode. */
+  preview: string;
+}
+
+/** Full system prompt the service composes for a new Session, including every injected file. */
+export interface SystemPromptPreview {
+  content: string;
+  systemPromptPath: string;
+  appendSystemPromptPath: string;
+}
+
+export interface ProviderPluginView {
+  id: string;
+  name: string;
+  description?: string;
+  baseUrl: string;
+  path: string;
+}
+
+export interface ProviderPluginDiagnostic {
+  path: string;
+  message: string;
+}
+
+export interface ProviderPluginsResponse {
+  directory: string;
+  plugins: ProviderPluginView[];
+  errors: ProviderPluginDiagnostic[];
+}
+
+export interface ProviderInstanceInput {
+  pluginId: string;
+  name: string;
+  apiKey?: string;
+}
+
+export interface ProviderInstanceResult {
+  global: GlobalSettings;
+  preferences: ModelPreferences;
+}
+
+export interface ProviderInstanceCreateResult extends ProviderInstanceResult {
+  providerId: string;
+}
+
+export interface ProviderPluginsReloadResult extends ProviderInstanceResult {
+  plugins: ProviderPluginsResponse;
+}
+
+export interface ComponentServiceState {
+  version: string;
+  serviceApi: number;
+  current: string | null;
+  previous: string | null;
+  channel: string;
+  installedRelease: boolean;
+}
+
+export interface ComponentWebState {
+  version: string | null;
+  current: string | null;
+  previous: string | null;
+  requiresServiceApi: number[];
+  compatible: boolean;
+}
+
+export interface ComponentClient {
+  id: string;
+  version: string;
+  requiresServiceApi: number[];
+  lastSeen: string;
+}
+
+export interface ComponentJob {
+  jobId: string;
+  component: string;
+  action: string;
+  status: string;
+  phase: string;
+  targetVersion?: string;
+  message?: string;
+  error?: string;
+  logPath?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface ComponentJobStart {
+  jobId: string;
+  logPath: string;
+  component: string;
+  action: string;
+}
+
+export type ComponentName = "agent-service" | "agent-web";
+
+export type ComponentAction = "update" | "rollback";
+
+export interface ComponentsFeed {
+  configured: boolean;
+  source: "local" | "github";
+}
+
+export interface ComponentsResponse {
+  installed: boolean;
+  service: ComponentServiceState;
+  web: ComponentWebState;
+  clients: ComponentClient[];
+  pending: Record<string, unknown> | null;
+  jobs: ComponentJob[];
+  feed: ComponentsFeed;
+}
+
+export type MemoryType = "user" | "feedback" | "project" | "reference";
+
+export type MemoryStatus = "active" | "review" | "archived";
+
+export type MemorySource =
+  | { kind: "message"; link: string; entryId: string; sessionId: string }
+  | { kind: "manual" | "notebook" }
+  | { kind: "external"; url: string };
+
+export interface MemoryDraft {
+  type: MemoryType;
+  title: string;
+  summary: string;
+  body: string;
+  tags: string[];
+  pinned: boolean;
+  reviewAfter?: string | null;
+  sourceUrl?: string | null;
+  fromNotebook?: boolean;
+}
+
+export interface MemoryEntry extends Pick<MemoryDraft, "type" | "title" | "summary" | "body" | "tags" | "pinned"> {
+  id: string;
+  revision: number;
+  source: MemorySource;
+  status: MemoryStatus;
+  createdAt: string;
+  updatedAt: string;
+  verifiedAt?: string;
+  reviewAfter?: string | null;
+  changeReason?: string;
+}
+
+export interface MemoryProposal {
+  id: string;
+  draft: MemoryDraft;
+  source: MemorySource;
+  status: "pending" | "confirmed" | "dismissed";
+  createdAt: string;
+  entryId?: string;
+}
+
+export interface MemorySettings {
+  enabled: boolean;
+  autoIndex: boolean;
+  proactive: boolean;
+  reviewEntries: boolean;
+}
+
+export interface GlobalMemorySettingsResponse {
+  defaults: MemorySettings;
+  prompt: string;
+}
+
+export interface WorkspaceMemorySettingsResponse {
+  defaults: MemorySettings;
+  overrides: Partial<MemorySettings>;
+  effective: MemorySettings;
+}
+
+export type MemoryOverridesPatch = Partial<Record<keyof MemorySettings, boolean | null>>;
+
+export interface MemorySnapshot extends Pick<MemorySettings, "enabled" | "autoIndex"> {
+  entries: MemoryEntry[];
+  proposals: MemoryProposal[];
+}
+
+export interface MemoryProposalReview {
+  proposal: MemoryProposal;
+  historical: boolean;
+  sourceAvailable: boolean;
+  matches: MemoryEntry[];
+}
+
+export interface MemoryEntryPatch extends MemoryDraft {
+  revision: number;
+  status?: MemoryStatus;
+  reverify?: boolean;
+  changeReason?: string;
+}
+
+export interface MemoryConfirmation {
+  draft: MemoryDraft;
+  target?: Pick<MemoryEntry, "id" | "revision">;
+  reviewHistorical?: boolean;
+  reason?: string;
+}
+
+export interface NotebookContent {
+  content: string;
+}
+
+/** Binary workspace file the IDE writes through its own save dialog. */
+export interface WorkspaceBinaryFile {
+  name: string;
+  size: number;
+  mimeType: string;
+  /** Base64 payload of the file bytes. */
+  data: string;
 }

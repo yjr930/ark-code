@@ -10,6 +10,12 @@ import {
     ProvidersSettingsSection,
     SkillsSettingsSection
 } from './sections';
+import { ApprovalSettingsSection } from './approval-section';
+import { MaintenanceSettingsSection } from './maintenance-section';
+import { ModelPresetsSettingsSection } from './model-presets-section';
+import { ProjectInstructionsSettingsSection } from './project-instructions-section';
+import { ProviderPluginsSettingsSection } from './provider-plugins-section';
+import { SessionAutomationSettingsSection } from './session-automation-section';
 import { agentsSettingsSections, type AgentsSettingsSection } from './settings-types';
 
 export interface AgentsSettingsDialogProps {
@@ -28,7 +34,13 @@ const sectionIcons: Record<AgentsSettingsSection, React.ComponentProps<typeof Ag
     providers: 'cpu',
     skills: 'sparkles',
     mcp: 'link',
-    extensions: 'puzzle'
+    extensions: 'puzzle',
+    'project-instructions': 'file',
+    'session-automation': 'clock',
+    'model-presets': 'tag',
+    approvals: 'warning',
+    'provider-plugins': 'cpu',
+    maintenance: 'package'
 };
 
 /** Settings shell shared by both platforms; the desktop uses the page mode. */
@@ -49,7 +61,6 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
         });
         return () => window.cancelAnimationFrame(frame);
     }, [props.section]);
-    const current = agentsSettingsSections.find(section => section.id === props.section) ?? agentsSettingsSections[0];
     const switchSection = (section: AgentsSettingsSection): void => {
         scrollPositions.current[props.section] = contentRef.current?.scrollTop ?? 0;
         props.onSectionChange(section);
@@ -88,16 +99,17 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
                 </button>)}
             </nav>
             <div className="arkcode-agents-settings-content" ref={contentRef}>
-                {props.mode === 'page' && <div className="arkcode-agents-settings-page-heading">
-                    <span>Global settings</span>
-                    <h2>{current.label}</h2>
-                    <p>{current.description}</p>
-                </div>}
                 {visited.has('general') && sectionPanel('general', <GeneralSettingsSection {...sectionProps} />)}
                 {visited.has('providers') && sectionPanel('providers', <ProvidersSettingsSection {...sectionProps} active={props.section === 'providers'} />)}
                 {visited.has('skills') && sectionPanel('skills', <SkillsSettingsSection {...sectionProps} />)}
-                {visited.has('mcp') && sectionPanel('mcp', <McpSettingsSection {...sectionProps} />)}
+                {visited.has('mcp') && sectionPanel('mcp', <McpSettingsSection {...sectionProps} active={props.section === 'mcp'} />)}
                 {visited.has('extensions') && sectionPanel('extensions', <ExtensionsSettingsSection {...sectionProps} />)}
+                {visited.has('project-instructions') && sectionPanel('project-instructions', <ProjectInstructionsSettingsSection {...sectionProps} />)}
+                {visited.has('session-automation') && sectionPanel('session-automation', <SessionAutomationSettingsSection {...sectionProps} />)}
+                {visited.has('model-presets') && sectionPanel('model-presets', <ModelPresetsSettingsSection {...sectionProps} />)}
+                {visited.has('approvals') && sectionPanel('approvals', <ApprovalSettingsSection {...sectionProps} />)}
+                {visited.has('provider-plugins') && sectionPanel('provider-plugins', <ProviderPluginsSettingsSection {...sectionProps} />)}
+                {visited.has('maintenance') && sectionPanel('maintenance', <MaintenanceSettingsSection {...sectionProps} active={props.section === 'maintenance'} />)}
             </div>
         </div>
     </>;

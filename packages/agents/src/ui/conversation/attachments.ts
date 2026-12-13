@@ -12,12 +12,32 @@ export interface PendingAttachment {
     mimeType: string;
     size: number;
     file: File;
+    /** Object URL of an image attachment, used for the thumbnail in the attachment row. */
+    preview?: string;
 }
 
 let attachmentSequence = 0;
 
 export function isSupportedImage(mimeType: string): boolean {
     return SUPPORTED_IMAGE_TYPES.includes(mimeType);
+}
+
+/** Object URLs come from the browser shell; the guard keeps the module usable without one. */
+function createPreview(file: File, mimeType: string): string | undefined {
+    if (!isSupportedImage(mimeType)) return undefined;
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined;
+    try {
+        return URL.createObjectURL(file);
+    } catch {
+        return undefined;
+    }
+}
+
+/** Releases one thumbnail URL; the file itself stays available for the send. */
+export function revokeAttachmentPreview(preview: string | undefined): void {
+    if (!preview) return;
+    if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+    URL.revokeObjectURL(preview);
 }
 
 export interface AttachmentsResult {
@@ -43,12 +63,15 @@ export function appendAttachments(current: readonly PendingAttachment[], files: 
     }
     const added = files.map(file => {
         attachmentSequence += 1;
+        const mimeType = file.type || 'application/octet-stream';
+        const preview = createPreview(file, mimeType);
         return {
             id: `attachment-${attachmentSequence}`,
             name: file.name || 'attachment',
-            mimeType: file.type || 'application/octet-stream',
+            mimeType,
             size: file.size,
-            file
+            file,
+            ...(preview ? { preview } : {})
         };
     });
     return { attachments: [...current, ...added] };

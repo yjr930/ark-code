@@ -21,8 +21,8 @@
 }
 
 .arkcode-terminal-sidebar-head {
-    min-height: 36px;
-    padding: 0 11px 0 10px;
+    min-height: 28px;
+    padding: 0 12px;
     display: flex;
     flex: none;
     align-items: center;
@@ -46,17 +46,17 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 1px;
+    gap: 0;
 }
 
 .arkcode-terminal-sidebar-actions > button {
-    width: 30px;
-    height: 30px;
+    width: 24px;
+    height: 24px;
     display: grid;
     place-items: center;
     color: var(--arkcode-agents-muted);
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
     cursor: pointer;
 }
@@ -74,27 +74,27 @@
 .arkcode-terminal-list {
     flex: 1;
     min-height: 0;
-    padding: 0 8px 8px;
+    padding: 4px 8px 8px;
     overflow-y: auto;
     scrollbar-color: var(--arkcode-agents-line) transparent;
 }
 
 /* Dashed entry above the list, matching the New session row of the Agents sidebar. */
 .arkcode-terminal-new {
-    padding: 2px 1px 7px;
+    padding: 4px 0 8px;
 }
 
 .arkcode-terminal-new > button {
     width: 100%;
-    min-height: 31px;
-    padding: 0 9px;
+    min-height: 28px;
+    padding: 0 8px;
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 7px;
+    gap: 6px;
     color: var(--arkcode-agents-muted);
     border: 1px dashed var(--arkcode-agents-line);
-    border-radius: 7px;
+    border-radius: 4px;
     background: transparent;
     font: inherit;
     font-size: 12px;
@@ -130,15 +130,15 @@
 
 .arkcode-terminal-tab-open {
     min-width: 0;
-    height: 30px;
-    padding: 0 2px 0 9px;
+    height: 32px;
+    padding: 0 6px;
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     color: var(--arkcode-agents-text-soft);
     border: 0;
-    border-radius: 6px;
+    border-radius: 4px;
     background: transparent;
     font: inherit;
     font-size: 12px;
@@ -187,15 +187,15 @@
 }
 
 .arkcode-terminal-tab-close {
-    width: 26px;
-    height: 26px;
-    margin-right: 2px;
+    width: 24px;
+    height: 24px;
+    margin-right: 4px;
     display: grid;
     flex: none;
     place-items: center;
     color: var(--arkcode-agents-muted);
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
     cursor: pointer;
     opacity: 0;
@@ -217,13 +217,13 @@
 }
 
 .arkcode-terminal-sidebar-settings {
-    min-height: 50px;
+    min-height: 32px;
     margin-top: auto;
-    padding: 0 16px;
+    padding: 0 12px;
     display: flex;
     flex: none;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     color: var(--arkcode-agents-muted);
     border: 0;
     border-top: 1px solid var(--arkcode-agents-line-soft);
@@ -270,8 +270,8 @@
 }
 
 .arkcode-terminal-head {
-    min-height: 36px;
-    padding: 0 10px 0 14px;
+    min-height: 28px;
+    padding: 0 8px 0 12px;
     display: flex;
     flex: none;
     align-items: center;
@@ -296,7 +296,7 @@
 .arkcode-terminal-heading h2 {
     margin: 0;
     overflow: hidden;
-    font-size: 13px;
+    font-size: 16px;
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -305,7 +305,7 @@
 .arkcode-terminal-path {
     min-width: 0;
     max-width: 42%;
-    margin-left: 2px;
+    margin-left: 4px;
     overflow: hidden;
     color: var(--arkcode-agents-muted-2);
     font-size: 11px;
@@ -358,17 +358,17 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
 }
 
 .arkcode-terminal-toolbar > button {
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
     display: grid;
     place-items: center;
     color: var(--arkcode-agents-muted);
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
     cursor: pointer;
 }
@@ -392,7 +392,7 @@
 .arkcode-terminal-pane {
     position: absolute;
     inset: 0;
-    padding: 8px 10px 10px 14px;
+    padding: 8px 8px 8px 12px;
 }
 
 .arkcode-terminal-pane[hidden] {
@@ -420,7 +420,7 @@
     right: 10px;
     width: max-content;
     max-width: min(360px, calc(100% - 20px));
-    padding: 7px 8px 7px 11px;
+    padding: 6px 8px 6px 12px;
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -441,13 +441,13 @@
 .arkcode-terminal-notice > span {
     min-width: 0;
     flex: 1;
-    padding-top: 2px;
+    padding-top: 4px;
     overflow-wrap: anywhere;
 }
 
 .arkcode-terminal-notice > button {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     flex: none;
     display: grid;
     place-items: center;
@@ -469,7 +469,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
+    gap: 8px;
     color: var(--arkcode-agents-muted);
     text-align: center;
 }
@@ -481,7 +481,7 @@
     place-items: center;
     color: var(--arkcode-agents-text-soft);
     border: 1px solid var(--arkcode-agents-line);
-    border-radius: 12px;
+    border-radius: 8px;
     background: var(--arkcode-agents-surface);
 }
 
@@ -496,7 +496,7 @@
     max-width: 340px;
     margin: 0;
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.5;
 }
 
 .arkcode-terminal-empty > button {
@@ -508,7 +508,7 @@
     gap: 6px;
     color: var(--arkcode-agents-accent-ink);
     border: 0;
-    border-radius: 6px;
+    border-radius: 4px;
     background: var(--arkcode-agents-accent);
     font: inherit;
     font-size: 12px;
@@ -521,7 +521,7 @@
 
 @media (max-width: 760px) {
     .arkcode-terminal-head {
-        padding: 0 6px 0 10px;
+        padding: 0 6px 0 8px;
     }
 
     .arkcode-terminal-status {
@@ -529,7 +529,7 @@
     }
 
     .arkcode-terminal-pane {
-        padding: 6px 6px 6px 10px;
+        padding: 6px 6px 6px 8px;
     }
 }
 
@@ -543,13 +543,13 @@
 }
 
 .arkcode-terminal-settings-notice {
-    padding: 7px 9px;
+    padding: 6px 8px;
     display: flex;
     align-items: flex-start;
-    gap: 7px;
+    gap: 6px;
     color: var(--arkcode-agents-text-soft);
     border: 1px solid var(--arkcode-agents-line);
-    border-radius: 7px;
+    border-radius: 6px;
     background: var(--arkcode-agents-surface-2);
     font-size: var(--arkcode-agents-font-dense);
     line-height: 1.5;
@@ -562,7 +562,7 @@
 
 .arkcode-terminal-settings-notice > svg {
     flex: none;
-    margin-top: 2px;
+    margin-top: 4px;
 }
 
 .arkcode-terminal-settings-notice > span {
@@ -575,7 +575,7 @@
     margin: 0;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     color: var(--arkcode-agents-muted);
     font-size: var(--arkcode-agents-font-dense);
 }
@@ -587,7 +587,7 @@
 .arkcode-terminal-settings-section {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
 }
 
 .arkcode-terminal-settings-section > h3 {
@@ -620,11 +620,11 @@
 .arkcode-terminal-settings-field select,
 .arkcode-terminal-settings-textarea {
     width: 100%;
-    min-height: 30px;
-    padding: 5px 8px;
+    min-height: 28px;
+    padding: 0 8px;
     color: var(--arkcode-agents-text);
     border: 1px solid var(--arkcode-agents-line);
-    border-radius: 7px;
+    border-radius: 4px;
     background: var(--arkcode-agents-input);
     font: inherit;
     font-size: var(--arkcode-agents-font-dense);
@@ -632,6 +632,7 @@
 
 .arkcode-terminal-settings-textarea {
     min-height: 56px;
+    padding: 8px;
     resize: vertical;
     font-family: var(--arkcode-agents-mono-family);
 }
@@ -646,7 +647,7 @@
 .arkcode-terminal-settings-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 120px;
-    gap: 10px;
+    gap: 8px;
     align-items: start;
 }
 
@@ -659,7 +660,7 @@
     margin: 0;
     color: var(--arkcode-agents-muted-2);
     font-size: var(--arkcode-agents-font-caption);
-    line-height: 1.6;
+    line-height: 1.5;
 }
 
 @media (max-width: 760px) {

@@ -1,12 +1,12 @@
 import * as React from 'react';
-import type { ExtensionsResponse, GlobalSettings, McpServerView, McpServersResponse, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
+import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, McpServersResponse, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
-const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-function closestThinkingLevel(levels: readonly GlobalSettings['thinkingLevel'][] | undefined, requested: GlobalSettings['thinkingLevel']): GlobalSettings['thinkingLevel'] {
+export function closestThinkingLevel(levels: readonly GlobalSettings['thinkingLevel'][] | undefined, requested: GlobalSettings['thinkingLevel']): GlobalSettings['thinkingLevel'] {
     const supported = levels?.length ? levels : THINKING_LEVELS;
     if (supported.includes(requested)) {
         return requested;
@@ -20,10 +20,10 @@ function closestThinkingLevel(levels: readonly GlobalSettings['thinkingLevel'][]
 
 const pendingNote = 'This section is a placeholder for the settings phase; the runtime commands already exist in AgentsService.';
 
-function SectionShell(props: { title: string; description?: string; icon?: AgentsIconName; action?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
+export function SectionShell(props: { title: string; description?: string; icon?: AgentsIconName; action?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
     return <section className="arkcode-agents-settings-section">
         <div className="arkcode-agents-settings-section-title">
-            <AgentsIcon name={props.icon ?? 'info'} size={15} />
+            <AgentsIcon name={props.icon ?? 'info'} size={16} />
             <div><h3>{props.title}</h3><p>{props.description ?? pendingNote}</p></div>
             {props.action && <div className="arkcode-agents-settings-section-action">{props.action}</div>}
         </div>
@@ -35,22 +35,22 @@ function describeError(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
 }
 
-function errorText(reason: unknown): string {
+export function errorText(reason: unknown): string {
     return describeError(reason) || 'The agents service rejected the request.';
 }
 
-function SettingsToggle(props: { checked: boolean; label: string; disabled?: boolean; onChange: (checked: boolean) => void }): React.ReactElement {
+export function SettingsToggle(props: { checked: boolean; label: string; disabled?: boolean; onChange: (checked: boolean) => void }): React.ReactElement {
     return <button type="button" role="switch" aria-label={props.label} aria-checked={props.checked} disabled={props.disabled} className={`arkcode-agents-settings-toggle ${props.checked ? 'enabled' : ''}`} onClick={() => props.onChange(!props.checked)}><span /></button>;
 }
 
-function ToggleRow(props: { title: string; description: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }): React.ReactElement {
+export function ToggleRow(props: { title: string; description: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }): React.ReactElement {
     return <div className="arkcode-agents-settings-toggle-row">
         <div><strong>{props.title}</strong><span>{props.description}</span></div>
         <SettingsToggle checked={props.checked} disabled={props.disabled} label={props.title} onChange={props.onChange} />
     </div>;
 }
 
-function Field(props: { label: string; children: React.ReactNode; hint?: string; plain?: boolean }): React.ReactElement {
+export function Field(props: { label: string; children: React.ReactNode; hint?: string; plain?: boolean }): React.ReactElement {
     const content = <>
         <span>{props.label}</span>
         {props.children}
@@ -61,7 +61,11 @@ function Field(props: { label: string; children: React.ReactNode; hint?: string;
         : <label className="arkcode-agents-settings-field">{content}</label>;
 }
 
-function SettingsModelSelect(props: { models: ModelOption[]; value: string; disabled?: boolean; onChange: (value: string) => void }): React.ReactElement {
+/**
+ * Model picker shared by the settings sections. `inheritLabel` adds a first entry that clears the
+ * selection, for settings where an empty value follows the Session model.
+ */
+export function SettingsModelSelect(props: { models: ModelOption[]; value: string; disabled?: boolean; ariaLabel?: string; inheritLabel?: string; onChange: (value: string) => void }): React.ReactElement {
     const [open, setOpen] = React.useState(false);
     const [query, setQuery] = React.useState('');
     const rootRef = React.useRef<HTMLDivElement>(null);
@@ -95,17 +99,31 @@ function SettingsModelSelect(props: { models: ModelOption[]; value: string; disa
             type="button"
             className="arkcode-agents-model-trigger"
             disabled={props.disabled}
-            aria-label="Default model"
+            aria-label={props.ariaLabel ?? 'Model'}
             aria-haspopup="listbox"
             aria-expanded={open}
             onClick={() => setOpen(current => !current)}
         >
-            <span>{selected?.name || props.value || 'Select model…'}</span>
+            <span>{selected?.name || (props.inheritLabel && !props.value ? props.inheritLabel : props.value || 'Select model…')}</span>
             <AgentsIcon name="chevron-down" size={12} />
         </button>
         {open && <div className="arkcode-agents-model-popover">
             <input autoFocus type="search" value={query} placeholder="Search models" aria-label="Search models" onChange={event => setQuery(event.target.value)} />
             <div className="arkcode-agents-model-list" role="listbox" aria-label="Models">
+                {props.inheritLabel && !query.trim() && <button
+                    type="button"
+                    role="option"
+                    aria-selected={!props.value}
+                    className={!props.value ? 'active' : undefined}
+                    onClick={() => {
+                        props.onChange('');
+                        setOpen(false);
+                        setQuery('');
+                    }}
+                >
+                    <span>{props.inheritLabel}</span>
+                    <small>Use the session model and thinking level</small>
+                </button>}
                 {matches.map(model => <button
                     type="button"
                     role="option"
@@ -192,7 +210,14 @@ function SettingsProviderSelect(props: { providers: ProviderOption[]; value: str
     </div>;
 }
 
+function cacheRetentionDefault(settings: GlobalSettings | undefined): CacheRetentionValue | undefined {
+    // The service sends the saved default with the global settings; the shared type omits the field.
+    const value = (settings as (GlobalSettings & { cacheRetention?: unknown }) | undefined)?.cacheRetention;
+    return value === 'short' || value === 'long' ? value : undefined;
+}
+
 export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
+    const clientState = useAgentsClientState(props.client);
     const [settings, setSettings] = React.useState<GlobalSettings>();
     const [systemPrompt, setSystemPrompt] = React.useState('');
     const [savedPrompt, setSavedPrompt] = React.useState('');
@@ -210,6 +235,13 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
     const [defaultsNotice, setDefaultsNotice] = React.useState<string>();
     const [conversationNotice, setConversationNotice] = React.useState<string>();
     const [conversationError, setConversationError] = React.useState<string>();
+    const [promptPreviewOpen, setPromptPreviewOpen] = React.useState(false);
+    const [promptPreviewBusy, setPromptPreviewBusy] = React.useState(false);
+    const [promptPreviewError, setPromptPreviewError] = React.useState<string>();
+    const [retentionBusy, setRetentionBusy] = React.useState(false);
+    const [retentionNotice, setRetentionNotice] = React.useState<string>();
+    const [retentionError, setRetentionError] = React.useState<string>();
+    const cacheRetention = clientState.cacheRetentionDefault ?? cacheRetentionDefault(settings);
 
     const applySettings = React.useCallback((value: GlobalSettings) => {
         setSettings(value);
@@ -294,6 +326,32 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
         }).finally(() => setDefaultsBusy(false));
     };
 
+    const loadSystemPromptPreview = (): void => {
+        setPromptPreviewBusy(true);
+        setPromptPreviewError(undefined);
+        void props.client.loadSystemPrompt()
+            .catch(reason => setPromptPreviewError(errorText(reason)))
+            .finally(() => setPromptPreviewBusy(false));
+    };
+
+    const togglePromptPreview = (): void => {
+        const next = !promptPreviewOpen;
+        setPromptPreviewOpen(next);
+        if (next && !clientState.systemPrompt && !promptPreviewBusy) {
+            loadSystemPromptPreview();
+        }
+    };
+
+    const saveCacheRetention = (value: CacheRetentionValue): void => {
+        setRetentionBusy(true);
+        setRetentionError(undefined);
+        setRetentionNotice(undefined);
+        void props.client.saveCacheRetentionDefault(value).then(
+            () => setRetentionNotice('Prompt cache retention saved. Sessions using the default pick it up on their next request.'),
+            reason => setRetentionError(errorText(reason))
+        ).finally(() => setRetentionBusy(false));
+    };
+
     return <>
         <SectionShell icon="wrench" title="System prompt" description="Additional instructions shared by every workspace. Changes apply to newly opened sessions.">
             {!settings && !promptError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
@@ -312,6 +370,25 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
                 </div>
             </div>}
             {promptError && <div className="arkcode-agents-settings-error" role="alert">{promptError}</div>}
+            <div className="arkcode-agents-parity-inline">
+                <button type="button" className="arkcode-agents-settings-secondary" aria-expanded={promptPreviewOpen} onClick={togglePromptPreview}>
+                    <AgentsIcon name={promptPreviewOpen ? 'chevron-up' : 'chevron-down'} size={14} />{promptPreviewOpen ? 'Hide the effective system prompt' : 'Preview the effective system prompt'}
+                </button>
+                {promptPreviewOpen && <button type="button" className="arkcode-agents-settings-secondary" disabled={promptPreviewBusy} onClick={loadSystemPromptPreview}>
+                    <AgentsIcon name="refresh" size={14} />{promptPreviewBusy ? 'Loading…' : 'Reload preview'}
+                </button>}
+            </div>
+            {promptPreviewOpen && <div className="arkcode-agents-parity-preview">
+                <p className="arkcode-agents-settings-muted">The preview contains the runtime instructions, the tool list, the context files and the shared append content a new session receives.</p>
+                <div className="arkcode-agents-parity-files">
+                    <span>Optional replacement file</span>
+                    <code>{clientState.systemPrompt?.systemPromptPath || 'None'}</code>
+                    <span>Optional append file</span>
+                    <code>{clientState.systemPrompt?.appendSystemPromptPath || 'None'}</code>
+                </div>
+                <pre className="arkcode-agents-parity-pre">{promptPreviewBusy ? 'Loading the effective prompt…' : clientState.systemPrompt?.content || 'Reload the preview to read the effective prompt.'}</pre>
+            </div>}
+            {promptPreviewError && <div className="arkcode-agents-settings-error" role="alert">{promptPreviewError}</div>}
         </SectionShell>
         <SectionShell icon="wrench" title="Agent defaults" description="Conversation behavior shared by all workspaces.">
             {!settings && !defaultsError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
@@ -353,6 +430,22 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
                 </div>
             </div>}
             {defaultsError && <div className="arkcode-agents-settings-error" role="alert">{defaultsError}</div>}
+        </SectionShell>
+        <SectionShell icon="clock" title="Prompt cache retention" description="How long a provider keeps the prompt cache entry each model request writes. A session can override this value in its information panel.">
+            <div className="arkcode-agents-settings-form">
+                <Field label="Default retention" hint="Sent with every model request that has no session override.">
+                    <select value={cacheRetention ?? ''} disabled={retentionBusy} onChange={event => saveCacheRetention(event.target.value as CacheRetentionValue)}>
+                        <option value="" disabled>Select a retention…</option>
+                        <option value="short">short</option>
+                        <option value="long">long</option>
+                    </select>
+                </Field>
+                <div className="arkcode-agents-settings-actions">
+                    {retentionBusy && <span className="arkcode-agents-settings-muted">Saving…</span>}
+                    {retentionNotice && <span className="arkcode-agents-settings-notice">{retentionNotice}</span>}
+                </div>
+            </div>
+            {retentionError && <div className="arkcode-agents-settings-error" role="alert">{retentionError}</div>}
         </SectionShell>
         <SectionShell icon="eye" title="Conversation display" description="How conversations and Markdown render in Ark Code.">
             {!settings && !conversationError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
@@ -428,7 +521,7 @@ function AuthFlowView(props: { flow: SubscriptionAuthFlow; service: AgentsSettin
                 <p>{event.instructions || 'Use the provider sign-in page to complete the login.'}</p>
                 <div className="arkcode-agents-auth-link-actions">
                     <button type="button" className="arkcode-agents-auth-open" title={event.url} onClick={() => void props.service.openExternal(event.url!).catch(() => undefined)}>
-                        <AgentsIcon name="link" size={13} />Open sign-in page
+                        <AgentsIcon name="link" size={14} />Open sign-in page
                     </button>
                     <button type="button" className="arkcode-agents-auth-copy" onClick={() => {
                         if (!navigator.clipboard) {
@@ -439,7 +532,7 @@ function AuthFlowView(props: { flow: SubscriptionAuthFlow; service: AgentsSettin
                             window.setTimeout(() => setCopied(current => current === event.id ? undefined : current), 1500);
                         }, () => undefined);
                     }}>
-                        <AgentsIcon name={copied === event.id ? 'check' : 'copy'} size={13} />{copied === event.id ? 'Copied' : 'Copy link'}
+                        <AgentsIcon name={copied === event.id ? 'check' : 'copy'} size={14} />{copied === event.id ? 'Copied' : 'Copy link'}
                     </button>
                 </div>
             </div>}
@@ -864,7 +957,7 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                     </div>
                     <div className="arkcode-agents-model-preferences-actions">
                         <label className="arkcode-agents-model-search">
-                            <AgentsIcon name="search" size={13} />
+                            <AgentsIcon name="search" size={12} />
                             <input type="search" value={modelSearch} placeholder="Search models" aria-label="Search models" onChange={event => setModelSearch(event.target.value)} />
                         </label>
                         <button
@@ -875,7 +968,7 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                             disabled={busy || refreshing || !manageProvider}
                             onClick={() => void refreshCatalog(manageProvider, true)}
                         >
-                            <AgentsIcon name="refresh" size={13} className={refreshing ? 'arkcode-agents-auth-spinner' : undefined} />
+                            <AgentsIcon name="refresh" size={14} className={refreshing ? 'arkcode-agents-auth-spinner' : undefined} />
                             {refreshing ? 'Refreshing…' : 'Refresh models'}
                         </button>
                     </div>
@@ -999,8 +1092,14 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
 
     const refresh = (): void => {
         setRefreshing(true);
+        setError(undefined);
         setNotice(undefined);
-        void load().finally(() => setRefreshing(false));
+        void props.service.reloadSkills().then(result => {
+            setNotice(result.reloaded > 0
+                ? `Skills reloaded. ${result.reloaded} idle ${result.reloaded === 1 ? 'session uses' : 'sessions use'} the updated set.`
+                : 'Skills reloaded. New sessions use the updated set.');
+            return load();
+        }, reason => setError(errorText(reason))).finally(() => setRefreshing(false));
     };
 
     const enabledSkills = data ? [...data.builtin, ...data.global, ...data.workspace].filter(skill => skill.enabled) : [];
@@ -1043,7 +1142,7 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
                     <code className="arkcode-agents-skill-path" title={skill.location}>{skill.location}</code>
                 </div>
                 <button type="button" className="arkcode-agents-settings-secondary arkcode-agents-skill-view" aria-expanded={open} onClick={() => setExpanded(open ? undefined : key)}>
-                    <AgentsIcon name={open ? 'eye-off' : 'eye'} size={13} />{open ? 'Hide' : 'View'}
+                    <AgentsIcon name={open ? 'eye-off' : 'eye'} size={14} />{open ? 'Hide' : 'View'}
                 </button>
                 {open && <div className="arkcode-agents-skill-details">
                     <dl>
@@ -1067,8 +1166,8 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
                     <span>Estimated context <strong>~{estimatedTokens.toLocaleString()}</strong> tokens</span>
                 </> : <span>{refreshing ? 'Loading skills' : 'Skills unavailable'}</span>}
             </div>
-            <button type="button" className="arkcode-agents-settings-secondary" disabled={busy || refreshing} onClick={refresh}>
-                <AgentsIcon name="refresh" size={13} />{refreshing ? 'Refreshing…' : 'Refresh'}
+            <button type="button" className="arkcode-agents-settings-secondary" title="Reload skill files and refresh the idle sessions that use them" disabled={busy || refreshing} onClick={refresh}>
+                <AgentsIcon name="refresh" size={14} />{refreshing ? 'Reloading…' : 'Reload skills'}
             </button>
         </div>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
@@ -1090,11 +1189,16 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
 }
 
 export function McpSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
+    const clientState = useAgentsClientState(props.client);
     const [data, setData] = React.useState<McpServersResponse>();
     const [busy, setBusy] = React.useState<string>();
     const [refreshing, setRefreshing] = React.useState(false);
     const [preferencesBusy, setPreferencesBusy] = React.useState(false);
     const [error, setError] = React.useState<string>();
+    const [notice, setNotice] = React.useState<string>();
+    const [browserBusy, setBrowserBusy] = React.useState(false);
+    const browserPolls = React.useRef(0);
+    const browser = clientState.mcpBrowser;
 
     const load = React.useCallback(async (): Promise<void> => {
         try {
@@ -1109,15 +1213,59 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
         void load();
     }, [load]);
 
+    React.useEffect(() => {
+        void props.client.loadMcpBrowserStatus().catch(reason => setError(errorText(reason)));
+    }, [props.client]);
+
+    // The installer runs inside the service; the status poll ends when it reports a terminal state.
+    React.useEffect(() => {
+        if (props.active === false || browser?.state !== 'installing') {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            if (browserPolls.current >= 200) {
+                window.clearInterval(timer);
+                setNotice('Status polling stopped. Use Check status to read the installer state.');
+                return;
+            }
+            browserPolls.current += 1;
+            void props.client.loadMcpBrowserStatus().catch(() => undefined);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [browser?.state, props.active, props.client]);
+
     const refresh = (): void => {
         setRefreshing(true);
+        setNotice(undefined);
         void load().finally(() => setRefreshing(false));
     };
 
     const toggle = (name: string, enabled: boolean): void => {
         setBusy(name);
         setError(undefined);
+        setNotice(undefined);
         void props.service.setMcpEnabled(name, enabled).then(() => load(), reason => setError(errorText(reason))).finally(() => setBusy(undefined));
+    };
+
+    const toggleAdvanced = (name: string, enabled: boolean): void => {
+        setBusy(name);
+        setError(undefined);
+        setNotice(undefined);
+        void props.client.setMcpAdvanced(name, enabled).then(() => {
+            setNotice(`${name} advanced capabilities ${enabled ? 'enabled' : 'disabled'}.`);
+            return load();
+        }, reason => setError(errorText(reason))).finally(() => setBusy(undefined));
+    };
+
+    const installBrowser = (): void => {
+        browserPolls.current = 0;
+        setBrowserBusy(true);
+        setError(undefined);
+        setNotice(undefined);
+        void props.client.installMcpBrowser().then(
+            () => setNotice('Browser runtime installation started. The status updates while this section is open.'),
+            reason => setError(errorText(reason))
+        ).finally(() => setBrowserBusy(false));
     };
 
     const stateLabel = (server: McpServerView): string => {
@@ -1136,7 +1284,7 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
         title="MCP servers"
         description="Servers available to the Agent. Server definitions are managed in the runtime MCP configuration."
         action={<button type="button" className="arkcode-agents-settings-secondary" disabled={refreshing || Boolean(busy)} onClick={refresh}>
-            <AgentsIcon name="refresh" size={13} />{refreshing ? 'Refreshing…' : 'Refresh'}
+            <AgentsIcon name="refresh" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}
         </button>}
     >
         {data && <>
@@ -1155,21 +1303,49 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
                 </div>
                 <div className="arkcode-agents-mcp-meta">
                     <span><em>Source</em><strong>{sourceLabel(server.source)}</strong></span>
-                    <span><em>Transport</em><strong>{server.transport || '—'}</strong></span>
+                    <span className="arkcode-agents-mcp-transport"><em>Transport</em><strong>{server.transport || '—'}</strong></span>
                     <span><em>Exposure</em><strong>{server.exposure || '—'}</strong></span>
                     <span><em>Registered actions</em><strong>{server.tools.length}</strong></span>
                 </div>
-                {server.advanced && <div className="arkcode-agents-mcp-advanced">
-                    <div><strong>Advanced capabilities</strong><span>Storage, network, DevTools, vision and configuration actions.</span></div>
-                    <span className={`arkcode-agents-settings-status ${server.enabled ? 'enabled' : 'disabled'}`}>{server.enabled ? 'Enabled' : 'Disabled'}</span>
+                {server.name === 'playwright' && <div className="arkcode-agents-mcp-advanced">
+                    <div><strong>Advanced capabilities</strong><span>{server.enabled ? 'Storage, network, DevTools, vision and configuration actions.' : 'Enable playwright to change advanced capabilities.'}</span></div>
+                    <SettingsToggle checked={server.advanced} disabled={!server.enabled || refreshing || Boolean(busy)} label={`${server.advanced ? 'Disable' : 'Enable'} advanced capabilities of ${server.name}`} onChange={checked => toggleAdvanced(server.name, checked)} />
                 </div>}
                 {server.tools.length > 0 && <p className="arkcode-agents-settings-muted">Tools: {server.tools.join(', ')}</p>}
                 {server.diagnostics.map((message, index) => <div className="arkcode-agents-settings-error" key={index}>{message}</div>)}
             </div>)}</div> : <p className="arkcode-agents-settings-muted">No MCP servers are configured. Add entries to <code>~/.arkcode/mcp.json</code> or the workspace <code>.pi/mcp.json</code>.</p>}
+            {data.servers.some(server => server.name === 'playwright') && <div className="arkcode-agents-parity-browser">
+                <div className="arkcode-agents-parity-row">
+                    <div className="arkcode-agents-parity-row-main">
+                        <strong>Browser runtime</strong>
+                        <span>{browserLabel(browser)}{browser?.version ? ` · ${browser.version}` : ''}</span>
+                        {browser?.directory && <code className="arkcode-agents-parity-path">{browser.directory}</code>}
+                    </div>
+                    <div className="arkcode-agents-parity-row-actions">
+                        <button type="button" className="arkcode-agents-settings-secondary" disabled={browserBusy || refreshing || Boolean(busy)} onClick={() => void props.client.loadMcpBrowserStatus().catch(reason => setError(errorText(reason)))}>
+                            <AgentsIcon name="refresh" size={14} />Check status
+                        </button>
+                        <button type="button" className="arkcode-agents-settings-secondary" disabled={browserBusy || browser?.state === 'installed' || browser?.state === 'installing'} onClick={installBrowser}>
+                            <AgentsIcon name="package" size={14} />{browserBusy || browser?.state === 'installing' ? 'Installing…' : 'Install browser runtime'}
+                        </button>
+                    </div>
+                </div>
+                {browser?.state === 'failed' && browser.log && <pre className="arkcode-agents-parity-pre">{browser.log.slice(-1200)}</pre>}
+                {browser?.state !== 'installed' && browser?.state !== 'installing' && <p className="arkcode-agents-settings-muted">The playwright server needs the Chromium headless shell that the install action places in this directory. Enabling playwright before the runtime is installed leaves the server in a failed state.</p>}
+            </div>}
         </>}
+        {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {!data && !error && <div className="arkcode-agents-settings-loading">Loading MCP servers…</div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
     </SectionShell>;
+}
+
+function browserLabel(status: McpBrowserStatus | undefined): string {
+    if (!status) return 'Status unavailable';
+    if (status.state === 'installed') return 'Installed';
+    if (status.state === 'installing') return 'Installing';
+    if (status.state === 'failed') return 'Installation failed';
+    return 'Not installed';
 }
 
 export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
@@ -1212,14 +1388,14 @@ export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): Re
                     <span><strong>{toolCount}</strong> registered tools</span>
                 </> : <span>{busy ? 'Loading extensions' : 'Extensions unavailable'}</span>}
             </div>
-            <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={refresh}>
-                <AgentsIcon name="refresh" size={13} />{busy ? 'Refreshing…' : 'Refresh'}
+            <button type="button" className="arkcode-agents-settings-secondary" title="Reload extension files and refresh the idle sessions that use them" disabled={busy} onClick={refresh}>
+                <AgentsIcon name="refresh" size={14} />{busy ? 'Reloading…' : 'Reload extensions'}
             </button>
         </div>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {data && <SectionShell icon="puzzle" title="Installed extensions" description="Extensions in the user extension directory. Extension tools become available to the Agent in new sessions.">
             {data.extensions.length > 0 ? <div className="arkcode-agents-extension-list">{data.extensions.map(extension => <div className="arkcode-agents-extension-row" key={extension.path}>
-                <span className="arkcode-agents-extension-icon" title="User extension"><AgentsIcon name="puzzle" size={13} /></span>
+                <span className="arkcode-agents-extension-icon" title="User extension"><AgentsIcon name="puzzle" size={16} /></span>
                 <div className="arkcode-agents-extension-copy">
                     <div className="arkcode-agents-skill-title">
                         <strong>{extension.name}</strong>
@@ -1240,9 +1416,9 @@ export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): Re
         </SectionShell>}
         {data && <SectionShell icon="package" title="Install directory" description="Ark Code loads one level of files and folders from this directory. A folder uses index.ts or a package.json with an extensions entry.">
             <div className="arkcode-agents-extension-row">
-                <span className="arkcode-agents-extension-icon" title="Install directory"><AgentsIcon name="package" size={13} /></span>
+                <span className="arkcode-agents-extension-icon" title="Install directory"><AgentsIcon name="package" size={16} /></span>
                 <div className="arkcode-agents-extension-copy">
-                    <code className="arkcode-agents-skill-path" title={data.directory}>{data.directory}</code>
+                    <code className="arkcode-agents-skill-path arkcode-agents-extension-install-path" title={data.directory}>{data.directory}</code>
                     <p>Place a TypeScript file here, then create a new session. Use Refresh after changing files to reload idle sessions.</p>
                 </div>
             </div>

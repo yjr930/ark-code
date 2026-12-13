@@ -23,6 +23,8 @@ export {
 export { ConversationView, type ConversationViewProps } from './conversation/conversation-view';
 export { AgentsComposer, type AgentsComposerProps } from './conversation/composer';
 export { MessageView, type MessageViewProps } from './conversation/message';
+export { ApprovalCard, type ApprovalCardProps } from './conversation/approval-card';
+export { BackgroundQuestions, type BackgroundQuestionsProps } from './conversation/background-questions';
 export { TurnView, type TurnViewProps } from './conversation/turn';
 export { ToolCallRow, CompactOverview, MessageTime, type QuestionHandlers, type ToolCallRowProps } from './conversation/tool-call';
 export { QuestionCard, type QuestionCardProps } from './conversation/question-card';

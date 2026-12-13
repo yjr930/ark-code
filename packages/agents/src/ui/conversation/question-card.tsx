@@ -46,7 +46,7 @@ export function QuestionCard(props: QuestionCardProps): React.ReactElement {
     const stateLabel = group.status === 'pending' ? 'Waiting' : group.status === 'answered' ? 'Answered' : 'Unanswered';
     return <article className={`arkcode-agents-question-card ${group.status}`} data-question-tool-call={group.toolCallId}>
         <header className="arkcode-agents-question-header">
-            <span className="arkcode-agents-question-icon"><AgentsIcon name="question" size={15} /></span>
+            <span className="arkcode-agents-question-icon"><AgentsIcon name="question" size={16} /></span>
             <div className="arkcode-agents-question-title">
                 <strong>{group.token ? `${group.token} · Question` : 'Question'}</strong>
                 <span>{group.mode === 'background' ? 'Answer when you have time' : 'Answer to continue'}</span>
@@ -73,7 +73,7 @@ export function QuestionCard(props: QuestionCardProps): React.ReactElement {
                                 onClick={() => toggle(index, option.label, question.multiSelect)}
                                 key={option.label}
                             >
-                                <span className="arkcode-agents-question-option-mark">{selected && <AgentsIcon name="check" size={11} />}</span>
+                                <span className="arkcode-agents-question-option-mark">{selected && <AgentsIcon name="check" size={12} />}</span>
                                 <span className="arkcode-agents-question-option-copy">
                                     <strong>{option.label}</strong>
                                     {option.description && <small>{option.description}</small>}

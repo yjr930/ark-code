@@ -32,6 +32,11 @@
  *                                Start the target version with the workspace directory.
  *   switch <name> [--cdp <port>]
  *                                Start the version through the same path as `start`.
+ *   preview [workspace] [--cdp <port>] [--label <name>]
+ *                                Snapshot the current app/lib build as versions/<label> and start it
+ *                                as a second instance beside the running one. The default label is
+ *                                <app version>-preview, for example 0.6.2-dev.1-preview. The command
+ *                                leaves the running instances in place and prints the stop command.
  *   rollback [--to <name>] [--cdp <port>]
  *                                Start the backup version (or the chosen version).
  *   update ide [--to <version>] [--check] [--allow-prerelease] [--wait] [--rollback]
@@ -1446,7 +1451,7 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         const running = live.map(instanceSummary);
         if (exitOnFailure) {
             process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-            process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, or run ${updateScriptName} to switch to ${name}.\n`);
+            process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, run ${updateScriptName} to switch to ${name}, or run preview to start a second instance.\n`);
             process.exit(1);
         }
         abort(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.`);
@@ -1548,6 +1553,29 @@ function electronCliFor(versionDirectory) {
 async function switchVersion(target, cdpPort) {
     const record = await startUserVersion(target, workspaceRoot, cdpPort);
     process.stdout.write(`${JSON.stringify({ action: 'started', switchedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins }, null, 2)}\n`);
+}
+
+/**
+ * Starts the current app/lib build as an extra instance beside the running ones.
+ * The default label carries the -preview suffix, so a preview never becomes the latest or backup
+ * role. A live instance with the same label answers already-running; otherwise snapshotVersion
+ * moves an older versions/<label> aside, which keeps repeated preview runs working.
+ */
+async function previewVersion(workspaceDirectory, cdpPort, label) {
+    const previewLabel = requireSemver(label ?? `${appVersion()}-preview`, 'preview --label');
+    const live = aliveInstances();
+    const existing = live.find(entry => entry.name === previewLabel);
+    if (existing) {
+        process.stdout.write(`${JSON.stringify({ action: 'already-running', ...instanceSummary(existing) }, null, 2)}\n`);
+        return;
+    }
+    if (live.length > 0) {
+        process.stderr.write(`Version ${live.map(entry => entry.name).join(', ')} is running. preview starts ${previewLabel} as a second instance and leaves them running.\n`);
+    }
+    await snapshotVersion(previewLabel, { preview: true });
+    const record = await startUserVersion(previewLabel, workspaceDirectory ?? workspaceRoot, cdpPort, { allowOtherInstances: true });
+    process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+    process.stdout.write(`node ${join(scriptDirectory, 'arkcode.mjs')} stop ${previewLabel}\n`);
 }
 
 function parseWaitSeconds(value) {
@@ -3254,6 +3282,17 @@ if (command === 'update') {
             await switchVersion(positional[0], parseCdpPort(options.cdp));
             break;
         }
+        case 'preview': {
+            const unknownPreviewOptions = Object.keys(options).filter(key => key !== 'cdp' && key !== 'label');
+            if (unknownPreviewOptions.length > 0) {
+                fail('preview takes only [workspace] [--cdp <port>] [--label <name>].');
+            }
+            if (positional.length > 1) {
+                fail('Usage: arkcode.mjs preview [workspace] [--cdp <port>] [--label <name>]');
+            }
+            await previewVersion(positional[0], parseCdpPort(options.cdp), options.label);
+            break;
+        }
         case 'rollback':
             await rollbackVersion(options);
             break;
@@ -3289,6 +3328,6 @@ if (command === 'update') {
             runPluginCommand(positional[0], positional[1], options);
             break;
         default:
-            fail('Usage: arkcode.mjs <create|build|finish|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
+            fail('Usage: arkcode.mjs <create|build|finish|preview|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
     }
 }

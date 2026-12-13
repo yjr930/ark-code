@@ -61,11 +61,12 @@ function lastUpdatedTooltip(value: string): string {
 }
 
 function SessionState(props: { status?: SessionStatusView; error?: string }): React.ReactElement | null {
-    if (props.error) return <span className="arkcode-agents-session-state error" title={props.error}><AgentsIcon name="warning" size={13} /></span>;
+    if (props.error) return <span className="arkcode-agents-session-state error" title={props.error}><AgentsIcon name="warning" size={12} /></span>;
     const status = props.status;
-    if (status?.waitingForAnswer) return <span className="arkcode-agents-session-state waiting" title="Waiting for an answer"><AgentsIcon name="question" size={13} /></span>;
-    if (status?.state === 'running') return <span className="arkcode-agents-session-state running" title="Running"><AgentsIcon name="loader" size={13} /></span>;
-    if (status?.state === 'error') return <span className="arkcode-agents-session-state error" title={status.errorMessage || 'Session error'}><AgentsIcon name="warning" size={13} /></span>;
+    if (status?.waitingForApproval) return <span className="arkcode-agents-session-state waiting" title="Waiting for approval"><AgentsIcon name="warning" size={12} /></span>;
+    if (status?.waitingForAnswer) return <span className="arkcode-agents-session-state waiting" title="Waiting for an answer"><AgentsIcon name="question" size={12} /></span>;
+    if (status?.state === 'running') return <span className="arkcode-agents-session-state running" title="Running"><AgentsIcon name="loader" size={12} /></span>;
+    if (status?.state === 'error') return <span className="arkcode-agents-session-state error" title={status.errorMessage || 'Session error'}><AgentsIcon name="warning" size={12} /></span>;
     if (status?.state === 'ready' && status.unread) return <span className="arkcode-agents-session-state unread" title="New output"><i /></span>;
     return null;
 }
@@ -93,6 +94,7 @@ interface SessionRowProps {
 function SessionRow(props: SessionRowProps): React.ReactElement {
     const { client, session, status, sessionError } = props;
     const { platform } = useAgentsUi();
+    const rowRef = React.useRef<HTMLDivElement>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [menuPoint, setMenuPoint] = React.useState<{ x: number; y: number }>();
     const [renameOpen, setRenameOpen] = React.useState(false);
@@ -105,20 +107,30 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
     const allPinned = props.selectedSessions.length > 0 && props.selectedSessions.every(item => item.pinned);
     const allArchived = props.selectedSessions.length > 0 && props.selectedSessions.every(item => item.archived);
 
-    const closeMenu = (): void => {
+    const closeMenu = (restoreFocus = false): void => {
         setMenuOpen(false);
         setMenuPoint(undefined);
+        if (restoreFocus) rowRef.current?.focus();
     };
+
+    /** Keeps the context menu inside the viewport for both pointer and keyboard placement. */
+    const clampMenuPoint = (x: number, y: number): { x: number; y: number } => ({
+        x: Math.max(4, Math.min(x, window.innerWidth - 196)),
+        y: Math.max(4, Math.min(y, window.innerHeight - 320))
+    });
 
     const openContextMenu = (event: React.MouseEvent<HTMLDivElement>): void => {
         event.preventDefault();
         props.onMenuTarget(session.id);
-        const width = 188;
-        const height = 300;
-        setMenuPoint({
-            x: Math.max(4, Math.min(event.clientX, window.innerWidth - width)),
-            y: Math.max(4, Math.min(event.clientY, window.innerHeight - height))
-        });
+        setMenuPoint(clampMenuPoint(event.clientX, event.clientY));
+        setMenuOpen(true);
+    };
+
+    /** The row keeps a tab stop so the menu is reachable without a pointer. */
+    const openKeyboardMenu = (): void => {
+        props.onMenuTarget(session.id);
+        const rect = rowRef.current?.getBoundingClientRect();
+        setMenuPoint(clampMenuPoint(rect ? rect.left + 16 : 16, rect ? rect.bottom - 4 : 16));
         setMenuOpen(true);
     };
 
@@ -126,7 +138,7 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
         setBusy(true);
         setError(undefined);
         void action()
-            .then(closeMenu)
+            .then(() => closeMenu())
             .catch(reason => setError(reason instanceof Error && reason.message ? reason.message : fallback))
             .finally(() => setBusy(false));
     };
@@ -154,19 +166,32 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
 
     return <>
         <div
+            ref={rowRef}
             className={`arkcode-agents-session-item ${props.active ? 'active' : ''} ${props.selected ? 'selected' : ''}`}
+            tabIndex={0}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
             draggable
             onContextMenu={openContextMenu}
+            onKeyDown={event => {
+                if (event.key === 'Enter' && event.altKey) {
+                    event.preventDefault();
+                    openKeyboardMenu();
+                } else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+                    event.preventDefault();
+                    openKeyboardMenu();
+                }
+            }}
             onDragStart={event => props.onDragStart(session.id, event)}
             onDragEnd={props.onDragEnd}
         >
             <button className="arkcode-agents-session-open" title={lastUpdatedTooltip(session.modified)} onClick={props.onSelect}>
-                {session.pinned && <AgentsIcon name="pin" size={10} className="arkcode-agents-session-pin" />}
+                {session.pinned && <AgentsIcon name="pin" size={12} className="arkcode-agents-session-pin" />}
                 <strong>{title}</strong>
                 <SessionState status={status} error={sessionError} />
             </button>
             <div className="arkcode-agents-session-actions">
-                {!session.archived && <button
+                <button
                     type="button"
                     className={`arkcode-agents-session-quick-action ${session.pinned ? 'active' : ''}`}
                     title={session.pinned ? `Unpin ${title}` : `Pin ${title}`}
@@ -177,68 +202,46 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
                         event.stopPropagation();
                         run(() => client.setSessionPinned(session.id, !session.pinned), 'Cannot update the session.');
                     }}
-                ><AgentsIcon name="pin" size={13} /></button>}
-                <button
-                    type="button"
-                    className="arkcode-agents-session-quick-action"
-                    title={session.archived ? `Restore ${title}` : `Archive ${title}`}
-                    aria-label={session.archived ? `Restore ${title}` : `Archive ${title}`}
-                    disabled={busy}
-                    onClick={event => {
-                        event.stopPropagation();
-                        run(() => client.setSessionArchived(session.id, !session.archived), 'Cannot update the session.');
+                ><AgentsIcon name="pin" size={14} /></button>
+            </div>
+            {menuOpen && <>
+                <button type="button" className="arkcode-agents-menu-scrim" title="Close menu" aria-label="Close menu" onClick={() => closeMenu()} />
+                <div
+                    className="arkcode-agents-row-actions"
+                    role="menu"
+                    aria-label={`Actions for ${title}`}
+                    style={menuPoint ? { position: 'fixed', left: menuPoint.x, top: menuPoint.y, right: 'auto' } : undefined}
+                    onKeyDown={event => {
+                        if (event.key === 'Escape') {
+                            event.stopPropagation();
+                            closeMenu(true);
+                        }
                     }}
-                ><AgentsIcon name={session.archived ? 'archive-restore' : 'archive'} size={13} /></button>
-                <div className="arkcode-agents-session-menu-root">
-                    <button
-                        type="button"
-                        className="arkcode-agents-row-menu-trigger"
-                        title={`Actions for ${title}`}
-                        aria-label={`Actions for ${title}`}
-                        aria-expanded={menuOpen}
-                        aria-haspopup="menu"
-                        onClick={() => {
-                            props.onMenuTarget(session.id);
-                            setMenuPoint(undefined);
-                            setMenuOpen(open => !open);
-                        }}
-                    ><AgentsIcon name="more" size={15} /></button>
-                    {menuOpen && <>
-                        <button type="button" className="arkcode-agents-menu-scrim" title="Close menu" aria-label="Close menu" onClick={closeMenu} />
-                        <div
-                            className="arkcode-agents-row-actions"
-                            role="menu"
-                            style={menuPoint ? { position: 'fixed', left: menuPoint.x, top: menuPoint.y, right: 'auto' } : undefined}
-                            onKeyDown={event => {
-                                if (event.key === 'Escape') closeMenu();
-                            }}
-                        >
-                            {bulk ? <>
-                                <div className="arkcode-agents-row-actions-heading">{props.selectedSessions.length} sessions selected</div>
-                                {menuItem(allPinned ? 'Unpin selected' : 'Pin selected', 'pin', () => {
-                                    run(() => props.onBulkPin(bulkIds, !allPinned), 'Cannot update the selected sessions.');
-                                }, { autoFocus: true })}
-                                {menuItem(allArchived ? 'Restore selected' : 'Archive selected', allArchived ? 'archive-restore' : 'archive', () => {
-                                    run(() => props.onBulkArchive(bulkIds, !allArchived), 'Cannot update the selected sessions.');
-                                })}
-                                {menuItem('Copy session links', 'link', () => copyLinks(props.selectedSessions))}
-                                {menuItem('Delete selected', 'trash', () => props.onBulkDelete(props.selectedSessions), { danger: true })}
-                            </> : <>
-                                {menuItem('Rename', 'pencil', () => setRenameOpen(true), { autoFocus: true })}
-                                {menuItem('Manage groups…', undefined, () => props.onManageGroups(session))}
-                                {menuItem('Copy session link', 'link', () => copyLinks([session]))}
-                                {!session.archived && menuItem(session.pinned ? 'Unpin' : 'Pin', 'pin', () => {
-                                    run(() => client.setSessionPinned(session.id, !session.pinned), 'Cannot update the session.');
-                                })}
-                                {menuItem(session.archived ? 'Restore' : 'Archive', session.archived ? 'archive-restore' : 'archive', () => {
-                                    run(() => client.setSessionArchived(session.id, !session.archived), 'Cannot update the session.');
-                                })}
-                                {menuItem('Delete', 'trash', () => setDeleteOpen(true), { danger: true })}
-                            </>}
-                        </div>
+                >
+                    {bulk ? <>
+                        <div className="arkcode-agents-row-actions-heading">{props.selectedSessions.length} sessions selected</div>
+                        {menuItem(allPinned ? 'Unpin selected' : 'Pin selected', 'pin', () => {
+                            run(() => props.onBulkPin(bulkIds, !allPinned), 'Cannot update the selected sessions.');
+                        }, { autoFocus: true })}
+                        {menuItem(allArchived ? 'Restore selected' : 'Archive selected', allArchived ? 'archive-restore' : 'archive', () => {
+                            run(() => props.onBulkArchive(bulkIds, !allArchived), 'Cannot update the selected sessions.');
+                        })}
+                        {menuItem('Copy session links', 'link', () => copyLinks(props.selectedSessions))}
+                        {menuItem('Delete selected', 'trash', () => props.onBulkDelete(props.selectedSessions), { danger: true })}
+                    </> : <>
+                        {menuItem('Rename', 'pencil', () => setRenameOpen(true), { autoFocus: true })}
+                        {menuItem('Manage groups…', undefined, () => props.onManageGroups(session))}
+                        {menuItem('Copy session link', 'link', () => copyLinks([session]))}
+                        {menuItem(session.pinned ? 'Unpin' : 'Pin', 'pin', () => {
+                            run(() => client.setSessionPinned(session.id, !session.pinned), 'Cannot update the session.');
+                        })}
+                        {menuItem(session.archived ? 'Restore' : 'Archive', session.archived ? 'archive-restore' : 'archive', () => {
+                            run(() => client.setSessionArchived(session.id, !session.archived), 'Cannot update the session.');
+                        })}
+                        {menuItem('Delete', 'trash', () => setDeleteOpen(true), { danger: true })}
                     </>}
                 </div>
-            </div>
+            </>}
         </div>
         {error && <div className="arkcode-agents-session-error" role="status">{error}</div>}
         {renameOpen && <AgentsNameDialog
@@ -266,7 +269,7 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
                 <button type="button" className="arkcode-agents-danger-button" disabled={busy} onClick={() => {
                     setDeleteOpen(false);
                     run(() => client.deleteSession(session.id), 'Cannot delete the session.');
-                }}><AgentsIcon name="trash" size={15} />Delete session</button>
+                }}><AgentsIcon name="trash" size={14} />Delete session</button>
             </>}
         >
             <div className="arkcode-agents-delete-session-name">{title}</div>
@@ -331,7 +334,7 @@ function SessionGroupsDialog(props: {
             {available.map(group => {
                 const checked = selected.includes(group.id);
                 return <button type="button" className={checked ? 'selected' : ''} aria-pressed={checked} key={group.id} onClick={() => setSelected(current => checked ? current.filter(id => id !== group.id) : [...current, group.id])}>
-                    <span>{checked ? <AgentsIcon name="check" size={13} /> : null}</span>
+                    <span>{checked ? <AgentsIcon name="check" size={12} /> : null}</span>
                     <AgentsIcon name="folder-plus" size={14} />
                     <strong>{group.name}</strong>
                 </button>;
@@ -353,7 +356,7 @@ function SessionGroupsDialog(props: {
                 }}
             />
             <button type="button" className="arkcode-agents-secondary-button" disabled={!newGroupName.trim() || creating || busy} onClick={() => void createGroup()}>
-                <AgentsIcon name="plus" size={13} />{creating ? 'Creating' : 'New group'}
+                <AgentsIcon name="plus" size={14} />{creating ? 'Creating' : 'New group'}
             </button>
         </div>
         {error && <div className="arkcode-agents-dialog-error" role="status">{error}</div>}
@@ -365,6 +368,8 @@ function SessionGroupSection(props: {
     client: AgentsClientStore;
     renderRow: (session: SessionInfo) => React.ReactElement;
     dropActive: boolean;
+    groupIndex: number;
+    groupCount: number;
     onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
     onDragLeave: (event: React.DragEvent<HTMLDivElement>) => void;
     onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
@@ -376,6 +381,8 @@ function SessionGroupSection(props: {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string>();
     const group = props.section.group;
+    const first = props.groupIndex <= 0;
+    const last = props.groupIndex >= props.groupCount - 1;
     const menuRef = React.useRef<HTMLDivElement>(null);
     React.useEffect(() => {
         if (props.dropActive) setOpen(true);
@@ -398,6 +405,14 @@ function SessionGroupSection(props: {
     if (!group && !props.section.label) {
         return <>{props.section.sessions.map(props.renderRow)}</>;
     }
+    const moveGroup = (direction: 'up' | 'down'): void => {
+        if (!group) return;
+        setBusy(true);
+        setError(undefined);
+        void props.client.moveSessionGroup(group.id, direction).catch(reason => {
+            setError(reason instanceof Error && reason.message ? reason.message : 'Cannot move the group.');
+        }).finally(() => setBusy(false));
+    };
     return <div
         className={`arkcode-agents-session-section ${props.dropActive ? 'drop-target' : ''}`}
         onDragOver={props.onDragOver}
@@ -416,8 +431,10 @@ function SessionGroupSection(props: {
                 <button type="button" className="arkcode-agents-row-menu-trigger" title={`Actions for ${group.name}`} aria-label={`Actions for ${group.name}`} aria-expanded={menuOpen} onClick={() => setMenuOpen(current => !current)}>
                     <AgentsIcon name="more" size={14} />
                 </button>
-                {menuOpen && <div className="arkcode-agents-row-actions" role="menu">
+                {menuOpen && <div className="arkcode-agents-row-actions" role="menu" aria-label={`Actions for ${group.name}`}>
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setRenameOpen(true); }}><AgentsIcon name="pencil" size={14} />Rename group</button>
+                    <button type="button" role="menuitem" disabled={first || busy} onClick={() => { setMenuOpen(false); moveGroup('up'); }}><AgentsIcon name="arrow-up" size={14} />Move up</button>
+                    <button type="button" role="menuitem" disabled={last || busy} onClick={() => { setMenuOpen(false); moveGroup('down'); }}><AgentsIcon name="arrow-down" size={14} />Move down</button>
                     <button type="button" role="menuitem" className="danger" onClick={() => { setMenuOpen(false); setDeleteOpen(true); }}><AgentsIcon name="trash" size={14} />Delete group</button>
                 </div>}
             </div>}
@@ -455,7 +472,7 @@ function SessionGroupSection(props: {
                         setError(reason instanceof Error && reason.message ? reason.message : 'Cannot delete the group.');
                         setBusy(false);
                     });
-                }}><AgentsIcon name="trash" size={15} />Delete group</button>
+                }}><AgentsIcon name="trash" size={14} />Delete group</button>
             </>}
         >
             <div className="arkcode-agents-delete-session-name">{group.name}</div>
@@ -560,7 +577,7 @@ export function SessionList(props: SessionListProps): React.ReactElement {
     };
 
     const handleDragStart = (sessionId: string, event: React.DragEvent<HTMLDivElement>): void => {
-        if ((event.target as HTMLElement).closest('.arkcode-agents-session-actions')) {
+        if ((event.target as HTMLElement).closest('.arkcode-agents-session-actions, .arkcode-agents-row-actions, .arkcode-agents-menu-scrim')) {
             event.preventDefault();
             return;
         }
@@ -700,6 +717,8 @@ export function SessionList(props: SessionListProps): React.ReactElement {
                     client={client}
                     renderRow={renderRow}
                     dropActive={dropTarget === section.key}
+                    groupIndex={section.group ? groups.findIndex(item => item.id === section.group?.id) : -1}
+                    groupCount={groups.length}
                     onDragOver={event => handleDragOver(section, event)}
                     onDragLeave={event => handleDragLeave(section, event)}
                     onDrop={event => handleDrop(section, event)}
@@ -710,7 +729,7 @@ export function SessionList(props: SessionListProps): React.ReactElement {
         </div>
         {!props.archivedOnly && archivedVisible && <div className="arkcode-agents-archived-sessions">
             <button type="button" className={`arkcode-agents-archived-label ${archivedVisible ? 'open' : ''}`} aria-expanded={archivedVisible} onClick={() => setArchivedVisible(!archivedVisible)}>
-                <AgentsIcon name="chevron-down" size={13} />
+                <AgentsIcon name="chevron-down" size={14} />
                 <span>Archived</span>
                 <small>{archived.length}</small>
             </button>
@@ -740,7 +759,7 @@ export function SessionList(props: SessionListProps): React.ReactElement {
             actions={<>
                 <button type="button" className="arkcode-agents-secondary-button" onClick={() => setBulkDelete(undefined)}>Cancel</button>
                 <button type="button" className="arkcode-agents-danger-button" disabled={bulkDeleteBusy} onClick={() => void deleteBulkSessions()}>
-                    <AgentsIcon name="trash" size={15} />{bulkDeleteBusy ? 'Deleting' : 'Delete selected'}
+                    <AgentsIcon name="trash" size={14} />{bulkDeleteBusy ? 'Deleting' : 'Delete selected'}
                 </button>
             </>}
         >

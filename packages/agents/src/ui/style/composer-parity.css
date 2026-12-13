@@ -1,0 +1,63 @@
+/* Parity layer: composer panels shared with the Web UI. */
+
+/* ----- queued placeholders ---------------------------------------------- */
+
+/* A prompt sent while the session runs shows up before the authoritative queue frame. */
+.arkcode-agents-queued-message.pending {
+    border: 1px dashed var(--arkcode-agents-line-soft);
+}
+
+.arkcode-agents-queued-message.pending .arkcode-agents-queue-mode {
+    color: var(--arkcode-agents-muted);
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-agents-queue-pending {
+    align-items: center;
+    color: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-agents-queue-pending > span {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--arkcode-agents-font-micro);
+}
+
+.arkcode-agents-queued-message.failed .arkcode-agents-queue-pending {
+    color: var(--arkcode-agents-warning);
+}
+
+.arkcode-agents-queue-pending-spinner {
+    animation: arkcode-agents-spin 1s linear infinite;
+}
+
+/* ----- attachment thumbnails -------------------------------------------- */
+
+.arkcode-agents-attachment > img.arkcode-agents-attachment-thumbnail {
+    width: 42px;
+    height: 42px;
+    flex: none;
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface-2);
+    object-fit: cover;
+}
+
+/* ----- file paths in rendered Markdown ---------------------------------- */
+
+.arkcode-agents-markdown .arkcode-agents-file-path {
+    color: var(--arkcode-agents-accent);
+    border-radius: 4px;
+    text-decoration: underline dotted;
+    cursor: pointer;
+}
+
+.arkcode-agents-markdown .arkcode-agents-file-path:hover {
+    text-decoration: underline;
+}
+
+.arkcode-agents-markdown .arkcode-agents-file-path:focus-visible {
+    outline: 2px solid var(--arkcode-agents-accent);
+    outline-offset: 1px;
+}

@@ -1,0 +1,408 @@
+/* Parity layer: settings sections shared with the Web UI. */
+
+.arkcode-agents-parity-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 8px;
+}
+
+.arkcode-agents-parity-preview,
+.arkcode-agents-parity-files {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-parity-preview > span,
+.arkcode-agents-parity-files > span,
+.arkcode-agents-parity-jobs > span {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-parity-files ul {
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    list-style: none;
+}
+
+.arkcode-agents-parity-files li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--arkcode-agents-muted);
+}
+
+.arkcode-agents-parity-files li code {
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-files li em {
+    color: var(--arkcode-agents-warning);
+    font-size: var(--arkcode-agents-font-micro);
+    font-style: normal;
+}
+
+.arkcode-agents-parity-preview > code,
+.arkcode-agents-parity-files > code,
+.arkcode-agents-parity-path {
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-pre {
+    max-height: 320px;
+    margin: 0;
+    padding: 8px;
+    overflow: auto;
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text-soft);
+    font-family: var(--arkcode-agents-font-mono, ui-monospace, monospace);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--arkcode-agents-line-soft);
+}
+
+.arkcode-agents-parity-row {
+    padding: 8px 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--arkcode-agents-line-soft);
+}
+
+.arkcode-agents-parity-row-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.35;
+}
+
+.arkcode-agents-parity-row-main strong {
+    color: var(--arkcode-agents-text);
+    font-size: var(--arkcode-agents-font-ui);
+    font-weight: 560;
+}
+
+.arkcode-agents-parity-row-main em {
+    margin-right: 6px;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+    font-style: normal;
+}
+
+.arkcode-agents-parity-row-main code {
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-row-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.arkcode-agents-parity-row-title code {
+    color: var(--arkcode-agents-muted-2);
+}
+
+.arkcode-agents-parity-row-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.arkcode-agents-parity-badge {
+    padding: 0 6px;
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 999px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-micro);
+    white-space: nowrap;
+}
+
+.arkcode-agents-parity-badge.compatible {
+    color: var(--arkcode-agents-session-ready);
+    border-color: color-mix(in srgb, var(--arkcode-agents-session-ready) 35%, var(--arkcode-agents-line));
+}
+
+.arkcode-agents-parity-badge.incompatible {
+    color: var(--arkcode-agents-danger);
+    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 35%, var(--arkcode-agents-line));
+}
+
+.arkcode-agents-parity-browser {
+    margin-top: 12px;
+    padding-top: 4px;
+    border-top: 1px solid var(--arkcode-agents-line-soft);
+}
+
+.arkcode-agents-parity-browser .arkcode-agents-parity-pre {
+    margin-top: 8px;
+    max-height: 200px;
+}
+
+.arkcode-agents-parity-preset-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-parity-preset-bar strong {
+    margin-left: 4px;
+    color: var(--arkcode-agents-text);
+    font-weight: 560;
+}
+
+.arkcode-agents-parity-preset-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.arkcode-agents-parity-preset-tabs button {
+    min-height: 28px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-surface-2);
+    color: var(--arkcode-agents-muted);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-dense);
+    cursor: pointer;
+}
+
+.arkcode-agents-parity-preset-tabs button.active {
+    color: var(--arkcode-agents-accent);
+    border-color: var(--arkcode-agents-accent);
+    background: var(--arkcode-agents-accent-soft);
+}
+
+.arkcode-agents-parity-preset-tabs button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.arkcode-agents-parity-preset-tabs em {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+    font-style: normal;
+}
+
+.arkcode-agents-parity-preset {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-agents-parity-preset-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: end;
+    gap: 8px;
+}
+
+.arkcode-agents-parity-star {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-surface);
+    color: var(--arkcode-agents-muted);
+    cursor: pointer;
+}
+
+.arkcode-agents-parity-star.selected {
+    color: var(--arkcode-agents-warning);
+    border-color: color-mix(in srgb, var(--arkcode-agents-warning) 40%, var(--arkcode-agents-line));
+}
+
+.arkcode-agents-parity-star:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.arkcode-agents-parity-tiers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.arkcode-agents-parity-tier {
+    display: grid;
+    grid-template-columns: minmax(0, .8fr) minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, .9fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.arkcode-agents-parity-tier.head {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-micro);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+
+.arkcode-agents-parity-tier input,
+.arkcode-agents-parity-tier select {
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: 4px;
+    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-parity-tier > span {
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-parity-tier .arkcode-agents-settings-model-picker {
+    min-width: 0;
+}
+
+/* The desktop page does not inherit the border-box reset, so the trigger keeps its padding inside the track. */
+.arkcode-agents-parity-tier .arkcode-agents-settings-model-picker .arkcode-agents-model-trigger {
+    box-sizing: border-box;
+}
+
+.arkcode-agents-parity-tier .arkcode-agents-model-trigger > span {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-parity-problem {
+    margin: 0;
+    color: var(--arkcode-agents-warning);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-parity-jobs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.arkcode-agents-parity-job {
+    padding: 8px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border: 1px solid var(--arkcode-agents-line-soft);
+    border-radius: 6px;
+    background: var(--arkcode-agents-surface-2);
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+}
+
+.arkcode-agents-parity-job strong {
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-dense);
+    font-weight: 560;
+}
+
+.arkcode-agents-parity-job.succeeded {
+    border-color: color-mix(in srgb, var(--arkcode-agents-session-ready) 30%, var(--arkcode-agents-line-soft));
+}
+
+.arkcode-agents-parity-job.failed {
+    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 35%, var(--arkcode-agents-line-soft));
+}
+
+.arkcode-agents-parity-job-error {
+    color: var(--arkcode-agents-danger);
+}
+
+.arkcode-agents-parity-dialog-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* The transport value holds a command line, so it gets the widest track and wraps at spaces. */
+@media (min-width: 1201px) {
+    .arkcode-agents-mcp-meta {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+    }
+}
+
+.arkcode-agents-mcp-transport strong {
+    overflow-wrap: break-word;
+    word-break: normal;
+}
+
+@media (max-width: 900px) {
+    .arkcode-agents-mcp-meta {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* The install directory stays on one line; the title carries the full path. */
+.arkcode-agents-extension-install-path {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+    .arkcode-agents-parity-tier {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .arkcode-agents-parity-tier.head {
+        display: none;
+    }
+
+    .arkcode-agents-parity-row {
+        flex-direction: column;
+    }
+}

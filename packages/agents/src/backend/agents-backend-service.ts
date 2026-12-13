@@ -23,22 +23,60 @@ import type {
 } from '../common/agents-api';
 import type {
     AgentSnapshot,
+    ApprovalSettingsInput,
+    ApprovalSettingsView,
+    CacheRetentionValue,
+    ComponentAction,
+    ComponentJob,
+    ComponentJobStart,
+    ComponentName,
+    ComponentsResponse,
+    DeleteCommandApprovalSettings,
     ExtensionsResponse,
+    FileContent,
+    FileEntry,
     FileSearchEntry,
+    GlobalMemorySettingsResponse,
     GlobalSettings,
+    McpBrowserStatus,
     McpServersResponse,
+    MemoryConfirmation,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryEntryPatch,
+    MemoryOverridesPatch,
+    MemoryProposal,
+    MemoryProposalReview,
+    MemorySettings,
+    MemorySnapshot,
     ModelOption,
     ModelPreferences,
+    ModelPresetSettings,
+    NotebookContent,
+    ProjectInstructionsResponse,
+    ProjectInstructionsSettings,
+    ProviderInstanceCreateResult,
+    ProviderInstanceInput,
+    ProviderInstanceResult,
+    ProviderPluginsReloadResult,
+    ProviderPluginsResponse,
     QueueState,
+    SessionAutomationResponse,
+    SessionAutomationSettings,
     SessionGroup,
     SessionInfo,
     SessionModelOption,
     SkillSelection,
     SkillsResponse,
+    SubagentSessionState,
     SubscriptionAuthFlow,
+    SystemPromptPreview,
     TerminalSettings,
     TerminalSettingsResponse,
-    Workspace
+    Workspace,
+    WorkspaceApprovalSettingsInput,
+    WorkspaceBinaryFile,
+    WorkspaceMemorySettingsResponse
 } from '../common/agents-types';
 import type { QuestionAnswer } from '../common/questions';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../common/agent-terminals';
@@ -46,7 +84,7 @@ import type { AgentServiceConnection, AgentServiceConnectionChange } from './age
 import { AgentServiceHttpError } from './agent-service/http';
 import { withConversation } from './agent-service/preferences';
 import { AgentServiceClient } from './agent-service/service-client';
-import { SessionStream } from './agent-service/session-stream';
+import { readSessionSnapshot, SessionStream } from './agent-service/session-stream';
 import { TerminalStream } from './agent-service/terminal-stream';
 import { openExternalUrl } from './agent-service/external-links';
 import type { ServiceSessionMetadata } from './agent-service/types';
@@ -71,6 +109,9 @@ export class AgentsBackendService implements AgentsService {
     protected readonly authPolling = new Set<string>();
     protected statusTimer: NodeJS.Timeout | undefined;
     protected statusPolling = false;
+    /** Component change pump of this window; it polls while the maintenance view is open. */
+    protected componentsWatching = false;
+    protected componentsUnsubscribe: (() => void) | undefined;
     protected reopenGeneration = 0;
     protected wasConnected: boolean;
     protected attachedUrl: string;
@@ -95,6 +136,7 @@ export class AgentsBackendService implements AgentsService {
         this.reopenGeneration += 1;
         this.connectionListener.dispose();
         this.stopStatusPolling();
+        this.stopComponentsWatch();
         for (const flowId of [...this.authPollers.keys()]) {
             this.stopAuthPolling(flowId);
         }
@@ -229,6 +271,18 @@ export class AgentsBackendService implements AgentsService {
         return this.sessionStream(id).open(workspaceId, options ?? {});
     }
 
+    /**
+     * Reads the latest snapshot of one Session over a snapshot-only connection.
+     *
+     * The Session list prefetch calls this command for Sessions the store has not opened. The
+     * connection asks for `snapshotsOnly=1`, takes the first complete snapshot and closes, so the
+     * facade adds no stream to `sessions` and the client receives no frame for that Session.
+     */
+    fetchSessionSnapshot(id: string): Promise<AgentSnapshot> {
+        const workspaceId = this.boundWorkspaceId();
+        return readSessionSnapshot(() => this.connection.requireHttp(), workspaceId, id);
+    }
+
     async closeSession(id: string): Promise<void> {
         const stream = this.sessions.get(id);
         if (!stream) {
@@ -277,9 +331,10 @@ export class AgentsBackendService implements AgentsService {
         await this.api().abortSession(this.boundWorkspaceId(), id);
     }
 
-    async compact(id: string): Promise<void> {
+    async compact(id: string, instructions?: string): Promise<void> {
         const stream = await this.ensureOpenSession(id);
-        stream.send({ type: 'compact' });
+        const text = instructions?.trim();
+        stream.send(text ? { type: 'compact', instructions: text } : { type: 'compact' });
     }
 
     loadEarlier(id: string, _start?: number): Promise<AgentSnapshot> {
@@ -453,6 +508,18 @@ export class AgentsBackendService implements AgentsService {
         return this.api().setMcpEnabled(name, enabled, this.boundWorkspaceId());
     }
 
+    async setMcpAdvanced(name: string, enabled: boolean): Promise<void> {
+        await this.api().setMcpAdvanced(name, enabled);
+    }
+
+    getMcpBrowserStatus(): Promise<McpBrowserStatus> {
+        return this.api().getMcpBrowserStatus();
+    }
+
+    installMcpBrowser(): Promise<McpBrowserStatus> {
+        return this.api().installMcpBrowser();
+    }
+
     listExtensions(): Promise<ExtensionsResponse> {
         return this.api().listExtensions(this.boundWorkspaceId());
     }
@@ -532,6 +599,210 @@ export class AgentsBackendService implements AgentsService {
         return this.api().saveTerminalSettings(settings);
     }
 
+    // ----- Session details and approvals ------------------------------------------------
+
+    approveTool(id: string, approvalId: string): Promise<AgentSnapshot> {
+        return this.ensureOpenSession(id).then(stream => stream.requestSnapshot({ type: 'approve-tool', approvalId }));
+    }
+
+    denyTool(id: string, approvalId: string): Promise<AgentSnapshot> {
+        return this.ensureOpenSession(id).then(stream => stream.requestSnapshot({ type: 'deny-tool', approvalId }));
+    }
+
+    setCacheRetention(id: string, value: CacheRetentionValue): Promise<AgentSnapshot> {
+        return this.ensureOpenSession(id).then(stream => stream.requestSnapshot({ type: 'set-cache-retention', value }));
+    }
+
+    /** An empty preset id clears the Session preset and follows the global default. */
+    setModelPreset(id: string, presetId: string | null): Promise<AgentSnapshot> {
+        return this.ensureOpenSession(id).then(stream => stream.requestSnapshot({ type: 'set-model-preset', presetId: presetId ?? '' }));
+    }
+
+    async reloadSession(id: string): Promise<void> {
+        await this.api().reloadSession(this.boundWorkspaceId(), id);
+    }
+
+    autonameSession(id: string): Promise<{ name: string }> {
+        return this.api().autonameSession(this.boundWorkspaceId(), id);
+    }
+
+    listSessionSubagents(id: string): Promise<SubagentSessionState> {
+        return this.api().getSessionSubagents(this.boundWorkspaceId(), id);
+    }
+
+    moveSessionGroup(id: string, direction: 'up' | 'down'): Promise<SessionGroup[]> {
+        return this.api().moveSessionGroup(this.boundWorkspaceId(), id, direction);
+    }
+
+    // ----- Settings surfaces -------------------------------------------------------------
+
+    getProjectInstructions(): Promise<ProjectInstructionsResponse> {
+        return this.api().getProjectInstructions();
+    }
+
+    saveProjectInstructions(input: ProjectInstructionsSettings): Promise<ProjectInstructionsResponse> {
+        return this.api().saveProjectInstructions(input);
+    }
+
+    getSessionAutomation(): Promise<SessionAutomationResponse> {
+        return this.api().getSessionAutomation();
+    }
+
+    saveSessionAutomation(settings: SessionAutomationSettings): Promise<SessionAutomationResponse> {
+        return this.api().saveSessionAutomation(settings);
+    }
+
+    getModelPresets(): Promise<ModelPresetSettings> {
+        return this.api().getModelPresets();
+    }
+
+    saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings> {
+        return this.api().saveModelPresets(settings);
+    }
+
+    getApprovalSettings(): Promise<DeleteCommandApprovalSettings> {
+        return this.api().getApprovalSettings();
+    }
+
+    saveApprovalSettings(input: ApprovalSettingsInput): Promise<DeleteCommandApprovalSettings> {
+        return this.api().saveApprovalSettings(input);
+    }
+
+    getWorkspaceApprovalSettings(): Promise<ApprovalSettingsView> {
+        return this.api().getWorkspaceApprovalSettings(this.boundWorkspaceId());
+    }
+
+    saveWorkspaceApprovalSettings(input: WorkspaceApprovalSettingsInput): Promise<ApprovalSettingsView> {
+        return this.api().saveWorkspaceApprovalSettings(this.boundWorkspaceId(), input);
+    }
+
+    getSystemPrompt(): Promise<SystemPromptPreview> {
+        return this.api().getSystemPrompt();
+    }
+
+    /** Stores the global cache retention the settings page edits. */
+    async saveCacheRetentionDefault(value: CacheRetentionValue): Promise<{ cacheRetention: CacheRetentionValue }> {
+        return this.api().saveCacheRetentionDefault(value);
+    }
+
+    // ----- Provider plugins ---------------------------------------------------------------
+
+    getProviderPlugins(): Promise<ProviderPluginsResponse> {
+        return this.api().getProviderPlugins();
+    }
+
+    reloadProviderPlugins(): Promise<ProviderPluginsReloadResult> {
+        return this.api().reloadProviderPlugins();
+    }
+
+    createProviderInstance(input: ProviderInstanceInput): Promise<ProviderInstanceCreateResult> {
+        return this.api().createProviderInstance(input);
+    }
+
+    deleteProviderInstance(providerId: string): Promise<ProviderInstanceResult> {
+        return this.api().deleteProviderInstance(providerId);
+    }
+
+    // ----- Components ------------------------------------------------------------------
+
+    getComponents(): Promise<ComponentsResponse> {
+        return this.api().getComponents();
+    }
+
+    getComponentJob(jobId: string): Promise<ComponentJob> {
+        return this.api().getComponentJob(jobId);
+    }
+
+    updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
+        return this.api().updateComponent(component, action, version);
+    }
+
+    async setComponentsWatch(active: boolean): Promise<void> {
+        if (active) {
+            this.componentsWatching = true;
+            this.startComponentsWatch();
+            return;
+        }
+        this.componentsWatching = false;
+        this.stopComponentsWatch();
+    }
+
+    // ----- Memory and notebook -----------------------------------------------------
+
+    loadMemory(): Promise<MemorySnapshot> {
+        return this.api().loadMemory(this.boundWorkspaceId());
+    }
+
+    getMemoryProposal(proposalId: string): Promise<MemoryProposalReview> {
+        return this.api().getMemoryProposal(this.boundWorkspaceId(), proposalId);
+    }
+
+    confirmMemoryProposal(proposalId: string, input: MemoryConfirmation): Promise<MemoryProposal> {
+        return this.api().confirmMemoryProposal(this.boundWorkspaceId(), proposalId, input);
+    }
+
+    dismissMemoryProposal(proposalId: string): Promise<MemoryProposal> {
+        return this.api().dismissMemoryProposal(this.boundWorkspaceId(), proposalId);
+    }
+
+    createMemoryEntry(draft: MemoryDraft): Promise<MemoryEntry> {
+        return this.api().createMemoryEntry(this.boundWorkspaceId(), draft);
+    }
+
+    updateMemoryEntry(entryId: string, patch: MemoryEntryPatch): Promise<MemoryEntry> {
+        return this.api().updateMemoryEntry(this.boundWorkspaceId(), entryId, patch);
+    }
+
+    async deleteMemoryEntry(entryId: string, revision: number): Promise<void> {
+        await this.api().deleteMemoryEntry(this.boundWorkspaceId(), entryId, revision);
+    }
+
+    exportMemory(): Promise<string> {
+        return this.api().exportMemory(this.boundWorkspaceId());
+    }
+
+    getMemorySettings(): Promise<GlobalMemorySettingsResponse> {
+        return this.api().getMemorySettings();
+    }
+
+    saveMemorySettings(patch: Partial<MemorySettings>): Promise<GlobalMemorySettingsResponse> {
+        return this.api().saveMemorySettings(patch);
+    }
+
+    getWorkspaceMemorySettings(): Promise<WorkspaceMemorySettingsResponse> {
+        return this.api().getWorkspaceMemorySettings(this.boundWorkspaceId());
+    }
+
+    saveWorkspaceMemorySettings(patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse> {
+        return this.api().saveWorkspaceMemorySettings(this.boundWorkspaceId(), patch);
+    }
+
+    getNotebook(): Promise<NotebookContent> {
+        return this.api().getNotebook(this.boundWorkspaceId());
+    }
+
+    saveNotebook(content: string): Promise<NotebookContent> {
+        return this.api().saveNotebook(this.boundWorkspaceId(), content);
+    }
+
+    // ----- Workspace files -------------------------------------------------------
+
+    listWorkspaceFiles(path: string): Promise<FileEntry[]> {
+        return this.api().listWorkspaceFiles(this.boundWorkspaceId(), path);
+    }
+
+    readWorkspaceFile(path: string): Promise<FileContent> {
+        return this.api().readWorkspaceFile(this.boundWorkspaceId(), path);
+    }
+
+    readWorkspaceImage(path: string): Promise<WorkspaceBinaryFile> {
+        return this.api().readWorkspaceImage(this.boundWorkspaceId(), path);
+    }
+
+    downloadWorkspaceFile(path: string): Promise<WorkspaceBinaryFile> {
+        return this.api().downloadWorkspaceFile(this.boundWorkspaceId(), path);
+    }
+
     // ----- Connection changes and polling ------------------------------------------------
 
     protected onConnectionChange(change: AgentServiceConnectionChange): void {
@@ -546,6 +817,7 @@ export class AgentsBackendService implements AgentsService {
             const intentional = change.operationPending
                 || change.reason === 'disconnect'
                 || change.reason === 'stop';
+            // One message per change: a URL change reports the switched service in place of a lost socket.
             this.handleConnectionLoss(urlChanged
                 ? 'The Ark Code agent service connection changed. Open sessions are reopened against the new service.'
                 : 'The connection to the Ark Code agent service was lost. Open sessions are kept and reopen after a reconnect.', !intentional);
@@ -554,22 +826,26 @@ export class AgentsBackendService implements AgentsService {
         this.attachedUrl = status.url;
         if (connected) {
             this.startStatusPolling();
+            this.startComponentsWatch();
             this.resumeAuthPolling();
             if (!wasConnected || urlChanged) {
                 void this.reopenSessions();
             }
         } else {
             this.stopStatusPolling();
+            this.stopComponentsWatch();
             this.stopAllAuthPolling();
         }
     }
 
     protected handleConnectionLoss(message: string, notify = true): void {
         this.stopStatusPolling();
-        for (const [sessionId, stream] of this.sessions) {
-            if (notify) {
-                this.emit({ type: 'notice', sessionId, message });
-            }
+        // The loss belongs to the connection, so it leaves the transcripts and reaches the shell
+        // once as a connection-level warning frame.
+        if (notify) {
+            this.emit({ type: 'warning', message });
+        }
+        for (const stream of this.sessions.values()) {
             stream.close();
         }
         for (const [terminalId, stream] of this.terminals) {
@@ -595,6 +871,7 @@ export class AgentsBackendService implements AgentsService {
                 if (generation !== this.reopenGeneration || !this.wasConnected) {
                     return;
                 }
+                // A reopen failure concerns this Session only, so it stays a notice in its transcript.
                 this.emit({
                     type: 'notice',
                     sessionId,
@@ -621,6 +898,32 @@ export class AgentsBackendService implements AgentsService {
             clearInterval(this.statusTimer);
             this.statusTimer = undefined;
         }
+    }
+
+    /** Starts the component change pump; it only runs while the maintenance view asked for it. */
+    protected startComponentsWatch(): void {
+        if (this.disposed || this.componentsUnsubscribe || !this.componentsWatching) {
+            return;
+        }
+        const http = this.connection.http;
+        if (!http || this.connection.currentStatus.phase !== 'connected') {
+            return;
+        }
+        this.componentsUnsubscribe = new AgentServiceClient(http).subscribeComponents(change => {
+            if (this.disposed) {
+                return;
+            }
+            this.emit({ type: 'components', components: change.components });
+            if (change.job) {
+                this.emit({ type: 'componentJob', job: change.job });
+            }
+        });
+    }
+
+    protected stopComponentsWatch(): void {
+        const unsubscribe = this.componentsUnsubscribe;
+        this.componentsUnsubscribe = undefined;
+        unsubscribe?.();
     }
 
     protected async pollStatuses(): Promise<void> {

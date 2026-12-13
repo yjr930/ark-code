@@ -8,8 +8,11 @@ import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
 import type { AgentServicePhase, AgentServiceStatus } from '../common/agent-service-api';
-import type { SessionInfo } from '../common/agents-types';
+import type { AgentMessage, SessionInfo } from '../common/agents-types';
 import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
+import { pendingMemoryProposalId } from '../ui/conversation/tool-call';
+import { AgentsMemoryPage } from '../ui/pages/memory-page';
+import { AgentsNotebookPage } from '../ui/pages/notebook-page';
 import {
     AgentsClientStore,
     AgentsComposer,
@@ -34,6 +37,9 @@ import './agents-shell.css';
 
 export { AgentsService };
 
+/** Page the main column of the shell renders; the session pane keeps the state of the shell. */
+type AgentsShellPage = 'session' | 'settings' | 'memory' | 'notebook';
+
 function describeError(reason: unknown): string {
     if (reason instanceof Error && reason.message) {
         return reason.message;
@@ -46,6 +52,28 @@ function describeError(reason: unknown): string {
 
 function currentTheme(themeService: ThemeService): 'light' | 'dark' {
     return themeService.getCurrentTheme().type === 'dark' ? 'dark' : 'light';
+}
+
+/**
+ * Proposal of the last successful `memory_propose` result of a session snapshot.
+ * The tool answers with JSON that holds the proposal id and its status; the tool row reads the same
+ * fields, so both sides agree on which suggestions are still open.
+ */
+function lastPendingMemoryProposalId(messages: readonly AgentMessage[] | undefined): string | undefined {
+    if (!messages) {
+        return undefined;
+    }
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const result = messages[index];
+        if (result.role !== 'toolResult' || result.isError || result.toolName !== 'memory_propose') {
+            continue;
+        }
+        const id = pendingMemoryProposalId(result);
+        if (id) {
+            return id;
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -173,8 +201,12 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const activeSessionId = clientState.activeSessionId;
     const [shellError, setShellError] = React.useState<string>();
     const [busy, setBusy] = React.useState(false);
-    const [settingsOpen, setSettingsOpen] = React.useState(false);
+    const [page, setPage] = React.useState<AgentsShellPage>('session');
     const [settingsSection, setSettingsSection] = React.useState<AgentsSettingsSection>('providers');
+    /** Proposal the Memory page reviews; set by a `memory_propose` result or by the page itself. */
+    const [memoryProposalId, setMemoryProposalId] = React.useState<string>();
+    /** Notebook selection that becomes a Memory draft; the page clears it after the form adopts it. */
+    const [memoryDraftText, setMemoryDraftText] = React.useState<string>();
     const [showArchived, setShowArchived] = React.useState(false);
     const [sessionLinkOpen, setSessionLinkOpen] = React.useState(false);
     const [groupOpen, setGroupOpen] = React.useState(false);
@@ -186,6 +218,12 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const [theme, setTheme] = React.useState<'light' | 'dark'>(() => currentTheme(props.themeService));
     const [serviceStatus, setServiceStatus] = React.useState<AgentServiceStatus>(() => props.serviceStatus.current);
     const serviceConnected = serviceStatus.phase === 'connected';
+    // One banner above every page: a failure of the shell itself, otherwise a connection-level message.
+    const banner = shellError ?? clientState.connectionError;
+    const dismissBanner = React.useCallback((): void => {
+        setShellError(undefined);
+        store.dismissConnectionError();
+    }, [store]);
 
     // The status poller of the shell is the only source of the connection phase.
     React.useEffect(() => {
@@ -195,7 +233,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     }, [props.serviceStatus]);
 
     const selectSession = React.useCallback(async (sessionId: string, options?: AgentsSessionOpenOptions): Promise<void> => {
-        setSettingsOpen(false);
         store.setActiveSession(sessionId);
         try {
             await store.openSession(sessionId, options);
@@ -203,6 +240,12 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             // AgentsClientStore keeps the service error in the session view.
         }
     }, [store]);
+
+    // A session row is a navigation to the session pane, so the page state follows the click.
+    const selectSessionFromList = React.useCallback((sessionId: string): void => {
+        setPage('session');
+        void selectSession(sessionId);
+    }, [selectSession]);
 
     // Session links arrive from rendered messages, so the platform callback reads the latest store.
     const selectSessionRef = React.useRef(selectSession);
@@ -224,6 +267,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             ...(link.message ? { message: link.message } : {}),
             ...(link.leafEntryId ? { leafEntryId: link.leafEntryId } : {})
         });
+        setPage('session');
     }, [props.service, selectSession, store]);
     const openSessionLinkRef = React.useRef(openSessionLink);
     openSessionLinkRef.current = openSessionLink;
@@ -236,16 +280,20 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         themeService: props.themeService,
         openProviderSettings: () => {
             setSettingsSection('providers');
-            setSettingsOpen(true);
+            setPage('settings');
         },
-        openSession: (sessionId, options, workspaceId) => workspaceId
-            ? openSessionLinkRef.current({
-                sessionId,
-                workspaceId,
-                ...(options?.message ? { message: options.message } : {}),
-                ...(options?.leafEntryId ? { leafEntryId: options.leafEntryId } : {})
-            })
-            : selectSessionRef.current(sessionId, options)
+        openSession: (sessionId, options, workspaceId) => {
+            // Opening a session always shows the session pane, whatever page was current.
+            setPage('session');
+            return workspaceId
+                ? openSessionLinkRef.current({
+                    sessionId,
+                    workspaceId,
+                    ...(options?.message ? { message: options.message } : {}),
+                    ...(options?.leafEntryId ? { leafEntryId: options.leafEntryId } : {})
+                })
+                : selectSessionRef.current(sessionId, options);
+        }
     }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService]);
 
     /**
@@ -285,6 +333,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             return;
         }
         setShellError(undefined);
+        store.dismissConnectionError();
         let chain: Promise<void> = Promise.resolve();
         const sync = (): void => {
             chain = chain.then(async () => {
@@ -320,7 +369,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
 
     const createSession = React.useCallback(() => {
         setShellError(undefined);
-        setSettingsOpen(false);
+        setPage('session');
         setBusy(true);
         void store.createSession()
             .then(sessionId => selectSessionRef.current(sessionId))
@@ -346,6 +395,28 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     }, [sidebarWidth]);
 
     const activeSession = activeSessionId ? clientState.sessions.find(session => session.id === activeSessionId) : undefined;
+    const pendingMemoryCount = clientState.memory?.proposals.filter(proposal => proposal.status === 'pending').length ?? 0;
+    const workspaceId = clientState.workspace?.id;
+
+    // The Memory badge of the sidebar needs the snapshot before the page is opened; one load per
+    // bound workspace is enough, because every Memory request of the page refreshes the snapshot.
+    React.useEffect(() => {
+        if (!serviceConnected || !workspaceId) {
+            return;
+        }
+        void store.loadMemory().catch(() => undefined);
+    }, [serviceConnected, store, workspaceId]);
+
+    const openMemoryProposal = React.useCallback((proposalId: string): void => {
+        setMemoryProposalId(proposalId);
+        setPage('memory');
+    }, []);
+
+    const openNotebookDraft = React.useCallback((selection: string): void => {
+        setMemoryProposalId(undefined);
+        setMemoryDraftText(selection);
+        setPage('memory');
+    }, []);
     const hasSessions = clientState.sessions.length > 0;
     const emptyTitle = !clientState.sessionsLoaded ? 'Loading sessions' : hasSessions ? 'Select a session' : 'No sessions yet';
     const emptyText = !clientState.sessionsLoaded
@@ -388,42 +459,94 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                     <SessionList
                         client={store}
                         activeSessionId={activeSessionId}
-                        onSelectSession={sessionId => void selectSession(sessionId)}
+                        onSelectSession={selectSessionFromList}
                         onCreateSession={createSession}
                         showArchived={showArchived}
                         onShowArchivedChange={setShowArchived}
                     />
                 </div>
-                <button type="button" className={`arkcode-agents-shell-settings-bar ${settingsOpen ? 'active' : ''}`} onClick={() => setSettingsOpen(current => !current)}>
-                    <AgentsIcon name="wrench" size={15} />
-                    <span>Settings</span>
-                </button>
+                <nav className="arkcode-agents-shell-pages" aria-label="Agents pages">
+                    <button
+                        type="button"
+                        className={`arkcode-agents-shell-page ${page === 'memory' ? 'active' : ''}`}
+                        aria-current={page === 'memory' ? 'page' : undefined}
+                        onClick={() => {
+                            // Entering the page from another one shows the entries, not an old review.
+                            if (page !== 'memory') {
+                                setMemoryProposalId(undefined);
+                            }
+                            setPage('memory');
+                        }}
+                    >
+                        <AgentsIcon name="sparkles" size={14} />
+                        <span>Memory</span>
+                        {pendingMemoryCount > 0 && <span className="arkcode-agents-shell-page-badge" title={`${pendingMemoryCount} pending memory suggestions`}>{pendingMemoryCount}</span>}
+                    </button>
+                    <button
+                        type="button"
+                        className={`arkcode-agents-shell-page ${page === 'notebook' ? 'active' : ''}`}
+                        aria-current={page === 'notebook' ? 'page' : undefined}
+                        onClick={() => setPage('notebook')}
+                    >
+                        <AgentsIcon name="file" size={14} />
+                        <span>Notebook</span>
+                    </button>
+                    <button
+                        type="button"
+                        className={`arkcode-agents-shell-page ${page === 'settings' ? 'active' : ''}`}
+                        aria-current={page === 'settings' ? 'page' : undefined}
+                        onClick={() => setPage(current => current === 'settings' ? 'session' : 'settings')}
+                    >
+                        <AgentsIcon name="wrench" size={14} />
+                        <span>Settings</span>
+                    </button>
+                </nav>
             </aside>
             <div className="arkcode-agents-shell-rail" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" onPointerDown={beginSidebarResize} />
             <main className="arkcode-agents-shell-main">
-                {shellError && <div className="arkcode-agents-shell-banner error" role="alert">
+                {banner && <div className="arkcode-agents-shell-banner error" role="alert">
                     <AgentsIcon name="warning" size={14} />
-                    <span>{shellError}</span>
-                    <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => setShellError(undefined)}><AgentsIcon name="x" size={12} /></button>
+                    <span>{banner}</span>
+                    <button type="button" title="Dismiss" aria-label="Dismiss" onClick={dismissBanner}><AgentsIcon name="x" size={12} /></button>
                 </div>}
-                {settingsOpen
+                {page === 'settings'
                     ? <AgentsSettingsDialog
                         service={props.service}
                         platform={platform}
                         client={store}
                         section={settingsSection}
                         onSectionChange={setSettingsSection}
-                        onClose={() => setSettingsOpen(false)}
+                        onClose={() => setPage('session')}
                         mode="page"
                     />
-                    : activeSessionId
-                        ? <AgentsSessionPane client={store} sessionId={activeSessionId} session={activeSession} />
-                        : <div className="arkcode-agents-shell-empty">
-                            <span className="arkcode-agents-shell-empty-mark"><AgentsIcon name="sparkles" size={26} /></span>
-                            <h2>{emptyTitle}</h2>
-                            <p>{emptyText}</p>
-                            <button type="button" disabled={busy} onClick={createSession}><AgentsIcon name="plus" size={14} />New session</button>
-                        </div>}
+                    : page === 'memory'
+                        ? <AgentsMemoryPage
+                            client={store}
+                            proposalId={memoryProposalId}
+                            draftText={memoryDraftText}
+                            onReviewProposal={setMemoryProposalId}
+                            onDraftTextUsed={() => setMemoryDraftText(undefined)}
+                            onOpenNotebook={() => setPage('notebook')}
+                            onShowSession={() => setPage('session')}
+                        />
+                        : page === 'notebook'
+                            ? <AgentsNotebookPage
+                                client={store}
+                                onSaveToMemory={openNotebookDraft}
+                            />
+                            : activeSessionId
+                                ? <AgentsSessionPane
+                                    client={store}
+                                    sessionId={activeSessionId}
+                                    session={activeSession}
+                                    onReviewMemory={openMemoryProposal}
+                                />
+                                : <div className="arkcode-agents-shell-empty">
+                                    <span className="arkcode-agents-shell-empty-mark"><AgentsIcon name="sparkles" size={20} /></span>
+                                    <h2>{emptyTitle}</h2>
+                                    <p>{emptyText}</p>
+                                    <button type="button" disabled={busy} onClick={createSession}><AgentsIcon name="plus" size={14} />New session</button>
+                                </div>}
             </main>
             {sessionLinkOpen && <AgentsNameDialog
                 title="Open session link"
@@ -474,7 +597,7 @@ function AgentsServiceOfflineView(props: AgentsServiceOfflineViewProps): React.R
     }
     return <div className="arkcode-agents-shell-offline" data-arkcode-agents-offline-phase={props.status.phase}>
         <div className="arkcode-agents-shell-offline-panel" role="status" aria-live="polite">
-            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={26} /></span>
+            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={20} /></span>
             <h2>{offlineTitle(props.status.phase)}</h2>
             <p>{offlineDescription(props.status.phase)}</p>
             {props.status.url && <p className="arkcode-agents-shell-offline-url">{props.status.url}</p>}
@@ -497,7 +620,7 @@ function AgentsServiceIncompatibleView(props: AgentsServiceOfflineViewProps): Re
     const status = props.status;
     return <div className="arkcode-agents-shell-offline" data-arkcode-agents-offline-phase={status.phase}>
         <div className="arkcode-agents-shell-offline-panel" role="alert" aria-live="assertive">
-            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={26} /></span>
+            <span className="arkcode-agents-shell-offline-mark" aria-hidden="true"><AgentsIcon name="warning" size={20} /></span>
             <h2>Agent 服务版本不兼容</h2>
             <p>This IDE and the running agent service use different service API versions. Update the IDE or the service to matching versions, then probe again.</p>
             {status.url && <p className="arkcode-agents-shell-offline-url">{status.url}</p>}
@@ -555,23 +678,39 @@ interface AgentsSessionPaneProps {
     client: AgentsClientStore;
     sessionId: string;
     session?: SessionInfo;
+    /** Opens the Memory page on the proposal of a `memory_propose` result. */
+    onReviewMemory(proposalId: string): void;
 }
 
 function AgentsSessionPane(props: AgentsSessionPaneProps): React.ReactElement {
     const view = useAgentsSession(props.client, props.sessionId);
     const clientState = useAgentsClientState(props.client);
     const managed = Boolean(view.snapshot?.subagents?.managed);
-    return <ConversationView
-        client={props.client}
-        sessionId={props.sessionId}
-        session={props.session}
-        targetMessageId={view.snapshot?.targetMessageId}
-        hideReasoning={clientState.settings?.conversation.hideReasoning ?? false}
-        markdownLineBreaks={clientState.settings?.conversation.markdownLineBreaks ?? true}
-        composer={managed ? undefined : <AgentsComposer
+    // The tool result row of a `memory_propose` call owns the review action, so the pane only reads the
+    // proposal id to keep the pending badge of the sidebar current.
+    const proposalId = lastPendingMemoryProposalId(view.snapshot?.messages);
+    // A new proposal is not in the snapshot yet, so one load per proposal keeps the badge current.
+    React.useEffect(() => {
+        if (!proposalId) {
+            return;
+        }
+        void props.client.loadMemory().catch(() => undefined);
+    }, [props.client, proposalId]);
+    return <div className="arkcode-agents-shell-session-pane">
+        <ConversationView
             client={props.client}
             sessionId={props.sessionId}
             session={props.session}
-        />}
-    />;
+            targetMessageId={view.snapshot?.targetMessageId}
+            readOnly={Boolean(view.snapshot?.leafEntryId)}
+            hideReasoning={clientState.settings?.conversation.hideReasoning ?? false}
+            markdownLineBreaks={clientState.settings?.conversation.markdownLineBreaks ?? true}
+            onReviewMemory={props.onReviewMemory}
+            composer={managed ? undefined : <AgentsComposer
+                client={props.client}
+                sessionId={props.sessionId}
+                session={props.session}
+            />}
+        />
+    </div>;
 }

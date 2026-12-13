@@ -1,14 +1,24 @@
 import * as React from 'react';
-import type { SessionInfo } from '../../common/agents-types';
+import './session-parity.css';
+import type {
+    AgentSnapshot,
+    CacheRetentionValue,
+    ModelPresetSettings,
+    ModelSpeed,
+    SessionActivity,
+    SessionInfo,
+    ToolApprovalRequest
+} from '../../common/agents-types';
 import type { QuestionAnswer } from '../../common/questions';
 import { AgentsClientStore, useAgentsClientState, useAgentsSession } from '../client/agents-client';
 import { AgentsIcon } from '../icons';
-import { sessionLinkFor } from './markdown';
 import { AgentsNameDialog } from '../dialog';
 import { sessionDisplayTitle } from '../session-list';
 import { readStored, useAgentsUi, writeStored } from '../platform';
-import { errorText, formatNumber } from './conversation-format';
-import { Markdown, MarkdownLineBreaksProvider, type ParsedSessionLink } from './markdown';
+import { ApprovalCard } from './approval-card';
+import { BackgroundQuestions } from './background-questions';
+import { compactDuration, errorText, formatNumber, messageMarkdown } from './conversation-format';
+import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentList, subagentListItems } from './subagent-badge';
 import { TurnView } from './turn';
 
@@ -24,6 +34,8 @@ export interface ConversationViewProps {
     composer?: React.ReactNode;
     emptyTitle?: string;
     emptyDescription?: React.ReactNode;
+    /** Opens the pending suggestion of a `memory_propose` result; the row hides the action without it. */
+    onReviewMemory?: (proposalId: string) => void;
 }
 
 /** Matches the draft storage key of AgentsComposer so a rolled back message can be edited again. */
@@ -35,6 +47,150 @@ const bottomThreshold = 96;
 /** Keys that scroll the transcript when the transcript or one of its descendants has the focus. */
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
+/** Storage key of the Session information rail; the expanded state survives session switches. */
+const sessionRailStorageKey = 'arkcode.agents.sessionInfoRail';
+
+/** Width of the conversation pane below which the rail starts collapsed. */
+const narrowPaneWidth = 720;
+
+/** Duration the model spent in one direction of a request, shown next to the token totals. */
+function ModelCallTime(props: { milliseconds?: number; description: string }): React.ReactElement | null {
+    if (!props.milliseconds || props.milliseconds <= 0) return null;
+    return <span className="arkcode-agents-model-call-time" title={props.description}> / {compactDuration(props.milliseconds)}</span>;
+}
+
+function modelSpeedValue(speed: ModelSpeed | undefined): string | undefined {
+    if (!speed || speed.ttftMs === undefined || speed.tokensPerSecond === undefined) return undefined;
+    const requests = speed.requests === 1 ? '1 request' : `${speed.requests} requests`;
+    return `${compactDuration(speed.ttftMs)} · ${speed.live ? '≈' : ''}${speed.tokensPerSecond.toFixed(1)} tok/s · ${requests}${speed.live ? ' · live' : ''}`;
+}
+
+/** Compaction or resource reload at the end of the conversation, with its stage and duration. */
+function SessionActivityRow(props: { activity: SessionActivity }): React.ReactElement {
+    const { activity } = props;
+    const running = activity.status === 'running';
+    const failed = activity.status === 'error';
+    const label = activity.kind === 'reload'
+        ? running ? 'Reloading session resources' : failed ? 'Reload failed' : 'Session resources reloaded'
+        : running ? 'Compacting context' : failed ? 'Compaction failed' : 'Context compacted';
+    return <div className={`arkcode-agents-activity ${activity.kind} ${activity.status}`} role="status" aria-live="polite">
+        <span className="arkcode-agents-activity-icon">
+            <AgentsIcon name={running ? 'loader' : failed ? 'warning' : activity.kind === 'reload' ? 'refresh' : 'check'} size={14} />
+        </span>
+        <div className="arkcode-agents-activity-copy">
+            <strong>{label}</strong>
+            {activity.detail && <span>{activity.detail}</span>}
+        </div>
+        {!running && activity.durationMs !== undefined && <span className="arkcode-agents-activity-duration">{compactDuration(activity.durationMs)}</span>}
+    </div>;
+}
+
+interface SessionInfoRailProps {
+    sessionInfo?: SessionInfo;
+    snapshot?: AgentSnapshot;
+    contextPercent: number | null | undefined;
+    sessionLink: string;
+    linkCopied: boolean;
+    /** A run holds the Session, or the reader sees a historical branch. */
+    disabled: boolean;
+    presets?: ModelPresetSettings;
+    onClose: () => void;
+    onCopyLink: () => void;
+    onSetRetention: (value: CacheRetentionValue) => void;
+    onSetPreset: (presetId: string | null) => void;
+}
+
+/** Right-hand rail of the conversation: Session facts, the controls a Run does not change, and the link. */
+function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
+    const { snapshot, sessionInfo, contextPercent, presets } = props;
+    const retention = snapshot?.cacheRetention;
+    const speed = snapshot?.modelSpeed;
+    const speedText = modelSpeedValue(speed);
+    const speedTitle = speed && speedText
+        ? speed.live
+            ? 'Time to first token and output tokens per second of the streaming request; output tokens are estimated'
+            : `Median time to first token and total output tokens per second over the last ${speed.requests === 1 ? 'model request' : `${speed.requests} model requests`}`
+        : 'No model request measured by this service process';
+    const presetsKnown = presets !== undefined;
+    const availablePresets = presets?.presets ?? [];
+    const defaultPreset = availablePresets.find(preset => preset.id === presets?.defaultPresetId);
+    const selectedPreset = snapshot?.modelPresetId ?? '';
+    const presetValue = availablePresets.some(preset => preset.id === selectedPreset) ? selectedPreset : '';
+    return <aside className="arkcode-agents-session-rail" aria-label="Session information">
+        <header className="arkcode-agents-session-rail-head">
+            <h3>Session information</h3>
+            <button type="button" className="arkcode-agents-title-action" title="Hide session information" aria-label="Hide session information" onClick={props.onClose}>
+                <AgentsIcon name="x" size={14} />
+            </button>
+        </header>
+        <div className="arkcode-agents-session-rail-body">
+            <dl>
+                <div><dt>Created</dt><dd>{sessionInfo?.created ? new Date(sessionInfo.created).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt>Updated</dt><dd>{sessionInfo?.modified ? new Date(sessionInfo.modified).toLocaleString() : 'Unknown'}</dd></div>
+                <div><dt>Messages</dt><dd>{formatNumber(snapshot?.stats.totalMessages ?? sessionInfo?.messageCount ?? 0)}</dd></div>
+                <div><dt>Context</dt><dd>{contextPercent === undefined || contextPercent === null ? 'Unknown' : `${contextPercent.toFixed(1)}% · ${formatNumber(snapshot?.stats.contextUsage?.tokens ?? 0)} / ${formatNumber(snapshot?.stats.contextUsage?.contextWindow ?? 0)}`}</dd></div>
+                <div>
+                    <dt>Cache retention</dt>
+                    <dd className="arkcode-agents-rail-control">
+                        <span className="arkcode-agents-rail-source">{`${retention?.source === 'session' ? 'Session override' : retention ? 'Default' : 'Unknown'}${retention ? ` · ${retention.value}` : ''}`}</span>
+                        <span className="arkcode-agents-rail-toggle-group" role="group" aria-label="Cache retention">
+                            {(['short', 'long'] as const).map(value => <button
+                                type="button"
+                                className={retention?.value === value ? 'active' : ''}
+                                aria-pressed={retention?.value === value}
+                                disabled={props.disabled || !snapshot}
+                                title={`Use ${value} prompt cache retention for this session`}
+                                onClick={() => props.onSetRetention(value)}
+                                key={value}
+                            >{value}</button>)}
+                        </span>
+                    </dd>
+                </div>
+                {/* A subagent session delegates with the tier of its parent, so the preset stays hidden. */}
+                {!snapshot?.subagents?.managed && <div>
+                    <dt>Model preset</dt>
+                    <dd className="arkcode-agents-rail-control">
+                        <select
+                            className="arkcode-agents-rail-select"
+                            aria-label="Session model preset"
+                            value={presetValue}
+                            disabled={props.disabled || !presetsKnown}
+                            title={presetsKnown ? undefined : 'Loading the model presets'}
+                            onChange={event => props.onSetPreset(event.currentTarget.value || null)}
+                        >
+                            <option value="">{defaultPreset ? `Default · ${defaultPreset.name}` : 'Default'}</option>
+                            {availablePresets.map(preset => <option value={preset.id} key={preset.id}>{preset.name}</option>)}
+                        </select>
+                    </dd>
+                </div>}
+                <div>
+                    <dt>Input total</dt>
+                    <dd>
+                        {formatNumber(snapshot?.stats.tokens.input ?? 0)}
+                        <ModelCallTime milliseconds={speed?.inputMs} description="Time spent in model requests before the first token; tool execution, waiting and idle time are excluded" />
+                    </dd>
+                </div>
+                <div>
+                    <dt>Output total</dt>
+                    <dd>
+                        {formatNumber(snapshot?.stats.tokens.output ?? 0)}
+                        <ModelCallTime milliseconds={speed?.outputMs} description="Time spent in model requests after the first token; tool execution, waiting and idle time are excluded" />
+                    </dd>
+                </div>
+                <div><dt>Model speed</dt><dd className="arkcode-agents-rail-speed" title={speedTitle}>{speedText ?? '—'}</dd></div>
+                <div><dt>Cost</dt><dd>{snapshot ? `$${formatNumber(snapshot.stats.cost)}` : 'Unknown'}</dd></div>
+            </dl>
+            <code className="arkcode-agents-session-info-link" title={props.sessionLink}>{props.sessionLink}</code>
+            <div className="arkcode-agents-session-rail-actions">
+                <button type="button" onClick={props.onCopyLink}>
+                    <AgentsIcon name={props.linkCopied ? 'check' : 'link'} size={14} />
+                    {props.linkCopied ? 'Session URL copied' : 'Copy session URL'}
+                </button>
+            </div>
+        </div>
+    </aside>;
+}
+
 export function ConversationView(props: ConversationViewProps): React.ReactElement {
     const { client, sessionId, session, hideReasoning = false, markdownLineBreaks = true, readOnly = false, targetMessageId } = props;
     const { platform } = useAgentsUi();
@@ -43,40 +199,22 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [disclosures, setDisclosures] = React.useState<Record<string, boolean>>({});
     const [image, setImage] = React.useState<{ source: string; alt: string }>();
     const [renameOpen, setRenameOpen] = React.useState(false);
-    const [infoOpen, setInfoOpen] = React.useState(false);
     const [sessionLinkCopied, setSessionLinkCopied] = React.useState(false);
-    const infoRef = React.useRef<HTMLDivElement>(null);
-
-    React.useEffect(() => {
-        setRenameOpen(false);
-        setInfoOpen(false);
-        setSessionLinkCopied(false);
-    }, [sessionId]);
-
-    React.useEffect(() => {
-        if (!infoOpen) {
-            return;
-        }
-        const close = (event: MouseEvent | KeyboardEvent): void => {
-            if (event instanceof KeyboardEvent) {
-                if (event.key === 'Escape') setInfoOpen(false);
-                return;
-            }
-            if (infoRef.current && !infoRef.current.contains(event.target as Node)) setInfoOpen(false);
-        };
-        window.addEventListener('mousedown', close);
-        window.addEventListener('keydown', close);
-        return () => {
-            window.removeEventListener('mousedown', close);
-            window.removeEventListener('keydown', close);
-        };
-    }, [infoOpen]);
+    /** `null` means the reader made no choice yet, so the pane width decides. */
+    const [railChoice, setRailChoice] = React.useState<boolean | null>(null);
+    const [paneNarrow, setPaneNarrow] = React.useState(false);
+    const [stickyUser, setStickyUser] = React.useState(false);
+    const [approvalBusyId, setApprovalBusyId] = React.useState<string>();
+    const [railBusy, setRailBusy] = React.useState(false);
+    const [reloadBusy, setReloadBusy] = React.useState(false);
     const [loadingEarlier, setLoadingEarlier] = React.useState(false);
     const [actionError, setActionError] = React.useState<string>();
     const [questionBusyId, setQuestionBusyId] = React.useState<string>();
     const [subagentOpen, setSubagentOpen] = React.useState(false);
     const [branchBusy, setBranchBusy] = React.useState<string>();
     const [composerRevision, setComposerRevision] = React.useState(0);
+    const [atBottom, setAtBottom] = React.useState(true);
+    const sectionRef = React.useRef<HTMLElement>(null);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const followRef = React.useRef(true);
     const initialScrollRef = React.useRef(false);
@@ -85,13 +223,59 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const lastScrollTopRef = React.useRef(0);
     /** Time of the last wheel, touch or key input, in milliseconds, used for one scroll event. */
     const scrollInputAtRef = React.useRef(0);
-    const [atBottom, setAtBottom] = React.useState(true);
     const scrolledTargetRef = React.useRef<string>();
     const earlierAnchorRef = React.useRef<{ height: number; top: number; offset: number; messages: unknown } | null>(null);
     const lightboxRef = React.useRef<HTMLDivElement>(null);
 
+    React.useEffect(() => {
+        setRenameOpen(false);
+        setSessionLinkCopied(false);
+    }, [sessionId]);
+
+    React.useEffect(() => {
+        let cancelled = false;
+        void readStored<boolean | null>(platform, sessionRailStorageKey, null).then(value => {
+            if (!cancelled) setRailChoice(value);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [platform]);
+
+    React.useLayoutEffect(() => {
+        const element = sectionRef.current;
+        if (!element) return;
+        const measure = (): void => setPaneNarrow(element.clientWidth < narrowPaneWidth);
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
+
+    const railOpen = railChoice === null ? !paneNarrow : railChoice;
+    const toggleRail = (): void => {
+        const next = !railOpen;
+        setRailChoice(next);
+        void writeStored(platform, sessionRailStorageKey, next);
+    };
+
+    React.useEffect(() => {
+        if (!railOpen || clientState.modelPresets) return;
+        void client.loadModelPresets().catch(failure => setActionError(errorText(failure, 'Cannot load the model presets.')));
+    }, [client, clientState.modelPresets, railOpen]);
+
     const snapshot = view.snapshot;
     const messages = React.useMemo(() => snapshot?.messages.filter(message => message.role !== 'system') ?? [], [snapshot?.messages]);
+    /** Last user message the sticky bar offers; an injected instruction message is not a question. */
+    const lastUserMessage = React.useMemo(() => {
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+            const message = messages[index];
+            if (message.role === 'user' && message.instructions !== true) return message;
+        }
+        return undefined;
+    }, [messages]);
+    const lastUserMessageId = lastUserMessage?.messageId;
     const subagentRuns = React.useMemo(
         () => (snapshot?.subagents?.origin ? snapshot.subagents.parentRuns : snapshot?.subagents?.runs) || [],
         [snapshot?.subagents]
@@ -119,6 +303,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setAtBottom(true);
         setBranchBusy(undefined);
         setComposerRevision(0);
+        setStickyUser(false);
+        setApprovalBusyId(undefined);
+        setRailBusy(false);
+        setReloadBusy(false);
         followRef.current = true;
         initialScrollRef.current = false;
         lastScrollTopRef.current = 0;
@@ -184,12 +372,25 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         };
     }, [sessionId, scheduleScrollToBottom]);
 
+    /** Reads the user message the bar names from the current DOM position of the transcript. */
+    const updateStickyUser = React.useCallback((element: HTMLDivElement) => {
+        if (!lastUserMessageId) {
+            setStickyUser(false);
+            return;
+        }
+        const containerTop = element.getBoundingClientRect().top;
+        const node = Array.from(element.querySelectorAll<HTMLElement>('.arkcode-agents-user-message[data-message-id]'))
+            .find(item => item.dataset.messageId === lastUserMessageId);
+        setStickyUser(Boolean(node && node.getBoundingClientRect().top < containerTop - 1));
+    }, [lastUserMessageId]);
+
     /**
      * Decides whether a scroll event moves the transcript away from the bottom on purpose. Content
      * growth and programmatic writes leave the offset untouched or move it down, so only a smaller
      * offset or a pending wheel, touch or key input stops the follow behaviour.
      */
     const handleTranscriptScroll = React.useCallback((element: HTMLDivElement) => {
+        updateStickyUser(element);
         const previousTop = lastScrollTopRef.current;
         const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
         const nearBottom = distance <= bottomThreshold;
@@ -212,7 +413,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             return;
         }
         setAtBottom(false);
-    }, [scheduleScrollToBottom]);
+    }, [scheduleScrollToBottom, updateStickyUser]);
 
     const markScrollInput = React.useCallback(() => {
         scrollInputAtRef.current = performance.now();
@@ -300,9 +501,56 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const dismissQuestion = React.useCallback((toolCallId: string) => {
         setQuestionBusyId(toolCallId);
         void client.dismissQuestion(sessionId, toolCallId)
-            .catch(() => undefined)
+            .catch(failure => setActionError(errorText(failure, 'Cannot dismiss the question.')))
             .finally(() => setQuestionBusyId(undefined));
     }, [client, sessionId]);
+
+    const approveApproval = React.useCallback((approval: ToolApprovalRequest) => {
+        setApprovalBusyId(approval.approvalId);
+        void client.approveTool(sessionId, approval.approvalId)
+            .catch(failure => setActionError(errorText(failure, 'Cannot approve the command.')))
+            .finally(() => setApprovalBusyId(undefined));
+    }, [client, sessionId]);
+
+    const denyApproval = React.useCallback((approval: ToolApprovalRequest) => {
+        setApprovalBusyId(approval.approvalId);
+        void client.denyTool(sessionId, approval.approvalId)
+            .catch(failure => setActionError(errorText(failure, 'Cannot deny the command.')))
+            .finally(() => setApprovalBusyId(undefined));
+    }, [client, sessionId]);
+
+    const setCacheRetention = React.useCallback((value: CacheRetentionValue) => {
+        if (railBusy) return;
+        setRailBusy(true);
+        void client.setCacheRetention(sessionId, value)
+            .catch(failure => setActionError(errorText(failure, 'Cannot change the cache retention.')))
+            .finally(() => setRailBusy(false));
+    }, [client, railBusy, sessionId]);
+
+    const setModelPreset = React.useCallback((presetId: string | null) => {
+        if (railBusy) return;
+        setRailBusy(true);
+        void client.setModelPreset(sessionId, presetId)
+            .catch(failure => setActionError(errorText(failure, 'Cannot change the model preset.')))
+            .finally(() => setRailBusy(false));
+    }, [client, railBusy, sessionId]);
+
+    /**
+     * Reloads the skills, extensions and MCP servers of an idle session from the header. The
+     * conditions match the `/reload` command of the composer.
+     */
+    const reloadResources = React.useCallback(() => {
+        if (reloadBusy) return;
+        if (!snapshot || !snapshot.isIdle || snapshot.activity || snapshot.queue.length > 0) {
+            client.notify('Wait for the session and queue to finish before reloading.', sessionId);
+            return;
+        }
+        setReloadBusy(true);
+        void client.reloadSession(sessionId)
+            .then(() => client.notify('Session resources reloaded.', sessionId))
+            .catch(failure => setActionError(errorText(failure, 'Cannot reload the session resources.')))
+            .finally(() => setReloadBusy(false));
+    }, [client, reloadBusy, sessionId, snapshot]);
 
     const restoreComposerDraft = React.useCallback(async (draft: string) => {
         await writeStored(platform, composerDraftKey(sessionId), draft);
@@ -358,17 +606,53 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     };
 
     const waitingForAnswer = view.status?.waitingForAnswer ?? snapshot?.waitingForAnswer;
+    const waitingForApproval = view.status?.waitingForApproval ?? snapshot?.waitingForApproval;
     const status = !snapshot
         ? view.loading ? 'Loading conversation' : 'No snapshot'
         : view.error ? 'Error'
-            : waitingForAnswer ? 'Waiting for answer'
-                : snapshot.isIdle ? 'Ready' : 'Working';
+            : waitingForApproval ? 'Waiting for approval'
+                : waitingForAnswer ? 'Waiting for answer'
+                    : snapshot.isIdle ? 'Ready' : 'Working';
     const statusError = Boolean(view.error) || clientState.statuses[sessionId]?.state === 'error';
     const title = sessionDisplayTitle({ name: snapshot?.name || sessionInfo?.name, firstMessage: sessionInfo?.firstMessage });
     const sessionUri = sessionLinkFor(clientState.workspace?.id, sessionId);
+    const sessionShareLink = sessionLinkFor(clientState.workspace?.id, sessionId, targetMessageId || snapshot?.targetMessageId, snapshot?.leafEntryId);
     const contextPercent = snapshot?.stats?.contextUsage?.percent;
     const origin = snapshot?.subagents?.origin || sessionInfo?.subagentOrigin;
     const rollback = snapshot?.rollback;
+    const approvals = snapshot?.approvals ?? [];
+    const parentSession = origin ? clientState.sessions.find(item => item.id === origin.parentSessionId) : undefined;
+    const parentStatus = origin ? clientState.statuses[origin.parentSessionId] : undefined;
+    const parentTitle = parentSession ? sessionDisplayTitle({ name: parentSession.name, firstMessage: parentSession.firstMessage }) : origin?.title;
+    const parentStateError = parentStatus?.state === 'error';
+    const parentStateLabel = !parentStatus
+        ? 'ready'
+        : parentStatus.waitingForApproval ? 'waiting for approval'
+            : parentStatus.waitingForAnswer ? 'waiting for answer'
+                : parentStatus.state;
+    const parentRequestLink = React.useMemo(() => {
+        if (!origin) return undefined;
+        const parsed = origin.parentLink ? parseSessionLink(origin.parentLink) : undefined;
+        const message = parsed?.message;
+        const leafEntryId = origin.parentLeafEntryId || parsed?.leafEntryId;
+        return {
+            sessionId: origin.parentSessionId,
+            ...(parsed?.workspaceId ? { workspaceId: parsed.workspaceId } : {}),
+            ...(message ? { message } : {}),
+            ...(leafEntryId ? { leafEntryId } : {})
+        };
+    }, [origin]);
+    const parentRequestTargeted = Boolean(parentRequestLink && (parentRequestLink.message || parentRequestLink.leafEntryId));
+    const backgroundGroups = React.useMemo(
+        () => (snapshot?.backgroundQuestions ?? view.questions.filter(group => group.mode === 'background')).filter(group => group.status === 'pending'),
+        [snapshot?.backgroundQuestions, view.questions]
+    );
+    const closeAllBackgroundQuestions = React.useCallback((): Promise<void> => {
+        if (backgroundGroups.length === 0) return Promise.resolve();
+        return Promise.all(backgroundGroups.map(group => client.dismissQuestion(sessionId, group.toolCallId)
+            .catch(failure => setActionError(errorText(failure, 'Cannot close the open questions.')))))
+            .then(() => undefined);
+    }, [backgroundGroups, client, sessionId]);
     const composer = React.useMemo(() => {
         if (!props.composer || !React.isValidElement(props.composer)) return props.composer;
         // A new key remounts the composer so it reloads the draft written for a rolled back message.
@@ -377,6 +661,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const roles = React.useMemo(
         () => ({ user: origin ? 'Parent Agent' : 'User', assistant: origin ? 'SubAgent' : 'AI' }),
         [Boolean(origin)]
+    );
+    const stickyUserText = React.useMemo(
+        () => lastUserMessage ? messageMarkdown(lastUserMessage).trim().split('\n', 1)[0] || `${roles.user} message` : '',
+        [lastUserMessage, roles.user]
     );
     const questionGroups = React.useMemo(() => new Map(view.questions.map(group => [group.toolCallId, group])), [view.questions]);
     const questions = React.useMemo(
@@ -387,11 +675,31 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         (messageId: string) => copyText(`${sessionUri}?message=${encodeURIComponent(messageId)}`),
         [copyText, sessionUri]
     );
+    const copySessionLink = () => {
+        void platform.copyText(sessionShareLink).then(() => {
+            setSessionLinkCopied(true);
+            window.setTimeout(() => setSessionLinkCopied(false), 1200);
+        }).catch(failure => setActionError(errorText(failure, 'Cannot copy the session link.')));
+    };
+    const scrollToLastUserMessage = () => {
+        const element = scrollRef.current;
+        if (!element || !lastUserMessageId) return;
+        const node = Array.from(element.querySelectorAll<HTMLElement>('.arkcode-agents-user-message[data-message-id]'))
+            .find(item => item.dataset.messageId === lastUserMessageId);
+        if (!node) return;
+        followRef.current = false;
+        setAtBottom(false);
+        node.scrollIntoView({ block: 'start' });
+    };
     const openProviderSettings = React.useMemo(
         () => platform.openProviderSettings ? () => platform.openProviderSettings?.() : undefined,
         [platform]
     );
     const viewingBranch = Boolean(snapshot?.leafEntryId);
+    const railControlsDisabled = !snapshot || !snapshot.isIdle || Boolean(viewingBranch) || readOnly;
+    /** The header reload needs the idle conditions of the `/reload` command. */
+    const reloadAvailable = Boolean(snapshot?.isIdle) && !snapshot?.activity && (snapshot?.queue.length ?? 0) === 0
+        && !readOnly && !viewingBranch;
     const hasSnapshot = Boolean(snapshot);
     const rollbackEntryId = snapshot?.rollbackEntryId;
     const rollbackPending = Boolean(snapshot?.rollback);
@@ -403,56 +711,60 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         onRollback: rollbackToHere
     }, [projectMode, hasSnapshot, viewingBranch, rollbackEntryId, rollbackPending, branchBusy, forkFromHere, rollbackToHere]);
 
-    return <MarkdownLineBreaksProvider lineBreaks={markdownLineBreaks}><section className={`arkcode-agents-conversation ${readOnly ? 'historical-branch' : ''}`} data-arkcode-agents-theme={platform.getTheme()} aria-busy={!snapshot && view.loading}>
-        {origin && <div className="arkcode-agents-parent-bar">
+    return <MarkdownLineBreaksProvider lineBreaks={markdownLineBreaks}><section ref={sectionRef} className={`arkcode-agents-conversation ${railOpen ? 'arkcode-agents-session-rail-open' : ''} ${readOnly ? 'historical-branch' : ''}`} data-arkcode-agents-theme={platform.getTheme()} aria-busy={!snapshot && view.loading}>
+        {origin && <div className="arkcode-agents-parent-bar" aria-label="Parent Agent status">
             <AgentsIcon name="sparkles" size={14} />
             <span>Parent Agent</span>
             {origin.parentDeleted
                 ? <strong>Session deleted</strong>
                 : <button type="button" className="arkcode-agents-parent-link" title="Open parent session" onClick={() => openSessionLink({ sessionId: origin.parentSessionId })}>
-                    {origin.title || 'Parent session'}
+                    {parentTitle || 'Parent session'}
                 </button>}
+            <span className={`arkcode-agents-status arkcode-agents-parent-status ${parentStateError ? 'error' : ''}`} title={parentStatus?.errorMessage}>
+                <i className={parentStateError ? 'error' : parentStatus?.state === 'running' ? 'working' : ''} />
+                <span>{parentStateLabel}</span>
+            </span>
+            {!origin.parentDeleted && parentRequestTargeted && parentRequestLink && <button type="button" className="arkcode-agents-parent-request" title="Open the request message in the parent session" onClick={() => openSessionLink(parentRequestLink)}>Open parent request</button>}
         </div>}
         {props.showHeader !== false && <header className="arkcode-agents-conversation-head">
-            <div className="arkcode-agents-conversation-title">
-                <h2>{title}</h2>
-                {!readOnly && <button type="button" className="arkcode-agents-title-action" title="Rename session" aria-label="Rename session" disabled={!snapshot} onClick={() => setRenameOpen(true)}>
-                    <AgentsIcon name="pencil" size={13} />
-                </button>}
-                <SubagentBadge items={subagentItems} open={subagentOpen} onToggle={() => setSubagentOpen(open => !open)} />
-                <span className={`arkcode-agents-status ${statusError ? 'error' : ''}`} title={view.error}>
-                    <i className={statusError ? 'error' : snapshot && !snapshot.isIdle ? 'working' : ''} />
-                    <span>{status}</span>
-                </span>
-            </div>
-            <div className="arkcode-agents-conversation-actions">
-                <span className="arkcode-agents-context-usage" title="Context usage">{contextPercent === undefined || contextPercent === null ? '—' : `${contextPercent.toFixed(1)}%`}</span>
-                <div className="arkcode-agents-session-info-root" ref={infoRef}>
-                    <button type="button" className="arkcode-agents-title-action" title="Session information" aria-label="Session information" aria-expanded={infoOpen} onClick={() => setInfoOpen(open => !open)}>
-                        <AgentsIcon name="info" size={16} />
+            <div className="arkcode-agents-conversation-head-inner">
+                <div className="arkcode-agents-conversation-title">
+                    <h2>{title}</h2>
+                    {!readOnly && <button type="button" className="arkcode-agents-title-action" title="Rename session" aria-label="Rename session" disabled={!snapshot} onClick={() => setRenameOpen(true)}>
+                        <AgentsIcon name="pencil" size={14} />
+                    </button>}
+                    <SubagentBadge items={subagentItems} open={subagentOpen} onToggle={() => setSubagentOpen(open => !open)} />
+                    <span className={`arkcode-agents-status ${statusError ? 'error' : ''}`} title={view.error}>
+                        <i className={statusError ? 'error' : snapshot && !snapshot.isIdle ? 'working' : ''} />
+                        <span>{status}</span>
+                    </span>
+                    {approvals.length > 0 && <span className="arkcode-agents-approval-badge" title={`${approvals.length === 1 ? 'One delete command waits' : `${approvals.length} delete commands wait`} for approval`}>
+                        <AgentsIcon name="warning" size={12} />
+                        {approvals.length === 1 ? 'Approval waiting' : `${approvals.length} approvals waiting`}
+                    </span>}
+                </div>
+                <div className="arkcode-agents-conversation-actions">
+                    <button
+                        type="button"
+                        className="arkcode-agents-title-action"
+                        title="Reload resources"
+                        aria-label="Reload resources"
+                        disabled={!reloadAvailable || reloadBusy}
+                        onClick={reloadResources}
+                    >
+                        <AgentsIcon name="refresh" size={14} />
                     </button>
-                    {infoOpen && <div className="arkcode-agents-session-info-panel" role="dialog" aria-label="Session information">
-                        <h3>Session information</h3>
-                        <dl>
-                            <div><dt>Created</dt><dd>{sessionInfo?.created ? new Date(sessionInfo.created).toLocaleString() : 'Unknown'}</dd></div>
-                            <div><dt>Updated</dt><dd>{sessionInfo?.modified ? new Date(sessionInfo.modified).toLocaleString() : 'Unknown'}</dd></div>
-                            <div><dt>Messages</dt><dd>{formatNumber(snapshot?.stats.totalMessages ?? sessionInfo?.messageCount ?? 0)}</dd></div>
-                            <div><dt>Context</dt><dd>{contextPercent === undefined || contextPercent === null ? 'Unknown' : `${contextPercent.toFixed(1)}% · ${formatNumber(snapshot?.stats.contextUsage?.tokens ?? 0)} / ${formatNumber(snapshot?.stats.contextUsage?.contextWindow ?? 0)}`}</dd></div>
-                            <div><dt>Input total</dt><dd>{formatNumber(snapshot?.stats.tokens.input ?? 0)}</dd></div>
-                            <div><dt>Output total</dt><dd>{formatNumber(snapshot?.stats.tokens.output ?? 0)}</dd></div>
-                            <div><dt>Cost</dt><dd>{snapshot ? `$${formatNumber(snapshot.stats.cost)}` : 'Unknown'}</dd></div>
-                        </dl>
-                        <code className="arkcode-agents-session-info-link">{sessionUri}</code>
-                        <div className="arkcode-agents-session-info-actions">
-                            <button type="button" onClick={() => void platform.copyText(sessionUri).then(() => {
-                                setSessionLinkCopied(true);
-                                window.setTimeout(() => setSessionLinkCopied(false), 1200);
-                            }).catch(() => undefined)}>
-                                <AgentsIcon name={sessionLinkCopied ? 'check' : 'link'} size={14} />
-                                {sessionLinkCopied ? 'Session URL copied' : 'Copy session URL'}
-                            </button>
-                        </div>
-                    </div>}
+                    <span className="arkcode-agents-context-usage" title="Context usage">{contextPercent === undefined || contextPercent === null ? '—' : `${contextPercent.toFixed(1)}%`}</span>
+                    <button
+                        type="button"
+                        className={`arkcode-agents-title-action ${railOpen ? 'active' : ''}`}
+                        title={railOpen ? 'Hide session information' : 'Show session information'}
+                        aria-label="Session information"
+                        aria-expanded={railOpen}
+                        onClick={toggleRail}
+                    >
+                        <AgentsIcon name="info" size={14} />
+                    </button>
                 </div>
             </div>
         </header>}
@@ -478,94 +790,137 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 <button type="button" className="arkcode-agents-secondary-button" disabled={Boolean(branchBusy)} onClick={restoreRolledBackMessage}>Restore message</button>
             </div>
         </div>}
-        {subagentOpen && subagentItems.length > 0 && <SubagentList items={subagentItems} sessionId={sessionId} onOpenSession={id => openSessionLink({ sessionId: id })} />}
-        <div
-            ref={scrollRef}
-            className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
-            onScroll={event => handleTranscriptScroll(event.currentTarget)}
-            onWheel={event => {
-                if (event.deltaY < 0) markScrollInput();
-            }}
-            onTouchMove={markScrollInput}
-            onKeyDown={event => {
-                if (event.target === event.currentTarget && scrollKeys.has(event.key)) markScrollInput();
-            }}
-        >
-            {!snapshot && view.loading
-                ? <div className="arkcode-agents-session-loading" role="status" aria-live="polite">
-                    <div className="arkcode-agents-session-loading-icon"><AgentsIcon name="loader" size={20} /></div>
-                    <div><strong>Loading conversation</strong><span>{status}</span></div>
-                </div>
-                : messages.length === 0
-                    ? <div className="arkcode-agents-empty-chat">
-                        <div className="arkcode-agents-empty-orb"><AgentsIcon name="sparkles" size={28} /></div>
-                        <h1>{props.emptyTitle || (origin ? 'SubAgent conversation' : 'What are we building?')}</h1>
-                        <p>{props.emptyDescription || (origin ? 'The parent agent manages this conversation.' : 'Ask the agent to inspect, explain, or change files in this workspace.')}</p>
-                    </div>
-                    : <div className="arkcode-agents-transcript-content">
-                        {snapshot?.hasEarlierMessages && <div className="arkcode-agents-history-page">
-                            <button type="button" disabled={loadingEarlier} onClick={showEarlier}>
-                                {loadingEarlier ? 'Loading earlier messages' : 'Show earlier messages'}
-                            </button>
-                            <span>{formatNumber(snapshot.messageNumberOffset)} earlier messages</span>
-                        </div>}
-                        <TurnView
-                            messages={messages}
-                            active={Boolean(snapshot && !snapshot.isIdle)}
-                            targetMessageId={targetMessageId}
-                            hideReasoning={hideReasoning}
-                            roles={roles}
-                            disclosures={disclosures}
-                            onDisclosureChange={changeDisclosure}
-                            onImageOpen={openImage}
-                            onCopyMarkdown={copyText}
-                            onCopyMessageLink={copyMessageLink}
-                            onSessionLink={openSessionLink}
-                            onOpenProviderSettings={openProviderSettings}
-                            onFileOpen={openFile}
-                            subagentRuns={subagentRuns}
-                            branches={branches}
-                            questions={questions}
-                        />
-                        {snapshot && !snapshot.isIdle && <div className="arkcode-agents-working-row" aria-label="Agent is working"><span /><span /><span /></div>}
+        <div className="arkcode-agents-conversation-main">
+            <div className="arkcode-agents-conversation-column">
+                {subagentOpen && subagentItems.length > 0 && <SubagentList items={subagentItems} sessionId={sessionId} onOpenSession={id => openSessionLink({ sessionId: id })} />}
+                <div
+                    ref={scrollRef}
+                    className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
+                    onScroll={event => handleTranscriptScroll(event.currentTarget)}
+                    onWheel={event => {
+                        if (event.deltaY < 0) markScrollInput();
+                    }}
+                    onTouchMove={markScrollInput}
+                    onKeyDown={event => {
+                        if (event.target === event.currentTarget && scrollKeys.has(event.key)) markScrollInput();
+                    }}
+                >
+                    {stickyUser && stickyUserText && <div className="arkcode-agents-sticky-user">
+                        <button type="button" title="Go to the last user message" onClick={scrollToLastUserMessage}>
+                            <span className="arkcode-agents-sticky-user-avatar"><AgentsIcon name="user" size={14} /></span>
+                            <span className="arkcode-agents-sticky-user-label">{roles.user}</span>
+                            <span className="arkcode-agents-sticky-user-text">{stickyUserText}</span>
+                        </button>
                     </div>}
-            {!atBottom && messages.length > 0 && <button type="button" className="arkcode-agents-jump-latest" title="Jump to the latest message" onClick={() => {
-                const element = scrollRef.current;
-                if (!element) return;
-                followRef.current = true;
-                scrollInputAtRef.current = 0;
-                setAtBottom(true);
-                element.scrollTop = element.scrollHeight;
-                lastScrollTopRef.current = element.scrollTop;
-            }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}
+                    {!snapshot && view.loading
+                        ? <div className="arkcode-agents-session-loading" role="status" aria-live="polite">
+                            <div className="arkcode-agents-session-loading-icon"><AgentsIcon name="loader" size={20} /></div>
+                            <div><strong>Loading conversation</strong><span>{status}</span></div>
+                        </div>
+                        : messages.length === 0
+                            ? <div className="arkcode-agents-empty-chat">
+                                <div className="arkcode-agents-empty-orb"><AgentsIcon name="sparkles" size={20} /></div>
+                                <h1>{props.emptyTitle || (origin ? 'SubAgent conversation' : 'What are we building?')}</h1>
+                                <p>{props.emptyDescription || (origin ? 'The parent agent manages this conversation.' : 'Ask the agent to inspect, explain, or change files in this workspace.')}</p>
+                            </div>
+                            : <div className="arkcode-agents-transcript-content">
+                                {snapshot?.hasEarlierMessages && <div className="arkcode-agents-history-page">
+                                    <button type="button" disabled={loadingEarlier} onClick={showEarlier}>
+                                        {loadingEarlier ? 'Loading earlier messages' : 'Show earlier messages'}
+                                    </button>
+                                    <span>{formatNumber(snapshot.messageNumberOffset)} earlier messages</span>
+                                </div>}
+                                <TurnView
+                                    messages={messages}
+                                    active={Boolean(snapshot && !snapshot.isIdle)}
+                                    targetMessageId={targetMessageId}
+                                    hideReasoning={hideReasoning}
+                                    roles={roles}
+                                    disclosures={disclosures}
+                                    onDisclosureChange={changeDisclosure}
+                                    onImageOpen={openImage}
+                                    onCopyMarkdown={copyText}
+                                    onCopyMessageLink={copyMessageLink}
+                                    onSessionLink={openSessionLink}
+                                    onOpenProviderSettings={openProviderSettings}
+                                    onFileOpen={openFile}
+                                    subagentRuns={subagentRuns}
+                                    branches={branches}
+                                    questions={questions}
+                                    onReviewMemory={props.onReviewMemory}
+                                />
+                                {snapshot && !snapshot.isIdle && <div className="arkcode-agents-working-row" aria-label="Agent is working"><span /><span /><span /></div>}
+                                {snapshot?.activity && <SessionActivityRow activity={snapshot.activity} />}
+                            </div>}
+                    {!atBottom && messages.length > 0 && <button type="button" className="arkcode-agents-jump-latest" title="Jump to the latest message" onClick={() => {
+                        const element = scrollRef.current;
+                        if (!element) return;
+                        followRef.current = true;
+                        scrollInputAtRef.current = 0;
+                        setAtBottom(true);
+                        element.scrollTop = element.scrollHeight;
+                        lastScrollTopRef.current = element.scrollTop;
+                    }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}
+                </div>
+                {view.error && <div className="arkcode-agents-inline-error" role="status">
+                    <span>{view.error}</span>
+                    <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => client.clearError(sessionId)}><AgentsIcon name="x" size={12} /></button>
+                </div>}
+                {actionError && <div className="arkcode-agents-inline-error" role="status">
+                    <span>{actionError}</span>
+                    <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => setActionError(undefined)}><AgentsIcon name="x" size={12} /></button>
+                </div>}
+                {notices.map(notice => <div className="arkcode-agents-notice-row" role="status" key={notice.id}>
+                    <Markdown source={notice.message} className="arkcode-agents-notice-markdown" onImageOpen={openImage} onSessionLink={openSessionLink} onFileOpen={openFile} />
+                    <button type="button" title="Dismiss notice" aria-label="Dismiss notice" onClick={() => client.dismissNotice(notice.id)}><AgentsIcon name="x" size={12} /></button>
+                </div>)}
+                {!readOnly && <BackgroundQuestions
+                    groups={backgroundGroups}
+                    busyId={questionBusyId}
+                    onAnswer={answerQuestion}
+                    onDismiss={dismissQuestion}
+                    onCloseAll={closeAllBackgroundQuestions}
+                />}
+                {!readOnly && approvals.length > 0 && <div className="arkcode-agents-approval-block" role="region" aria-label="Commands waiting for approval">
+                    {approvals.map(approval => <ApprovalCard
+                        request={approval}
+                        busy={approvalBusyId === approval.approvalId}
+                        currentSessionTitle={title}
+                        onApprove={approveApproval}
+                        onDeny={denyApproval}
+                        key={approval.approvalId}
+                    />)}
+                </div>}
+                {!projectMode && !origin && composer}
+                {projectMode && <div className="arkcode-agents-managed-notice">
+                    <span>{readOnly ? 'This branch is read only.' : 'The parent agent manages this conversation.'}</span>
+                    {!readOnly && <button type="button" className="arkcode-agents-stop-button" title="Stop" aria-label="Stop" onClick={() => {
+                        void client.abort(sessionId).catch(reason => setActionError(errorText(reason, 'Cannot stop the run.')));
+                    }}>
+                        <AgentsIcon name="stop" size={14} />
+                    </button>}
+                </div>}
+            </div>
+            {railOpen && <SessionInfoRail
+                sessionInfo={sessionInfo}
+                snapshot={snapshot}
+                contextPercent={contextPercent}
+                sessionLink={sessionShareLink}
+                linkCopied={sessionLinkCopied}
+                disabled={railControlsDisabled || railBusy}
+                presets={clientState.modelPresets}
+                onClose={toggleRail}
+                onCopyLink={copySessionLink}
+                onSetRetention={setCacheRetention}
+                onSetPreset={setModelPreset}
+            />}
         </div>
-        {view.error && <div className="arkcode-agents-inline-error" role="status">
-            <span>{view.error}</span>
-            <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => client.clearError(sessionId)}><AgentsIcon name="x" size={12} /></button>
-        </div>}
-        {actionError && <div className="arkcode-agents-inline-error" role="status">
-            <span>{actionError}</span>
-            <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => setActionError(undefined)}><AgentsIcon name="x" size={12} /></button>
-        </div>}
-        {notices.map(notice => <div className="arkcode-agents-notice-row" role="status" key={notice.id}>
-            <Markdown source={notice.message} className="arkcode-agents-notice-markdown" onImageOpen={openImage} onSessionLink={openSessionLink} onFileOpen={openFile} />
-            <button type="button" title="Dismiss notice" aria-label="Dismiss notice" onClick={() => client.dismissNotice(notice.id)}><AgentsIcon name="x" size={12} /></button>
-        </div>)}
-        {!projectMode && !origin && composer}
-        {projectMode && <div className="arkcode-agents-managed-notice">
-            <span>{readOnly ? 'This branch is read only.' : 'The parent agent manages this conversation.'}</span>
-            {!readOnly && <button type="button" className="arkcode-agents-stop-button" title="Stop" aria-label="Stop" onClick={() => {
-                void client.abort(sessionId).catch(reason => setActionError(errorText(reason, 'Cannot stop the run.')));
-            }}>
-                <AgentsIcon name="stop" size={18} />
-            </button>}
-        </div>}
         {image && <div ref={lightboxRef} tabIndex={-1} className="arkcode-agents-image-lightbox" role="dialog" aria-modal="true" aria-label="Image preview" onKeyDown={event => {
             if (event.key === 'Escape') setImage(undefined);
         }} onMouseDown={event => {
             if (event.target === event.currentTarget) setImage(undefined);
         }}>
-            <button type="button" title="Close image preview" aria-label="Close image preview" onClick={() => setImage(undefined)}><AgentsIcon name="x" size={19} /></button>
+            <button type="button" title="Close image preview" aria-label="Close image preview" onClick={() => setImage(undefined)}><AgentsIcon name="x" size={20} /></button>
             <img src={image.source} alt={image.alt} />
         </div>}
         {renameOpen && <AgentsNameDialog

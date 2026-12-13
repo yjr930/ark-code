@@ -2,7 +2,7 @@ import type WebSocket from 'ws';
 import type { AgentsFrame, OpenSessionOptions } from '../../common/agents-api';
 import type { AgentSnapshot } from '../../common/agents-types';
 import type { AgentServiceHttp } from './http';
-import type { ServiceAgentFrame, ServiceApprovalRequest, ServiceSessionCommand, ServiceSnapshotSession } from './types';
+import type { ServiceAgentFrame, ServiceSessionCommand, ServiceSnapshotSession } from './types';
 
 const SNAPSHOT_OPEN_TIMEOUT_MS = 20_000;
 const SNAPSHOT_COMMAND_TIMEOUT_MS = 10_000;
@@ -34,10 +34,8 @@ export class SessionStream {
     protected optionsValue: OpenSessionOptions = {};
     protected opening: { options: OpenSessionOptions; promise: Promise<AgentSnapshot> } | undefined;
     protected workspaceValue: string | undefined;
-    protected baseUrl = '';
     protected closing = false;
     protected deleted = false;
-    protected readonly emittedApprovals = new Set<string>();
 
     constructor(
         readonly sessionId: string,
@@ -70,29 +68,16 @@ export class SessionStream {
         this.workspaceValue = workspaceId;
         this.optionsValue = { ...options };
         this.snapshotValue = undefined;
-        this.emittedApprovals.clear();
         this.closing = false;
         this.deleted = false;
 
-        const params = new URLSearchParams();
-        if (options.start !== undefined) {
-            params.set('start', String(options.start));
-        }
-        if (options.message) {
-            params.set('message', options.message);
-        }
-        if (options.leafEntryId) {
-            params.set('leafEntryId', options.leafEntryId);
-        }
-        const query = params.toString();
-        const path = `/ws/agent/${encodeURIComponent(workspaceId)}/${encodeURIComponent(this.sessionId)}${query ? `?${query}` : ''}`;
+        const path = sessionStreamPath(workspaceId, this.sessionId, options, false);
 
         const waiter = this.createWaiter(SNAPSHOT_OPEN_TIMEOUT_MS, false);
         this.openWaiter = waiter;
         let socket: WebSocket;
         try {
             const http = this.httpProvider();
-            this.baseUrl = http.baseUrl;
             socket = http.createWebSocket(path, SNAPSHOT_OPEN_TIMEOUT_MS);
         } catch (error) {
             this.clearWaiter(waiter);
@@ -176,17 +161,10 @@ export class SessionStream {
     }
 
     protected handleMessage(raw: string): void {
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(raw);
-        } catch {
-            console.warn(`[agent-service] ignored a malformed frame for session ${this.sessionId}.`);
+        const frame = readServiceFrame(raw, this.sessionId);
+        if (!frame) {
             return;
         }
-        if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
-            return;
-        }
-        const frame = parsed as ServiceAgentFrame;
         switch (frame.type) {
             case 'snapshot': {
                 if (!frame.session) {
@@ -196,9 +174,6 @@ export class SessionStream {
                 const snapshot = toAgentSnapshot(frame.session);
                 this.snapshotValue = snapshot;
                 this.emit({ type: 'snapshot', sessionId: this.sessionId, snapshot });
-                for (const notice of this.approvalNotices(frame.session.approvals ?? [])) {
-                    this.emit(notice);
-                }
                 this.resolveSnapshot(snapshot);
                 return;
             }
@@ -216,6 +191,15 @@ export class SessionStream {
             case 'subagent-state':
                 this.emit({ type: 'subagents', sessionId: this.sessionId, state: frame.subagents });
                 return;
+            case 'model-speed':
+                this.emit({ type: 'modelSpeed', sessionId: this.sessionId, modelSpeed: frame.modelSpeed });
+                return;
+            case 'model-presets':
+                this.emit({ type: 'modelPresets', modelPresets: frame.modelPresets });
+                return;
+            case 'session-meta':
+                this.emit({ type: 'sessionMeta', sessionId: this.sessionId, groups: frame.groups });
+                return;
             case 'notice':
                 this.emit({ type: 'notice', sessionId: this.sessionId, message: frame.message ?? '' });
                 return;
@@ -230,36 +214,10 @@ export class SessionStream {
                 return;
             }
             case 'ping':
-            case 'model-presets':
-            case 'model-speed':
-            case 'session-meta':
                 return;
             default:
                 return;
         }
-    }
-
-    protected approvalNotices(approvals: ServiceApprovalRequest[]): AgentsFrame[] {
-        const pending = new Set(approvals.map(approval => approval.approvalId));
-        for (const id of [...this.emittedApprovals]) {
-            if (!pending.has(id)) {
-                this.emittedApprovals.delete(id);
-            }
-        }
-        const frames: AgentsFrame[] = [];
-        for (const approval of approvals) {
-            if (this.emittedApprovals.has(approval.approvalId)) {
-                continue;
-            }
-            this.emittedApprovals.add(approval.approvalId);
-            const command = approval.command.trim();
-            frames.push({
-                type: 'notice',
-                sessionId: this.sessionId,
-                message: `Approval required for ${approval.toolName}${command ? `: ${command}` : ''}\nApprove it in the Ark Code Web UI${this.baseUrl ? ` at ${this.baseUrl}` : ''} to continue.`
-            });
-        }
-        return frames;
     }
 
     protected createWaiter(timeoutMs: number, register = true): SnapshotWaiter {
@@ -339,21 +297,115 @@ export class SessionStream {
     }
 }
 
+/**
+ * Reads the latest snapshot of a Session over a snapshot-only connection.
+ *
+ * The service accepts `snapshotsOnly=1`, which keeps the connection out of the agent event, queue,
+ * preset, model speed, notice and subagent broadcasts while it still answers with one complete
+ * snapshot. The socket closes as soon as that snapshot arrives, so the caller gets cache data
+ * without a live stream and without a frame that the client would turn into a Session view.
+ *
+ * Failures reject like `SessionStream.open` rejects: an error frame rejects with its message, a
+ * closed socket rejects with the connection message and a missing snapshot with a timeout.
+ */
+export async function readSessionSnapshot(
+    httpProvider: () => AgentServiceHttp,
+    workspaceId: string,
+    sessionId: string
+): Promise<AgentSnapshot> {
+    const socket = httpProvider().createWebSocket(sessionStreamPath(workspaceId, sessionId, {}, true), SNAPSHOT_OPEN_TIMEOUT_MS);
+    return await new Promise<AgentSnapshot>((resolve, reject) => {
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        const finish = (error?: Error, snapshot?: AgentSnapshot): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+            }
+            for (const event of ['message', 'error', 'close'] as const) {
+                socket.removeAllListeners(event);
+            }
+            // Closing during the handshake reports an error; the no-op listener keeps it from
+            // becoming an unhandled WebSocket error event.
+            socket.on('error', () => undefined);
+            socket.close();
+            if (snapshot) {
+                resolve(snapshot);
+                return;
+            }
+            reject(error ?? new Error(`The agent service did not send a snapshot for session ${sessionId}.`));
+        };
+        timer = setTimeout(() => finish(new SnapshotTimeoutError(`The agent service did not send a snapshot for session ${sessionId} within ${Math.round(SNAPSHOT_OPEN_TIMEOUT_MS / 1000)} seconds.`)), SNAPSHOT_OPEN_TIMEOUT_MS);
+        timer.unref?.();
+        socket.on('message', (raw: WebSocket.RawData) => {
+            const frame = readServiceFrame(raw.toString(), sessionId);
+            if (!frame) {
+                return;
+            }
+            if (frame.type === 'snapshot') {
+                if (!frame.session) {
+                    console.warn(`[agent-service] ignored a snapshot without a session for ${sessionId}.`);
+                    return;
+                }
+                finish(undefined, toAgentSnapshot(frame.session));
+            } else if (frame.type === 'error') {
+                finish(new Error(frame.message || 'The agent service reported an error.'));
+            }
+        });
+        socket.on('error', (error: Error) => finish(error instanceof Error ? error : new Error(String(error))));
+        socket.on('close', () => finish(new Error('The connection to the Ark Code agent service for this session was closed.')));
+    });
+}
+
+function sessionStreamPath(workspaceId: string, sessionId: string, options: OpenSessionOptions, snapshotOnly: boolean): string {
+    const params = new URLSearchParams();
+    if (options.start !== undefined) {
+        params.set('start', String(options.start));
+    }
+    if (options.message) {
+        params.set('message', options.message);
+    }
+    if (options.leafEntryId) {
+        params.set('leafEntryId', options.leafEntryId);
+    }
+    if (snapshotOnly) {
+        params.set('snapshotsOnly', '1');
+    }
+    const query = params.toString();
+    return `/ws/agent/${encodeURIComponent(workspaceId)}/${encodeURIComponent(sessionId)}${query ? `?${query}` : ''}`;
+}
+
+/** Parses one service frame; a malformed frame stays ignored like the regular stream ignores it. */
+function readServiceFrame(raw: string, sessionId: string): ServiceAgentFrame | undefined {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        console.warn(`[agent-service] ignored a malformed frame for session ${sessionId}.`);
+        return undefined;
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+        return undefined;
+    }
+    return parsed as ServiceAgentFrame;
+}
+
 function sameOpenOptions(left: OpenSessionOptions, right: OpenSessionOptions): boolean {
     return left.start === right.start && left.message === right.message && left.leafEntryId === right.leafEntryId;
 }
 
-/** Drops the service-only snapshot fields and merges blocking and background questions. */
+/**
+ * Keeps every service field of the snapshot and the two question lists apart.
+ * Services that predate `backgroundQuestions` sent background groups inside `questions`;
+ * for those the background groups are merged back in, so their cards stay reachable.
+ */
 export function toAgentSnapshot(session: ServiceSnapshotSession): AgentSnapshot {
-    const {
-        backgroundQuestions,
-        approvals: _approvals,
-        cacheRetention: _cacheRetention,
-        modelPresetId: _modelPresetId,
-        activity: _activity,
-        modelSpeed: _modelSpeed,
-        ...rest
-    } = session;
-    const questions = [...(rest.questions ?? []), ...(backgroundQuestions ?? [])];
-    return { ...rest, questions };
+    const { backgroundQuestions, ...rest } = session;
+    if (backgroundQuestions === undefined) {
+        return rest;
+    }
+    return { ...rest, backgroundQuestions };
 }

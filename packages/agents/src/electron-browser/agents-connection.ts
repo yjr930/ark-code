@@ -1,5 +1,4 @@
-import { MessageService } from '@theia/core/lib/common/message-service';
-import { inject, injectable } from '@theia/core/shared/inversify';
+import { injectable } from '@theia/core/shared/inversify';
 import type { AgentsClient, AgentsFrame } from '../common/agents-api';
 
 export type AgentsFrameListener = (frame: AgentsFrame) => void;
@@ -17,21 +16,15 @@ const MAX_PENDING_FRAMES = 256;
  * The frontend module passes this object to
  * `WebSocketConnectionProvider.createProxy(agentsServicePath, AgentsConnection)`,
  * so the host invokes `onFrame` for every pushed frame. React components subscribe with
- * `listen` and hand the frames to `AgentsClientStore.onFrame`.
+ * `listen` and hand the frames to `AgentsClientStore.onFrame`, including the connection-level
+ * `warning` frames the shell shows in its top banner.
  */
 @injectable()
 export class AgentsConnection implements AgentsClient {
-    @inject(MessageService)
-    protected readonly messageService: MessageService;
-
     protected readonly listeners = new Set<AgentsFrameListener>();
     protected pending: AgentsFrame[] = [];
 
     onFrame(frame: AgentsFrame): void {
-        if (frame.type === 'warning') {
-            void this.messageService.warn(frame.message);
-            return;
-        }
         if (this.listeners.size === 0) {
             this.pending.push(frame);
             if (this.pending.length > MAX_PENDING_FRAMES) {

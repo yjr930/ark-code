@@ -11,19 +11,60 @@ import type {
 } from '../../common/agents-api';
 import type {
     AgentSnapshot,
+    ApprovalSettingsInput,
+    ApprovalSettingsView,
+    CacheRetentionValue,
+    ComponentAction,
+    ComponentJob,
+    ComponentName,
+    ComponentsResponse,
+    DeleteCommandApprovalSettings,
+    GlobalMemorySettingsResponse,
     GlobalSettings,
+    McpBrowserStatus,
+    MemoryConfirmation,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryEntryPatch,
+    MemoryOverridesPatch,
+    MemoryProposal,
+    MemoryProposalReview,
+    MemorySettings,
+    MemorySnapshot,
+    ModelPresetSettings,
+    NotebookContent,
+    ProjectInstructionsResponse,
+    ProjectInstructionsSettings,
+    ProviderInstanceCreateResult,
+    ProviderInstanceInput,
+    ProviderPluginsResponse,
     QueuedMessage,
+    SessionAutomationResponse,
+    SessionAutomationSettings,
     SessionGroup,
     SessionInfo,
     Workspace,
+    WorkspaceApprovalSettingsInput,
+    WorkspaceMemorySettingsResponse,
     SessionModelOption,
     SessionRuntimeStatus,
     SessionStatusView,
-    SubscriptionAuthFlow
+    SubagentSessionState,
+    SubscriptionAuthFlow,
+    SystemPromptPreview
 } from '../../common/agents-types';
 import type { QuestionAnswer, QuestionGroupState } from '../../common/questions';
 import type { AgentsUiPlatform } from '../platform';
 import { applyStreamingEvent, readStreamEvent, sameVisibleMessage, type AgentsStreamEvent } from './agent-events';
+import {
+    cachedSnapshotForDisplay,
+    dropCachedSession,
+    flushSessionCache,
+    openSessionCache,
+    pruneCachedSessions,
+    readCachedSession,
+    writeCachedSession
+} from './session-cache';
 
 /** Storage key of the draft session records, relative to the agents prefix of the platform. */
 const DRAFT_SESSIONS_KEY = 'drafts';
@@ -31,8 +72,34 @@ const DRAFT_SESSIONS_KEY = 'drafts';
 /** Storage key of the last active session per workspace, relative to the agents prefix of the platform. */
 const ACTIVE_SESSIONS_KEY = 'active-sessions';
 
+/** Storage key of the read position per workspace and session, relative to the agents prefix of the platform. */
+const VIEWED_SESSIONS_KEY = 'viewed-sessions';
+
+/** Read position of one session, tied to the runtime that reported the update revisions. */
+interface ViewedSessionRecord {
+    runtimeId: string;
+    viewedUpdateRevision: number;
+}
+
+function readViewedRecord(value: unknown): ViewedSessionRecord | undefined {
+    if (!value || typeof value !== 'object') return undefined;
+    const record = value as { runtimeId?: unknown; viewedUpdateRevision?: unknown };
+    if (typeof record.runtimeId !== 'string' || !record.runtimeId) return undefined;
+    if (typeof record.viewedUpdateRevision !== 'number' || !Number.isSafeInteger(record.viewedUpdateRevision) || record.viewedUpdateRevision <= 0) return undefined;
+    return { runtimeId: record.runtimeId, viewedUpdateRevision: record.viewedUpdateRevision };
+}
+
 /** Streaming frames are collected for this long before the view is rebuilt once. */
 const STREAM_FLUSH_INTERVAL_MS = 60;
+
+/** Sessions one prefetch pass keeps warm; running and unread Sessions rank before recently modified ones. */
+const PREFETCH_SESSION_LIMIT = 6;
+
+/** Cache writes of a prefetch pass that run at the same time. */
+const PREFETCH_CONCURRENCY = 2;
+
+/** A Session the list reports as modified inside this window counts as recently modified. */
+const PREFETCH_RECENT_SESSION_MS = 24 * 60 * 60 * 1000;
 
 function isImmediateStreamEvent(event: AgentsStreamEvent): boolean {
     switch (event.type) {
@@ -109,6 +176,11 @@ export interface AgentsSessionView {
     retry?: AgentsRetryState;
     error?: string;
     loading: boolean;
+    /**
+     * `snapshot` is the cached display copy and the service snapshot is on the way.
+     * The copy only fills the transcript; every command reads the service state.
+     */
+    cached?: boolean;
 }
 
 /** Store state shared by the session list, the conversation header and the composer. */
@@ -120,8 +192,30 @@ export interface AgentsClientState {
     statuses: Record<string, SessionStatusView>;
     activeSessionId?: string;
     notices: AgentsNotice[];
+    /**
+     * Connection-level message of the latest `warning` frame; the shell shows it in the banner
+     * above every page, and a reconnect or the dismiss button clears it.
+     */
+    connectionError?: string;
     authFlow?: SubscriptionAuthFlow;
     settings?: GlobalSettings;
+    /** Memory entries and pending proposals of the bound workspace. */
+    memory?: MemorySnapshot;
+    memorySettings?: GlobalMemorySettingsResponse;
+    workspaceMemorySettings?: WorkspaceMemorySettingsResponse;
+    notebook?: NotebookContent;
+    components?: ComponentsResponse;
+    /** Job the maintenance view follows; every `componentJob` frame replaces it. */
+    componentJob?: ComponentJob;
+    projectInstructions?: ProjectInstructionsResponse;
+    sessionAutomation?: SessionAutomationResponse;
+    modelPresets?: ModelPresetSettings;
+    approvalSettings?: ApprovalSettingsView;
+    providerPlugins?: ProviderPluginsResponse;
+    mcpBrowser?: McpBrowserStatus;
+    systemPrompt?: SystemPromptPreview;
+    /** Global cache retention the settings page edits; a Session may override it. */
+    cacheRetentionDefault?: CacheRetentionValue;
 }
 
 export type AgentsClientListener = () => void;
@@ -134,6 +228,30 @@ function describeError(reason: unknown): string {
 
 function emptySessionView(sessionId: string): AgentsSessionView {
     return { sessionId, questions: [], loading: true };
+}
+
+/**
+ * A snapshot the cache can keep: a full window of the latest conversation. An incremental slice, a
+ * historical branch and a window around a targeted message describe something else.
+ */
+function isCacheableSnapshot(snapshot: AgentSnapshot): boolean {
+    return snapshot.messageSliceOffset === undefined && !snapshot.leafEntryId && !snapshot.targetMessageId;
+}
+
+/** Runs the tasks with at most `limit` of them in flight; a later task starts when one finishes. */
+async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
+    const pending = [...items];
+    const count = Math.max(1, Math.min(limit, pending.length));
+    const workers: Promise<void>[] = [];
+    for (let index = 0; index < count; index++) {
+        workers.push((async () => {
+            while (pending.length > 0) {
+                const item = pending.shift()!;
+                await task(item);
+            }
+        })());
+    }
+    await Promise.all(workers);
 }
 
 /**
@@ -162,6 +280,15 @@ export class AgentsClientStore {
     /** Last active session per workspace, so a restart reopens the session the user left. */
     private activeSessions: Record<string, string> = {};
     private activeSessionsRead?: Promise<void>;
+    /** Read position per workspace and session, so a restart keeps read sessions read. */
+    private viewedSessions: Record<string, Record<string, ViewedSessionRecord>> = {};
+    private viewedSessionsRead?: Promise<void>;
+    /** Workspace the snapshot cache is bound to; the first load of the initial state binds it. */
+    private sessionCacheWorkspace?: string;
+    private sessionCacheReady?: Promise<void>;
+    /** Cancels the remaining work of a prefetch pass when the workspace or the store changes. */
+    private prefetchGeneration = 0;
+    private prefetching = false;
 
     constructor(service: AgentsService, storage?: AgentsUiPlatform['storage']) {
         this.service = service;
@@ -192,6 +319,11 @@ export class AgentsClientStore {
             clearTimeout(this.flushTimer);
             this.flushTimer = undefined;
         }
+        this.prefetchGeneration += 1;
+        this.prefetching = false;
+        this.sessionCacheReady = undefined;
+        this.sessionCacheWorkspace = undefined;
+        void flushSessionCache();
         this.pendingEvents.clear();
         this.hiddenReasoning.clear();
         this.listeners.clear();
@@ -261,11 +393,29 @@ export class AgentsClientStore {
             case 'subagents':
                 this.applySubagents(frame.sessionId, frame.state);
                 return;
+            case 'modelSpeed':
+                this.applyModelSpeed(frame.sessionId, frame.modelSpeed);
+                return;
+            case 'modelPresets':
+                this.update({ modelPresets: frame.modelPresets });
+                return;
+            case 'sessionMeta':
+                this.patchSession(frame.sessionId, { groups: frame.groups });
+                return;
+            case 'components':
+                this.update({ components: frame.components });
+                return;
+            case 'componentJob':
+                this.applyComponentJob(frame.job);
+                return;
             case 'status':
                 this.mergeStatuses(frame.sessions);
                 return;
             case 'notice':
                 this.addNotice(frame.message, frame.sessionId);
+                return;
+            case 'warning':
+                this.showConnectionError(frame.message);
                 return;
             case 'sessionDeleted':
                 this.removeSession(frame.sessionId);
@@ -282,6 +432,10 @@ export class AgentsClientStore {
     }
 
     applySnapshot(sessionId: string, snapshot: AgentSnapshot): void {
+        // A snapshot proves the connection works, so the connection banner cannot survive a reconnect.
+        if (this.state.connectionError !== undefined) {
+            this.state = { ...this.state, connectionError: undefined };
+        }
         const previous = this.getSessionView(sessionId);
         const previousQuestions = previous.questions;
         const incomingQuestions = snapshot.questions ?? previousQuestions;
@@ -303,7 +457,132 @@ export class AgentsClientStore {
         });
         if (!this.state.sessions.some(session => session.id === sessionId) && !this.isDraftSession(sessionId)) this.scheduleSessionRefresh();
         if (this.state.activeSessionId === sessionId) this.markViewed(sessionId);
+        this.rememberSessionSnapshot(sessionId, nextSnapshot);
         this.emit();
+    }
+
+    /**
+     * Writes a full snapshot of a Session to the snapshot cache, so the next open of that Session
+     * renders the conversation before the service answers. A branch window and a window around a
+     * targeted message cannot stand in for the latest conversation, so they drop the entry instead.
+     */
+    private rememberSessionSnapshot(sessionId: string, snapshot: AgentSnapshot): void {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId) return;
+        if (!isCacheableSnapshot(snapshot)) {
+            dropCachedSession(workspaceId, sessionId);
+            return;
+        }
+        const session = this.state.sessions.find(item => item.id === sessionId);
+        void writeCachedSession(workspaceId, sessionId, snapshot, session?.modified);
+    }
+
+    /**
+     * Binds the snapshot cache to the workspace of the store. A workspace change drops the entries of
+     * the previous binding, because that workspace no longer has a Session the store can show.
+     */
+    private ensureSessionCache(): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId) return Promise.resolve();
+        if (this.sessionCacheWorkspace !== workspaceId) {
+            this.sessionCacheWorkspace = workspaceId;
+            this.prefetchGeneration += 1;
+            this.sessionCacheReady = openSessionCache(workspaceId);
+        }
+        return this.sessionCacheReady ?? Promise.resolve();
+    }
+
+    /** Drops cached snapshots of Sessions the workspace list no longer contains. */
+    private pruneSessionCache(sessions: readonly SessionInfo[]): void {
+        const workspaceId = this.state.workspace?.id;
+        // An empty list leaves the cache alone, so a failing list request cannot empty it.
+        if (!workspaceId || sessions.length === 0) return;
+        const known = new Set(sessions.map(session => session.id));
+        const draft = this.draftSessions[workspaceId];
+        if (draft) known.add(draft);
+        if (this.state.activeSessionId) known.add(this.state.activeSessionId);
+        pruneCachedSessions(workspaceId, known);
+    }
+
+    /**
+     * Sessions one prefetch pass keeps warm: running Sessions first, then unread ones, then the most
+     * recently modified ones. Archived Sessions and subagent Sessions stay out, because they own no
+     * conversation the list can open.
+     */
+    private prefetchTargets(): SessionInfo[] {
+        const now = Date.now();
+        const ranked: Array<{ session: SessionInfo; rank: number; modified: number }> = [];
+        for (const session of this.state.sessions) {
+            if (session.archived || session.subagentOrigin) continue;
+            const status = this.state.statuses[session.id];
+            const modified = Date.parse(session.modified);
+            const running = status?.state === 'running';
+            const unread = Boolean(status?.unread);
+            const recent = Number.isFinite(modified) && now - modified <= PREFETCH_RECENT_SESSION_MS;
+            if (!running && !unread && !recent) continue;
+            ranked.push({ session, rank: running ? 0 : unread ? 1 : 2, modified: Number.isFinite(modified) ? modified : 0 });
+        }
+        ranked.sort((left, right) => left.rank - right.rank || right.modified - left.modified);
+        return ranked.slice(0, PREFETCH_SESSION_LIMIT).map(entry => entry.session);
+    }
+
+    /**
+     * Refreshes the cached snapshots of the Sessions a prefetch pass selects, after a list load.
+     *
+     * Opening a Session is not read-only in this app: `AgentsService.openSession` creates a live
+     * `SessionStream` whose frames the store applies to the Session view, and closing that stream
+     * later drops the view. A prefetch that opened Sessions would add running streams the user did
+     * not ask for, so an open Session contributes the snapshot the store already holds and an
+     * unopened Session is read through the snapshot-only command, which closes its socket after the
+     * first snapshot and writes no view.
+     */
+    private scheduleSnapshotPrefetch(): void {
+        // The pass runs in the background; a cache failure must not surface as a Session error.
+        void this.runSnapshotPrefetch().catch(() => undefined);
+    }
+
+    private async runSnapshotPrefetch(): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId || !this.state.sessionsLoaded || this.prefetching) return;
+        this.prefetching = true;
+        const generation = this.prefetchGeneration;
+        try {
+            const targets = this.prefetchTargets();
+            await runLimited(targets, PREFETCH_CONCURRENCY, async session => {
+                if (generation !== this.prefetchGeneration) return;
+                const view = this.views.get(session.id);
+                if (view) {
+                    const snapshot = view.snapshot;
+                    // A display copy already cleared its live fields; only a service snapshot is cached.
+                    if (!snapshot || view.cached || !isCacheableSnapshot(snapshot)) return;
+                    await writeCachedSession(workspaceId, session.id, snapshot, session.modified);
+                    return;
+                }
+                const snapshot = await this.readUnopenedSnapshot(session.id);
+                if (!snapshot || generation !== this.prefetchGeneration) return;
+                // The user may have opened the Session during the fetch; its live snapshot owns the entry.
+                if (this.views.has(session.id)) return;
+                if (!isCacheableSnapshot(snapshot)) return;
+                await writeCachedSession(workspaceId, session.id, snapshot, session.modified);
+            });
+        } finally {
+            this.prefetching = false;
+        }
+    }
+
+    /**
+     * Snapshot of a Session the store has not opened, or `undefined` when the service rejects the
+     * snapshot-only connection (a service that predates the option keeps the Session uncached).
+     */
+    private async readUnopenedSnapshot(sessionId: string): Promise<AgentSnapshot | undefined> {
+        try {
+            const snapshot = await this.service.fetchSessionSnapshot(sessionId);
+            return snapshot.id === sessionId ? snapshot : undefined;
+        } catch {
+            // A service that predates the snapshot-only option rejects the request; that Session stays
+            // uncached and its next open fetches the snapshot as before.
+            return undefined;
+        }
     }
 
     private applyEvent(sessionId: string, payload: unknown): void {
@@ -416,6 +695,25 @@ export class AgentsClientStore {
         this.emit();
     }
 
+    private applyModelSpeed(sessionId: string, modelSpeed: AgentSnapshot['modelSpeed']): void {
+        const view = this.getSessionView(sessionId);
+        if (!view.snapshot) return;
+        this.views.set(sessionId, { ...view, snapshot: { ...view.snapshot, modelSpeed } });
+        this.emit();
+    }
+
+    private applyComponentJob(job: ComponentJob): void {
+        const components = this.state.components;
+        if (!components) {
+            this.update({ componentJob: job });
+            return;
+        }
+        const jobs = components.jobs.some(item => item.jobId === job.jobId)
+            ? components.jobs.map(item => item.jobId === job.jobId ? job : item)
+            : [job, ...components.jobs];
+        this.update({ components: { ...components, jobs }, componentJob: job });
+    }
+
     private applyQuestions(sessionId: string, questions: QuestionGroupState[]): void {
         const view = this.getSessionView(sessionId);
         const waitingForAnswer = questions.some(group => group.status === 'pending' && group.mode !== 'background');
@@ -441,13 +739,19 @@ export class AgentsClientStore {
         for (const status of incoming) {
             const previous = statuses[status.id];
             if (previous && (status.statusRevision < previous.statusRevision || (status.statusRevision === previous.statusRevision && status.updateRevision < previous.updateRevision))) continue;
-            const viewedUpdateRevision = status.id === this.state.activeSessionId ? status.updateRevision : previous?.viewedUpdateRevision ?? 0;
+            const storedViewedRevision = this.viewedRevision(status.id, status.runtimeId);
+            // A recreated session runtime restarts its update revisions, so the old read position no longer applies.
+            const sameRuntime = previous && (!status.runtimeId || previous.runtimeId === status.runtimeId) ? previous : undefined;
+            const viewedUpdateRevision = status.id === this.state.activeSessionId
+                ? status.updateRevision
+                : Math.max(sameRuntime?.viewedUpdateRevision ?? 0, storedViewedRevision);
             statuses[status.id] = {
                 ...status,
                 viewedUpdateRevision,
                 unread: status.state === 'ready' && status.updateRevision > viewedUpdateRevision
             };
             changed = true;
+            void this.recordViewedRevision(statuses[status.id]);
             if (!this.state.sessions.some(session => session.id === status.id) && !this.isDraftSession(status.id)) this.scheduleSessionRefresh();
         }
         if (!changed) return;
@@ -471,6 +775,19 @@ export class AgentsClientStore {
         this.update({ notices: this.state.notices.filter(notice => notice.id !== id) });
     }
 
+    /** Shows a connection-level frame in the shell banner; a repeated identical message is ignored. */
+    private showConnectionError(message: string): void {
+        const next = message.trim();
+        if (!next || next === this.state.connectionError) return;
+        this.update({ connectionError: next });
+    }
+
+    /** Drops the connection banner, either by its dismiss button or after a successful reconnect. */
+    dismissConnectionError(): void {
+        if (this.state.connectionError === undefined) return;
+        this.update({ connectionError: undefined });
+    }
+
     /** Shows a status line in the conversation view of the given session. */
     notify(message: string, sessionId?: string): void {
         this.addNotice(message, sessionId);
@@ -481,6 +798,8 @@ export class AgentsClientStore {
         this.hiddenReasoning.delete(sessionId);
         this.views.delete(sessionId);
         this.openRequests.delete(sessionId);
+        dropCachedSession(this.state.workspace?.id, sessionId);
+        void this.forgetViewedRevision(sessionId);
         const statuses = { ...this.state.statuses };
         delete statuses[sessionId];
         for (const [workspaceId, draft] of Object.entries(this.draftSessions)) {
@@ -511,25 +830,33 @@ export class AgentsClientStore {
     markViewed(sessionId: string): void {
         const status = this.state.statuses[sessionId];
         if (!status || status.viewedUpdateRevision === status.updateRevision) return;
+        const viewed: SessionStatusView = { ...status, viewedUpdateRevision: status.updateRevision, unread: false };
         this.update({
             statuses: {
                 ...this.state.statuses,
-                [sessionId]: { ...status, viewedUpdateRevision: status.updateRevision, unread: false }
+                [sessionId]: viewed
             }
         });
+        void this.recordViewedRevision(viewed);
     }
 
     async loadSessions(): Promise<SessionInfo[]> {
         await this.ensureDraftSessions();
+        await this.ensureViewedSessions();
+        await this.ensureSessionCache();
         const sessions = await this.service.listSessions();
         this.state = { ...this.state, sessions, sessionsLoaded: true };
         await this.pruneDraftSessions();
+        await this.pruneViewedSessions();
+        this.pruneSessionCache(sessions);
         this.emit();
+        this.scheduleSnapshotPrefetch();
         return sessions;
     }
 
     async loadInitialState(): Promise<void> {
         await this.ensureDraftSessions();
+        await this.ensureViewedSessions();
         const state = await this.service.getState();
         this.state = {
             ...this.state,
@@ -539,8 +866,14 @@ export class AgentsClientStore {
             settings: state.settings,
             sessionsLoaded: true
         };
+        // The cached snapshots of the workspace are read before the shell reopens a Session, so the
+        // reopen renders the cached conversation and the service snapshot replaces it.
+        await this.ensureSessionCache();
         await this.pruneDraftSessions();
+        await this.pruneViewedSessions();
+        this.pruneSessionCache(state.sessions);
         this.emit();
+        this.scheduleSnapshotPrefetch();
     }
 
     // ----- draft sessions -----------------------------------------------
@@ -676,13 +1009,138 @@ export class AgentsClientStore {
         this.update({ settings });
     }
 
+    // ----- read positions --------------------------------------------------
+
+    private async ensureViewedSessions(): Promise<void> {
+        this.viewedSessionsRead ??= (async () => {
+            if (!this.storage) return;
+            try {
+                const stored = await this.storage.get<Record<string, unknown>>(VIEWED_SESSIONS_KEY);
+                if (!stored || typeof stored !== 'object') return;
+                const restored: Record<string, Record<string, ViewedSessionRecord>> = {};
+                for (const [workspaceId, value] of Object.entries(stored)) {
+                    if (!value || typeof value !== 'object') continue;
+                    const sessions: Record<string, ViewedSessionRecord> = {};
+                    for (const [sessionId, entry] of Object.entries(value as Record<string, unknown>)) {
+                        const record = readViewedRecord(entry);
+                        if (record) sessions[sessionId] = record;
+                    }
+                    restored[workspaceId] = sessions;
+                }
+                // Records written before the stored copy arrived stay in place.
+                const merged: Record<string, Record<string, ViewedSessionRecord>> = { ...restored };
+                for (const [workspaceId, sessions] of Object.entries(this.viewedSessions)) {
+                    merged[workspaceId] = { ...(merged[workspaceId] ?? {}), ...sessions };
+                }
+                this.viewedSessions = merged;
+            } catch {
+                // The record only skips re-reading seen sessions; a failing store starts the list unread.
+            }
+        })();
+        await this.viewedSessionsRead;
+    }
+
+    private async saveViewedSessions(): Promise<void> {
+        if (!this.storage) return;
+        try {
+            await this.storage.set(VIEWED_SESSIONS_KEY, { ...this.viewedSessions });
+        } catch {
+            // Writing the record is best effort, like every other interface preference.
+        }
+    }
+
+    /** Stored read position of a session while the runtime that reported it is still the same. */
+    private viewedRevision(sessionId: string, runtimeId: string | undefined): number {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId || !runtimeId) return 0;
+        const record = this.viewedSessions[workspaceId]?.[sessionId];
+        return record && record.runtimeId === runtimeId ? record.viewedUpdateRevision : 0;
+    }
+
+    private async recordViewedRevision(status: SessionStatusView): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId || !status.runtimeId || status.viewedUpdateRevision <= 0) return;
+        await this.ensureViewedSessions();
+        const sessions = this.viewedSessions[workspaceId] ?? {};
+        const previous = sessions[status.id];
+        if (previous && previous.runtimeId === status.runtimeId && previous.viewedUpdateRevision >= status.viewedUpdateRevision) return;
+        this.viewedSessions[workspaceId] = { ...sessions, [status.id]: { runtimeId: status.runtimeId, viewedUpdateRevision: status.viewedUpdateRevision } };
+        await this.saveViewedSessions();
+    }
+
+    private async forgetViewedRevision(sessionId: string): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId) return;
+        await this.ensureViewedSessions();
+        const sessions = this.viewedSessions[workspaceId];
+        if (!sessions || !sessions[sessionId]) return;
+        delete sessions[sessionId];
+        await this.saveViewedSessions();
+    }
+
+    /** Reapplies stored read positions after they were loaded or pruned. */
+    private applyViewedRevisions(): void {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId) return;
+        const statuses = { ...this.state.statuses };
+        let changed = false;
+        for (const [sessionId, status] of Object.entries(statuses)) {
+            const stored = this.viewedRevision(sessionId, status.runtimeId);
+            if (stored <= status.viewedUpdateRevision) continue;
+            statuses[sessionId] = {
+                ...status,
+                viewedUpdateRevision: stored,
+                unread: status.state === 'ready' && status.updateRevision > stored
+            };
+            changed = true;
+        }
+        if (!changed) return;
+        this.state = { ...this.state, statuses };
+        for (const [sessionId, view] of this.views) {
+            const status = statuses[sessionId];
+            if (status) this.views.set(sessionId, { ...view, status });
+        }
+        this.emit();
+    }
+
+    /** Drops stored read positions of sessions the workspace no longer lists. */
+    private async pruneViewedSessions(): Promise<void> {
+        const workspaceId = this.state.workspace?.id;
+        if (!workspaceId || !this.state.sessionsLoaded) return;
+        await this.ensureViewedSessions();
+        const sessions = this.viewedSessions[workspaceId];
+        if (!sessions) return;
+        const known = new Set(this.state.sessions.map(session => session.id));
+        if (this.state.activeSessionId) known.add(this.state.activeSessionId);
+        for (const sessionId of Object.values(this.draftSessions)) known.add(sessionId);
+        let changed = false;
+        for (const sessionId of Object.keys(sessions)) {
+            if (known.has(sessionId)) continue;
+            delete sessions[sessionId];
+            changed = true;
+        }
+        if (changed) await this.saveViewedSessions();
+        this.applyViewedRevisions();
+    }
+
     async openSession(sessionId: string, options?: OpenSessionOptions): Promise<AgentSnapshot> {
         const request = (this.openRequests.get(sessionId) || 0) + 1;
         this.openRequests.set(sessionId, request);
-        this.setView(sessionId, current => ({ ...current, loading: true, error: undefined }));
+        // The cached snapshot fills the conversation while the service answers, so a restart, a
+        // reconnect or a Session switch renders content before the request completes.
+        const cached = this.cachedDisplaySnapshot(sessionId, options);
+        this.setView(sessionId, current => ({
+            ...current,
+            ...(cached && !current.snapshot ? { snapshot: cached, cached: true } : {}),
+            status: this.state.statuses[sessionId] ?? current.status,
+            loading: true,
+            error: undefined
+        }));
         try {
             const snapshot = await this.service.openSession(sessionId, options);
             if (this.openRequests.get(sessionId) === request) {
+                // The service snapshot replaces the cached copy as a whole, so no cached message stays
+                // next to a fresh one and the cached idle state never outlives the request.
                 this.applySnapshot(sessionId, snapshot);
                 this.markViewed(sessionId);
             }
@@ -700,6 +1158,22 @@ export class AgentsClientStore {
             }
             throw reason;
         }
+    }
+
+    /**
+     * Cached snapshot of one Session for the conversation view, or `undefined` when the cache has no
+     * entry for it. A targeted open (start, message or historical branch) expects a specific window,
+     * so the latest cached window would show the wrong messages and the view waits for the service.
+     */
+    private cachedDisplaySnapshot(sessionId: string, options?: OpenSessionOptions): AgentSnapshot | undefined {
+        if (options && (options.start !== undefined || options.message || options.leafEntryId)) return undefined;
+        const record = readCachedSession(this.state.workspace?.id, sessionId);
+        if (!record) return undefined;
+        const display = cachedSnapshotForDisplay(record.snapshot);
+        // The status poller is fresher than the cached copy, so the composer follows the live state
+        // instead of the idle flag the snapshot had when it was stored.
+        const status = this.state.statuses[sessionId];
+        return status ? { ...display, isIdle: status.state !== 'running' } : display;
     }
 
     async closeSession(sessionId: string): Promise<void> {
@@ -799,8 +1273,55 @@ export class AgentsClientStore {
         await this.run(sessionId, () => this.service.abort(sessionId));
     }
 
-    async compact(sessionId: string): Promise<void> {
-        await this.run(sessionId, () => this.service.compact(sessionId));
+    async compact(sessionId: string, instructions?: string): Promise<void> {
+        await this.run(sessionId, () => this.service.compact(sessionId, instructions));
+    }
+
+    async approveTool(sessionId: string, approvalId: string): Promise<void> {
+        const snapshot = await this.run(sessionId, () => this.service.approveTool(sessionId, approvalId));
+        this.applySnapshot(sessionId, snapshot);
+    }
+
+    async denyTool(sessionId: string, approvalId: string): Promise<void> {
+        const snapshot = await this.run(sessionId, () => this.service.denyTool(sessionId, approvalId));
+        this.applySnapshot(sessionId, snapshot);
+    }
+
+    async setCacheRetention(sessionId: string, value: CacheRetentionValue): Promise<void> {
+        const snapshot = await this.run(sessionId, () => this.service.setCacheRetention(sessionId, value));
+        this.applySnapshot(sessionId, snapshot);
+    }
+
+    /** `null` follows the global default preset. */
+    async setModelPreset(sessionId: string, presetId: string | null): Promise<void> {
+        const snapshot = await this.run(sessionId, () => this.service.setModelPreset(sessionId, presetId));
+        this.applySnapshot(sessionId, snapshot);
+    }
+
+    /** Reloads skills, extensions and MCP servers of an idle session. */
+    async reloadSession(sessionId: string): Promise<void> {
+        await this.run(sessionId, () => this.service.reloadSession(sessionId));
+    }
+
+    async autonameSession(sessionId: string): Promise<void> {
+        const result = await this.run(sessionId, () => this.service.autonameSession(sessionId));
+        if (!result.name) return;
+        this.patchSession(sessionId, { name: result.name });
+        const view = this.views.get(sessionId);
+        if (view?.snapshot && view.snapshot.name !== result.name) {
+            this.setView(sessionId, current => ({ ...current, snapshot: current.snapshot ? { ...current.snapshot, name: result.name } : current.snapshot }));
+        }
+    }
+
+    async listSessionSubagents(sessionId: string): Promise<SubagentSessionState> {
+        const state = await this.run(sessionId, () => this.service.listSessionSubagents(sessionId));
+        this.applySubagents(sessionId, state);
+        return state;
+    }
+
+    async moveSessionGroup(id: string, direction: 'up' | 'down'): Promise<void> {
+        const groups = await this.runGlobal(() => this.service.moveSessionGroup(id, direction));
+        this.update({ groups });
     }
 
     /** Creates a branch that ends at the given assistant entry and returns the new session id. */
@@ -885,11 +1406,217 @@ export class AgentsClientStore {
         this.setView(sessionId, current => ({ ...current, error: undefined }));
     }
 
+    // ----- Memory -------------------------------------------------------
+
+    async loadMemory(): Promise<void> {
+        const memory = await this.runGlobal(() => this.service.loadMemory());
+        this.update({ memory });
+    }
+
+    async loadMemoryProposal(proposalId: string): Promise<MemoryProposalReview> {
+        return this.service.getMemoryProposal(proposalId);
+    }
+
+    async createMemoryEntry(draft: MemoryDraft): Promise<MemoryEntry> {
+        const entry = await this.runGlobal(() => this.service.createMemoryEntry(draft));
+        await this.refreshMemory();
+        return entry;
+    }
+
+    async updateMemoryEntry(entryId: string, patch: MemoryEntryPatch): Promise<MemoryEntry> {
+        const entry = await this.runGlobal(() => this.service.updateMemoryEntry(entryId, patch));
+        await this.refreshMemory();
+        return entry;
+    }
+
+    async deleteMemoryEntry(entryId: string, revision: number): Promise<void> {
+        await this.runGlobal(() => this.service.deleteMemoryEntry(entryId, revision));
+        await this.refreshMemory();
+    }
+
+    async confirmMemoryProposal(proposalId: string, input: MemoryConfirmation): Promise<MemoryProposal> {
+        const proposal = await this.runGlobal(() => this.service.confirmMemoryProposal(proposalId, input));
+        await this.refreshMemory();
+        return proposal;
+    }
+
+    async dismissMemoryProposal(proposalId: string): Promise<MemoryProposal> {
+        const proposal = await this.runGlobal(() => this.service.dismissMemoryProposal(proposalId));
+        await this.refreshMemory();
+        return proposal;
+    }
+
+    async exportMemory(): Promise<string> {
+        return this.runGlobal(() => this.service.exportMemory());
+    }
+
+    async loadMemorySettings(): Promise<void> {
+        const [memorySettings, workspaceMemorySettings] = await this.runGlobal(() => Promise.all([
+            this.service.getMemorySettings(),
+            this.service.getWorkspaceMemorySettings()
+        ]));
+        this.update({ memorySettings, workspaceMemorySettings });
+    }
+
+    async saveMemorySettings(patch: Partial<MemorySettings>): Promise<void> {
+        const memorySettings = await this.runGlobal(() => this.service.saveMemorySettings(patch));
+        this.update({ memorySettings });
+    }
+
+    async saveWorkspaceMemorySettings(patch: MemoryOverridesPatch): Promise<void> {
+        const workspaceMemorySettings = await this.runGlobal(() => this.service.saveWorkspaceMemorySettings(patch));
+        this.update({ workspaceMemorySettings });
+    }
+
+    private async refreshMemory(): Promise<void> {
+        const memory = await this.runGlobal(() => this.service.loadMemory());
+        this.update({ memory });
+    }
+
+    // ----- Notebook -----------------------------------------------------
+
+    async loadNotebook(): Promise<void> {
+        const notebook = await this.runGlobal(() => this.service.getNotebook());
+        this.update({ notebook });
+    }
+
+    async saveNotebook(content: string): Promise<void> {
+        const notebook = await this.runGlobal(() => this.service.saveNotebook(content));
+        this.update({ notebook });
+    }
+
+    // ----- Components ---------------------------------------------------
+
+    async loadComponents(): Promise<void> {
+        const components = await this.runGlobal(() => this.service.getComponents());
+        this.update({ components });
+    }
+
+    /** Keeps the component view current; the backend pumps the service frames while active. */
+    async watchComponents(active: boolean): Promise<void> {
+        await this.runGlobal(() => this.service.setComponentsWatch(active));
+    }
+
+    async updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<void> {
+        const started = await this.runGlobal(() => this.service.updateComponent(component, action, version));
+        await this.loadComponents();
+        const tracked = this.state.components?.jobs.find(job => job.jobId === started.jobId);
+        // The job list of the service is authoritative; the start payload covers the first moment.
+        this.update({ componentJob: tracked ?? { ...started, status: 'queued', phase: 'queued', startedAt: new Date().toISOString() } });
+    }
+
+    // ----- Settings surfaces --------------------------------------------
+
+    async loadProjectInstructions(): Promise<void> {
+        const projectInstructions = await this.runGlobal(() => this.service.getProjectInstructions());
+        this.update({ projectInstructions });
+    }
+
+    async saveProjectInstructions(input: ProjectInstructionsSettings): Promise<void> {
+        const projectInstructions = await this.runGlobal(() => this.service.saveProjectInstructions(input));
+        this.update({ projectInstructions });
+    }
+
+    async loadSessionAutomation(): Promise<void> {
+        const sessionAutomation = await this.runGlobal(() => this.service.getSessionAutomation());
+        this.update({ sessionAutomation });
+    }
+
+    async saveSessionAutomation(settings: SessionAutomationSettings): Promise<void> {
+        const sessionAutomation = await this.runGlobal(() => this.service.saveSessionAutomation(settings));
+        this.update({ sessionAutomation });
+    }
+
+    async loadModelPresets(): Promise<void> {
+        const modelPresets = await this.runGlobal(() => this.service.getModelPresets());
+        this.update({ modelPresets });
+    }
+
+    async saveModelPresets(settings: ModelPresetSettings): Promise<void> {
+        const modelPresets = await this.runGlobal(() => this.service.saveModelPresets(settings));
+        this.update({ modelPresets });
+    }
+
+    async loadApprovalSettings(): Promise<void> {
+        const approvalSettings = await this.runGlobal(() => this.service.getWorkspaceApprovalSettings());
+        this.update({ approvalSettings });
+    }
+
+    async saveApprovalSettings(input: ApprovalSettingsInput): Promise<DeleteCommandApprovalSettings> {
+        const saved = await this.runGlobal(() => this.service.saveApprovalSettings(input));
+        await this.loadApprovalSettings();
+        return saved;
+    }
+
+    async saveWorkspaceApprovalSettings(input: WorkspaceApprovalSettingsInput): Promise<void> {
+        const approvalSettings = await this.runGlobal(() => this.service.saveWorkspaceApprovalSettings(input));
+        this.update({ approvalSettings });
+    }
+
+    async loadSystemPrompt(): Promise<void> {
+        const systemPrompt = await this.runGlobal(() => this.service.getSystemPrompt());
+        this.update({ systemPrompt });
+    }
+
+    async saveCacheRetentionDefault(value: CacheRetentionValue): Promise<void> {
+        const saved = await this.runGlobal(() => this.service.saveCacheRetentionDefault(value));
+        this.update({ cacheRetentionDefault: saved.cacheRetention });
+    }
+
+    async loadProviderPlugins(): Promise<void> {
+        const providerPlugins = await this.runGlobal(() => this.service.getProviderPlugins());
+        this.update({ providerPlugins });
+    }
+
+    async reloadProviderPlugins(): Promise<void> {
+        const result = await this.runGlobal(() => this.service.reloadProviderPlugins());
+        this.update({ providerPlugins: result.plugins, settings: result.global });
+    }
+
+    async createProviderInstance(input: ProviderInstanceInput): Promise<ProviderInstanceCreateResult> {
+        const created = await this.runGlobal(() => this.service.createProviderInstance(input));
+        this.update({ settings: created.global });
+        await this.loadProviderPlugins();
+        return created;
+    }
+
+    async deleteProviderInstance(providerId: string): Promise<void> {
+        const result = await this.runGlobal(() => this.service.deleteProviderInstance(providerId));
+        this.update({ settings: result.global });
+        await this.loadProviderPlugins();
+    }
+
+    // ----- MCP browser --------------------------------------------------
+
+    async setMcpAdvanced(name: string, enabled: boolean): Promise<void> {
+        await this.runGlobal(() => this.service.setMcpAdvanced(name, enabled));
+    }
+
+    async loadMcpBrowserStatus(): Promise<void> {
+        const mcpBrowser = await this.runGlobal(() => this.service.getMcpBrowserStatus());
+        this.update({ mcpBrowser });
+    }
+
+    async installMcpBrowser(): Promise<void> {
+        const mcpBrowser = await this.runGlobal(() => this.service.installMcpBrowser());
+        this.update({ mcpBrowser });
+    }
+
     private async run<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
         try {
             return await task();
         } catch (reason) {
             this.setError(sessionId, describeError(reason));
+            throw reason;
+        }
+    }
+
+    /** Workspace-wide actions report into the notice list instead of a session error bar. */
+    private async runGlobal<T>(task: () => Promise<T>): Promise<T> {
+        try {
+            return await task();
+        } catch (reason) {
+            this.addNotice(describeError(reason));
             throw reason;
         }
     }

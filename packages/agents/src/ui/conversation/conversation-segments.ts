@@ -15,13 +15,59 @@ export function contentBlocks(content: AgentMessage['content']): ContentBlock[] 
     return typeof content === 'string' ? [{ type: 'text', text: content }] : content || [];
 }
 
+/** Tool part of an `mcp__<server>__<tool>` name; the Web UI shortens the same names. */
+function mcpToolName(name: string): string | undefined {
+    return /^mcp__[\w]+?__([\w]+)$/.exec(name)?.[1];
+}
+
+/** Tool names that a codemode script recorded in its own result. */
+function recordedToolNames(record: unknown): string[] {
+    if (!record || typeof record !== 'object' || !('calls' in record)) return [];
+    const calls = (record as { calls?: unknown }).calls;
+    if (!Array.isArray(calls)) return [];
+    return calls.flatMap(call => {
+        const name = call && typeof call === 'object' ? (call as { name?: unknown }).name : undefined;
+        return typeof name === 'string' && name ? [name] : [];
+    });
+}
+
+/**
+ * Display label of one tool call, ported from the Web conversation so both UIs name a tool the same
+ * way: `mcp__<server>__<tool>` becomes `mcp - <tool>`, and a codemode script lists the tools it called
+ * instead of the raw script name. The raw name stays available for titles and the detail area.
+ */
+export function toolCallLabel(call?: ContentBlock, result?: AgentMessage, liveNestedTools: readonly string[] = []): string {
+    const name = call?.name || result?.toolName || 'Tool';
+    const direct = mcpToolName(name);
+    if (direct) return `mcp - ${direct}`;
+    if (name !== 'codemode') return name;
+    // The script and the session can each record the same calls. Prefer the script's own ordered list.
+    const record = result as unknown as { details?: unknown; nestedCalls?: unknown } | undefined;
+    const scriptTools = recordedToolNames(record?.details);
+    const sessionTools = scriptTools.length ? scriptTools : recordedToolNames(record?.nestedCalls);
+    const tools = sessionTools.length ? sessionTools : liveNestedTools;
+    return ['[codemode]', tools.map(tool => {
+        const nested = mcpToolName(tool);
+        return nested ? `mcp@${nested}` : tool;
+    }).join(' | ')].filter(Boolean).join(' ');
+}
+
 function hasToolActivity(message: AgentMessage): boolean {
-    return message.role === 'toolResult' || contentBlocks(message.content).some(block => block.type === 'toolCall');
+    if (message.role === 'toolResult') return message.toolName !== 'question_background';
+    return contentBlocks(message.content).some(block => block.type === 'toolCall' && block.name !== 'question_background');
 }
 
 function hasAssistantOutput(message: AgentMessage): boolean {
     return message.role === 'assistant' && contentBlocks(message.content).some(block =>
         block.type === 'text' ? Boolean(block.text?.trim()) : block.type === 'thinking' ? Boolean(block.thinking?.trim()) : block.type === 'image');
+}
+
+function isSteeringUser(message: AgentMessage): boolean {
+    return message.role === 'user' && message.steering === true;
+}
+
+function isInstructionsMessage(message: AgentMessage): boolean {
+    return message.instructions === true;
 }
 
 export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, hideReasoning = false): ToolCallGroup[] {
@@ -36,7 +82,8 @@ export function buildToolCallGroups(messages: AgentMessage[], pairedResults: Rea
             else groups.push({ type: 'message', message });
             continue;
         }
-        const calls = content.filter(block => block.type === 'toolCall');
+        // A background question keeps its own row, so it never joins a collapsed tool series.
+        const calls = content.filter(block => block.type === 'toolCall' && block.name !== 'question_background');
         const toolOnly = message.role === 'assistant' && calls.length > 0 && !calls.some(call => call.name === 'subagent') && content.every(block => block.type === 'toolCall' || block.type === 'text' && !block.text?.trim() || block.type === 'thinking' && (hideReasoning || !block.thinking?.trim()));
         if (!toolOnly) {
             current = undefined;
@@ -67,14 +114,20 @@ export function buildConversationSegments(messages: AgentMessage[], active: bool
     const segments: ConversationSegment[] = [];
     let index = 0;
     while (index < messages.length) {
+        if (isInstructionsMessage(messages[index])) {
+            segments.push({ type: 'message', message: messages[index], key: `instructions-${index}` });
+            index += 1;
+            continue;
+        }
         const turnStart = index;
-        if (messages[index].role === 'user') {
+        while (index < messages.length && messages[index].role === 'user' && !isSteeringUser(messages[index])) {
             segments.push({ type: 'message', message: messages[index], key: `user-${index}` });
             index += 1;
         }
         const responseStart = index;
         let responseEnd = responseStart;
-        while (responseEnd < messages.length && messages[responseEnd].role !== 'user') responseEnd += 1;
+        // A steering message joins the reply it interrupted; only a plain user message starts a new turn.
+        while (responseEnd < messages.length && !(messages[responseEnd].role === 'user' && !isSteeringUser(messages[responseEnd]))) responseEnd += 1;
         const response = messages.slice(responseStart, responseEnd);
         const responseSegments: ConversationSegment[] = [];
         const currentTurn = active && responseEnd === messages.length;
@@ -87,10 +140,12 @@ export function buildConversationSegments(messages: AgentMessage[], active: bool
             }
         }
         if (currentTurn && lastTool >= 0) {
-            const collapsed = response.slice(0, lastTool + 1);
+            let collapseEnd = lastTool + 1;
+            while (collapseEnd < response.length && isSteeringUser(response[collapseEnd])) collapseEnd += 1;
+            const collapsed = response.slice(0, collapseEnd);
             const lastMessage = collapsed[collapsed.length - 1];
             responseSegments.push({ type: 'collapsed', messages: collapsed, finalMessage: lastMessage, key: `run-${turnStart}`, toolMessages: collapsed.filter(hasToolActivity).length, duration: durationLabel(collapsed, lastMessage), active: true });
-            response.slice(lastTool + 1).forEach((item, itemIndex) => responseSegments.push({ type: 'message', message: item, key: `final-${turnStart}-${itemIndex}` }));
+            response.slice(collapseEnd).forEach((item, itemIndex) => responseSegments.push({ type: 'message', message: item, key: `final-${turnStart}-${itemIndex}` }));
         } else if (!currentTurn && lastTool >= 0 && finalOutput > 0) {
             const collapsed = response.slice(0, finalOutput);
             responseSegments.push({ type: 'collapsed', messages: collapsed, finalMessage: response[finalOutput], key: `run-${turnStart}`, toolMessages: collapsed.filter(hasToolActivity).length, duration: durationLabel(collapsed, response[finalOutput]), active: false });
@@ -103,7 +158,8 @@ export function buildConversationSegments(messages: AgentMessage[], active: bool
         } else {
             response.forEach((item, itemIndex) => responseSegments.push({ type: 'message', message: item, key: `response-${turnStart}-${itemIndex}` }));
         }
-        const firstResponseSegment = responseSegments.find(segment => segment.type !== 'warning');
+        const firstResponseSegment = responseSegments.find((segment): segment is Extract<ConversationSegment, { type: 'message' | 'collapsed' }> =>
+            segment.type !== 'warning' && !(segment.type === 'message' && segment.message.role === 'user'));
         if (firstResponseSegment) firstResponseSegment.aiStart = true;
         segments.push(...responseSegments);
         index = responseEnd;

@@ -257,7 +257,7 @@ export function TerminalSettingsDialog(props: TerminalSettingsDialogProps): Reac
                     </div>
                     <div className="arkcode-terminal-settings-actions">
                         <button type="button" className="arkcode-agents-secondary-button" onClick={() => updateAppearance(DEFAULT_TERMINAL_APPEARANCE)}>
-                            <AgentsIcon name="refresh" size={13} />Reset font defaults
+                            <AgentsIcon name="refresh" size={14} />Reset font defaults
                         </button>
                     </div>
                 </section>

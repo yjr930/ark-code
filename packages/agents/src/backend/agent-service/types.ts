@@ -1,5 +1,7 @@
 import type {
     AgentSnapshot,
+    CacheRetentionValue,
+    DeleteCommandApprovalSettings,
     ExtensionDiagnostic,
     ExtensionView,
     GlobalPreferences,
@@ -7,7 +9,11 @@ import type {
     McpServerView,
     ModelOption,
     ModelPreferences,
+    ModelPresetSettings,
+    ModelSpeed,
+    ProjectInstructionsSettings,
     QueueState,
+    SessionAutomationSettings,
     SessionGroup,
     SessionInfo,
     SessionModelOption,
@@ -55,33 +61,12 @@ export interface ServiceSessionStatus {
     errorMessage?: string;
 }
 
-/** Approval request that the service keeps until the Web UI or a client decides it. */
-export interface ServiceApprovalRequest {
-    approvalId: string;
-    toolCallId: string;
-    anchorToolCallId: string;
-    toolName: string;
-    command: string;
-    matched: string;
-    sessionId: string;
-    sessionLink?: string;
-    sessionTitle?: string;
-    requestedAt: number;
-}
-
 /**
- * Snapshot Session payload. It extends the IDE view with service-only fields that the
- * IDE cannot render yet; `session-stream.ts` removes them and merges the question lists.
+ * Snapshot Session payload. Every field the IDE renders is declared by `AgentSnapshot`;
+ * the service sends blocking and background questions in two separate arrays.
  */
 export interface ServiceSnapshotSession extends AgentSnapshot {
-    messageSliceOffset?: number;
-    cacheRetention?: unknown;
-    modelPresetId?: unknown;
-    activity?: unknown;
-    modelSpeed?: unknown;
     backgroundQuestions?: QuestionGroupState[];
-    approvals?: ServiceApprovalRequest[];
-    waitingForApproval?: boolean;
 }
 
 export interface ServiceSnapshotFrame {
@@ -106,6 +91,21 @@ export interface ServiceSubagentFrame {
     subagents: SubagentSessionState;
 }
 
+export interface ServiceModelSpeedFrame {
+    type: 'model-speed';
+    modelSpeed: ModelSpeed;
+}
+
+export interface ServiceModelPresetsFrame {
+    type: 'model-presets';
+    modelPresets: ModelPresetSettings;
+}
+
+export interface ServiceSessionMetaFrame {
+    type: 'session-meta';
+    groups: string[];
+}
+
 export interface ServiceNoticeFrame {
     type: 'notice';
     message?: string;
@@ -120,12 +120,9 @@ export interface ServiceErrorFrame {
     message?: string;
 }
 
-export interface ServiceIgnoredFrame {
-    type: 'ping' | 'model-presets' | 'model-speed' | 'session-meta';
+export interface ServicePingFrame {
+    type: 'ping';
     message?: string;
-    modelPresets?: unknown;
-    modelSpeed?: unknown;
-    groups?: unknown;
 }
 
 export type ServiceAgentFrame =
@@ -133,10 +130,13 @@ export type ServiceAgentFrame =
     | ServiceAgentEventFrame
     | ServiceQueueFrame
     | ServiceSubagentFrame
+    | ServiceModelSpeedFrame
+    | ServiceModelPresetsFrame
+    | ServiceSessionMetaFrame
     | ServiceNoticeFrame
     | ServiceSessionDeletedFrame
     | ServiceErrorFrame
-    | ServiceIgnoredFrame;
+    | ServicePingFrame;
 
 export interface ServiceReadyFrame {
     type: 'ready';
@@ -239,12 +239,17 @@ export type ServiceSubscriptionAuthFlow = SubscriptionAuthFlow;
 
 export type ServiceGlobalSettings = GlobalSettings;
 
-/** `/api/settings/preferences` response. The service keeps the skill selection here. */
+/** `/api/settings/preferences` response. The service keeps the skill selection and the settings defaults here. */
 export interface ServicePreferencesResponse {
     agent: GlobalPreferences['agent'];
     files: GlobalPreferences['files'];
     terminal: GlobalPreferences['terminal'];
     skills?: SkillSelection;
+    approvals?: DeleteCommandApprovalSettings;
+    modelPresets?: ModelPresetSettings;
+    sessionAutomation?: SessionAutomationSettings;
+    cacheRetention?: CacheRetentionValue;
+    projectInstructions?: ProjectInstructionsSettings;
 }
 
 export interface ServiceGlobalSettingsInput {
@@ -314,4 +319,8 @@ export interface ServiceCreateSessionResponse {
 
 export interface ServiceQueueResponse extends QueueState {
     text?: string;
+}
+
+export interface ServiceNotebookResponse {
+    content: string;
 }

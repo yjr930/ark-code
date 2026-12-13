@@ -30,7 +30,7 @@ export function AgentsDialog(props: AgentsDialogProps): React.ReactElement {
             if (event.key === 'Escape') props.onClose();
         }}>
             <div className="arkcode-agents-dialog-header">
-                {props.icon && <div className={`arkcode-agents-dialog-icon ${props.danger ? 'danger' : ''}`}><AgentsIcon name={props.icon} size={18} /></div>}
+                {props.icon && <div className={`arkcode-agents-dialog-icon ${props.danger ? 'danger' : ''}`}><AgentsIcon name={props.icon} size={16} /></div>}
                 <div>
                     <h2 id={titleId}>{props.title}</h2>
                     {props.description && <p>{props.description}</p>}

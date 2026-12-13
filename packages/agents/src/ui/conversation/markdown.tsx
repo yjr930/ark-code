@@ -1,7 +1,9 @@
-import * as React from 'react';
+import * as React from '@theia/core/shared/react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import { AgentsUiContext } from '../platform';
+import { enhanceFileLinks, isFilePathCandidate, setFileLinkTransport, stripFileLineReference } from './file-links';
 
 export const MarkdownLineBreaksContext = React.createContext(true);
 
@@ -60,26 +62,35 @@ export function parseSessionLink(href: string): ParsedSessionLink | undefined {
 }
 
 /** Build a link that identifies the workspace as well as the session. */
-export function sessionLinkFor(workspaceId: string | undefined, sessionId: string): string {
-    return workspaceId
-        ? `agent://workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}`
-        : `agent://session/${encodeURIComponent(sessionId)}`;
+export function sessionLinkFrom(link: ParsedSessionLink): string {
+    return sessionLinkFor(link.workspaceId, link.sessionId, link.message, link.leafEntryId);
 }
 
-const codeExtension = /\.(?:[cm]?[jt]sx?|json|md|css|scss|html|py|go|rs|java|kt|ya?ml|toml|sh|ps1|txt|log|png|jpe?g|gif|webp|svg)$/i;
+/**
+ * Build a session link. Every provided part lands in the link: `message` names one message and
+ * `leafEntryId` names the historical branch the message belongs to, so a copied link reopens the
+ * branch the reader saw instead of the current one.
+ */
+export function sessionLinkFor(workspaceId: string | undefined, sessionId: string, message?: string, leafEntryId?: string): string {
+    const target = workspaceId
+        ? `agent://workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}`
+        : `agent://session/${encodeURIComponent(sessionId)}`;
+    const query: string[] = [];
+    if (message) query.push(`message=${encodeURIComponent(message)}`);
+    if (leafEntryId) query.push(`leafEntryId=${encodeURIComponent(leafEntryId)}`);
+    return query.length > 0 ? `${target}?${query.join('&')}` : target;
+}
 
 /** A conservative path test for inline code; clicking resolves the link through the host. */
 export function looksLikeFilePath(value: string): boolean {
-    const text = value.trim();
-    if (!text || text.length > 400 || /\s/.test(text)) return false;
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return false;
-    if (!text.includes('/') && !text.includes('\\')) return false;
-    return codeExtension.test(text) || /^\.{0,2}\//.test(text) || /^[A-Za-z]:[\\/]/.test(text);
+    return isFilePathCandidate(value, true);
 }
 
 export interface MarkdownProps {
     source: string;
     className?: string;
+    /** Directory that relative file links resolve against, as a Workspace-relative path. */
+    fileBasePath?: string;
     onImageOpen?: (source: string, alt: string) => void;
     onFileOpen?: (path: string) => void;
     onSessionLink?: (link: ParsedSessionLink) => void;
@@ -153,17 +164,19 @@ function createMarkdownComponents(
             const text = typeof children === 'string' ? children : Array.isArray(children) ? children.join('') : '';
             const block = /language-/.test(codeClassName || '');
             if (!block && onFileOpen && looksLikeFilePath(text)) {
+                const input = stripFileLineReference(text.trim());
                 return <code
                     {...rest}
                     className={[codeClassName, 'arkcode-agents-file-link'].filter(Boolean).join(' ')}
+                    data-arkcode-file-link="true"
                     role="link"
                     tabIndex={0}
-                    title={`Open ${text}`}
-                    onClick={() => onFileOpen(text)}
+                    title={`Open ${input}`}
+                    onClick={() => onFileOpen(input)}
                     onKeyDown={event => {
                         if (event.key === 'Enter' || event.key === ' ') {
                             event.preventDefault();
-                            onFileOpen(text);
+                            onFileOpen(input);
                         }
                     }}
                 >{children}</code>;
@@ -213,8 +226,10 @@ function markdownComponentsFor(
 }
 
 function MarkdownView(props: MarkdownProps): React.ReactElement {
-    const { source, className, onImageOpen, onFileOpen, onSessionLink } = props;
+    const { source, className, fileBasePath, onImageOpen, onFileOpen, onSessionLink } = props;
     const lineBreaks = React.useContext(MarkdownLineBreaksContext);
+    const platform = React.useContext(AgentsUiContext)?.platform;
+    const containerRef = React.useRef<HTMLDivElement>(null);
     const components = React.useMemo(
         () => markdownComponentsFor(onImageOpen, onFileOpen, onSessionLink),
         [onImageOpen, onFileOpen, onSessionLink]
@@ -231,7 +246,17 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
         return rendered;
     }, [source, lineBreaks, components]);
 
-    return <div className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
+    // Bare paths become links after the host confirms them. The container is keyed by the source,
+    // because a rewritten path splits the Text nodes react-markdown owns; a new source must mount a
+    // fresh tree instead of writing the new text into a split node.
+    React.useEffect(() => {
+        const container = containerRef.current;
+        if (!container || !platform || !onFileOpen) return;
+        setFileLinkTransport((paths, basePath) => platform.resolveFileLinks([...paths], basePath));
+        return enhanceFileLinks(container, { ...(fileBasePath ? { basePath: fileBasePath } : {}), onOpen: onFileOpen });
+    }, [fileBasePath, onFileOpen, platform, source]);
+
+    return <div key={source} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
         {content}
     </div>;
 }
