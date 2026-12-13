@@ -446,6 +446,7 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 - 每个 Release 附带该版本各平台的归档文件与一个 `SHA256SUMS` 文件。
 - `SHA256SUMS` 的内容为每个归档一行 `<sha256>  <归档文件名>`，哈希按归档文件的字节计算。
 - 归档根目录包含 `RELEASE.json`；Web 归档还包含入口文件与资源目录（`index.html`、`assets/`）；服务归档还包含运行所需内容（`dist/`、`node_modules/`、`package.json`）；IDE 归档是自包含的，包含运行所需内容（`lib/`、`package.json`、`plugins/`）与生产 `node_modules/`（含固定的 Electron 运行时），以及 `RELEASE.json`。
+- 0.6.0 起服务归档同时包含安装脚本（`install.mjs`、`install.sh`、`install.ps1`、`install.cmd`）与命令行入口（`bin/arkcode.mjs`、`bin/platform.mjs`、`bin/arkcode-ide.mjs`）。用户运行安装脚本后通过 `arkcode` 命令管理服务。
 - `提案`：服务归档的 `node_modules` 只包含生产依赖，原生模块按平台与架构构建。
 - `提案`：服务产物不包含 Node 运行时，使用宿主 Node 启动，原生模块按宿主 Node 的 ABI 构建。
 - 0.5.0 发布以 GitHub Release 的 `SHA256SUMS` 加 HTTPS 作为完整性要求。
