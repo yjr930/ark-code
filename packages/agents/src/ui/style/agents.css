@@ -835,32 +835,62 @@
 .arkcode-agents-tool-details > summary > strong { flex: none; color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-dense); font-weight: 700; }
 .arkcode-agents-tool-details > summary > code { min-width: 0; flex: 1; overflow: hidden; color: var(--arkcode-agents-text-muted); text-overflow: ellipsis; white-space: nowrap; font: var(--arkcode-agents-font-dense) var(--arkcode-agents-mono-family); }
 .arkcode-agents-tool-details > summary .arkcode-agents-tool-status { flex: none; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-dense); }
-.arkcode-agents-tool-details.status-running { border-color: var(--arkcode-agents-border-warning); }
+.arkcode-agents-tool-details.status-running,
+.arkcode-agents-subagent-task.status-running { border-color: var(--arkcode-agents-border-warning); }
 .arkcode-agents-tool-details.status-running > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-running > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-text-warning); }
+.arkcode-agents-tool-details.status-running > summary .arkcode-agents-tool-status,
+.arkcode-agents-subagent-task.status-running .arkcode-agents-tool-logo,
+.arkcode-agents-subagent-task.status-running .arkcode-agents-tool-status { color: var(--arkcode-agents-text-warning); }
 /* A failed run marks the border and the status label; the title and the arguments keep the normal text colours. */
-.arkcode-agents-tool-details.status-failed { border-color: var(--arkcode-agents-border-danger); }
-.arkcode-agents-tool-details.status-failed > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-text-danger); }
-.arkcode-agents-tool-details.status-result { border-color: color-mix(in srgb, var(--arkcode-agents-info) 32%, var(--arkcode-agents-border-hairline)); }
+.arkcode-agents-tool-details.status-failed,
+.arkcode-agents-subagent-task.status-failed { border-color: var(--arkcode-agents-border-danger); }
+.arkcode-agents-tool-details.status-failed > summary .arkcode-agents-tool-status,
+.arkcode-agents-subagent-task.status-failed .arkcode-agents-tool-status { color: var(--arkcode-agents-text-danger); }
+.arkcode-agents-tool-details.status-result,
+.arkcode-agents-subagent-task.status-result { border-color: color-mix(in srgb, var(--arkcode-agents-info) 32%, var(--arkcode-agents-border-hairline)); }
 .arkcode-agents-tool-details.status-result > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-result > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-info); }
+.arkcode-agents-tool-details.status-result > summary .arkcode-agents-tool-status,
+.arkcode-agents-subagent-task.status-result .arkcode-agents-tool-logo,
+.arkcode-agents-subagent-task.status-result .arkcode-agents-tool-status { color: var(--arkcode-agents-info); }
 .arkcode-agents-tool-details.status-saved { border-color: color-mix(in srgb, var(--arkcode-agents-saved) 32%, var(--arkcode-agents-border-hairline)); }
 .arkcode-agents-tool-details.status-saved > summary .arkcode-agents-tool-logo,
 .arkcode-agents-tool-details.status-saved > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-saved); }
 .arkcode-agents-tool-details.is-compaction > summary { min-height: calc(var(--arkcode-agents-row-list) * 3 + 4px); padding-top: var(--arkcode-agents-space-md); padding-bottom: var(--arkcode-agents-space-md); }
-.arkcode-agents-tool-details.is-subagent-tool > summary { min-height: calc(var(--arkcode-agents-row-list) * 2); }
 .arkcode-agents-tool-details.arkcode-agents-permalink-target { border-color: var(--arkcode-agents-border-accent); box-shadow: inset 2px 0 var(--arkcode-agents-text-accent); }
 
-.arkcode-agents-tool-split { min-width: 0; width: 100%; display: flex; align-items: center; gap: var(--arkcode-agents-space-md); }
-.arkcode-agents-tool-jump { min-width: 0; display: inline-flex; flex: none; align-items: center; gap: var(--arkcode-agents-space-sm); padding: 0; color: var(--arkcode-agents-text-body); border: 0; background: transparent; cursor: pointer; }
-.arkcode-agents-tool-jump:disabled { cursor: default; }
-.arkcode-agents-tool-jump strong { color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-dense); font-weight: 700; }
-.arkcode-agents-tool-jump:hover:not(:disabled) strong,
-.arkcode-agents-tool-jump:hover:not(:disabled) .arkcode-agents-tool-logo { color: var(--arkcode-agents-text-accent); }
+/*
+ * A subagent task row is one button: the whole row opens the child Session, so the row never expands.
+ * The bordered surface and the two-line height match the disclosure rows of the other tool calls.
+ */
+.arkcode-agents-subagent-task {
+    width: 100%;
+    min-width: 0;
+    min-height: calc(var(--arkcode-agents-row-list) * 2);
+    padding: 0 var(--arkcode-agents-space-md) 0 5px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--arkcode-agents-text-muted);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-tool-line);
+    border-radius: var(--arkcode-agents-radius-control);
+    background: var(--arkcode-agents-surface-raised);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-agents-subagent-task > strong { flex: none; color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-dense); font-weight: 700; }
+.arkcode-agents-subagent-task:hover:not(:disabled) { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
+.arkcode-agents-subagent-task:hover:not(:disabled) > strong,
+.arkcode-agents-subagent-task:hover:not(:disabled) .arkcode-agents-tool-logo { color: var(--arkcode-agents-text-accent); }
+/* A task without a Session link keeps the title, clock and status and takes no pointer. */
+.arkcode-agents-subagent-task:disabled { cursor: default; }
+.arkcode-agents-subagent-task.arkcode-agents-permalink-target { border-color: var(--arkcode-agents-border-accent); box-shadow: inset 2px 0 var(--arkcode-agents-text-accent); }
+.arkcode-agents-subagent-task .arkcode-agents-tool-runtime { flex: none; }
 .arkcode-agents-tool-divider { width: 1px; height: 12px; flex: none; background: var(--arkcode-agents-border-hairline); }
 /* The title is a `code` element, so the Theia preformat colour would win; the row keeps the reading colour. */
-.arkcode-agents-tool-split .arkcode-agents-tool-title { min-width: 0; flex: 1; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; font-family: var(--arkcode-agents-mono-family); font-size: var(--arkcode-agents-font-dense); }
-.arkcode-agents-tool-split .arkcode-agents-tool-status { flex: none; margin-left: auto; }
+.arkcode-agents-subagent-task .arkcode-agents-tool-title { min-width: 0; flex: 1; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; font-family: var(--arkcode-agents-mono-family); font-size: var(--arkcode-agents-font-dense); }
+.arkcode-agents-subagent-task .arkcode-agents-tool-status { flex: none; margin-left: auto; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-dense); }
 
 .arkcode-agents-tool-content { max-height: 520px; border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); overflow: auto; }
 .arkcode-agents-tool-content > .arkcode-agents-source-links { padding: var(--arkcode-agents-space-md) var(--arkcode-agents-card-padx); border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }
@@ -1340,9 +1370,6 @@
 /* ----- session list ----------------------------------------------------- */
 
 .arkcode-agents-session-list { height: 100%; min-height: 0; padding: 6px 0 12px; overflow-y: auto; overflow-x: hidden; background: transparent; }
-.arkcode-agents-session-new { padding: 6px var(--arkcode-agents-row-padx); }
-.arkcode-agents-session-new > button { width: 100%; min-height: var(--arkcode-agents-space-3xl); padding: 0 var(--arkcode-agents-row-padx); display: flex; align-items: center; gap: var(--arkcode-agents-space-sm); color: var(--arkcode-agents-text-muted); border: var(--arkcode-agents-border-width) dashed var(--arkcode-agents-border-hairline); border-radius: var(--arkcode-agents-radius-medium); background: transparent; font-size: var(--arkcode-agents-font-body); text-align: left; cursor: pointer; }
-.arkcode-agents-session-new > button:hover { color: var(--arkcode-agents-text-strong); border-color: var(--arkcode-agents-border-control); background: var(--arkcode-agents-surface-hover); }
 .arkcode-agents-session-items { padding: 0 var(--arkcode-agents-row-padx); display: flex; flex-direction: column; gap: 2px; }
 .arkcode-agents-session-items.archived { padding: var(--arkcode-agents-space-xs) 0 0; }
 .arkcode-agents-session-section { display: flex; flex-direction: column; gap: var(--arkcode-agents-space-2xs); border-radius: var(--arkcode-agents-radius-medium); transition: background var(--arkcode-agents-transition-fast), box-shadow var(--arkcode-agents-transition-fast); }
@@ -1361,6 +1388,7 @@
 .arkcode-agents-session-section-toggle > small { margin-left: auto; flex: none; padding: var(--arkcode-agents-space-xs); color: var(--arkcode-agents-text-faint); border-radius: var(--arkcode-agents-radius-small); background: var(--arkcode-agents-surface-sunken); font-size: var(--arkcode-agents-font-caption); letter-spacing: 0; }
 .arkcode-agents-session-group-menu { margin-right: 4px; }
 .arkcode-agents-session-group-menu > .arkcode-agents-row-actions { top: 30px; }
+.arkcode-agents-session-group-menu-placeholder { width: var(--arkcode-agents-control-rail-action); height: var(--arkcode-agents-control-rail-action); flex: none; margin-right: var(--arkcode-agents-space-xs); }
 .arkcode-agents-group-check-list { display: flex; flex-direction: column; gap: 4px; }
 .arkcode-agents-group-check-list > button { width: 100%; min-height: 32px; padding: 0 8px; display: flex; align-items: center; gap: 8px; color: var(--arkcode-agents-text-soft); border: 1px solid var(--arkcode-agents-line-soft); border-radius: var(--arkcode-agents-radius-badge); background: var(--arkcode-agents-surface-2); text-align: left; font-size: var(--arkcode-agents-font-ui); cursor: pointer; }
 .arkcode-agents-group-check-list > button:hover { background: var(--arkcode-agents-hover); }
@@ -1475,9 +1503,9 @@
     .arkcode-agents-stop-button { width: 44px; height: 44px; }
     .arkcode-agents-queued-message button { min-height: 44px; min-width: 44px; }
     .arkcode-agents-row-menu-trigger { width: 44px; height: 44px; opacity: 1; }
+    .arkcode-agents-session-group-menu-placeholder { width: 44px; height: 44px; }
     .arkcode-agents-session-quick-action { width: 44px; height: 44px; opacity: 1; }
     .arkcode-agents-session-open { min-height: 44px; }
-    .arkcode-agents-session-new > button { min-height: 44px; }
     .arkcode-agents-row-actions > button { min-height: 44px; }
     .arkcode-agents-archived-label { min-height: 44px; }
     .arkcode-agents-rollback-bar { flex-direction: column; align-items: stretch; }

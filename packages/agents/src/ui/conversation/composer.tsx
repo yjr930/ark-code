@@ -19,8 +19,10 @@ import {
     segmentsText,
     serializeDraft,
     parseDraft,
+    promptText,
     textSegmentPosition,
     totalTextLength,
+    type AttachmentMarker,
     type ComposerSegment
 } from './composer-segments';
 
@@ -86,6 +88,14 @@ function userMessageText(message: AgentMessage): string {
     return content.map(block => (block.type === 'text' ? block.text || '' : '')).join('\n');
 }
 
+/**
+ * Name of an attachment inside a prompt marker. The marker ends at the first closing bracket, and the
+ * service writes one attachment per line, so brackets become parentheses and line breaks become spaces.
+ */
+function markerName(name: string): string {
+    return name.replace(/[\r\n]+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')');
+}
+
 /** Lists the composer reads for `/` and `$` suggestions; `/reload` empties it. */
 interface ComposerSuggestionCache {
     skills?: SkillsResponse;
@@ -107,7 +117,7 @@ interface ChipMenuState {
 }
 
 interface ChipMenuItem {
-    id: 'open' | 'copy' | 'remove';
+    id: 'open' | 'copy' | 'copyPath' | 'remove';
     label: string;
     icon: AgentsIconName;
 }
@@ -176,6 +186,171 @@ function createAttachmentChip(id: string, attachment: PendingAttachment | undefi
     label.textContent = name;
     chip.append(badge, label);
     return chip;
+}
+
+/**
+ * Clipboard marker of a copied chip. The menu writes the marker into the HTML flavor of the
+ * clipboard, so a paste back into the composer restores a chip while any other editor receives
+ * plain text.
+ */
+const CHIP_CLIP_ATTRIBUTE = 'data-arkcode-composer-clip';
+
+/** HTML marker of a copied file chip; the text is the reference the chip stands for. */
+function fileChipClipboardHtml(path: string): string {
+    const span = document.createElement('span');
+    span.setAttribute(CHIP_CLIP_ATTRIBUTE, 'file');
+    span.setAttribute('data-path', path);
+    span.textContent = fileReference(path);
+    return span.outerHTML;
+}
+
+/** HTML marker of a copied attachment chip; the text is the name the tile shows. */
+function attachmentChipClipboardHtml(id: string, name: string): string {
+    const span = document.createElement('span');
+    span.setAttribute(CHIP_CLIP_ATTRIBUTE, 'attachment');
+    span.setAttribute('data-id', id);
+    span.setAttribute('data-name', name);
+    span.textContent = name;
+    return span.outerHTML;
+}
+
+/**
+ * Writes the chip markup to the clipboard with the native copy command, which keeps the HTML and
+ * the plain text of the same selection together. The writer node sits off screen and leaves the
+ * document after the command, so the editor keeps its own content. The copy event carries both
+ * flavors itself, because the clipboard sanitizer of the renderer drops marker attributes from the
+ * HTML that it serializes on its own.
+ */
+function writeChipClipboard(html: string, plain: string): boolean {
+    const host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+    const content = document.createElement('span');
+    content.innerHTML = html;
+    host.appendChild(content);
+    document.body.appendChild(host);
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const onCopy = (event: ClipboardEvent): void => {
+        event.clipboardData?.setData('text/html', html);
+        event.clipboardData?.setData('text/plain', plain);
+        event.preventDefault();
+    };
+    document.addEventListener('copy', onCopy);
+    let copied = false;
+    try {
+        copied = document.execCommand('copy');
+    } catch {
+        copied = false;
+    } finally {
+        document.removeEventListener('copy', onCopy);
+    }
+    host.remove();
+    selection?.removeAllRanges();
+    return copied;
+}
+
+/** Selection range of the editor, kept across a clipboard write that moves the selection away. */
+function editorSelection(editor: HTMLElement): Range | undefined {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return undefined;
+    const range = selection.getRangeAt(0);
+    return editor.contains(range.commonAncestorContainer) ? range.cloneRange() : undefined;
+}
+
+function restoreEditorSelection(editor: HTMLElement, range: Range | undefined): void {
+    editor.focus();
+    if (!range) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+}
+
+interface ClipboardChipContent {
+    segments: ComposerSegment[];
+    /** Names of pasted attachment chips whose attachment is no longer pending. */
+    missing: string[];
+}
+
+/**
+ * Reads the chip markers out of pasted HTML. Text around the markers stays in draft order, so a
+ * selection that mixes text and chips round-trips; a marker whose attachment left the pending list
+ * becomes its plain name, because the file object behind it is gone.
+ */
+function readChipClipboard(html: string, attachments: readonly PendingAttachment[]): ClipboardChipContent | undefined {
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    const segments: ComposerSegment[] = [];
+    const missing: string[] = [];
+    let marked = false;
+    const appendText = (text: string): void => {
+        if (!text) return;
+        const last = segments[segments.length - 1];
+        if (last && last.kind === 'text') last.text += text;
+        else segments.push({ kind: 'text', text });
+    };
+    const visit = (node: Node): void => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            appendText((node.textContent ?? '').replace(/\u200B/g, ''));
+            return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const element = node as HTMLElement;
+        const marker = element.getAttribute(CHIP_CLIP_ATTRIBUTE);
+        if (marker === 'file') {
+            const path = element.getAttribute('data-path');
+            if (path) {
+                marked = true;
+                segments.push({ kind: 'file', path });
+                return;
+            }
+        }
+        if (marker === 'attachment') {
+            const id = element.getAttribute('data-id');
+            if (id) {
+                marked = true;
+                const name = element.getAttribute('data-name') || 'attachment';
+                if (attachments.some(attachment => attachment.id === id)) segments.push({ kind: 'attachment', id });
+                else {
+                    missing.push(name);
+                    appendText(name);
+                }
+                return;
+            }
+        }
+        if (element.tagName === 'BR') {
+            appendText('\n');
+            return;
+        }
+        if (BLOCK_TAGS.has(element.tagName) && segments.length > 0) appendText('\n');
+        for (const child of Array.from(element.childNodes)) visit(child);
+    };
+    // Chromium wraps copied HTML in html and body elements with whitespace and fragment comments;
+    // the nodes between the comments are the selection itself, so the wrapper whitespace never
+    // becomes draft text.
+    const bodyChildren = Array.from(parsed.body.childNodes);
+    const fragmented = bodyChildren.some(child => child.nodeType === Node.COMMENT_NODE && (child as Comment).data.includes('StartFragment'));
+    const roots: Node[] = [];
+    let collecting = !fragmented;
+    for (const child of bodyChildren) {
+        if (fragmented && child.nodeType === Node.COMMENT_NODE) {
+            const value = (child as Comment).data;
+            if (value.includes('StartFragment')) {
+                collecting = true;
+                continue;
+            }
+            if (value.includes('EndFragment')) {
+                collecting = false;
+                break;
+            }
+        }
+        if (collecting) roots.push(child);
+    }
+    for (const child of roots) visit(child);
+    return marked ? { segments: mergeTextSegments(segments), missing } : undefined;
 }
 
 /**
@@ -332,6 +507,40 @@ function setCaretPlainOffset(editor: HTMLElement, offset: number): void {
     selection.addRange(range);
 }
 
+/**
+ * Puts the caret at a prompt-text offset and moves it past the attachment chips that sit there. A
+ * chip holds no prompt-text character, so the plain offset lands before it and the next keystroke
+ * would jump behind the chip that the user just inserted.
+ */
+function setCaretAfterChips(editor: HTMLElement, offset: number): void {
+    setCaretPlainOffset(editor, offset);
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return;
+    let next: Node | null;
+    if (range.startContainer.nodeType === Node.TEXT_NODE) {
+        const text = range.startContainer as Text;
+        if (range.startOffset !== text.data.length) return;
+        next = text.nextSibling;
+    } else {
+        next = range.startContainer.childNodes[range.startOffset] ?? null;
+    }
+    let last: Node | null = null;
+    while (next && next.nodeType === Node.ELEMENT_NODE) {
+        const element = next as HTMLElement;
+        if (element.dataset.segment !== 'attachment' || element.parentElement !== editor) break;
+        last = element;
+        next = element.nextSibling;
+    }
+    if (!last) return;
+    const moved = document.createRange();
+    moved.setStartAfter(last);
+    moved.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(moved);
+}
+
 /** Inserts plain text at the current selection; the fallback for a rejected insert command. */
 function insertPlainText(text: string): void {
     const selection = window.getSelection();
@@ -378,6 +587,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const [chipMenuIndex, setChipMenuIndex] = React.useState(0);
     const modelPickerRef = React.useRef<HTMLDivElement>(null);
     const chipMenuRef = React.useRef<HTMLDivElement>(null);
+    /** Caret offset of the editor at the moment the chip menu opened. */
+    const chipMenuCaretRef = React.useRef<number>();
     const mentionRef = React.useRef<{ start: number }>();
     const commandRef = React.useRef<{ start: number }>();
     const searchTimerRef = React.useRef<number>();
@@ -387,6 +598,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const editorRef = React.useRef<HTMLDivElement | null>(null);
     const [editorElement, setEditorElement] = React.useState<HTMLDivElement | null>(null);
     const pendingCaretRef = React.useRef<number>();
+    // Marks a pending caret that belongs behind the chips at its offset, because a chip was inserted.
+    const pendingCaretAfterChipsRef = React.useRef(false);
     const composingRef = React.useRef(false);
     const fileInputRef = React.useRef<HTMLInputElement>(null);
     const submittingRef = React.useRef<string>();
@@ -416,11 +629,12 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
      * is the source of truth while the user edits; programmatic changes (chips, draft load, send)
      * rebuild the nodes so the chips, their numbers and the placeholder follow the new draft.
      */
-    const applySegments = (next: readonly ComposerSegment[], caret?: number): void => {
+    const applySegments = (next: readonly ComposerSegment[], caret?: number, caretAfterChips = false): void => {
         const merged = mergeTextSegments(next);
         segmentsRef.current = merged;
         setSegments(merged);
         pendingCaretRef.current = caret;
+        pendingCaretAfterChipsRef.current = caretAfterChips;
         window.clearTimeout(searchTimerRef.current);
         window.clearTimeout(commandTimerRef.current);
         searchSequenceRef.current += 1;
@@ -437,12 +651,28 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         setAttachments(next);
     };
 
-    /** The attachment payload, in the order of the attachment chips that the draft holds. */
+    /**
+     * The attachments that the draft references, once each and in strip order: a chip that repeats an
+     * earlier attachment travels once, because the payload carries the file itself. The strip order is
+     * the payload order, so the markers, the strip numbers and the service note read the same way. A
+     * strip tile alone stays out of the payload; it only holds the pending file.
+     */
     const attachmentPayload = (content: readonly ComposerSegment[]): PendingAttachment[] => {
-        const byId = new Map(attachmentsRef.current.map(attachment => [attachment.id, attachment]));
-        return attachmentOrder(content)
-            .map(id => byId.get(id))
-            .filter((attachment): attachment is PendingAttachment => Boolean(attachment));
+        const referenced = new Set(attachmentOrder(content));
+        return attachmentsRef.current.filter(attachment => referenced.has(attachment.id));
+    };
+
+    /**
+     * Marker of each payload attachment, keyed by id. The number is the payload position; the name
+     * loses its brackets because the marker ends at the first closing bracket, and a line break
+     * becomes a space because the service writes one attachment per line.
+     */
+    const attachmentMarkers = (payload: readonly PendingAttachment[]): Map<string, AttachmentMarker> => {
+        const markers = new Map<string, AttachmentMarker>();
+        payload.forEach((attachment, index) => {
+            markers.set(attachment.id, { number: index + 1, name: markerName(attachment.name) });
+        });
+        return markers;
     };
 
     const renderEditorContent = (): void => {
@@ -454,7 +684,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             return;
         }
         const fragment = document.createDocumentFragment();
-        let number = 0;
         for (const segment of content) {
             if (segment.kind === 'text') {
                 fragment.appendChild(document.createTextNode(segment.text));
@@ -464,8 +693,12 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 fragment.appendChild(createFileChip(segment.path));
                 continue;
             }
-            number += 1;
-            fragment.appendChild(createAttachmentChip(segment.id, attachmentsRef.current.find(item => item.id === segment.id), number));
+            // The number is the position of the attachment in the strip, so a chip and its tile keep
+            // the same number and the numbers stay stable while chips move. An attachment that the
+            // strip no longer holds has no chip to show.
+            const index = attachmentsRef.current.findIndex(attachment => attachment.id === segment.id);
+            if (index < 0) continue;
+            fragment.appendChild(createAttachmentChip(segment.id, attachmentsRef.current[index], index + 1));
         }
         editor.replaceChildren(fragment);
     };
@@ -487,8 +720,9 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         void readStored(platform, key, '').then(value => {
             if (cancelled) return;
             // Stored drafts keep text and file references. Attachments live only in this session, so a
-            // draft from an earlier mount has no file object behind its attachment chips.
-            applySegments(parseDraft(value).filter(segment => segment.kind !== 'attachment'));
+            // restored attachment chip stays only when its pending attachment still exists.
+            const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
+            applySegments(parseDraft(value).filter(segment => segment.kind !== 'attachment' || held.has(segment.id)));
             setLoadedKey(key);
         });
         return () => {
@@ -513,15 +747,30 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     }, [client, sessionId]);
 
     React.useLayoutEffect(() => {
-        renderEditorContent();
         const editor = editorRef.current;
-        // The pending caret belongs to the draft that was just rendered, so it leaves with that render.
         const pendingCaret = pendingCaretRef.current;
+        const pendingCaretAfterChips = pendingCaretAfterChipsRef.current;
+        // The pending caret belongs to the draft that was just rendered, so it leaves with that render.
         pendingCaretRef.current = undefined;
+        pendingCaretAfterChipsRef.current = false;
+        // Rebuilding after an attachment change keeps a caret that already sits in the input, because
+        // the user did not move it.
+        const liveCaret = editor && pendingCaret === undefined ? caretPlainOffset(editor) : undefined;
+        const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
+        const content = segmentsRef.current;
+        if (content.some(segment => segment.kind === 'attachment' && !held.has(segment.id))) {
+            // A chip whose attachment left the pending list has nothing to reference.
+            applySegments(content.filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), liveCaret);
+            return;
+        }
+        renderEditorContent();
         if (!editor) return;
-        if (pendingCaret !== undefined) setCaretPlainOffset(editor, pendingCaret);
+        if (pendingCaret !== undefined) {
+            if (pendingCaretAfterChips) setCaretAfterChips(editor, pendingCaret);
+            else setCaretPlainOffset(editor, pendingCaret);
+        } else if (liveCaret !== undefined) setCaretPlainOffset(editor, liveCaret);
         resizeEditor(editor);
-    }, [revision, editorElement]);
+    }, [revision, editorElement, attachments]);
 
     React.useEffect(() => () => {
         window.clearTimeout(searchTimerRef.current);
@@ -658,14 +907,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const next = readSegmentsFromDom(editor);
         segmentsRef.current = next;
         setSegments(next);
-        // A chip that left the DOM by a native edit (a selection cut or a drop) takes its attachment with
-        // it, so the pending list never holds a file that the draft no longer references.
-        const held = new Set(attachmentOrder(next));
-        const dropped = attachmentsRef.current.filter(attachment => !held.has(attachment.id));
-        if (dropped.length > 0) {
-            for (const attachment of dropped) revokeAttachmentPreview(attachment.preview);
-            applyAttachments(attachmentsRef.current.filter(attachment => held.has(attachment.id)));
-        }
+        // A chip that left the DOM by a native edit (a selection cut or a drop) leaves only the draft;
+        // its pending attachment stays in the strip, where the tile still offers it again.
         // Deleting the last character can leave the placeholder line break of the browser behind. It
         // holds no draft text, so it leaves before the placeholder returns; a line break that the user
         // inserted with Shift+Enter stays, because it reports an insertion instead of a deletion.
@@ -830,7 +1073,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         }
         return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
     }, [modelQuery, models]);
-    const canSend = !busy && !props.disabled && Boolean(segmentsText(segments).trim() || attachments.length > 0);
+    // A strip tile alone does not belong to the prompt, so only a chip makes the send action available.
+    const canSend = !busy && !props.disabled && Boolean(segmentsText(segments).trim() || attachmentPayload(segments).length > 0);
 
     React.useEffect(() => {
         if (pendingQueue.length === 0) return;
@@ -932,8 +1176,15 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const sendPrompt = async (text: string, submittedDraft: readonly ComposerSegment[]): Promise<void> => {
         // Only a running session queues the prompt, and a slash command never reaches this path.
         const submittedAttachments = attachmentPayload(submittedDraft);
+        // The prompt carries the marker of each attachment at the position of its chip, so the note of the
+        // service and the stored text keep the place where the user put the file.
+        const markers = attachmentMarkers(submittedAttachments);
+        const sentText = promptText(submittedDraft, markers).trim();
+        // The strip before the send keeps the positions that the error path restores.
+        const pendingBeforeSend = attachmentsRef.current;
         const placeholderId = active && !text.startsWith('/') ? nextPendingId() : undefined;
-        const matchText = text || 'Review the attached files.';
+        // The queue matches the stored prompt, so it sees the same text that reaches the service.
+        const matchText = sentText || 'Review the attached files.';
         if (placeholderId) {
             // The queue can already hold items with the same text, so the row waits for one more
             // matching item than those.
@@ -963,11 +1214,21 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 applySegments([]);
                 void writeStored(platform, key, '');
             }
+            // A draft that survived the send keeps its text, and its chips for the sent attachments
+            // leave with the payload, because the strip no longer holds those files.
+            const remaining = segmentsRef.current;
+            const editor = editorRef.current;
+            const stale = remaining.some(segment => segment.kind === 'attachment' && submittedIds.includes(segment.id));
+            const caret = stale && editor ? caretPlainOffset(editor) : undefined;
             applyAttachments(attachmentsRef.current.filter(attachment => !submittedIds.includes(attachment.id)));
+            if (stale) {
+                const kept = remaining.filter(segment => segment.kind !== 'attachment' || !submittedIds.includes(segment.id));
+                applySegments(kept, caret ?? totalTextLength(kept));
+            }
             editorRef.current?.focus();
             props.onSend?.();
             await client.prompt(sessionId, {
-                text: segmentsText(submittedDraft).trim() || undefined,
+                text: sentText || undefined,
                 ...(encoded.length > 0 ? { attachments: encoded } : {})
             });
             for (const attachment of submittedAttachments) revokeAttachmentPreview(attachment.preview);
@@ -980,7 +1241,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             // A rejected prompt puts the text and the attachments back into the same conversation.
             if (sessionRef.current === sessionId) {
                 if (segmentsRef.current.length === 0) applySegments(submittedDraft, totalTextLength(submittedDraft));
-                if (attachmentsRef.current.length === 0) applyAttachments([...submittedAttachments]);
+                if (submittedAttachments.length > 0) {
+                    // The strip regains the sent files in their former positions, so the restored chips
+                    // keep the numbers they had before the send.
+                    const current = attachmentsRef.current;
+                    const restored = [...pendingBeforeSend, ...current.filter(item => !pendingBeforeSend.some(before => before.id === item.id))];
+                    applyAttachments(restored);
+                }
             }
         }
     };
@@ -1036,7 +1303,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             segmentsRef.current,
             offset,
             added.map(attachment => ({ kind: 'attachment' as const, id: attachment.id }))
-        ), offset);
+        ), offset, true);
     };
     addFilesRef.current = addFiles;
 
@@ -1045,10 +1312,21 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         revokeAttachmentPreview(removed?.preview);
         applyAttachments(attachmentsRef.current.filter(attachment => attachment.id !== id));
         const content = segmentsRef.current;
-        const index = content.findIndex(segment => segment.kind === 'attachment' && segment.id === id);
-        if (index >= 0) applySegments(removeSegmentAt(content, index), segmentStartOffset(content, index));
+        const editor = editorRef.current;
+        // Removing a zero-length chip keeps the plain-text caret at the same offset.
+        const caret = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(content);
+        const kept = content.filter(segment => segment.kind !== 'attachment' || segment.id !== id);
+        if (kept.length !== content.length) applySegments(kept, caret);
         setChipMenu(undefined);
-        editorRef.current?.focus();
+        editor?.focus();
+    };
+
+    /** Inserts a chip for a pending attachment at the caret and hands the focus back to the input. */
+    const insertAttachmentChip = (id: string): void => {
+        const editor = editorRef.current;
+        const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
+        applySegments(insertSegmentsAt(segmentsRef.current, offset, [{ kind: 'attachment', id }]), offset, true);
+        editor?.focus();
     };
 
     /** Index in the draft of the chip element that the DOM holds. */
@@ -1067,13 +1345,10 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     };
 
     const dropChip = (chip: HTMLElement): void => {
-        if (chip.dataset.segment === 'attachment' && chip.dataset.attachmentId) {
-            removeAttachment(chip.dataset.attachmentId);
-            return;
-        }
         const content = segmentsRef.current;
         const index = segmentIndexForChip(content, chip);
         if (index < 0) return;
+        // Dropping a chip drops the reference only; its attachment stays in the strip.
         applySegments(removeSegmentAt(content, index), segmentStartOffset(content, index));
         setChipMenu(undefined);
         editorRef.current?.focus();
@@ -1081,6 +1356,10 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     const openChipMenu = (chip: HTMLElement): void => {
         const rect = chip.getBoundingClientRect();
+        // A menu action returns the caret to the place it left, because the clipboard writer and the
+        // action buttons take the selection with their own focus.
+        const editor = editorRef.current;
+        chipMenuCaretRef.current = editor ? caretPlainOffset(editor) : undefined;
         setChipMenu({
             kind: chip.dataset.segment === 'attachment' ? 'attachment' : 'file',
             path: chip.dataset.path,
@@ -1097,12 +1376,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const chipMenuItems = (menu: ChipMenuState): ChipMenuItem[] => menu.kind === 'file'
         ? [
             { id: 'open', label: 'Open in editor', icon: 'external-link' },
-            { id: 'copy', label: 'Copy path', icon: 'copy' },
+            { id: 'copy', label: 'Copy', icon: 'copy' },
+            { id: 'copyPath', label: 'Copy path', icon: 'file' },
             { id: 'remove', label: 'Remove', icon: 'trash' }
         ]
         : [
-            { id: 'copy', label: 'Copy name', icon: 'copy' },
-            { id: 'remove', label: 'Remove', icon: 'trash' }
+            { id: 'copy', label: 'Copy', icon: 'copy' },
+            { id: 'remove', label: 'Remove from prompt', icon: 'trash' }
         ];
 
     const activateChipMenuItem = (menu: ChipMenuState, action: ChipMenuItem['id']): void => {
@@ -1132,17 +1412,40 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         }
         if (action === 'copy') {
             setChipMenu(undefined);
-            const value = menu.kind === 'file' ? menu.path : menu.name;
-            if (value) void platform.copyText(value).catch(() => undefined);
-            editorRef.current?.focus();
+            const editor = editorRef.current;
+            // The native copy command moves the selection into the writer node, so the editor range
+            // leaves and returns with its own content.
+            const saved = editor ? editorSelection(editor) : undefined;
+            let html: string | undefined;
+            let plain: string | undefined;
+            if (menu.kind === 'file' && menu.path) {
+                html = fileChipClipboardHtml(menu.path);
+                plain = fileReference(menu.path);
+            } else if (menu.kind === 'attachment' && menu.attachmentId) {
+                const attachment = attachmentsRef.current.find(item => item.id === menu.attachmentId);
+                const name = menu.name || attachment?.name;
+                if (name) {
+                    html = attachmentChipClipboardHtml(menu.attachmentId, name);
+                    plain = name;
+                }
+            }
+            const copied = html && plain ? writeChipClipboard(html, plain) : false;
+            if (editor) {
+                restoreEditorSelection(editor, saved);
+                if (!saved && chipMenuCaretRef.current !== undefined) setCaretPlainOffset(editor, chipMenuCaretRef.current);
+            }
+            if (!copied) client.notify('Cannot copy the chip to the clipboard.', sessionId);
             return;
         }
-        if (menu.kind === 'attachment' && menu.attachmentId) {
-            removeAttachment(menu.attachmentId);
+        if (action === 'copyPath') {
+            setChipMenu(undefined);
+            if (menu.path) void platform.copyText(menu.path).catch(() => undefined);
+            editorRef.current?.focus();
             return;
         }
         const content = segmentsRef.current;
         if (menu.segmentIndex >= 0 && menu.segmentIndex < content.length) {
+            // Dropping a chip drops the reference only; its attachment stays in the strip.
             applySegments(removeSegmentAt(content, menu.segmentIndex), segmentStartOffset(content, menu.segmentIndex));
         }
         setChipMenu(undefined);
@@ -1275,6 +1578,21 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         syncFromDom(inputType.startsWith('delete'));
     };
 
+    /** Inserts pasted chip segments at the caret and reports attachments that are gone. */
+    const insertClipboardChips = (pasted: ClipboardChipContent): void => {
+        if (pasted.missing.length === 1) {
+            client.notify(`The attachment "${pasted.missing[0]}" is no longer in the prompt, so its name was pasted as text.`, sessionId);
+        } else if (pasted.missing.length > 1) {
+            client.notify(`These attachments are no longer in the prompt, so their names were pasted as text: ${pasted.missing.join(', ')}.`, sessionId);
+        }
+        const inserted = mergeTextSegments(pasted.segments);
+        if (inserted.length === 0) return;
+        const editor = editorRef.current;
+        const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
+        applySegments(insertSegmentsAt(segmentsRef.current, offset, inserted), offset + totalTextLength(inserted), true);
+        editor?.focus();
+    };
+
     const handleEditorPaste = (event: React.ClipboardEvent<HTMLDivElement>): void => {
         const data = event.clipboardData;
         if (!data) return;
@@ -1286,6 +1604,17 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             event.preventDefault();
             addFiles(files);
             return;
+        }
+        // A chip that was copied from the menu carries its marker in the HTML flavor. The marker
+        // becomes a chip again, and the text around it lands as plain text.
+        const html = data.getData('text/html');
+        if (html) {
+            const pastedChips = readChipClipboard(html, attachmentsRef.current);
+            if (pastedChips) {
+                event.preventDefault();
+                insertClipboardChips(pastedChips);
+                return;
+            }
         }
         // Pasted content lands as plain text, so rich HTML never reaches the draft.
         event.preventDefault();
@@ -1339,7 +1668,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     };
 
     const takeQueued = (item: QueuedMessage) => {
-        if (segmentsText(segmentsRef.current).trim() || attachments.length > 0) {
+        if (segmentsText(segmentsRef.current).trim() || attachmentPayload(segmentsRef.current).length > 0) {
             setTakeBack(item);
             return;
         }
@@ -1348,8 +1677,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     const menuItems = chipMenu ? chipMenuItems(chipMenu) : [];
     const menuIndex = Math.max(0, Math.min(chipMenuIndex, menuItems.length - 1));
-    // The strip reads the attachment order of the draft, so its numbers match the chips above.
-    const stripAttachments = attachmentPayload(segments);
 
     return <form className="arkcode-agents-composer" onSubmit={event => {
         event.preventDefault();
@@ -1379,20 +1706,44 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 <button type="button" className="arkcode-agents-secondary-button" disabled={queueBusy} onClick={() => void performTake(takeBack)}>Replace draft</button>
             </div>
         </div>}
-        {stripAttachments.length > 0 && <div className="arkcode-agents-composer-attachments" aria-label="Attachments">
-            {stripAttachments.map((attachment, index) => <div className={`arkcode-agents-attachment ${isSupportedImage(attachment.mimeType) ? 'image' : 'file'}`} key={attachment.id}>
-                <span className="arkcode-agents-attachment-number" aria-hidden="true">{index + 1}</span>
-                {attachment.preview
-                    ? <img className="arkcode-agents-attachment-thumbnail" src={attachment.preview} alt={attachment.name} />
-                    : <AgentsIcon name="file" size={16} />}
-                <span>
-                    <strong>{attachment.name}</strong>
-                    <small>{attachmentSizeLabel(attachment.size)}</small>
-                </span>
-                <button type="button" title={`Remove ${attachment.name}`} aria-label={`Remove ${attachment.name}`} onClick={() => removeAttachment(attachment.id)}>
-                    <AgentsIcon name="trash" size={14} />
-                </button>
-            </div>)}
+        {attachments.length > 0 && <div className="arkcode-agents-composer-attachments" aria-label="Attachments">
+            {attachments.map((attachment, index) => {
+                const addLabel = `Add ${attachment.name} to the prompt`;
+                return <div
+                    className={`arkcode-agents-attachment ${isSupportedImage(attachment.mimeType) ? 'image' : 'file'}`}
+                    key={attachment.id}
+                    role="button"
+                    tabIndex={0}
+                    title={addLabel}
+                    aria-label={addLabel}
+                    onClick={event => {
+                        // The trash button keeps its own action, so a click inside it never adds a chip.
+                        if ((event.target as Element | null)?.closest('button')) return;
+                        insertAttachmentChip(attachment.id);
+                    }}
+                    onKeyDown={event => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+                        event.preventDefault();
+                        insertAttachmentChip(attachment.id);
+                    }}
+                >
+                    <span className="arkcode-agents-attachment-number" aria-hidden="true">{index + 1}</span>
+                    {attachment.preview
+                        ? <img className="arkcode-agents-attachment-thumbnail" src={attachment.preview} alt={attachment.name} />
+                        : <AgentsIcon name="file" size={16} />}
+                    <span>
+                        <strong>{attachment.name}</strong>
+                        <small>{attachmentSizeLabel(attachment.size)}</small>
+                    </span>
+                    <button type="button" title={`Remove ${attachment.name}`} aria-label={`Remove ${attachment.name}`} onClick={event => {
+                        event.stopPropagation();
+                        removeAttachment(attachment.id);
+                    }}>
+                        <AgentsIcon name="trash" size={14} />
+                    </button>
+                </div>;
+            })}
         </div>}
         {commandMatches.length > 0 && <div className="arkcode-agents-file-suggestions" role="listbox" aria-label="Commands and MCP servers">
             {commandMatches.map((item, index) => <button
@@ -1488,7 +1839,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 onMouseEnter={() => setChipMenuIndex(index)}
                 onClick={() => activateChipMenuItem(chipMenu, item.id)}
             >
-                <AgentsIcon name={item.icon} size={14} />
+                <AgentsIcon name={item.icon} size={12} />
                 <span>{item.label}</span>
             </button>)}
         </div>}

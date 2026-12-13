@@ -45,6 +45,25 @@
     padding-right: 32px;
 }
 
+/*
+ * The tile body adds the attachment back to the prompt, so the whole tile reads as a button. The
+ * trash button inside keeps its own hover and never inherits the tile cursor change.
+ */
+.arkcode-agents-attachment[role="button"] {
+    cursor: pointer;
+    transition: border-color var(--arkcode-agents-transition-fast), background var(--arkcode-agents-transition-fast);
+}
+
+.arkcode-agents-attachment[role="button"]:hover {
+    border-color: var(--arkcode-agents-border-control);
+    background: var(--arkcode-agents-surface-hover);
+}
+
+.arkcode-agents-attachment[role="button"]:focus-visible {
+    outline: 2px solid var(--arkcode-agents-text-accent);
+    outline-offset: 1px;
+}
+
 .arkcode-agents-attachment > .arkcode-agents-attachment-number {
     position: absolute;
     top: 3px;
@@ -195,12 +214,15 @@
     line-height: 14px;
 }
 
-/* The chip menu floats over the composer; the composer keeps its corner inside the viewport. */
+/*
+ * The chip menu is a compact companion of a 20 px chip: a 146 px minimum width, 24 px rows, a 12 px
+ * label and 12 px icons keep it beside the chip instead of towering over it.
+ */
 .arkcode-agents-composer-chip-menu {
     position: fixed;
     z-index: 70;
-    min-width: 168px;
-    padding: 4px;
+    min-width: 146px;
+    padding: 3px;
     display: flex;
     flex-direction: column;
     border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-line);
@@ -211,17 +233,18 @@
 }
 
 .arkcode-agents-composer-chip-menu > button {
-    min-height: var(--arkcode-agents-row-menu);
-    padding: 0 var(--arkcode-agents-row-padx);
+    min-height: 24px;
+    padding: 0 6px;
     display: flex;
     align-items: center;
-    gap: var(--arkcode-agents-space-md);
+    gap: 6px;
     border: 0;
     border-radius: var(--arkcode-agents-radius-small);
     color: var(--arkcode-agents-text-body);
     background: transparent;
     font: inherit;
-    font-size: var(--arkcode-agents-font-body);
+    font-size: calc(12px * var(--arkcode-agents-font-scale));
+    line-height: 16px;
     text-align: left;
     white-space: nowrap;
     cursor: pointer;

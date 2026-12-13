@@ -41,10 +41,9 @@ export interface ToolCallRowProps {
     onReviewMemory?: (proposalId: string) => void;
 }
 
-/** One card of a `subagent` call: the delegated task and the argument block of that task. */
+/** One card of a `subagent` call: the delegated task of that row. */
 interface SubagentCard {
     task: SubagentCallTask;
-    input?: Record<string, unknown>;
 }
 
 /**
@@ -54,7 +53,6 @@ interface SubagentCard {
 function subagentCards(call: ContentBlock | undefined, result: AgentMessage | undefined, run: SubagentRun | undefined): SubagentCard[] {
     const tasks = subagentCallTasks(call, run);
     const stored = subagentResultTasks(result);
-    const inputs = Array.isArray(call?.arguments?.tasks) ? call.arguments.tasks as Array<Record<string, unknown>> : [];
     const cards = (tasks.length ? tasks : stored).map((task, index): SubagentCard => {
         const storedTask = stored[index];
         return {
@@ -69,26 +67,10 @@ function subagentCards(call: ContentBlock | undefined, result: AgentMessage | un
                 result: task.result ?? storedTask.result,
                 truncated: task.truncated ?? storedTask.truncated,
                 error: task.error || storedTask.error
-            } : task,
-            input: inputs[index]
+            } : task
         };
     });
     return cards.length ? cards : [{ task: { title: 'Subagent' } }];
-}
-
-/** Raw `subagent` result, kept behind the secondary disclosure of the call. */
-function subagentRawResult(result: AgentMessage | undefined): string | undefined {
-    if (!result) return undefined;
-    const details = (result as unknown as { details?: unknown }).details;
-    if (details !== undefined) {
-        try {
-            return JSON.stringify(details, undefined, 2);
-        } catch {
-            return undefined;
-        }
-    }
-    const text = contentBlocks(result.content).filter(block => block.type === 'text' && block.text).map(block => block.text).join('\n');
-    return text.trim() ? text : undefined;
 }
 
 /** Proposal id and pending status of a `memory_propose` answer, as the tool records them. */
@@ -157,110 +139,37 @@ export function CompactOverview(props: { message: AgentMessage }): React.ReactEl
     </div>;
 }
 
-interface SubagentTaskCardProps {
+interface SubagentTaskRowProps {
     card: SubagentCard;
     status: string;
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
     target: boolean;
-    timestamp?: number;
-    messageId?: string;
-    onCopyMessageLink: (messageId: string) => void;
     onSessionLink: (link: ParsedSessionLink) => void;
-    onImageOpen: (source: string, alt: string) => void;
-    onFileOpen?: (path: string) => void;
-    fileBasePath?: string;
 }
 
-/** One delegated task: the row opens the child Session, the details hold its result, input and links. */
-function SubagentTaskCard(props: SubagentTaskCardProps): React.ReactElement {
-    const { task, input } = props.card;
-    const contentMounted = useHasOpened(props.open);
-    const sessionLink = task.sessionLink ? parseSessionLink(task.sessionLink) : undefined;
-    const resultLink = task.resultLink ? parseSessionLink(task.resultLink) : undefined;
+/**
+ * One delegated task as a jump row: the whole row opens the child Session, so the row never expands.
+ * A task without a Session link keeps its title, clock and status, and the row navigates nowhere.
+ */
+function SubagentTaskRow(props: SubagentTaskRowProps): React.ReactElement {
+    const { task } = props.card;
+    const link = task.sessionLink ? parseSessionLink(task.sessionLink) : task.resultLink ? parseSessionLink(task.resultLink) : undefined;
     const title = task.title || 'Subagent';
-    return <details
-        open={props.open}
-        className={`arkcode-agents-tool-details is-subagent-tool status-${props.status.toLowerCase()} ${props.target ? 'arkcode-agents-permalink-target' : ''}`}
-        onToggle={event => {
-            if (event.currentTarget.open !== props.open) props.onOpenChange(event.currentTarget.open);
+    return <button
+        type="button"
+        className={`arkcode-agents-subagent-task status-${props.status.toLowerCase()} ${props.target ? 'arkcode-agents-permalink-target' : ''}`}
+        title={link ? `Open subagent session: ${title}` : title}
+        disabled={!link}
+        onClick={() => {
+            if (link) props.onSessionLink(link);
         }}
     >
-        <summary>
-            <span className="arkcode-agents-tool-split">
-                <button
-                    type="button"
-                    className="arkcode-agents-tool-jump"
-                    title={sessionLink ? `Open subagent session: ${title}` : title}
-                    disabled={!sessionLink}
-                    onClick={event => {
-                        event.preventDefault();
-                        if (sessionLink) props.onSessionLink(sessionLink);
-                    }}
-                >
-                    <span className="arkcode-agents-tool-logo"><AgentsIcon name="fork" size={14} /></span>
-                    <strong>subagent</strong>
-                </button>
-                <span className="arkcode-agents-tool-divider" aria-hidden="true" />
-                <code className="arkcode-agents-tool-title" title={title}>{title}</code>
-                <SubagentClock startedAt={task.startedAt} finishedAt={task.finishedAt} running={task.state === 'running'} className="arkcode-agents-tool-runtime" />
-                <span className="arkcode-agents-tool-status">{props.status}</span>
-            </span>
-        </summary>
-        <div className="arkcode-agents-tool-content">
-            {contentMounted && <>
-                <section className="arkcode-agents-subagent-result">
-                    <strong>Result</strong>
-                    {task.result && <Markdown source={task.result} className="arkcode-agents-message-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
-                    {task.truncated && <p className="arkcode-agents-tool-note">Result truncated</p>}
-                    {task.error && <p className="arkcode-agents-tool-note arkcode-agents-tool-error">{task.error}</p>}
-                    {!task.result && !task.error && <p className="arkcode-agents-tool-note">{task.state ? subagentStateLabel(task.state) : 'Waiting for the task result'}</p>}
-                </section>
-                {input && <section>
-                    <strong>Arguments</strong>
-                    <div className="arkcode-agents-tool-arguments">
-                        {Object.entries(input).map(([key, value]) => <div key={key}><h5>{key}</h5><pre>{formatToolArgumentValue(value)}</pre></div>)}
-                    </div>
-                </section>}
-                {(sessionLink || resultLink || props.messageId) && <section className="arkcode-agents-subagent-links">
-                    <strong>Links</strong>
-                    <div>
-                        {sessionLink && <button type="button" className="arkcode-agents-subagent-action" onClick={() => props.onSessionLink(sessionLink)}>
-                            <AgentsIcon name="fork" size={12} />Open task session
-                        </button>}
-                        {resultLink && <button type="button" className="arkcode-agents-subagent-action" onClick={() => props.onSessionLink(resultLink)}>
-                            <AgentsIcon name="link" size={12} />Open full result
-                        </button>}
-                        {props.messageId && <button type="button" className="arkcode-agents-subagent-action" title={`Copy link to message ${props.messageId}`} onClick={() => props.onCopyMessageLink(props.messageId!)}>
-                            <AgentsIcon name="link" size={12} />Copy message link
-                        </button>}
-                    </div>
-                </section>}
-                <MessageTime timestamp={props.timestamp} className="arkcode-agents-tool-time" />
-            </>}
-        </div>
-    </details>;
-}
-
-/** A task card past the first one keeps its own disclosure, because the row owns a single state key. */
-function SubagentTaskCardUncontrolled(props: Omit<SubagentTaskCardProps, 'open' | 'onOpenChange'>): React.ReactElement {
-    const [open, setOpen] = React.useState(false);
-    return <SubagentTaskCard {...props} open={open} onOpenChange={setOpen} />;
-}
-
-function SubagentRawResult(props: { text: string }): React.ReactElement {
-    const [open, setOpen] = React.useState(false);
-    const mounted = useHasOpened(open);
-    return <details
-        className="arkcode-agents-subagent-raw"
-        open={open}
-        onToggle={event => {
-            if (event.currentTarget.open !== open) setOpen(event.currentTarget.open);
-        }}
-    >
-        <summary>Raw result JSON</summary>
-        {mounted && <pre>{props.text}</pre>}
-    </details>;
+        <span className="arkcode-agents-tool-logo"><AgentsIcon name="fork" size={14} /></span>
+        <strong>subagent</strong>
+        <span className="arkcode-agents-tool-divider" aria-hidden="true" />
+        <code className="arkcode-agents-tool-title" title={title}>{title}</code>
+        <SubagentClock startedAt={task.startedAt} finishedAt={task.finishedAt} running={task.state === 'running'} className="arkcode-agents-tool-runtime" />
+        <span className="arkcode-agents-tool-status">{props.status}</span>
+    </button>;
 }
 
 export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | null {
@@ -319,41 +228,15 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
 
     if (isSubagentTool) {
         const cards = subagentCards(call, result, subagentRun);
-        const rawResult = subagentRawResult(result);
         return <div className="arkcode-agents-tool-item arkcode-agents-subagent-call">
             {props.resultMessageId && <span id={`arkcode-agents-message-${props.resultMessageId}`} data-message-id={props.resultMessageId} className="arkcode-agents-message-anchor" />}
-            {cards.map((card, index) => {
-                const cardStatus = card.task.state ? subagentStateLabel(card.task.state) : status;
-                return index === 0
-                    ? <SubagentTaskCard
-                        key="subagent-task-0"
-                        card={card}
-                        status={cardStatus}
-                        open={open}
-                        onOpenChange={next => onDisclosureChange(stateKey, next)}
-                        target={target}
-                        timestamp={result?.timestamp ?? props.callTimestamp}
-                        messageId={messageId}
-                        onCopyMessageLink={props.onCopyMessageLink}
-                        onSessionLink={props.onSessionLink}
-                        onImageOpen={props.onImageOpen}
-                        onFileOpen={props.onFileOpen}
-                        fileBasePath={props.fileBasePath}
-                    />
-                    : <SubagentTaskCardUncontrolled
-                        key={`subagent-task-${index}`}
-                        card={card}
-                        status={cardStatus}
-                        target={false}
-                        timestamp={result?.timestamp ?? props.callTimestamp}
-                        onCopyMessageLink={props.onCopyMessageLink}
-                        onSessionLink={props.onSessionLink}
-                        onImageOpen={props.onImageOpen}
-                        onFileOpen={props.onFileOpen}
-                        fileBasePath={props.fileBasePath}
-                    />;
-            })}
-            {rawResult && <SubagentRawResult text={rawResult} />}
+            {cards.map((card, index) => <SubagentTaskRow
+                key={`subagent-task-${index}`}
+                card={card}
+                status={card.task.state ? subagentStateLabel(card.task.state) : status}
+                target={target && index === 0}
+                onSessionLink={props.onSessionLink}
+            />)}
         </div>;
     }
 

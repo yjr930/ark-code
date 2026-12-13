@@ -1,4 +1,5 @@
 import { open, OpenerService } from '@theia/core/lib/browser';
+import type { WidgetOpenerOptions } from '@theia/core/lib/browser';
 import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import type { StorageService } from '@theia/core/lib/browser/storage-service';
 import type { ThemeService } from '@theia/core/lib/browser/theming';
@@ -74,13 +75,27 @@ export class AgentsPlatform implements AgentsUiPlatform {
 
     /**
      * Open a file or directory with the Theia opener; directories use the same file URI.
-     * The editor lands in the workbench shell, which this app hides, so the shell switches to the
-     * editor app after the opener accepted the path. A rejected open keeps the agents view and its
-     * error banner, because the switch runs only after the opener resolved.
+     * The editor lands in the workbench shell, which this app hides, so the order is reveal the
+     * tab, switch to the editor app, then activate the widget on the visible layout. A rejected
+     * reveal keeps the agents view and its error banner, because the switch runs after it resolved.
      */
     async openFile(path: string): Promise<void> {
-        await open(this.services.openerService, toFileUri(path));
-        this.services.showEditor?.();
+        const uri = toFileUri(path);
+        const showEditor = this.services.showEditor;
+        // Without the desktop shell the app area stays current, so keep the plain open.
+        if (!showEditor) {
+            await open(this.services.openerService, uri);
+            return;
+        }
+        // The editor area is hidden while the agents app is current; activating there makes the
+        // shell wait for its focus timeout (2250 ms) before the switch can run. Reveal the tab,
+        // show the editor app, then activate on the visible layout so focus lands in the editor.
+        const reveal: WidgetOpenerOptions = { mode: 'reveal' };
+        await open(this.services.openerService, uri, reveal);
+        showEditor();
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        const activate: WidgetOpenerOptions = { mode: 'activate' };
+        await open(this.services.openerService, uri, activate);
     }
 
     async openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void> {

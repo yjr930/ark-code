@@ -34,6 +34,14 @@ export interface SegmentPosition {
 /** Which side of a zero-length attachment a plain-text offset belongs to. */
 export type SegmentBias = 'before' | 'after';
 
+/** One attachment marker of the prompt text: the number and the name that the note line uses. */
+export interface AttachmentMarker {
+    /** Position of the attachment in the payload, counted from one. */
+    number: number;
+    /** Name of the saved file, kept on one line by the caller. */
+    name: string;
+}
+
 /** The `@` reference that a file segment contributes to the prompt text. */
 export function fileReference(path: string): string {
     return `@${path}`;
@@ -62,6 +70,32 @@ export function segmentsText(segments: readonly ComposerSegment[]): string {
     for (const segment of segments) {
         if (segment.kind === 'text') text += segment.text;
         else if (segment.kind === 'file') text += fileReference(segment.path);
+    }
+    return text;
+}
+
+/** Marker that stands at the position of one attachment chip in the prompt text. */
+export function attachmentMarkerText(marker: AttachmentMarker): string {
+    return `[Attachment ${marker.number}: ${marker.name}]`;
+}
+
+/**
+ * Prompt text of a draft for the service: text passes through, a file segment becomes `@<path>` and
+ * an attachment segment becomes its marker. The caret never reads this form, so a marker may carry
+ * any length. An attachment without a marker contributes nothing, because the payload does not hold
+ * it either.
+ *
+ * @param markers Number and name of each attachment, keyed by attachment id.
+ */
+export function promptText(segments: readonly ComposerSegment[], markers: ReadonlyMap<string, AttachmentMarker>): string {
+    let text = '';
+    for (const segment of segments) {
+        if (segment.kind === 'text') text += segment.text;
+        else if (segment.kind === 'file') text += fileReference(segment.path);
+        else {
+            const marker = markers.get(segment.id);
+            if (marker) text += attachmentMarkerText(marker);
+        }
     }
     return text;
 }
@@ -224,19 +258,13 @@ export function removeSegmentAt(segments: readonly ComposerSegment[], index: num
     return mergeTextSegments([...segments.slice(0, index), ...segments.slice(index + 1)]);
 }
 
-/** Attachment ids in draft order; the order drives the numbers on the chips and on the sent images. */
+/** Attachment ids in draft order; the order drives the sent images and the strip numbers. */
 export function attachmentOrder(segments: readonly ComposerSegment[]): string[] {
     const ids: string[] = [];
     for (const segment of segments) {
         if (segment.kind === 'attachment') ids.push(segment.id);
     }
     return ids;
-}
-
-/** One-based number of an attachment in the draft, or 0 when the draft does not hold it. */
-export function attachmentNumber(segments: readonly ComposerSegment[], id: string): number {
-    const index = attachmentOrder(segments).indexOf(id);
-    return index < 0 ? 0 : index + 1;
 }
 
 /** Stored form of a draft; an empty draft stores the empty string, which parses back to no segment. */

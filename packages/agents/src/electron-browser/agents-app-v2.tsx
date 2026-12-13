@@ -229,7 +229,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const [memoryProposalId, setMemoryProposalId] = React.useState<string>();
     /** Notebook selection that becomes a Memory draft; the page clears it after the form adopts it. */
     const [memoryDraftText, setMemoryDraftText] = React.useState<string>();
-    const [showArchived, setShowArchived] = React.useState(false);
     const [sessionLinkOpen, setSessionLinkOpen] = React.useState(false);
     const [groupOpen, setGroupOpen] = React.useState(false);
     const [sidebarWidth, setSidebarWidth] = React.useState(() => {
@@ -479,14 +478,14 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                 <div className="arkcode-agents-shell-sessions-header">
                     <span>Sessions</span>
                     <div className="arkcode-agents-shell-session-actions">
-                        <button type="button" className={showArchived ? 'active' : undefined} title={showArchived ? 'Hide archived sessions' : 'Show archived sessions'} aria-label={showArchived ? 'Hide archived sessions' : 'Show archived sessions'} aria-pressed={showArchived} onClick={() => setShowArchived(current => !current)}>
-                            <AgentsIcon name="archive" size={14} />
-                        </button>
                         <button type="button" title="Open session link" aria-label="Open session link" onClick={() => setSessionLinkOpen(true)}>
                             <AgentsIcon name="link" size={14} />
                         </button>
                         <button type="button" title="New session group" aria-label="New session group" onClick={() => setGroupOpen(true)}>
                             <AgentsIcon name="folder-plus" size={14} />
+                        </button>
+                        <button type="button" title="New session" aria-label="New session" onClick={createSession}>
+                            <AgentsIcon name="plus" size={14} />
                         </button>
                     </div>
                 </div>
@@ -496,8 +495,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         activeSessionId={activeSessionId}
                         onSelectSession={selectSessionFromList}
                         onCreateSession={createSession}
-                        showArchived={showArchived}
-                        onShowArchivedChange={setShowArchived}
                     />
                 </div>
                 <nav className="arkcode-agents-shell-pages" aria-label="Agents pages">

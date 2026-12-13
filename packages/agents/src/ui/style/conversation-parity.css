@@ -49,11 +49,13 @@
     text-transform: uppercase;
 }
 
-/* ----- subagent task cards ---------------------------------------------- */
+/* ----- subagent task rows ----------------------------------------------- */
 
 .arkcode-agents-subagent-call { display: flex; flex-direction: column; gap: 4px; }
 .arkcode-agents-tool-details.status-completed > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-completed > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-saved); }
+.arkcode-agents-tool-details.status-completed > summary .arkcode-agents-tool-status,
+.arkcode-agents-subagent-task.status-completed .arkcode-agents-tool-logo,
+.arkcode-agents-subagent-task.status-completed .arkcode-agents-tool-status { color: var(--arkcode-agents-saved); }
 
 .arkcode-agents-subagent-clock {
     display: inline-flex;
@@ -68,10 +70,7 @@
 .arkcode-agents-subagent-clock time { color: inherit; font: inherit; }
 .arkcode-agents-subagent-clock .arkcode-agents-subagent-clock-elapsed { color: var(--arkcode-agents-text-body); }
 
-.arkcode-agents-tool-details.is-subagent-tool > summary .arkcode-agents-tool-runtime { flex: none; }
-
-.arkcode-agents-tool-content .arkcode-agents-subagent-links > div { display: flex; flex-wrap: wrap; gap: 6px; }
-
+/* Compact action button; the row of a pending `memory_propose` result uses it. */
 .arkcode-agents-subagent-action {
     min-height: var(--arkcode-agents-control-compact);
     padding: var(--arkcode-agents-space-xs) var(--arkcode-agents-row-padx);
@@ -90,44 +89,6 @@
     color: var(--arkcode-agents-text-accent);
     border-color: var(--arkcode-agents-border-accent);
 }
-
-/* The task result groups its title, markdown body and truncated marker at the section inset. */
-.arkcode-agents-tool-content .arkcode-agents-subagent-result {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px;
-}
-
-.arkcode-agents-tool-content .arkcode-agents-subagent-result > strong {
-    margin: 0;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-micro);
-    font-weight: 600;
-    letter-spacing: .04em;
-    text-transform: uppercase;
-}
-
-.arkcode-agents-subagent-result > .arkcode-agents-message-markdown {
-    min-width: 0;
-    margin: 0;
-    color: var(--arkcode-agents-text-soft);
-}
-
-.arkcode-agents-subagent-result > .arkcode-agents-tool-note {
-    margin: 0;
-    font-size: var(--arkcode-agents-font-caption);
-}
-
-.arkcode-agents-tool-note { margin: 6px 0 0; color: var(--arkcode-agents-muted-2); font-size: var(--arkcode-agents-font-caption); }
-.arkcode-agents-tool-note.arkcode-agents-tool-error { color: var(--arkcode-agents-danger); }
-
-/* Raw result of a `subagent` call, kept behind a secondary disclosure. */
-.arkcode-agents-subagent-raw { border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); border-radius: var(--arkcode-agents-radius-medium); background: var(--arkcode-agents-surface-raised); }
-.arkcode-agents-subagent-raw > summary { min-height: var(--arkcode-agents-control-compact); padding: 0 var(--arkcode-agents-row-padx); display: flex; align-items: center; gap: var(--arkcode-agents-space-sm); color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-caption); list-style: none; cursor: pointer; }
-.arkcode-agents-subagent-raw > summary::-webkit-details-marker { display: none; }
-.arkcode-agents-subagent-raw > summary:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
-.arkcode-agents-subagent-raw > pre { max-height: 320px; margin: 0; padding: var(--arkcode-agents-space-md) var(--arkcode-agents-card-padx); border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); color: var(--arkcode-agents-text-muted); background: var(--arkcode-agents-surface-sunken); font: var(--arkcode-agents-font-body)/1.55 var(--arkcode-agents-mono-family); white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
 
 /* The subagent list shows the start clock and the running time instead of the last update. */
 .arkcode-agents-subagent-row .arkcode-agents-subagent-clock { color: var(--arkcode-agents-muted); font-size: var(--arkcode-agents-font-caption); }
@@ -156,4 +117,47 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
+}
+
+/* ----- file references under a user message ----------------------------- */
+
+/*
+ * The attachment list of the prompt names every saved file with its absolute path. A user message
+ * lists only the non-image entries, under the text and before the image blocks, and the image blocks
+ * already show the images. The row keeps one line with muted captions and ellipsised names.
+ */
+.arkcode-agents-user-files {
+    min-width: 0;
+    margin-top: var(--arkcode-agents-space-sm);
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--arkcode-agents-space-xs);
+    overflow: hidden;
+}
+
+.arkcode-agents-user-file {
+    min-width: 0;
+    flex: 0 1 auto;
+    height: 20px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-pill);
+    color: var(--arkcode-agents-text-muted);
+    background: var(--arkcode-agents-surface-raised);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.arkcode-agents-user-file > svg { flex: none; color: var(--arkcode-agents-text-faint); }
+
+.arkcode-agents-user-file-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

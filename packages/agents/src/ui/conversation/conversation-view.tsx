@@ -261,6 +261,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const lastScrollTopRef = React.useRef(0);
     /** Time of the last wheel, touch or key input, in milliseconds, used for one scroll event. */
     const scrollInputAtRef = React.useRef(0);
+    /**
+     * One frame after a send in which a scroll event must not cancel the follow. A late wheel, a
+     * layout adjustment or scroll anchoring can report an upward position before the frame that
+     * writes the new bottom, and that report would otherwise stop the follow before it runs.
+     */
+    const pinScrollRef = React.useRef(false);
+    const pinScrollFrameRef = React.useRef<number>();
     const scrolledTargetRef = React.useRef<string>();
     const earlierAnchorRef = React.useRef<{ height: number; top: number; offset: number; messages: unknown } | null>(null);
     const lightboxRef = React.useRef<HTMLDivElement>(null);
@@ -356,6 +363,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         scrollInputAtRef.current = 0;
         scrolledTargetRef.current = undefined;
         earlierAnchorRef.current = null;
+        pinScrollRef.current = false;
+        if (pinScrollFrameRef.current !== undefined) {
+            cancelAnimationFrame(pinScrollFrameRef.current);
+            pinScrollFrameRef.current = undefined;
+        }
         if (scrollFrameRef.current !== undefined) {
             cancelAnimationFrame(scrollFrameRef.current);
             scrollFrameRef.current = undefined;
@@ -378,6 +390,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
 
     React.useEffect(() => () => {
         if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current);
+        if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
     }, []);
 
     /**
@@ -464,6 +477,14 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
      */
     const handleTranscriptScroll = React.useCallback((element: HTMLDivElement) => {
         updateStickyUser(element);
+        if (pinScrollRef.current) {
+            // A send pins the transcript; a scroll report from before its frame cannot cancel it.
+            followRef.current = true;
+            lastScrollTopRef.current = element.scrollTop;
+            scrollInputAtRef.current = 0;
+            setAtBottom(true);
+            return;
+        }
         const previousTop = lastScrollTopRef.current;
         const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
         const nearBottom = distance <= bottomThreshold;
@@ -747,12 +768,25 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     /**
      * A send always returns the transcript to the bottom. A manual scroll may have stopped the
      * follow mode earlier, so the callback clears that state before the new turn renders; the
-     * snapshot layout effect and the ResizeObserver keep following from there.
+     * snapshot layout effect and the ResizeObserver keep following from there. The write runs now,
+     * so a frame delayed by rendering cannot leave the old position in place, and the next frame
+     * ignores scroll reports from the same send.
      */
     const followNewPrompt = React.useCallback(() => {
         followRef.current = true;
         scrollInputAtRef.current = 0;
         setAtBottom(true);
+        const element = scrollRef.current;
+        if (element) {
+            pinScrollRef.current = true;
+            element.scrollTop = element.scrollHeight;
+            lastScrollTopRef.current = element.scrollTop;
+            if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
+            pinScrollFrameRef.current = requestAnimationFrame(() => {
+                pinScrollFrameRef.current = undefined;
+                pinScrollRef.current = false;
+            });
+        }
         scheduleScrollToBottom();
     }, [scheduleScrollToBottom]);
 

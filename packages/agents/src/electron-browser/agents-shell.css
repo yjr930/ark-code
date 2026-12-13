@@ -100,8 +100,8 @@
 }
 
 .arkcode-agents-shell-sessions-header {
-    min-height: 36px;
-    padding: 0 var(--arkcode-agents-space-lg) 0 calc(var(--arkcode-agents-row-padx) + var(--arkcode-agents-space-md));
+    min-height: 44px;
+    padding: 8px var(--arkcode-agents-space-lg) 0 calc(var(--arkcode-agents-row-padx) + var(--arkcode-agents-space-md));
     display: flex;
     flex: none;
     align-items: center;
@@ -517,7 +517,7 @@
 body:not(.arkcode-workbench-mode-editor) #arkcode-app-bar .arkcode-app-bar-item.active {
     color: var(--theia-foreground);
     background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
-    box-shadow: inset 2px 0 0 #5267d9;
+    box-shadow: inset 2px 0 0 var(--theia-focusBorder);
 }
 
 /*

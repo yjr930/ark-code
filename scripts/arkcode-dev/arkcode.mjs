@@ -856,6 +856,7 @@ function buildSteps(full) {
     }
     return [
         'npm run build:app-bar',
+        'npm run build:ide-themes',
         'npm run build:editor-app',
         'npm run build:browser',
         'npm run build:markdown-editor',
@@ -900,6 +901,7 @@ function buildCommandScript(full) {
     } else {
         const steps = [
             'build:app-bar',
+            'build:ide-themes',
             'build:editor-app',
             'build:browser',
             'build:markdown-editor',

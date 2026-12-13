@@ -5,6 +5,7 @@ import { contentBlocks } from './conversation-segments';
 import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMarkdown } from './conversation-format';
 import { Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
+import { isImageAttachmentName, userMessageText, type UserMessageAttachment } from './user-message-text';
 import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
 import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
@@ -333,6 +334,25 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             const text = block.type === 'text' && Boolean(block.text);
             (text ? textBlocks : otherBlocks).push({ block, index });
         });
+        /* The service appends the saved attachment paths, the composer leaves a marker at every
+         * chip and the provider adds an image note. A user message shows the text without those
+         * notes and lists the non-image attachments under the text, before the image blocks. */
+        const writtenTexts = new Map<number, string>();
+        const attachments: UserMessageAttachment[] = [];
+        const seenAttachments = new Set<string>();
+        for (const entry of textBlocks) {
+            if (entry.block.type !== 'text') continue;
+            const written = userMessageText(entry.block.text || '');
+            writtenTexts.set(entry.index, written.text);
+            for (const attachment of written.attachments) {
+                const key = `${attachment.name}\n${attachment.path}`;
+                if (seenAttachments.has(key)) continue;
+                seenAttachments.add(key);
+                attachments.push(attachment);
+            }
+        }
+        const writtenBlocks = textBlocks.filter(entry => Boolean(writtenTexts.get(entry.index)));
+        const fileReferences = attachments.filter(attachment => !isImageAttachmentName(attachment.name));
         return <article
             id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
             data-message-id={messageId}
@@ -351,10 +371,30 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 </div>}
             </div>
             <div className="arkcode-agents-message-content">
-                {textBlocks.length > 0 && <UserMessageClamp
+                {writtenBlocks.length > 0 && <UserMessageClamp
                     expanded={clampExpanded}
                     onExpandedChange={expanded => onDisclosureChange(clampKey, expanded)}
-                >{textBlocks.map(entry => renderBlock(entry.block, entry.index))}</UserMessageClamp>}
+                >{writtenBlocks.map(entry => <Markdown
+                    source={writtenTexts.get(entry.index) || ''}
+                    className="arkcode-agents-message-markdown arkcode-agents-text-block"
+                    fileBasePath={props.fileBasePath}
+                    onImageOpen={props.onImageOpen}
+                    onFileOpen={props.onFileOpen}
+                    onSessionLink={props.onSessionLink}
+                    key={entry.index}
+                />)}</UserMessageClamp>}
+                {fileReferences.length > 0 && <div className="arkcode-agents-user-files" role="list">
+                    {fileReferences.map(file => <span
+                        key={`${file.name}\n${file.path}`}
+                        className="arkcode-agents-user-file"
+                        role="listitem"
+                        title={file.name}
+                        aria-label={file.name}
+                    >
+                        <AgentsIcon name="file" size={12} />
+                        <span className="arkcode-agents-user-file-name">{file.name}</span>
+                    </span>)}
+                </div>}
                 {otherBlocks.map(entry => renderBlock(entry.block, entry.index))}
             </div>
         </article>;

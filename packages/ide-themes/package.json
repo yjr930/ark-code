@@ -1,0 +1,24 @@
+{
+  "name": "@arkcode/ide-themes",
+  "version": "0.0.0",
+  "private": true,
+  "main": "lib/browser/ide-themes-frontend-module.js",
+  "theiaExtensions": [
+    {
+      "frontend": "lib/browser/ide-themes-frontend-module"
+    }
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "watch": "tsc -b -w",
+    "clean": "tsc -b --clean"
+  },
+  "dependencies": {
+    "@theia/core": "1.74.0",
+    "@theia/monaco": "1.74.0"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "typescript": "~5.9.3"
+  }
+}

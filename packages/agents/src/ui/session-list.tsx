@@ -11,8 +11,6 @@ export interface SessionListProps {
     activeSessionId?: string;
     onSelectSession: (sessionId: string) => void;
     onCreateSession: () => void;
-    showArchived?: boolean;
-    onShowArchivedChange?: (show: boolean) => void;
     archivedOnly?: boolean;
     emptyLabel?: string;
 }
@@ -448,6 +446,7 @@ function SessionGroupSection(props: {
                     <button type="button" role="menuitem" className="danger" onClick={() => { setMenuOpen(false); setDeleteOpen(true); }}><AgentsIcon name="trash" size={14} />Delete group</button>
                 </div>}
             </div>}
+            {!group && <div className="arkcode-agents-session-group-menu-placeholder" aria-hidden="true" />}
         </div>
         {error && <div className="arkcode-agents-session-error" role="status">{error}</div>}
         {open && <>
@@ -495,12 +494,7 @@ export function SessionList(props: SessionListProps): React.ReactElement {
     const { client } = props;
     const state = useAgentsClientState(client);
     const { platform } = useAgentsUi();
-    const [internalShowArchived, setInternalShowArchived] = React.useState(false);
-    const archivedVisible = props.showArchived ?? internalShowArchived;
-    const setArchivedVisible = (show: boolean): void => {
-        if (props.onShowArchivedChange) props.onShowArchivedChange(show);
-        else setInternalShowArchived(show);
-    };
+    const [archivedOpen, setArchivedOpen] = React.useState(false);
     const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set(props.activeSessionId ? [props.activeSessionId] : []));
     const [anchorId, setAnchorId] = React.useState<string | undefined>(props.activeSessionId);
     const [draggingIds, setDraggingIds] = React.useState<string[]>([]);
@@ -519,17 +513,17 @@ export function SessionList(props: SessionListProps): React.ReactElement {
     const list = props.archivedOnly ? archived : active;
     const selectableSessions = React.useMemo(() => {
         if (props.archivedOnly) return visible.filter(session => session.archived);
-        if (archivedVisible) return visible;
+        if (archivedOpen) return visible;
         return visible.filter(session => !session.archived);
-    }, [visible, archivedVisible, props.archivedOnly]);
+    }, [visible, archivedOpen, props.archivedOnly]);
     const selectedSessions = selectableSessions.filter(session => selectedIds.has(session.id));
     const groupDialogSession = groupDialogId ? state.sessions.find(session => session.id === groupDialogId) : undefined;
     const displayOrder = React.useMemo(() => {
         if (props.archivedOnly) return archived.map(session => session.id);
         const ids = sections.flatMap(section => section.sessions.map(session => session.id));
-        if (archivedVisible) ids.push(...archived.map(session => session.id));
+        if (archivedOpen) ids.push(...archived.map(session => session.id));
         return ids;
-    }, [props.archivedOnly, sections, archived, archivedVisible]);
+    }, [props.archivedOnly, sections, archived, archivedOpen]);
 
     React.useEffect(() => {
         const activeId = props.activeSessionId;
@@ -712,11 +706,6 @@ export function SessionList(props: SessionListProps): React.ReactElement {
     />;
 
     return <div className="arkcode-agents-session-list" data-arkcode-agents-theme={platform.getTheme()}>
-        <div className="arkcode-agents-session-new">
-            <button type="button" title="New session" aria-label="New session" onClick={props.onCreateSession}>
-                <AgentsIcon name="plus" size={14} />New session
-            </button>
-        </div>
         {dropError && <div className="arkcode-agents-session-error" role="status">{dropError}</div>}
         <div className="arkcode-agents-session-items">
             {props.archivedOnly
@@ -737,13 +726,13 @@ export function SessionList(props: SessionListProps): React.ReactElement {
                 {props.emptyLabel || (state.sessionsLoaded ? 'No sessions yet' : 'Loading sessions…')}
             </div>}
         </div>
-        {!props.archivedOnly && archivedVisible && <div className="arkcode-agents-archived-sessions">
-            <button type="button" className={`arkcode-agents-archived-label ${archivedVisible ? 'open' : ''}`} aria-expanded={archivedVisible} onClick={() => setArchivedVisible(!archivedVisible)}>
+        {!props.archivedOnly && <div className="arkcode-agents-archived-sessions">
+            <button type="button" className={`arkcode-agents-archived-label ${archivedOpen ? 'open' : ''}`} aria-expanded={archivedOpen} onClick={() => setArchivedOpen(!archivedOpen)}>
                 <AgentsIcon name="chevron-down" size={14} />
                 <span>Archived</span>
                 <small>{archived.length}</small>
             </button>
-            {archivedVisible && <div className="arkcode-agents-session-items archived">
+            {archivedOpen && <div className="arkcode-agents-session-items archived">
                 {archived.map(renderRow)}
                 {archived.length === 0 && <div className="arkcode-agents-session-empty">No archived sessions</div>}
             </div>}
