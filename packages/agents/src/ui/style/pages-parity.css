@@ -196,9 +196,9 @@
     border-radius: var(--arkcode-agents-settings-radius-input);
 }
 
-/* The chevron of the shared select sits 10 px from the right edge, so the text keeps 28 px. */
+/* The chevron of the shared select sits 10 px from the right edge, so the text keeps 26 px. */
 .arkcode-agents-memory-page .arkcode-agents-settings-field select {
-    padding: 6px 28px 6px 10px;
+    padding: 6px 26px 6px 10px;
     line-height: 22px;
 }
 
@@ -804,17 +804,22 @@
     transform: translateX(15px);
 }
 
-/* The override select stands on the 38 px control row with the 7 px input radius. */
+/* The override select stands on the 38 px control row with the 7 px input radius and the shared chevron. */
 .arkcode-agents-memory-override-select {
     width: 164px;
     height: var(--arkcode-agents-settings-control-height);
     min-height: var(--arkcode-agents-settings-control-height);
     flex: none;
-    padding: 7px 32px 7px 10px;
+    padding: 7px 26px 7px 10px;
+    appearance: none;
     color: var(--arkcode-agents-text-strong);
     border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-control-border);
     border-radius: var(--arkcode-agents-settings-radius-input);
-    background: var(--arkcode-agents-surface-sunken);
+    background-color: var(--arkcode-agents-surface-sunken);
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
     font: inherit;
     font-size: var(--arkcode-agents-font-body);
 }

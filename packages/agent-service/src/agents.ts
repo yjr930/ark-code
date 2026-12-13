@@ -381,7 +381,8 @@ export class AgentService {
     const prefix = `${workspace.id}:`;
     return [...this.handles.entries()].filter(([key]) => key.startsWith(prefix)).map(([, handle]) => ({
       id: handle.session.sessionId,
-      state: handle.runtimeState,
+      // A parent turn can settle while its delegated subagent tasks keep running, so a ready own turn still reports the Session as running.
+      state: handle.runtimeState === "ready" && this.hasActiveSubagentWork(workspace, handle.session.sessionId) ? "running" : handle.runtimeState,
       waitingForAnswer: this.hasBlockingQuestion(handle),
       waitingForApproval: handle.pendingApprovals.size > 0,
       runtimeId: handle.runtimeId,

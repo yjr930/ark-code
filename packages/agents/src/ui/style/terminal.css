@@ -646,11 +646,11 @@
 }
 
 .arkcode-terminal-settings-field select {
-    padding: 0 calc(var(--arkcode-agents-space-md) + var(--arkcode-agents-space-xl)) 0 var(--arkcode-agents-space-md);
+    padding: 0 26px 0 var(--arkcode-agents-space-md);
     appearance: none;
     background-image: var(--arkcode-agents-select-chevron);
     background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 4px 4px;
+    background-size: 12px 12px;
     background-repeat: no-repeat;
     line-height: calc(var(--arkcode-agents-control-default) - 2px);
 }

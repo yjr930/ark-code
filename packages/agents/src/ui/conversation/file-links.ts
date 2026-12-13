@@ -1,5 +1,7 @@
 import type { AgentsFileLink } from '../platform';
 import {
+    FILE_LINK_ICON_CLASS,
+    FILE_LINK_ICON_PATH,
     FILE_LINK_KIND_ATTRIBUTE,
     FILE_LINK_MAX_PATH,
     FILE_LINK_PATH_ATTRIBUTE,
@@ -15,6 +17,8 @@ import {
 /** Candidate rules and shared markup constants; re-exported for the Markdown renderer. */
 export {
     FILE_LINK_ATTRIBUTE,
+    FILE_LINK_ICON_CLASS,
+    FILE_LINK_ICON_PATH,
     FILE_LINK_MAX_PATH,
     FILE_LINK_PATH_ATTRIBUTE,
     fileLinkTokens,
@@ -229,6 +233,27 @@ const SKIPPED_SELECTOR = [
     '.arkcode-agents-file-path'
 ].join(', ');
 
+/** The trailing marker of a file link; the link title carries the tooltip. */
+function fileLinkIcon(): SVGSVGElement {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    icon.setAttribute('class', FILE_LINK_ICON_CLASS);
+    icon.setAttribute('viewBox', '0 0 12 12');
+    icon.setAttribute('width', '11');
+    icon.setAttribute('height', '11');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '1.4');
+    icon.setAttribute('stroke-linecap', 'round');
+    icon.setAttribute('stroke-linejoin', 'round');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    const path = document.createElementNS(namespace, 'path');
+    path.setAttribute('d', FILE_LINK_ICON_PATH);
+    icon.append(path);
+    return icon;
+}
+
 interface ResolvedEdit {
     start: number;
     end: number;
@@ -266,8 +291,9 @@ export function enhanceFileLinks(root: HTMLElement, options: FileLinkEnhanceOpti
             anchor.setAttribute(FILE_LINK_KIND_ATTRIBUTE, resolution.type);
             anchor.setAttribute('role', 'link');
             anchor.tabIndex = 0;
-            anchor.title = `Open ${resolution.path}`;
+            anchor.title = resolution.absolutePath || resolution.path;
             anchor.textContent = target.data;
+            anchor.append(fileLinkIcon());
             const open = (): void => options.onOpen(resolution);
             anchor.addEventListener('click', event => {
                 event.preventDefault();

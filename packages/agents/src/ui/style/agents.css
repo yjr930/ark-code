@@ -622,6 +622,50 @@
     background: var(--arkcode-agents-user-card);
 }
 
+/*
+ * A user message shows five lines of its text until the reader expands it. The clamp hides the rest
+ * by height, so the text keeps its place in the document and stays selectable; the fade marks the
+ * hidden remainder and the toggle renders only when the text is taller than the clamp. The reading
+ * line height sits on the clamp, so `5lh` counts the same lines the text uses.
+ */
+.arkcode-agents-user-clamp {
+    position: relative;
+    flex: none;
+    font-size: var(--arkcode-agents-font-reading);
+    line-height: var(--arkcode-agents-line-reading);
+}
+
+.arkcode-agents-user-clamp.collapsed { max-height: 5lh; overflow: hidden; }
+
+/* The fade marks text that stays hidden, so it needs the collapsed state and the measured overflow. */
+.arkcode-agents-user-clamp.collapsed.arkcode-agents-user-clamp-overflow::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: var(--arkcode-agents-space-2xl);
+    background: linear-gradient(to bottom, transparent, var(--arkcode-agents-user-card));
+    content: "";
+    pointer-events: none;
+}
+
+/* The hidden limit box carries the collapsed height, so the toggle stays correct while expanded. */
+.arkcode-agents-user-clamp-limit { position: absolute; top: 0; left: 0; width: 0; height: 5lh; visibility: hidden; }
+
+.arkcode-agents-user-clamp-toggle {
+    align-self: flex-start;
+    margin-top: var(--arkcode-agents-space-sm);
+    padding: 0;
+    color: var(--arkcode-agents-text-accent);
+    border: 0;
+    background: transparent;
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+    cursor: pointer;
+}
+
+.arkcode-agents-user-clamp-toggle:hover { text-decoration: underline; }
+
 .arkcode-agents-user-avatar {
     color: var(--arkcode-agents-user-accent);
     border-color: color-mix(in srgb, var(--arkcode-agents-user-accent) 42%, var(--arkcode-agents-line));
@@ -755,7 +799,19 @@
 .arkcode-agents-markdown th,
 .arkcode-agents-markdown td { padding: 6px 8px; border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); text-align: left; }
 .arkcode-agents-markdown img { max-width: 100%; border-radius: var(--arkcode-agents-radius-medium); cursor: zoom-in; }
-.arkcode-agents-markdown .arkcode-agents-file-link { color: var(--arkcode-agents-text-accent); cursor: pointer; text-decoration: underline dotted; }
+/*
+ * A file link and an inline code path carry a trailing icon and a hover tint instead of an
+ * underline; the element title carries the tooltip. The anchor padding with the matching negative
+ * margin lets the tint clear the text without moving it, and inline code keeps its own surface.
+ */
+.arkcode-agents-markdown .arkcode-agents-file-link { color: var(--arkcode-agents-text-accent); cursor: pointer; text-decoration: none; }
+.arkcode-agents-markdown a.arkcode-agents-file-link { padding: 0 2px; margin: 0 -2px; border-radius: 4px; }
+.arkcode-agents-markdown a.arkcode-agents-file-link:hover,
+.arkcode-agents-markdown code.arkcode-agents-file-link:hover { text-decoration: none; }
+.arkcode-agents-markdown a.arkcode-agents-file-link:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.arkcode-agents-markdown code.arkcode-agents-file-link:hover { background: color-mix(in srgb, currentColor 12%, var(--arkcode-agents-markdown-code-surface)); }
+.arkcode-file-link-icon { display: inline-block; width: 11px; height: 11px; margin-left: 2px; vertical-align: -1px; color: currentColor; opacity: .55; }
+.arkcode-agents-markdown :is(a, code):hover > .arkcode-file-link-icon { opacity: 1; }
 .arkcode-agents-message-markdown { max-width: none; margin: 0; padding: 0; font-size: var(--arkcode-agents-font-reading); }
 
 /* ----- tool rows -------------------------------------------------------- */
@@ -922,6 +978,24 @@
 .arkcode-agents-subagent-completed { margin-top: 4px; border-top: 1px solid var(--arkcode-agents-line-soft); }
 .arkcode-agents-subagent-completed > summary { padding: 8px; color: var(--arkcode-agents-muted); cursor: pointer; }
 .arkcode-agents-subagent-completed > summary span { margin-left: 4px; color: var(--arkcode-agents-muted-2); }
+/*
+ * Delegated tasks that outlive the turn move to the end of the transcript. The group repeats the
+ * cards of the earlier turn, with the note that each result arrives as a new message, and keeps the
+ * list row so the title, the state and the clock read like the subagent panel.
+ */
+.arkcode-agents-subagent-group {
+    margin: var(--arkcode-agents-space-xl) 0 var(--arkcode-agents-space-md);
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-line-soft);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-surface-2);
+}
+
+.arkcode-agents-subagent-group-head { display: flex; align-items: center; gap: var(--arkcode-agents-space-sm); color: var(--arkcode-agents-text-strong); font-size: var(--arkcode-agents-font-body); }
+.arkcode-agents-subagent-group-head svg { color: var(--arkcode-agents-text-accent); }
+.arkcode-agents-subagent-group-head strong { font-weight: 620; }
+.arkcode-agents-subagent-group-note { margin: var(--arkcode-agents-space-xs) 0 0; color: var(--arkcode-agents-text-muted); font-size: var(--arkcode-agents-font-caption); line-height: var(--arkcode-agents-line-caption); }
+.arkcode-agents-subagent-group-rows { margin-top: var(--arkcode-agents-space-xs); display: flex; flex-direction: column; gap: var(--arkcode-agents-space-2xs); }
 
 /* ----- composer --------------------------------------------------------- */
 
@@ -971,7 +1045,7 @@
 .arkcode-agents-model-trigger {
     height: var(--arkcode-agents-control-composer);
     max-width: 200px;
-    padding: 4px 32px 4px 10px;
+    padding: 4px 26px 4px 10px;
     display: flex;
     align-items: center;
     gap: var(--arkcode-agents-space-xs);
@@ -981,7 +1055,7 @@
     background-color: var(--arkcode-agents-surface-sunken);
     background-image: var(--arkcode-agents-select-chevron);
     background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 4px 4px;
+    background-size: 12px 12px;
     background-repeat: no-repeat;
     font: inherit;
     font-size: var(--arkcode-agents-font-body);
@@ -996,10 +1070,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.arkcode-agents-model-trigger:hover {
-    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-agents-settings-model-picker {
@@ -1153,8 +1223,8 @@
 
 /*
  * Selects and triggers share one control box, 8 px inline padding, a centred line box and the same
- * chevron inset. Native arrows are removed so the chevron sits at a fixed 8 px. The composer
- * override below raises its selects to the 31 px composer box.
+ * chevron inset. Native arrows are removed and the text keeps 26 px on the right for the chevron.
+ * The composer override below raises its selects to the 31 px composer box.
  */
 .arkcode-agents-runtime-select select,
 .arkcode-agents-settings-page .arkcode-agents-settings-field select,
@@ -1163,13 +1233,13 @@
 .arkcode-agents-settings-dialog .arkcode-agents-settings-field select {
     height: var(--arkcode-agents-control-default);
     min-height: var(--arkcode-agents-control-default);
-    padding: 0 calc(var(--arkcode-agents-space-md) + var(--arkcode-agents-space-xl)) 0 var(--arkcode-agents-space-md);
+    padding: 0 26px 0 var(--arkcode-agents-space-md);
     appearance: none;
     line-height: calc(var(--arkcode-agents-control-default) - 2 * var(--arkcode-agents-border-width));
     font-size: var(--arkcode-agents-font-body);
     background-image: var(--arkcode-agents-select-chevron);
     background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 4px 4px;
+    background-size: 12px 12px;
     background-repeat: no-repeat;
 }
 .arkcode-agents-thinking-select select { max-width: 105px; text-transform: capitalize; }
@@ -1178,7 +1248,7 @@
 .arkcode-agents-composer .arkcode-agents-runtime-select select {
     height: var(--arkcode-agents-control-composer);
     min-height: var(--arkcode-agents-control-composer);
-    padding: 4px 32px 4px 10px;
+    padding: 4px 26px 4px 10px;
     border-radius: var(--arkcode-agents-radius-control);
     line-height: 21px;
 }
@@ -1452,7 +1522,7 @@
     padding: 8px;
     border: 1px solid var(--arkcode-agents-line);
     border-radius: 4px;
-    background: var(--arkcode-agents-input);
+    background-color: var(--arkcode-agents-input);
     color: var(--arkcode-agents-text);
     font: inherit;
 }
@@ -1547,7 +1617,7 @@
 .arkcode-agents-auth-flow form { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .arkcode-agents-auth-flow form label { display: flex; flex-direction: column; gap: 4px; color: var(--arkcode-agents-text-soft); }
 .arkcode-agents-auth-flow input,
-.arkcode-agents-auth-flow select { min-width: 0; padding: 6px 8px; border: 1px solid var(--arkcode-agents-line); border-radius: var(--arkcode-agents-radius-input); background: var(--arkcode-agents-input); color: var(--arkcode-agents-text); }
+.arkcode-agents-auth-flow select { min-width: 0; padding: 6px 26px 6px 8px; appearance: none; border: 1px solid var(--arkcode-agents-line); border-radius: var(--arkcode-agents-radius-input); background-color: var(--arkcode-agents-input); background-image: var(--arkcode-agents-select-chevron); background-position: var(--arkcode-agents-select-chevron-position); background-size: 12px 12px; background-repeat: no-repeat; color: var(--arkcode-agents-text); }
 .arkcode-agents-auth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .arkcode-agents-auth-actions button { width: auto; align-self: center; }
 

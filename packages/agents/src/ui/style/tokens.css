@@ -161,9 +161,14 @@
     --arkcode-agents-font-ui: var(--arkcode-agents-font-body);
 
     /* ----- icons, focus, radius and motion. */
-    /* Every select and trigger paints this one 4 px chevron with a 10 px right inset. */
-    --arkcode-agents-select-chevron: linear-gradient(45deg, transparent 50%, var(--arkcode-agents-text-faint) 50%), linear-gradient(135deg, var(--arkcode-agents-text-faint) 50%, transparent 50%);
-    --arkcode-agents-select-chevron-position: calc(100% - 14px) center, calc(100% - 10px) center;
+    /*
+     * Every select and trigger paints this one chevron with a 10 px right inset. The value is the
+     * lucide chevron-down glyph (path M6 9l6 6 6-6 on a 24 px box, no fill, 2 px round stroke) as
+     * a data URI, so the trigger and the native select draw the same thin V. The light palette
+     * group below swaps the stroke to #6b6b6b.
+     */
+    --arkcode-agents-select-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%239a9a9a'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M6%209l6%206%206-6'/%3E%3C/svg%3E");
+    --arkcode-agents-select-chevron-position: right 10px center;
     --arkcode-agents-icon-sm: 12px;
     --arkcode-agents-icon-md: 14px;
     --arkcode-agents-icon-lg: 16px;
@@ -215,6 +220,8 @@
     --arkcode-agents-text-secondary: #616161;
     --arkcode-agents-text-faint: #6b6b6b;
     --arkcode-agents-text-warning: #8a6100;
+    /* The chevron stroke follows the faint metadata step on light surfaces. */
+    --arkcode-agents-select-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%236b6b6b'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M6%209l6%206%206-6'/%3E%3C/svg%3E");
     --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
     /* The raised surface is the card surface and the page background is the snow page tone. */
     --arkcode-agents-surface-raised: #ffffff;
@@ -244,6 +251,8 @@
     --arkcode-agents-text-muted: #4d4d4d;
     --arkcode-agents-text-secondary: #616161;
     --arkcode-agents-text-faint: #6b6b6b;
+    /* The composer and dialog roots carry no theme attribute of their own, so the light chevron reaches them here. */
+    --arkcode-agents-select-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%236b6b6b'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M6%209l6%206%206-6'/%3E%3C/svg%3E");
     --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
 }
 
@@ -255,6 +264,7 @@
     --arkcode-agents-text-muted: #4d4d4d;
     --arkcode-agents-text-secondary: #616161;
     --arkcode-agents-text-faint: #6b6b6b;
+    --arkcode-agents-select-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%236b6b6b'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M6%209l6%206%206-6'/%3E%3C/svg%3E");
     --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
 }
 

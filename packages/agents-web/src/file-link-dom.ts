@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { fileLocation } from "./permalinks";
 import { cacheResolvedFileLinks, readPersistedFileLinks } from "./session-cache";
-import { FILE_LINK_ATTRIBUTE, FILE_LINK_KIND_ATTRIBUTE, FILE_LINK_PATH_ATTRIBUTE } from "../../agents/src/common/file-link-rules";
+import { FILE_LINK_ATTRIBUTE, FILE_LINK_ICON_CLASS, FILE_LINK_ICON_PATH, FILE_LINK_KIND_ATTRIBUTE, FILE_LINK_PATH_ATTRIBUTE } from "../../agents/src/common/file-link-rules";
 import { deferFileLinks, FILE_LINK_DELAY_MS, FileLinkResolver, FileLinkWorkQueue, FileLinkTextSnapshot, localFileHref, type CancelFileLinkWork, type FilePathToken, type ResolvedFileLink } from "./file-links";
 
 const resolver = new FileLinkResolver((workspaceId, paths, basePath) => api.resolveFileLinks(workspaceId, paths, basePath), { persist: (links) => cacheResolvedFileLinks(links) });
@@ -34,6 +34,27 @@ interface TextScan {
   batch?: { candidates: Candidate[]; waiting: number; writeIndex: number };
 }
 const skipped = new Set(["PRE", "IMG", "SVG", "MATH", "SCRIPT", "STYLE", "TEXTAREA", "BUTTON", "INPUT", "SELECT", "VIDEO", "AUDIO"]);
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+/** The trailing marker of a file link; the anchor title carries the tooltip. */
+function fileLinkIcon(): SVGSVGElement {
+  const icon = document.createElementNS(SVG_NAMESPACE, "svg");
+  icon.setAttribute("class", FILE_LINK_ICON_CLASS);
+  icon.setAttribute("viewBox", "0 0 12 12");
+  icon.setAttribute("width", "11");
+  icon.setAttribute("height", "11");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "1.4");
+  icon.setAttribute("stroke-linecap", "round");
+  icon.setAttribute("stroke-linejoin", "round");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+  const path = document.createElementNS(SVG_NAMESPACE, "path");
+  path.setAttribute("d", FILE_LINK_ICON_PATH);
+  icon.append(path);
+  return icon;
+}
 
 /** Loads confirmations saved with the browser Session cache before the first render. */
 export async function initializeFileLinks(): Promise<void> {
@@ -75,6 +96,9 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
     anchor.setAttribute(FILE_LINK_KIND_ATTRIBUTE, result.type);
     anchor.target = "_self";
     anchor.rel = "noreferrer noopener";
+    // The service sends the host path with a confirmation; the Web API type leaves the field out.
+    anchor.title = (result as { absolutePath?: string }).absolutePath || result.path;
+    if (!anchor.querySelector(`.${FILE_LINK_ICON_CLASS}`)) anchor.append(fileLinkIcon());
   }
   function resolveAnchor(anchor: HTMLAnchorElement) {
     if (anchor.dataset.arkcodeLink || anchor.dataset.arkcodeFileLink) return;
@@ -126,15 +150,15 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
           const selected = prefixLength ? snapshot.node.splitText(prefixLength) : snapshot.node;
           const tail = selected.splitText(candidate.end - candidate.start);
           const anchor = document.createElement("a");
-          setLink(anchor, candidate.result);
           // Existing inline code stays outside the anchor and retains its exact typography.
           anchor.style.font = "inherit";
           anchor.style.letterSpacing = "inherit";
           anchor.style.padding = "0";
           anchor.style.margin = "0";
           anchor.style.border = "0";
-          anchor.style.background = "transparent";
           anchor.append(selected.cloneNode());
+          // setLink appends the trailing icon, so the anchor text is already in place.
+          setLink(anchor, candidate.result);
           selected.replaceWith(anchor);
           snapshot.useTail(tail);
           state.observer.observe(tail, { characterData: true });

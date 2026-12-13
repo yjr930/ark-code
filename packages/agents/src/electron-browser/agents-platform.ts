@@ -57,6 +57,11 @@ export interface AgentsPlatformServices {
      */
     openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): void | Promise<void>;
     openProviderSettings(): void;
+    /**
+     * Makes the workbench shell visible again after a file click. A full-area app hides that shell,
+     * so the editor tab of the opened file would stay behind the agents view.
+     */
+    showEditor?(): void;
 }
 
 /** Desktop implementation of the platform interface used by `src/ui`. */
@@ -67,9 +72,15 @@ export class AgentsPlatform implements AgentsUiPlatform {
         this.storage = agentsStorageAdapter(services.storageService);
     }
 
-    /** Open a file or directory with the Theia opener; directories use the same file URI. */
+    /**
+     * Open a file or directory with the Theia opener; directories use the same file URI.
+     * The editor lands in the workbench shell, which this app hides, so the shell switches to the
+     * editor app after the opener accepted the path. A rejected open keeps the agents view and its
+     * error banner, because the switch runs only after the opener resolved.
+     */
     async openFile(path: string): Promise<void> {
         await open(this.services.openerService, toFileUri(path));
+        this.services.showEditor?.();
     }
 
     async openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void> {

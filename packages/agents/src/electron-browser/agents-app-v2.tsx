@@ -1,11 +1,13 @@
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
+import { AppBarService } from '@arkcode/app-bar/lib/browser/app-bar-service';
+import { ContributionProvider } from '@theia/core';
 import { OpenerService } from '@theia/core/lib/browser';
 import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { StorageService } from '@theia/core/lib/browser/storage-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { CommandService } from '@theia/core/lib/common/command';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
-import { inject, injectable } from '@theia/core/shared/inversify';
+import { inject, injectable, named } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
 import type { AgentServicePhase, AgentServiceStatus } from '../common/agent-service-api';
 import type { AgentMessage, SessionInfo } from '../common/agents-types';
@@ -135,6 +137,12 @@ export class AgentsAppV2 implements AppContribution {
     @inject(ThemeService)
     protected readonly themeService: ThemeService;
 
+    @inject(AppBarService)
+    protected readonly appBarService: AppBarService;
+
+    @inject(ContributionProvider) @named(AppContribution)
+    protected readonly apps: ContributionProvider<AppContribution>;
+
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService;
 
@@ -146,6 +154,18 @@ export class AgentsAppV2 implements AppContribution {
 
     /** Store holder that outlives the React tree, because an app switch unmounts that tree. */
     protected shellSession: AgentsShellSession | undefined;
+
+    /**
+     * Shows the editor tab that the opener just created. The workbench shell is hidden while a
+     * full-area app is current, so the editor stays invisible until the editor app becomes current.
+     * The callback keeps its identity, because the platform of the React tree is memoized.
+     */
+    protected readonly showEditor = (): void => {
+        const editor = this.apps.getContributions().find(app => app.id === 'editor');
+        if (editor) {
+            this.appBarService.setCurrentApp(editor);
+        }
+    };
 
     /** Releases the store and the frame subscription at the end of the frontend lifetime. */
     protected readonly releaseShellSession = (): void => {
@@ -176,6 +196,7 @@ export class AgentsAppV2 implements AppContribution {
             storageService={this.storageService}
             clipboardService={this.clipboardService}
             themeService={this.themeService}
+            showEditor={this.showEditor}
             workspaceService={this.workspaceService}
             serviceStatus={this.serviceStatus}
             commandService={this.commandService}
@@ -193,6 +214,7 @@ interface AgentsShellProps {
     workspaceService: WorkspaceService;
     serviceStatus: AgentServiceFrontendStatus;
     commandService: CommandService;
+    showEditor: () => void;
 }
 
 function AgentsShell(props: AgentsShellProps): React.ReactElement {
@@ -278,6 +300,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         storageService: props.storageService,
         clipboardService: props.clipboardService,
         themeService: props.themeService,
+        showEditor: props.showEditor,
         openProviderSettings: () => {
             setSettingsSection('providers');
             setPage('settings');
@@ -294,7 +317,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                 })
                 : selectSessionRef.current(sessionId, options);
         }
-    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService]);
+    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService, props.showEditor]);
 
     /**
      * Reopens the session the workspace held before.

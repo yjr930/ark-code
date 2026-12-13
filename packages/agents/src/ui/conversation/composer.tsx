@@ -3,7 +3,7 @@ import type { AgentMessage, AgentSnapshot, ExtensionsResponse, FileSearchEntry, 
 import { AgentsClientStore, useAgentsSession } from '../client/agents-client';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import { readStored, useAgentsUi, writeStored } from '../platform';
-import { appendAttachments, attachmentSizeLabel, encodeAttachment, revokeAttachmentPreview, type PendingAttachment } from './attachments';
+import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, revokeAttachmentPreview, type PendingAttachment } from './attachments';
 import { registerComposerEditingTarget } from './composer-editing';
 import { ComposerQueue, normalizeQueuedText, queuedTextMatches, type PendingQueuedMessage } from './composer-queue';
 import { errorText } from './conversation-format';
@@ -119,9 +119,6 @@ const CHIP_SELECTOR = '[data-segment]';
 const COMPOSER_MAX_HEIGHT = 220;
 /** Block tags that the browser creates when it splits lines on its own; every block starts a line. */
 const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE']);
-/** Widths and heights below are the file icon of the icon set, inlined for DOM-built chips. */
-const FILE_ICON_MARKUP = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
-
 /** Last path component of a referenced file, which is the visible label of a file chip. */
 function baseName(path: string): string {
     const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
@@ -174,20 +171,10 @@ function createAttachmentChip(id: string, attachment: PendingAttachment | undefi
     badge.className = 'arkcode-agents-composer-chip-badge';
     badge.setAttribute('aria-hidden', 'true');
     badge.textContent = String(number);
-    chip.appendChild(badge);
-    if (attachment?.preview) {
-        const thumbnail = document.createElement('img');
-        thumbnail.className = 'arkcode-agents-composer-chip-thumbnail';
-        thumbnail.src = attachment.preview;
-        thumbnail.alt = '';
-        chip.appendChild(thumbnail);
-        return chip;
-    }
-    const icon = document.createElement('span');
-    icon.className = 'arkcode-agents-composer-chip-icon';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.innerHTML = FILE_ICON_MARKUP;
-    chip.appendChild(icon);
+    const label = document.createElement('span');
+    label.className = 'arkcode-agents-composer-chip-name';
+    label.textContent = name;
+    chip.append(badge, label);
     return chip;
 }
 
@@ -1361,6 +1348,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     const menuItems = chipMenu ? chipMenuItems(chipMenu) : [];
     const menuIndex = Math.max(0, Math.min(chipMenuIndex, menuItems.length - 1));
+    // The strip reads the attachment order of the draft, so its numbers match the chips above.
+    const stripAttachments = attachmentPayload(segments);
 
     return <form className="arkcode-agents-composer" onSubmit={event => {
         event.preventDefault();
@@ -1389,6 +1378,21 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 <button type="button" className="arkcode-agents-secondary-button" disabled={queueBusy} onClick={() => setTakeBack(undefined)}>Cancel</button>
                 <button type="button" className="arkcode-agents-secondary-button" disabled={queueBusy} onClick={() => void performTake(takeBack)}>Replace draft</button>
             </div>
+        </div>}
+        {stripAttachments.length > 0 && <div className="arkcode-agents-composer-attachments" aria-label="Attachments">
+            {stripAttachments.map((attachment, index) => <div className={`arkcode-agents-attachment ${isSupportedImage(attachment.mimeType) ? 'image' : 'file'}`} key={attachment.id}>
+                <span className="arkcode-agents-attachment-number" aria-hidden="true">{index + 1}</span>
+                {attachment.preview
+                    ? <img className="arkcode-agents-attachment-thumbnail" src={attachment.preview} alt={attachment.name} />
+                    : <AgentsIcon name="file" size={16} />}
+                <span>
+                    <strong>{attachment.name}</strong>
+                    <small>{attachmentSizeLabel(attachment.size)}</small>
+                </span>
+                <button type="button" title={`Remove ${attachment.name}`} aria-label={`Remove ${attachment.name}`} onClick={() => removeAttachment(attachment.id)}>
+                    <AgentsIcon name="trash" size={14} />
+                </button>
+            </div>)}
         </div>}
         {commandMatches.length > 0 && <div className="arkcode-agents-file-suggestions" role="listbox" aria-label="Commands and MCP servers">
             {commandMatches.map((item, index) => <button

@@ -743,10 +743,11 @@ export class AgentsClientStore {
         let changed = false;
         for (const status of incoming) {
             const previous = statuses[status.id];
-            if (previous && (status.statusRevision < previous.statusRevision || (status.statusRevision === previous.statusRevision && status.updateRevision < previous.updateRevision))) continue;
-            const storedViewedRevision = this.viewedRevision(status.id, status.runtimeId);
-            // A recreated session runtime restarts its update revisions, so the old read position no longer applies.
+            // A recreated session runtime reports a new runtimeId and restarts its revisions, so the revisions of the
+            // previous runtime only decide the order of frames of that same runtime.
             const sameRuntime = previous && (!status.runtimeId || previous.runtimeId === status.runtimeId) ? previous : undefined;
+            if (sameRuntime && (status.statusRevision < sameRuntime.statusRevision || (status.statusRevision === sameRuntime.statusRevision && status.updateRevision < sameRuntime.updateRevision))) continue;
+            const storedViewedRevision = this.viewedRevision(status.id, status.runtimeId);
             const viewedUpdateRevision = status.id === this.state.activeSessionId
                 ? status.updateRevision
                 : Math.max(sameRuntime?.viewedUpdateRevision ?? 0, storedViewedRevision);

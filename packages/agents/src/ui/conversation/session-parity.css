@@ -207,7 +207,7 @@
     background-color: var(--arkcode-agents-surface-sunken);
     background-image: var(--arkcode-agents-select-chevron);
     background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 4px 4px;
+    background-size: 12px 12px;
     background-repeat: no-repeat;
     line-height: 18px;
     font-size: var(--arkcode-agents-font-body);

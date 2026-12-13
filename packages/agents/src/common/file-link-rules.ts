@@ -5,6 +5,9 @@ export const FILE_LINK_MAX_TEXT = 20_000;
 export const FILE_LINK_ATTRIBUTE = 'data-arkcode-file-link';
 export const FILE_LINK_PATH_ATTRIBUTE = 'data-arkcode-file-path';
 export const FILE_LINK_KIND_ATTRIBUTE = 'data-arkcode-file-kind';
+/** Trailing marker of a file link; the link title carries the tooltip. */
+export const FILE_LINK_ICON_CLASS = 'arkcode-file-link-icon';
+export const FILE_LINK_ICON_PATH = 'M5 2.5h4.5V7M9.5 2.5 4.2 7.8';
 /** Quotes and brackets bound a path instead of belonging to it. */
 export const FILE_LINK_DELIMITER = /[\s<>"'`()[\]{}，。；！？、：“”‘’「」《》,;!?]/u;
 export const FILE_LINK_TRAILING_PUNCTUATION = /[.:]+$/;

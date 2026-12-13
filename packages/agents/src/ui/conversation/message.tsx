@@ -151,6 +151,54 @@ function FeedTextMeta(props: { message: AgentMessage; messageId?: string; assist
     </div>;
 }
 
+/**
+ * Five-line clamp of the text blocks of a user message. The clamp is a visual limit: the text keeps
+ * its place in the document, so it stays selectable and copyable. The toggle renders only when the
+ * text is taller than the clamp, and the height is measured after layout together with a hidden
+ * limit element, so a short message never flashes a toggle.
+ */
+function UserMessageClamp(props: {
+    expanded: boolean;
+    onExpandedChange: (expanded: boolean) => void;
+    children: React.ReactNode;
+}): React.ReactElement {
+    const clampRef = React.useRef<HTMLDivElement>(null);
+    const contentRef = React.useRef<HTMLDivElement>(null);
+    const limitRef = React.useRef<HTMLDivElement>(null);
+    const [overflowing, setOverflowing] = React.useState(false);
+    React.useLayoutEffect(() => {
+        const clamp = clampRef.current;
+        const content = contentRef.current;
+        const limit = limitRef.current;
+        if (!clamp || !content || !limit) return undefined;
+        /* The limit element carries the collapsed height as one styled box, so the measurement
+         * holds in both states and does not depend on the current max-height. */
+        const measure = (): void => {
+            const height = limit.offsetHeight;
+            if (!height) return;
+            setOverflowing(content.scrollHeight > height + 1);
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const observer = new ResizeObserver(measure);
+        observer.observe(clamp);
+        observer.observe(content);
+        return () => observer.disconnect();
+    }, []);
+    return <>
+        <div ref={clampRef} className={`arkcode-agents-user-clamp ${props.expanded ? 'expanded' : 'collapsed'} ${overflowing ? 'arkcode-agents-user-clamp-overflow' : ''}`}>
+            <div ref={contentRef} className="arkcode-agents-user-clamp-content">{props.children}</div>
+            <div ref={limitRef} className="arkcode-agents-user-clamp-limit" aria-hidden="true" />
+        </div>
+        {overflowing && <button
+            type="button"
+            className="arkcode-agents-user-clamp-toggle"
+            aria-expanded={props.expanded}
+            onClick={() => props.onExpandedChange(!props.expanded)}
+        >{props.expanded ? 'Show less' : 'Show more'}</button>}
+    </>;
+}
+
 /** Fork and rollback buttons for one session entry; nothing renders without a branch handler. */
 export function BranchActions(props: { entryId?: string; allowFork?: boolean; branches?: MessageBranchActions }): React.ReactElement | null {
     const { entryId, branches } = props;
@@ -274,6 +322,17 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     };
 
     if (message.role === 'user') {
+        const clampKey = `clamp:${identity}`;
+        // A permalink target starts expanded, so the linked message shows its whole text.
+        const clampExpanded = disclosures[clampKey] ?? target;
+        /* The clamp holds the text blocks alone; images and other blocks keep their own place below
+         * it, so a long text never hides an attachment. */
+        const textBlocks: { block: ContentBlock; index: number }[] = [];
+        const otherBlocks: { block: ContentBlock; index: number }[] = [];
+        contentBlocksOfMessage.forEach((block, index) => {
+            const text = block.type === 'text' && Boolean(block.text);
+            (text ? textBlocks : otherBlocks).push({ block, index });
+        });
         return <article
             id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
             data-message-id={messageId}
@@ -291,7 +350,13 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     </button>
                 </div>}
             </div>
-            <div className="arkcode-agents-message-content">{contentBlocksOfMessage.map(renderBlock)}</div>
+            <div className="arkcode-agents-message-content">
+                {textBlocks.length > 0 && <UserMessageClamp
+                    expanded={clampExpanded}
+                    onExpandedChange={expanded => onDisclosureChange(clampKey, expanded)}
+                >{textBlocks.map(entry => renderBlock(entry.block, entry.index))}</UserMessageClamp>}
+                {otherBlocks.map(entry => renderBlock(entry.block, entry.index))}
+            </div>
         </article>;
     }
 

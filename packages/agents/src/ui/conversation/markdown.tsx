@@ -6,6 +6,8 @@ import { AgentsUiContext } from '../platform';
 import {
     enhanceFileLinks,
     FILE_LINK_ATTRIBUTE,
+    FILE_LINK_ICON_CLASS,
+    FILE_LINK_ICON_PATH,
     FILE_LINK_PATH_ATTRIBUTE,
     isFilePathCandidate,
     localFileHref,
@@ -95,6 +97,25 @@ export function looksLikeFilePath(value: string): boolean {
     return isFilePathCandidate(value, true);
 }
 
+/** The trailing marker of a file link; the link title carries the tooltip. */
+function FileLinkIcon(): React.ReactElement {
+    return <svg
+        className={FILE_LINK_ICON_CLASS}
+        viewBox="0 0 12 12"
+        width={11}
+        height={11}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+    >
+        <path d={FILE_LINK_ICON_PATH} />
+    </svg>;
+}
+
 export interface MarkdownProps {
     source: string;
     className?: string;
@@ -181,7 +202,7 @@ function createMarkdownComponents(
                     className="arkcode-agents-file-link arkcode-agents-markdown-link"
                     role="link"
                     tabIndex={0}
-                    title={`Open ${input}`}
+                    title={input}
                     onClick={event => {
                         event.preventDefault();
                         open();
@@ -191,7 +212,7 @@ function createMarkdownComponents(
                         event.preventDefault();
                         open();
                     }}
-                >{children}</a>;
+                >{children}<FileLinkIcon /></a>;
             }
             return <a {...rest} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
         },
@@ -206,7 +227,7 @@ function createMarkdownComponents(
                     data-arkcode-file-link="true"
                     role="link"
                     tabIndex={0}
-                    title={`Open ${input}`}
+                    title={input}
                     onClick={() => onFileOpen(input)}
                     onKeyDown={event => {
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -214,7 +235,7 @@ function createMarkdownComponents(
                             onFileOpen(input);
                         }
                     }}
-                >{children}</code>;
+                >{children}<FileLinkIcon /></code>;
             }
             return <code {...rest} className={codeClassName}>{children}</code>;
         },

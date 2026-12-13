@@ -10,6 +10,7 @@ import type {
     ToolApprovalRequest
 } from '../../common/agents-types';
 import type { QuestionAnswer } from '../../common/questions';
+import { isSubagentActive } from '../../common/subagent-types';
 import { AgentsClientStore, useAgentsClientState, useAgentsSession } from '../client/agents-client';
 import { AgentsIcon } from '../icons';
 import { AgentsNameDialog } from '../dialog';
@@ -20,7 +21,7 @@ import { BackgroundQuestions } from './background-questions';
 import { compactDuration, errorText, formatNumber, messageMarkdown } from './conversation-format';
 import type { FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
-import { SubagentBadge, SubagentList, subagentListItems } from './subagent-badge';
+import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
 import { TurnView } from './turn';
 
 export interface ConversationViewProps {
@@ -559,8 +560,15 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             return;
         }
         void platform.resolveFileLinks([path], cwdRef.current)
-            .then(result => result.links[0])
-            .then(link => link ? open(link) : undefined)
+            .then(result => {
+                const link = result.links[0];
+                // The host resolved no path for the link, so the click would leave the view unchanged.
+                if (!link) {
+                    setActionError(errorText(undefined, `Cannot open ${path}.`));
+                    return;
+                }
+                return open(link);
+            })
             .catch(reason => setActionError(errorText(reason, `Cannot open ${path}.`)));
     }, [platform]);
 
@@ -670,6 +678,16 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             .finally(() => setLoadingEarlier(false));
     };
 
+    const origin = snapshot?.subagents?.origin || sessionInfo?.subagentOrigin;
+    /** Delegated tasks of this Session that still wait or run, deduplicated per subagent Session. */
+    const activeSubagents = React.useMemo(() => subagentItems.filter(item => isSubagentActive(item.state)), [subagentItems]);
+    /**
+     * The main turn of a parent Session can end while a delegated task still runs. The header and
+     * the end of the transcript then follow the delegated tasks, so the Session never reads as
+     * ready while work of its own is in flight.
+     */
+    const delegatedWork = !origin && Boolean(snapshot?.isIdle) && activeSubagents.length > 0;
+    const working = Boolean(snapshot && !snapshot.isIdle) || delegatedWork;
     const waitingForAnswer = view.status?.waitingForAnswer ?? snapshot?.waitingForAnswer;
     const waitingForApproval = view.status?.waitingForApproval ?? snapshot?.waitingForApproval;
     const status = !snapshot
@@ -677,18 +695,17 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         : view.error ? 'Error'
             : waitingForApproval ? 'Waiting for approval'
                 : waitingForAnswer ? 'Waiting for answer'
-                    : snapshot.isIdle ? 'Ready' : 'AI is working';
+                    : working ? 'AI is working' : 'Ready';
     const statusError = Boolean(view.error) || clientState.statuses[sessionId]?.state === 'error';
     /* The tone follows the label chain, so the light marks the state the reader reads in the header. */
     const statusTone: StatusTone = statusError ? 'error'
         : waitingForApproval ? 'waiting-approval'
             : waitingForAnswer ? 'waiting-answer'
-                : snapshot && !snapshot.isIdle ? 'working' : 'ready';
+                : working ? 'working' : 'ready';
     const title = sessionDisplayTitle({ name: snapshot?.name || sessionInfo?.name, firstMessage: sessionInfo?.firstMessage });
     const sessionUri = sessionLinkFor(clientState.workspace?.id, sessionId);
     const sessionShareLink = sessionLinkFor(clientState.workspace?.id, sessionId, targetMessageId || snapshot?.targetMessageId, snapshot?.leafEntryId);
     const contextPercent = snapshot?.stats?.contextUsage?.percent;
-    const origin = snapshot?.subagents?.origin || sessionInfo?.subagentOrigin;
     const rollback = snapshot?.rollback;
     const approvals = snapshot?.approvals ?? [];
     const parentSession = origin ? clientState.sessions.find(item => item.id === origin.parentSessionId) : undefined;
@@ -937,6 +954,26 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                                     onReviewMemory={props.onReviewMemory}
                                 />
                                 {snapshot && !snapshot.isIdle && <div className="arkcode-agents-working-row" aria-label="Agent is working"><span /><span /><span /></div>}
+                                {delegatedWork && <section className="arkcode-agents-subagent-group" aria-label="Subagents still running">
+                                    <div className="arkcode-agents-subagent-group-head">
+                                        <AgentsIcon name="fork" size={14} />
+                                        <strong>Subagents still running</strong>
+                                    </div>
+                                    <p className="arkcode-agents-subagent-group-note">Started in an earlier turn. Each result arrives as a new message.</p>
+                                    <div className="arkcode-agents-subagent-group-rows">
+                                        {activeSubagents.map(item => <button
+                                            type="button"
+                                            className="arkcode-agents-subagent-row"
+                                            title={item.error || item.title}
+                                            onClick={() => openSessionLink({ sessionId: item.sessionId })}
+                                            key={item.sessionId}
+                                        >
+                                            <strong>{item.title}</strong>
+                                            <span className={`arkcode-agents-subagent-state state-${item.state}`}>{subagentStateLabel(item.state)}</span>
+                                            <SubagentClock startedAt={item.startedAt} finishedAt={item.finishedAt} running={item.state === 'running'} />
+                                        </button>)}
+                                    </div>
+                                </section>}
                                 {snapshot?.activity && <SessionActivityRow activity={snapshot.activity} />}
                             </div>}
                     {!atBottom && messages.length > 0 && <button type="button" className="arkcode-agents-jump-latest" title="Jump to the latest message" onClick={() => {

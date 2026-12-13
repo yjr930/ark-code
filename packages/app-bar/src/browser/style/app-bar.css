@@ -1,15 +1,16 @@
 /*
- * The app rail holds the four app switchers at the left edge of the body band. It paints the side bar background, so it
- * reads as the left column of the workbench.
+ * The app rail holds the four app switchers at the left edge of the body band. It paints the surface of the current
+ * app through one token, so the rail continues the surface of the app that it switches to. The token falls back to the
+ * side bar background, which the Editor app keeps.
  */
 #arkcode-app-bar {
   box-sizing: border-box;
-  width: 48px;
-  min-width: 48px;
-  max-width: 48px;
-  padding: 6px 0;
+  width: 64px;
+  min-width: 64px;
+  max-width: 64px;
+  padding: 8px 0;
   overflow: hidden;
-  background: var(--theia-sideBar-background);
+  background: var(--arkcode-app-rail-background, var(--theia-sideBar-background));
   color: var(--theia-descriptionForeground);
   -webkit-app-region: no-drag;
 }
@@ -331,7 +332,7 @@ body.mac.arkcode-mac-full-screen #arkcode-title-row {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   width: 100%;
 }
 
@@ -340,11 +341,11 @@ body.mac.arkcode-mac-full-screen #arkcode-title-row {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
+  width: 48px;
+  height: 48px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: 9px;
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -352,7 +353,7 @@ body.mac.arkcode-mac-full-screen #arkcode-title-row {
 }
 
 #arkcode-app-bar .arkcode-app-bar-item i {
-  font-size: 20px;
+  font-size: 30px;
   line-height: 1;
 }
 

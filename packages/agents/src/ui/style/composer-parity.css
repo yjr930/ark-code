@@ -35,6 +35,34 @@
 
 /* ----- attachment thumbnails -------------------------------------------- */
 
+/*
+ * A strip tile repeats the number of its chip in the corner of the tile. The tile keeps the
+ * thumbnail at the left, the name and size column in the middle and the remove button at the
+ * top right, so the number sits over the thumbnail corner and leaves the name untouched. The
+ * right padding leaves the remove button clear of the ellipsised name.
+ */
+.arkcode-agents-attachment {
+    padding-right: 32px;
+}
+
+.arkcode-agents-attachment > .arkcode-agents-attachment-number {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--arkcode-agents-radius-pill);
+    color: var(--arkcode-agents-bg);
+    background: var(--arkcode-agents-text-accent);
+    font-size: var(--arkcode-agents-font-micro);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 14px;
+}
+
 .arkcode-agents-attachment > img.arkcode-agents-attachment-thumbnail {
     width: 36px;
     height: 36px;
@@ -46,15 +74,23 @@
 
 /* ----- file paths in rendered Markdown ---------------------------------- */
 
+/*
+ * A confirmed path carries a trailing icon instead of a dotted underline, and the anchor title
+ * carries the tooltip. The padding with the matching negative margin lets the hover tint clear the
+ * text without moving it.
+ */
 .arkcode-agents-markdown .arkcode-agents-file-path {
     color: var(--arkcode-agents-text-accent);
+    padding: 0 2px;
+    margin: 0 -2px;
     border-radius: 4px;
-    text-decoration: underline dotted;
+    text-decoration: none;
     cursor: pointer;
 }
 
 .arkcode-agents-markdown .arkcode-agents-file-path:hover {
-    text-decoration: underline;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    text-decoration: none;
 }
 
 .arkcode-agents-markdown .arkcode-agents-file-path:focus-visible {
@@ -66,7 +102,8 @@
 
 /*
  * The composer input is an editable box; the chips and the line breaks inside it are nodes that the
- * composer builds, and React leaves them alone while the user types.
+ * composer builds, and React leaves them alone while the user types. The box itself paints no
+ * focus frame: the panel border is the only frame around the input, in both focus states.
  */
 .arkcode-agents-composer-input {
     position: relative;
@@ -89,8 +126,10 @@
     pointer-events: none;
 }
 
-.arkcode-agents-composer:has(.arkcode-agents-composer-input:focus-visible) {
-    border-color: var(--arkcode-agents-accent);
+.arkcode-agents-composer-input:focus,
+.arkcode-agents-composer-input:focus-visible {
+    outline: 0;
+    outline-offset: 0;
 }
 
 .arkcode-agents-composer-chip {
@@ -152,26 +191,8 @@
     font-size: var(--arkcode-agents-font-micro);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-}
-
-.arkcode-agents-composer-chip-icon {
-    display: inline-flex;
-    flex: none;
-    color: var(--arkcode-agents-text-muted);
-}
-
-.arkcode-agents-composer-chip-icon svg {
-    width: 12px;
-    height: 12px;
-}
-
-.arkcode-agents-composer-chip-thumbnail {
-    width: 16px;
-    height: 16px;
-    flex: none;
-    border-radius: 3px;
-    background: var(--arkcode-agents-surface-sunken);
-    object-fit: cover;
+    /* The badge is 14 px high inside a 20 px chip; an inherited 18 px line box would overflow it. */
+    line-height: 14px;
 }
 
 /* The chip menu floats over the composer; the composer keeps its corner inside the viewport. */

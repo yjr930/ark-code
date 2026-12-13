@@ -519,3 +519,29 @@ body:not(.arkcode-workbench-mode-editor) #arkcode-app-bar .arkcode-app-bar-item.
     background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
     box-shadow: inset 2px 0 0 #5267d9;
 }
+
+/*
+ * The app rail paints the surface of the current app. The Agent app uses the Agents surface, the
+ * `--arkcode-agents-bg` pair of the palette in `../ui/style/agents.css`: #f4f6fa in light and #0d0d0e
+ * in dark, which is also the Agent conversation background.
+ */
+body:has(.arkcode-app-host-content-agents) #arkcode-app-bar {
+    --arkcode-app-rail-background: #f4f6fa;
+}
+
+body.theia-dark:has(.arkcode-app-host-content-agents) #arkcode-app-bar {
+    --arkcode-app-rail-background: #0d0d0e;
+}
+
+/*
+ * The Terminal shell resolves its own surface from the Theia palette: `--arkcode-agents-bg` is the
+ * editor background in dark and #f4f6fa in light, where `../ui/style/tokens.css` sets the Agents page
+ * tone. The rail repeats that pair, so it continues the Terminal shell surface in both themes.
+ */
+body:has(.arkcode-app-host-content-terminal) #arkcode-app-bar {
+    --arkcode-app-rail-background: #f4f6fa;
+}
+
+body.theia-dark:has(.arkcode-app-host-content-terminal) #arkcode-app-bar {
+    --arkcode-app-rail-background: var(--theia-editor-background);
+}

@@ -266,9 +266,9 @@
     line-height: var(--arkcode-agents-line-body);
 }
 
-/* Keep the 10 px chevron inset from the shared select rule; the field selector only pads the left. */
+/* Keep the shared chevron inset; the field selector only pads the left, and the text keeps 26 px on the right. */
 .arkcode-agents-settings-field select {
-    padding-right: calc(var(--arkcode-agents-space-md) + var(--arkcode-agents-space-xl));
+    padding-right: 26px;
     line-height: calc(var(--arkcode-agents-control-default) - 2 * var(--arkcode-agents-border-width));
 }
 
@@ -947,10 +947,20 @@
     box-sizing: border-box;
     border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
     border-radius: var(--arkcode-agents-radius-medium);
-    background: var(--arkcode-agents-surface-sunken);
+    background-color: var(--arkcode-agents-surface-sunken);
     color: var(--arkcode-agents-text-strong);
     font-size: var(--arkcode-agents-font-body);
     line-height: var(--arkcode-agents-line-body);
+}
+
+/* The tier select removes the native arrow and paints the shared chevron with the same 26 px text inset. */
+.arkcode-agents-parity-tier select {
+    padding-right: 26px;
+    appearance: none;
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
 }
 
 .arkcode-agents-parity-tier > span {
@@ -1122,7 +1132,7 @@
 }
 
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field select {
-    padding-right: calc(11px + var(--arkcode-agents-space-xl));
+    padding-right: 26px;
     line-height: 36px;
 }
 
@@ -1140,7 +1150,7 @@
 
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow select,
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-parity-tier select {
-    padding-right: calc(11px + var(--arkcode-agents-space-xl));
+    padding-right: 26px;
 }
 
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field textarea {
@@ -1159,7 +1169,7 @@
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-model-picker .arkcode-agents-model-trigger {
     height: var(--arkcode-agents-settings-control-height);
     min-height: var(--arkcode-agents-settings-control-height);
-    padding: 0 calc(11px + var(--arkcode-agents-space-xl)) 0 11px;
+    padding: 0 26px 0 11px;
     border-color: var(--arkcode-agents-settings-control-border);
     border-radius: var(--arkcode-agents-settings-radius-input);
     background-color: var(--arkcode-agents-surface-sunken);
