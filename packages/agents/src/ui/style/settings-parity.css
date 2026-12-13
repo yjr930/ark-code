@@ -1177,6 +1177,52 @@
     line-height: 36px;
 }
 
+/*
+ * The shared popover select keeps the 28 px conversation control box of `agents.css`. A settings
+ * control is 38 px tall and fills its field, so the settings surfaces restate the box for the three
+ * places that swapped a native select for the popover control: the `Field` rows, the provider
+ * sign-in prompt and the tier row of the preset editor.
+ */
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select {
+    width: 100%;
+    min-width: 0;
+}
+
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select-trigger {
+    width: 100%;
+    min-width: 0;
+    height: var(--arkcode-agents-settings-control-height);
+    min-height: var(--arkcode-agents-settings-control-height);
+    padding: 0 26px 0 11px;
+    border-color: var(--arkcode-agents-settings-control-border);
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    background-color: var(--arkcode-agents-surface-sunken);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 36px;
+}
+
+/*
+ * The provider sign-in prompt replaces its `label` element for the popover control, because a button
+ * inside a `label` answers a click on the prompt text. This block repeats the label layout of
+ * `agents.css`: one column, 4 px gap and soft text.
+ */
+.arkcode-agents-auth-flow form .arkcode-agents-auth-select-prompt {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--arkcode-agents-text-soft);
+}
+
+/*
+ * The tier level menu opens at the right edge of its narrow grid track and keeps a readable width,
+ * so the row keeps its five tracks and the level names stay legible.
+ */
+.arkcode-agents-parity-tier .arkcode-agents-popover-select-menu.menu-width-auto {
+    left: auto;
+    right: 0;
+    min-width: 148px;
+}
+
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-actions button,
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-confirm-field button,
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow button {

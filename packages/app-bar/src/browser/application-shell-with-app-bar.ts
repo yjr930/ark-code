@@ -14,6 +14,20 @@ import { WorkbenchModeService } from './workbench-mode-service';
 /** Left view container opened when the Editor has no usable active view. */
 const EDITOR_DEFAULT_LEFT_VIEW = 'explorer-view-container';
 
+/**
+ * Left view containers of the Editor with the rank of their Theia contribution, in activity bar order.
+ *
+ * The ranks come from the `defaultWidgetOptions` of `@theia/navigator/lib/browser/navigator-contribution.js`
+ * (line 93), `@theia/search-in-workspace/lib/browser/search-in-workspace-frontend-contribution.js` (line 128) and
+ * `@theia/scm/lib/browser/scm-contribution.js` (line 123) of the installed Theia version, so a container docked here
+ * takes the same tab position as the container that `AbstractViewContribution.openView` docks.
+ */
+export const EDITOR_DEFAULT_LEFT_VIEWS: readonly { id: string; rank: number }[] = Object.freeze([
+    { id: 'explorer-view-container', rank: 100 },
+    { id: 'search-view-container', rank: 200 },
+    { id: 'scm-view-container', rank: 300 }
+]);
+
 /** Class name that `SidePanelHandler` gives to the activity bar container. */
 const ACTIVITY_BAR_CONTAINER_CLASS = 'theia-app-sidebar-container';
 
@@ -70,6 +84,8 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected readonly watchedViewContainers = new Set<ViewContainer>();
     /** Guards the part removal against the change event that the removal itself fires. */
     protected removingViewParts = false;
+    /** Guards the default left views against a second call while an earlier one is still docking. */
+    protected ensuringDefaultLeftViews = false;
 
     @postConstruct()
     protected override init(): void {
@@ -361,6 +377,55 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */
     refreshEditorLayout(): void {
         this.applyEditorLayout();
+        void this.ensureDefaultLeftViews();
+    }
+
+    /**
+     * Docks the Editor left views that the restored layout does not hold.
+     *
+     * `restoreLayout()` returns true for a stored layout, so `createDefaultLayout()` adds no view container, and a
+     * container that the stored layout lost stays absent: the activity bar renders tabs from the dock panel only, so
+     * its icon is missing from the strip as well. Each missing container of `EDITOR_DEFAULT_LEFT_VIEWS` is created
+     * through the widget manager and docked on the same path that `AbstractViewContribution.openView` uses, with the
+     * rank of its Theia contribution.
+     *
+     * The docking keeps the selected view, because the container is added without activation. The collapse width is
+     * updated afterwards, because the collapsed panel takes its width from the strip, which holds one icon more per
+     * added container.
+     */
+    protected async ensureDefaultLeftViews(): Promise<void> {
+        if (this.ensuringDefaultLeftViews) {
+            return;
+        }
+        this.ensuringDefaultLeftViews = true;
+        try {
+            for (const { id, rank } of EDITOR_DEFAULT_LEFT_VIEWS) {
+                if (this.holdsLeftView(id)) {
+                    continue;
+                }
+                let container: ViewContainer;
+                try {
+                    container = await this.widgetManager.getOrCreateWidget<ViewContainer>(id);
+                } catch (error) {
+                    this.logger.warn(`Cannot create the Editor left view '${id}'.`, error);
+                    continue;
+                }
+                // The container is disposed while the layout restore replaces the left views, and a container that the
+                // restore docked during the await is already in the panel.
+                if (container.isDisposed || this.holdsLeftView(id)) {
+                    continue;
+                }
+                await this.addWidget(container, { area: 'left', rank });
+            }
+        } finally {
+            this.ensuringDefaultLeftViews = false;
+        }
+        this.updateLeftPanelCollapse();
+    }
+
+    /** Whether the left dock panel already holds the view container of the given id. */
+    protected holdsLeftView(id: string): boolean {
+        return [...this.leftPanelHandler.dockPanel.widgets()].some(widget => widget.id === id);
     }
 
     /** Opens Explorer when the Editor would otherwise show a hidden or empty left view. */

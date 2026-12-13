@@ -32,6 +32,11 @@ type Page = AppPage;
 type MemoryTarget = { workspaceId?: string; proposalId?: string; notebookText?: string };
 type ServiceGate = { state: "ok" } | { state: "unknown" } | { state: "incompatible"; version: string; serviceApi: number };
 
+/** A workspace that fails this many status polls in a row is retried on a slower cadence and reported in the global error line. */
+const statusPollFailureLimit = 3;
+const statusPollRetryIntervalMs = 10_000;
+const statusPollErrorMessage = "Cannot reach the Ark Code service. Session status updates are retrying in the background.";
+
 function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVersion: string; serviceApi: number }) {
   return <main className="service-incompatible">
     <div className="service-incompatible-card">
@@ -56,6 +61,8 @@ export default function App() {
   const lastSessionByWorkspace = useRef<Record<string, string>>({});
   const pendingNewSessionByWorkspace = useRef<Record<string, string>>({});
   const openSessionIdsRef = useRef<Record<string, string[]>>({});
+  /** Consecutive status poll failures per workspace; it outlives the polling effect so the count survives effect restarts. */
+  const statusPollFailures = useRef<Map<string, { failures: number; retryAt: number }>>(new Map());
   const prefetcherRef = useRef<SessionPrefetcher | undefined>(undefined);
   const selectionRevision = useRef(0);
   const internalLinkRequest = useRef(0);
@@ -253,11 +260,16 @@ export default function App() {
     let current = true;
     const inFlight = new Set<string>();
     const refresh = () => {
+      const now = Date.now();
       for (const item of workspaces) {
         if (inFlight.has(item.id)) continue;
+        const polled = statusPollFailures.current.get(item.id);
+        if (polled && polled.failures >= statusPollFailureLimit && now < polled.retryAt) continue;
         inFlight.add(item.id);
         void api.sessionStatuses(item.id).then((result) => {
           if (!current) return;
+          statusPollFailures.current.delete(item.id);
+          setError((message) => message === statusPollErrorMessage ? "" : message);
           const viewed = item.id === currentWorkspaceId.current && page === "agent" && document.visibilityState === "visible" ? sessionId : undefined;
           const saved = readViewedRevisions(viewedScope, item.id);
           setStatusesByWorkspace((statuses) => ({ ...statuses, [item.id]: mergeSessionStatuses(statuses[item.id] || {}, result.statuses, viewed, saved) }));
@@ -265,7 +277,11 @@ export default function App() {
           const openIds = result.statuses.map((status) => status.id);
           openSessionIdsRef.current = { ...openSessionIdsRef.current, [item.id]: openIds };
           setOpenSessionIds((ids) => ({ ...ids, [item.id]: openIds }));
-        }).catch(() => undefined).finally(() => inFlight.delete(item.id));
+        }).catch(() => {
+          const failures = (statusPollFailures.current.get(item.id)?.failures || 0) + 1;
+          statusPollFailures.current.set(item.id, { failures, retryAt: Date.now() + statusPollRetryIntervalMs });
+          if (current && failures >= statusPollFailureLimit) setError(statusPollErrorMessage);
+        }).finally(() => inFlight.delete(item.id));
       }
     };
     refresh();

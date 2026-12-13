@@ -618,7 +618,6 @@
 }
 
 .arkcode-terminal-settings-field input,
-.arkcode-terminal-settings-field select,
 .arkcode-terminal-settings-textarea {
     width: 100%;
     min-height: 28px;
@@ -639,20 +638,37 @@
 }
 
 .arkcode-terminal-settings-field input:focus-visible,
-.arkcode-terminal-settings-field select:focus-visible,
 .arkcode-terminal-settings-textarea:focus-visible {
     outline: none;
     border-color: var(--arkcode-agents-accent);
 }
 
-.arkcode-terminal-settings-field select {
+/*
+ * The shell profile is a popover trigger: the root spans the field width, and the trigger takes the
+ * 28 px box, the line and the radius of the neighbouring inputs, because the trigger of the shared
+ * control carries the 30 px toolbar height.
+ */
+.arkcode-terminal-settings-select {
+    width: 100%;
+    min-width: 0;
+}
+
+.arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger {
+    width: 100%;
+    height: 28px;
+    min-height: 28px;
     padding: 0 26px 0 var(--arkcode-agents-space-md);
-    appearance: none;
-    background-image: var(--arkcode-agents-select-chevron);
-    background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 12px 12px;
-    background-repeat: no-repeat;
-    line-height: calc(var(--arkcode-agents-control-default) - 2px);
+    color: var(--arkcode-agents-text);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: var(--arkcode-agents-radius-input);
+    background-color: var(--arkcode-agents-input);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 26px;
+}
+
+.arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger:focus-visible {
+    outline: none;
+    border-color: var(--arkcode-agents-accent);
 }
 
 .arkcode-terminal-settings-grid {

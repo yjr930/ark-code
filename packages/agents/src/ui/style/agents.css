@@ -5,87 +5,24 @@
  * Web shell can supply the same palette.
  */
 
+/* The palette roles come from @arkcode/palette through the generated file, which the document
+   element selects with the data-arkcode-palette attribute of the current workbench theme. */
+@import './palette.generated.css';
+
 /*
- * The palette is the Web Snow set in light and the Web Ark Dark set in dark, so the desktop shell
- * and the Web shell resolve the same roles to the same colours. The shell root is part of the
- * list: its sidebar footer and banner sit outside the session list and the conversation.
+ * The shell root is part of the list: its sidebar footer and banner sit outside the session list
+ * and the conversation. The palette itself is declared on the document element by
+ * `palette.generated.css`, so these rules only carry the type roles.
  */
 .arkcode-agents-shell,
 .arkcode-agents-conversation,
 .arkcode-agents-session-list,
 .arkcode-agents-settings-dialog,
 .arkcode-agents-settings-page {
-    --arkcode-agents-bg: #0d0d0e;
-    --arkcode-agents-sidebar: #111112;
-    --arkcode-agents-surface: #121213;
-    --arkcode-agents-surface-2: #181819;
-    --arkcode-agents-surface-3: #202022;
-    --arkcode-agents-hover: #202022;
-    --arkcode-agents-line: #29292c;
-    --arkcode-agents-line-soft: #202022;
-    --arkcode-agents-muted: #929297;
-    --arkcode-agents-muted-2: #65656a;
-    --arkcode-agents-text: #e8e8e9;
-    --arkcode-agents-text-soft: #c9c9cc;
-    --arkcode-agents-accent: #d8f7e8;
-    --arkcode-agents-accent-ink: #10281d;
-    --arkcode-agents-accent-soft: #17231d;
-    --arkcode-agents-danger: #fda4af;
-    --arkcode-agents-warning: #f2c66d;
-    --arkcode-agents-info: #93c5fd;
-    --arkcode-agents-saved: #c4b5fd;
-    --arkcode-agents-session-ready: #4ade80;
-    --arkcode-agents-run-surface: #151c18;
-    --arkcode-agents-run-surface-open: #1a241e;
-    --arkcode-agents-run-line: #2d3d34;
-    --arkcode-agents-tool-surface: #202023;
-    --arkcode-agents-tool-surface-open: #26262a;
-    --arkcode-agents-tool-line: #3a3a40;
-    --arkcode-agents-user-card: #121b21;
-    --arkcode-agents-user-card-line: #2b3d49;
-    --arkcode-agents-user-accent: #83c9ff;
-    --arkcode-agents-input: #101011;
     /* The type scale, the content column and every layout token live in tokens.css. */
     color: var(--arkcode-agents-text);
     font-family: var(--arkcode-agents-font-family);
     font-size: var(--arkcode-agents-font-ui);
-}
-
-.arkcode-agents-shell[data-arkcode-agents-theme="light"],
-.arkcode-agents-conversation[data-arkcode-agents-theme="light"],
-.arkcode-agents-session-list[data-arkcode-agents-theme="light"],
-.arkcode-agents-settings-dialog[data-arkcode-agents-theme="light"],
-.arkcode-agents-settings-page[data-arkcode-agents-theme="light"] {
-    --arkcode-agents-bg: #f4f6fa;
-    --arkcode-agents-sidebar: #edf0f6;
-    --arkcode-agents-surface: #ffffff;
-    --arkcode-agents-surface-2: #f7f8fc;
-    --arkcode-agents-surface-3: #e7eaf2;
-    --arkcode-agents-hover: #e8ebf3;
-    --arkcode-agents-line: #d7dbe6;
-    --arkcode-agents-line-soft: #e5e8ef;
-    --arkcode-agents-muted: #667085;
-    --arkcode-agents-muted-2: #8991a2;
-    --arkcode-agents-text: #222838;
-    --arkcode-agents-text-soft: #41495c;
-    --arkcode-agents-accent: #5267d9;
-    --arkcode-agents-accent-ink: #ffffff;
-    --arkcode-agents-accent-soft: #e0e5ff;
-    --arkcode-agents-danger: #b53e55;
-    --arkcode-agents-warning: #956000;
-    --arkcode-agents-info: #3976b8;
-    --arkcode-agents-saved: #7357ba;
-    --arkcode-agents-session-ready: #339566;
-    --arkcode-agents-run-surface: #e9eefb;
-    --arkcode-agents-run-surface-open: #e1e8fa;
-    --arkcode-agents-run-line: #c5cfea;
-    --arkcode-agents-tool-surface: #ffffff;
-    --arkcode-agents-tool-surface-open: #f7f8fc;
-    --arkcode-agents-tool-line: #d3d8e4;
-    --arkcode-agents-user-card: #eaf5f4;
-    --arkcode-agents-user-card-line: #bfd9d6;
-    --arkcode-agents-user-accent: #247b80;
-    --arkcode-agents-input: #ffffff;
 }
 
 .arkcode-agents-conversation *,
@@ -1162,7 +1099,7 @@
 }
 
 .arkcode-agents-model-group-label {
-    padding: var(--arkcode-agents-space-xs) var(--arkcode-agents-space-sm);
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-space-sm) var(--arkcode-agents-space-xs);
     color: var(--arkcode-agents-text-faint);
     font-size: var(--arkcode-agents-font-micro);
     font-weight: 600;
@@ -1170,13 +1107,25 @@
     text-transform: uppercase;
 }
 
+/*
+ * The model list stacks name over description. Each row keeps 6 px above and below its two lines
+ * and 4 px between them, and rows inside one provider sit 2 px apart, so the list reads as a menu
+ * of entries instead of a block of glued text.
+ */
+.arkcode-agents-model-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+}
+
 .arkcode-agents-model-list button {
     width: 100%;
-    padding: 0 var(--arkcode-agents-row-padx);
+    min-height: 44px;
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-row-padx);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: var(--arkcode-agents-space-2xs);
+    gap: var(--arkcode-agents-space-xs);
     color: var(--arkcode-agents-text-strong);
     border: 0;
     border-radius: var(--arkcode-agents-radius-small);
@@ -1205,6 +1154,155 @@
 }
 
 .arkcode-agents-model-empty {
+    padding: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-body);
+}
+
+/*
+ * Shared popover select: a trigger with the box and the chevron of the session model trigger, and a
+ * floating list that follows the menu tokens. `direction` decides the side the list opens on.
+ */
+.arkcode-agents-popover-select {
+    position: relative;
+    min-width: 0;
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+.arkcode-agents-popover-select-trigger {
+    height: var(--arkcode-agents-control-default);
+    min-width: 0;
+    padding: 0 26px 0 var(--arkcode-agents-space-md);
+    display: flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-xs);
+    color: var(--arkcode-agents-text-strong);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
+    border-radius: var(--arkcode-agents-radius-control);
+    background-color: var(--arkcode-agents-surface-sunken);
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 21px;
+    cursor: pointer;
+}
+
+/* The chevron token draws the arrow, as it does on the model trigger, so the icon stays invisible. */
+.arkcode-agents-popover-select-trigger > svg { display: none; }
+
+.arkcode-agents-popover-select-trigger > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-popover-select-trigger:disabled { opacity: .55; cursor: default; }
+.arkcode-agents-popover-select-trigger:focus-visible { outline: var(--arkcode-agents-focus-ring-inset); outline-offset: 1px; }
+
+.arkcode-agents-popover-select-menu {
+    position: absolute;
+    z-index: 35;
+    left: 0;
+    width: max-content;
+    min-width: 100%;
+    max-width: min(260px, calc(100vw - 32px));
+    max-height: min(260px, 45vh);
+    padding: var(--arkcode-agents-space-sm);
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+    overflow-y: auto;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-large);
+    background: var(--arkcode-agents-surface-menu);
+    box-shadow: var(--arkcode-agents-shadow-popover);
+}
+
+/*
+ * Menu width against the trigger width. The base rule is the `content` form: the menu is at least as
+ * wide as the trigger and grows with the rows. `trigger` holds the menu at the trigger width, so a
+ * narrow row keeps the menu inside its box and the rows truncate. `auto` lets the menu shrink below
+ * the trigger width, so a wide field with short labels shows a short menu.
+ */
+.arkcode-agents-popover-select-menu.menu-width-trigger {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.arkcode-agents-popover-select-menu.menu-width-auto { min-width: 0; }
+
+.arkcode-agents-popover-select-menu.up { bottom: calc(100% + 8px); }
+.arkcode-agents-popover-select-menu.down { top: calc(100% + 6px); }
+
+.arkcode-agents-popover-select-option {
+    width: 100%;
+    min-height: 34px;
+    padding: 7px var(--arkcode-agents-space-md);
+    display: flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-body);
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    background: transparent;
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.arkcode-agents-popover-select-option:hover,
+.arkcode-agents-popover-select-option.highlight { background: var(--arkcode-agents-surface-hover); }
+
+/*
+ * A disabled row is a placeholder entry: the text stays muted, the row takes no hover fill and the
+ * pointer keeps the arrow cursor, because the click does nothing.
+ */
+.arkcode-agents-popover-select-option.disabled,
+.arkcode-agents-popover-select-option.disabled:hover { color: var(--arkcode-agents-text-faint); background: transparent; cursor: default; }
+
+.arkcode-agents-popover-select-option.active > .arkcode-agents-popover-select-copy > span { color: var(--arkcode-agents-text-accent); }
+.arkcode-agents-popover-select-check { flex: none; color: var(--arkcode-agents-text-accent); }
+
+.arkcode-agents-popover-select-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+}
+
+.arkcode-agents-popover-select-copy > span { overflow: hidden; text-overflow: ellipsis; }
+.arkcode-agents-popover-select-copy > small { color: var(--arkcode-agents-text-muted); font-size: var(--arkcode-agents-font-caption); }
+
+/*
+ * A grouped menu draws one block per group. The block column repeats the menu gap, and the label row
+ * matches the group label of the session model list.
+ */
+.arkcode-agents-popover-select-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+}
+
+.arkcode-agents-popover-select-group-label {
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-space-sm) var(--arkcode-agents-space-xs);
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-micro);
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-popover-select-empty {
     padding: var(--arkcode-agents-space-md);
     color: var(--arkcode-agents-text-muted);
     font-size: var(--arkcode-agents-font-body);
@@ -1241,22 +1339,10 @@
 .arkcode-agents-send-button:disabled { opacity: .3; cursor: default; }
 .arkcode-agents-stop-button:disabled { opacity: .4; cursor: default; }
 
-.arkcode-agents-runtime-select { min-width: 0; display: flex; flex: none; align-items: center; }
-.arkcode-agents-runtime-select select {
-    max-width: min(200px, 34vw);
-    color: var(--arkcode-agents-text-body);
-    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
-    border-radius: var(--arkcode-agents-radius-control);
-    background-color: var(--arkcode-agents-surface-sunken);
-    cursor: pointer;
-}
-
 /*
- * Selects and triggers share one control box, 8 px inline padding, a centred line box and the same
+ * The settings selects share one control box, 8 px inline padding, a centred line box and the same
  * chevron inset. Native arrows are removed and the text keeps 26 px on the right for the chevron.
- * The composer override below raises its selects to the 31 px composer box.
  */
-.arkcode-agents-runtime-select select,
 .arkcode-agents-settings-page .arkcode-agents-settings-field select,
 .arkcode-agents-settings-page .arkcode-agents-auth-flow select,
 .arkcode-agents-settings-page .arkcode-agents-parity-tier select,
@@ -1272,15 +1358,26 @@
     background-size: 12px 12px;
     background-repeat: no-repeat;
 }
-.arkcode-agents-thinking-select select { max-width: 105px; text-transform: capitalize; }
 
-/* The composer selects take the 31 px composer box and the 7 px control corner. */
-.arkcode-agents-composer .arkcode-agents-runtime-select select {
+/* The thinking select keeps the 31 px composer box; the label wording comes from the option list. */
+.arkcode-agents-thinking-select .arkcode-agents-popover-select-trigger {
     height: var(--arkcode-agents-control-composer);
     min-height: var(--arkcode-agents-control-composer);
+    max-width: 105px;
     padding: 4px 26px 4px 10px;
     border-radius: var(--arkcode-agents-radius-control);
     line-height: 21px;
+}
+
+/*
+ * The thinking menu opens above the toolbar and hugs the right edge of the trigger. Its width is set
+ * here, because the short level names would otherwise squeeze the rows to the 105 px control width.
+ */
+.arkcode-agents-thinking-select .arkcode-agents-popover-select-menu {
+    right: 0;
+    left: auto;
+    min-width: 112px;
+    max-height: none;
 }
 
 /* The hint follows the model and thinking controls; the action group takes the rest of the row. */
@@ -1413,7 +1510,7 @@
     box-shadow: inset 2px 0 var(--arkcode-agents-accent);
 }
 .arkcode-agents-session-open { min-width: 0; min-height: var(--arkcode-agents-control-large); padding: 0 var(--arkcode-agents-row-padx); display: flex; flex: 1; align-items: center; gap: var(--arkcode-agents-space-sm); color: inherit; border: 0; background: transparent; text-align: left; cursor: pointer; }
-.arkcode-agents-session-open > strong { min-width: 0; flex: 1; overflow: hidden; color: var(--arkcode-agents-text-body); text-overflow: ellipsis; white-space: nowrap; font-size: var(--arkcode-agents-font-body); font-weight: 570; }
+.arkcode-agents-session-open > strong { min-width: 0; flex: 1; overflow: hidden; color: var(--arkcode-agents-text-body); text-overflow: ellipsis; white-space: nowrap; font-size: var(--arkcode-agents-font-body); font-weight: 400; }
 .arkcode-agents-session-pin { flex: none; color: var(--arkcode-agents-text-faint); }
 .arkcode-agents-session-state { width: 12px; height: 12px; display: grid; flex: none; place-items: center; }
 .arkcode-agents-session-state.running { color: var(--arkcode-agents-text-warning); }
@@ -1490,11 +1587,10 @@
     .arkcode-agents-source-message.arkcode-agents-user-message { margin: var(--arkcode-agents-space-xl) 0; padding: var(--arkcode-agents-space-xl); }
     .arkcode-agents-composer { margin-bottom: var(--arkcode-agents-space-md); padding: var(--arkcode-agents-space-md); }
     .arkcode-agents-composer-hint { display: none; }
-    .arkcode-agents-runtime-select select { max-width: 42vw; }
     .arkcode-agents-context-usage { display: none; }
     .arkcode-agents-status { white-space: nowrap; }
     .arkcode-agents-image-lightbox { padding: 16px; }
-    .arkcode-agents-thinking-select select { max-width: 88px; }
+    .arkcode-agents-thinking-select .arkcode-agents-popover-select-trigger { max-width: 88px; }
     .arkcode-agents-queued-message { grid-template-columns: auto minmax(0, 1fr); }
     .arkcode-agents-queued-message > div { grid-column: 1 / -1; justify-content: flex-end; }
     .arkcode-agents-composer { padding-bottom: max(9px, env(safe-area-inset-bottom)); }

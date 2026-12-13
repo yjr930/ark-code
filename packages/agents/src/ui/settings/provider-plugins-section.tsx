@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ProviderOption } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
+import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, errorText } from './sections';
@@ -112,6 +113,16 @@ export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps
         ).finally(() => setDeletingBusy(false));
     };
 
+    // An installed plugin is one row of the dialog control. Without a plugin the single disabled row
+    // keeps the wording visible on the closed trigger and keeps `pluginId` empty for the submit gate.
+    const hasPlugins = Boolean(plugins?.plugins.length);
+    const pluginOptions: PopoverSelectOption[] = hasPlugins
+        ? (plugins?.plugins ?? []).map(plugin => ({
+            value: plugin.id,
+            label: plugin.description ? `${plugin.name} · ${plugin.description}` : plugin.name
+        }))
+        : [{ value: '', label: 'No provider plugins installed', disabled: true }];
+
     return <>
         <SectionShell
             icon="cpu"
@@ -191,10 +202,13 @@ export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps
                 create();
             }}>
                 <Field label="Provider plugin">
-                    <select aria-label="Provider plugin" value={pluginId} disabled={creating || !plugins?.plugins.length} onChange={event => setPluginId(event.target.value)}>
-                        {!plugins?.plugins.length && <option value="">No provider plugins installed</option>}
-                        {(plugins?.plugins ?? []).map(plugin => <option key={plugin.id} value={plugin.id}>{plugin.name}{plugin.description ? ` · ${plugin.description}` : ''}</option>)}
-                    </select>
+                    <PopoverSelect
+                        ariaLabel="Provider plugin"
+                        value={pluginId}
+                        options={pluginOptions}
+                        disabled={creating || !hasPlugins}
+                        onChange={setPluginId}
+                    />
                 </Field>
                 <Field label="Provider name">
                     <input autoFocus value={name} maxLength={80} placeholder="For example RightCode Claude" disabled={creating} onChange={event => setName(event.target.value)} />

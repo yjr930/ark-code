@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DeleteCommandApprovalMode, DeleteCommandApprovalSettings, WorkspaceApprovalSettingsInput } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
+import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, errorText } from './sections';
 import type { AgentsSettingsSectionProps } from './settings-types';
@@ -14,6 +15,9 @@ const MODES: Array<{ value: DeleteCommandApprovalMode; label: string; descriptio
 function modeLabel(mode: DeleteCommandApprovalMode): string {
     return MODES.find(item => item.value === mode)?.label ?? mode;
 }
+
+/** The mode rows of both controls; a control carries the label and the `Field` hint carries the description. */
+const MODE_OPTIONS: PopoverSelectOption[] = MODES.map(mode => ({ value: mode.value, label: mode.label }));
 
 /** Delete command approval: the global mode, the auto-deny message, and the bound workspace override. */
 export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
@@ -91,14 +95,13 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
             {!view && !error && <div className="arkcode-agents-settings-loading">Loading command approval…</div>}
             {view && <div className="arkcode-agents-settings-form">
                 <Field label="Global mode" hint={MODES.find(item => item.value === view.global.deleteCommands)?.description}>
-                    <select
-                        aria-label="Global delete command approval"
+                    <PopoverSelect
+                        ariaLabel="Global delete command approval"
                         value={view.global.deleteCommands}
+                        options={MODE_OPTIONS}
                         disabled={busy}
-                        onChange={event => saveGlobal({ ...view.global, deleteCommands: event.target.value as DeleteCommandApprovalMode }, 'Global command approval saved.')}
-                    >
-                        {MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-                    </select>
+                        onChange={value => saveGlobal({ ...view.global, deleteCommands: value as DeleteCommandApprovalMode }, 'Global command approval saved.')}
+                    />
                 </Field>
                 {globalMode === 'deny' && <>
                     <Field label="Auto-deny message" hint="The model receives this message followed by the blocked command.">
@@ -130,12 +133,16 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                     </div>
                 </Field>
                 <Field label="Configuration" hint={`Global default: ${modeLabel(view.global.deleteCommands)}. Effective: ${modeLabel(view.effective.deleteCommands)}.`}>
-                    <select
-                        aria-label="Workspace command approval scope"
+                    <PopoverSelect
+                        ariaLabel="Workspace command approval scope"
                         value={override ? 'custom' : 'inherit'}
+                        options={[
+                            { value: 'inherit', label: 'Use global default' },
+                            { value: 'custom', label: 'Custom' }
+                        ]}
                         disabled={busy}
-                        onChange={event => {
-                            if (event.target.value === 'inherit') {
+                        onChange={value => {
+                            if (value === 'inherit') {
                                 if (override) {
                                     saveWorkspace({ useGlobal: true }, 'The workspace now uses the global default.');
                                 }
@@ -149,25 +156,21 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                                 }, 'Workspace command approval saved.');
                             }
                         }}
-                    >
-                        <option value="inherit">Use global default</option>
-                        <option value="custom">Custom</option>
-                    </select>
+                    />
                 </Field>
                 {override && <>
                     <Field label="Delete commands" hint={`Applies only to ${workspace.name}.`}>
-                        <select
-                            aria-label="Workspace delete command approval"
+                        <PopoverSelect
+                            ariaLabel="Workspace delete command approval"
                             value={override.deleteCommands}
+                            options={MODE_OPTIONS}
                             disabled={busy}
-                            onChange={event => saveWorkspace({
+                            onChange={value => saveWorkspace({
                                 useGlobal: false,
-                                deleteCommands: event.target.value as DeleteCommandApprovalMode,
+                                deleteCommands: value as DeleteCommandApprovalMode,
                                 deleteCommandsDenyMessage: override.deleteCommandsDenyMessage
                             }, 'Workspace command approval saved.')}
-                        >
-                            {MODES.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
-                        </select>
+                        />
                     </Field>
                     {overrideMode === 'deny' && <>
                         <Field label="Workspace auto-deny message" hint="The model receives this message for commands blocked in this workspace.">

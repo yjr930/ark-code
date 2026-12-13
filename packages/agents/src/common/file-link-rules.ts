@@ -26,8 +26,10 @@ export function stripFileLineReference(value: string): string {
 
 /**
  * A span is a file path when it is absolute, relative and contains a separator, or ends in a dotted
- * extension. URLs, link fragments, e-mail addresses and over-long spans never pass. Inline code may
- * contain spaces; bare prose may not, because a space ends an unquoted path.
+ * extension. Any extension passes, because the host's existence check decides which candidates
+ * become links. URLs, link fragments, e-mail addresses and over-long spans never pass. Inline code
+ * may contain spaces; bare prose may not, because a space ends an unquoted path. Prose and inline
+ * code both accept bare names.
  */
 export function isFilePathCandidate(value: string, inlineCode = false): boolean {
     if (!value || value.length > FILE_LINK_MAX_PATH || CONTROL_CHARACTERS.test(value)) return false;
@@ -54,7 +56,11 @@ export function localFileHref(href: string): string | undefined {
     } catch { return undefined; }
 }
 
-/** Tokenize one text node. Inline code first tries the whole span, then the prose rules. */
+/**
+ * Tokenize one text node. Inline code first tries the whole span, then the prose rules. Prose and
+ * inline code both accept bare names; the host's existence check decides which candidates become
+ * links.
+ */
 export function fileLinkTokens(text: string, inlineCode = false): FileLinkToken[] {
     if (!text || text.length > FILE_LINK_MAX_TEXT) return [];
     if (inlineCode) {

@@ -2,7 +2,7 @@ import { FormEvent, createContext, useContext, useCallback, useEffect, useLayout
 import { createPortal } from "react-dom";
 import { Archive, ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Copy, File as FileIcon, FileText, GitFork, Info, Link2, LoaderCircle, Paperclip, Pencil, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Trash2, TriangleAlert, Undo2, UserRound, Wrench, X } from "lucide-react";
 import { api, websocketUrl } from "../api";
-import { connectionWatchdogIntervalMs, isConnectionStale, reconnectDelay } from "../connection-retry";
+import { connectTimeoutMs, connectionWatchdogIntervalMs, isConnectionStale, reconnectDelay } from "../connection-retry";
 import { buildConversationSegments, buildToolCallGroups, toolCallLabel } from "../conversation";
 import { conversationSticksToBottom } from "../conversation-scroll";
 import { formatMessageTime } from "../message-time";
@@ -49,6 +49,8 @@ const ToolApprovalUiContext = createContext<ToolApprovalUi | undefined>(undefine
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const SUPPORTED_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** After this many failed connects the header status turns into an error state and a notice names the unreachable service. */
+const connectFailureNoticeLimit = 3;
 type ChatWidth = "compact" | "wide" | "full";
 type PendingAttachment = CachedSessionAttachment;
 type DisclosureChange = (key: string, open: boolean) => void;
@@ -571,6 +573,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const [pendingQueuedMessages, setPendingQueuedMessages] = useState<PendingQueuedMessage[]>([]);
   const [optimisticQueueOperations, setOptimisticQueueOperations] = useState<OptimisticQueueOperation[]>([]);
   const [retryNotice, setRetryNotice] = useState<{ attempt: number; maxAttempts: number; errorMessage: string } | null>(null);
+  const [connectFailures, setConnectFailures] = useState(0);
   const [questionBusyId, setQuestionBusyId] = useState<string>();
   const [approvalBusyId, setApprovalBusyId] = useState<string>();
   const [suggest, setSuggest] = useState<ComposerSuggestState | null>(null);
@@ -640,12 +643,14 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     textarea.style.overflowY = textarea.scrollHeight > maxHeight + 1 ? "auto" : "hidden";
   }, [draft]);
   useEffect(() => {
-    setInfoOpen(false); setRenameOpen(false); setForkDialog(null); setRollbackEntryId(null); setStickyUserMessageId(undefined); setLoadingEarlierMessages(false); setQueuedEditCandidate(null); setQueueBusy(false); setPendingQueuedMessages([]); setOptimisticQueueOperations([]); setRetryNotice(null); setStatus(cachedSnapshot ? "Refreshing conversation" : "Connecting session"); rollbackDraftRef.current = ""; rollbackPromptRef.current = null; scrolledPermalinkRef.current = ""; followOutputRef.current = restorePosition?.followOutput ?? true; programmaticScrollRef.current = false; conversationMetricsRef.current = undefined; messageNumberOffsetRef.current = snapshot?.messageNumberOffset || 0;
+    setInfoOpen(false); setRenameOpen(false); setForkDialog(null); setRollbackEntryId(null); setStickyUserMessageId(undefined); setLoadingEarlierMessages(false); setQueuedEditCandidate(null); setQueueBusy(false); setPendingQueuedMessages([]); setOptimisticQueueOperations([]); setRetryNotice(null); setConnectFailures(0); setStatus(cachedSnapshot ? "Refreshing conversation" : "Connecting session"); rollbackDraftRef.current = ""; rollbackPromptRef.current = null; scrolledPermalinkRef.current = ""; followOutputRef.current = restorePosition?.followOutput ?? true; programmaticScrollRef.current = false; conversationMetricsRef.current = undefined; messageNumberOffsetRef.current = snapshot?.messageNumberOffset || 0;
     streamingRef.current = null; pendingUpdatesRef.current = []; window.clearTimeout(flushTimerRef.current); flushTimerRef.current = undefined;
     let active = true;
     let socket: WebSocket | null = null;
     let retryTimer: number | undefined;
+    let connectTimer: number | undefined;
     let retries = 0;
+    let failedConnects = 0;
     let lastMessageAt = Date.now();
     let receivedSnapshot = false;
     let windowStart = 0;
@@ -780,20 +785,36 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       if (!active) return;
       window.clearTimeout(retryTimer);
       retryTimer = undefined;
+      window.clearTimeout(connectTimer);
+      connectTimer = undefined;
       streamingRef.current = null; pendingUpdatesRef.current = []; window.clearTimeout(flushTimerRef.current); flushTimerRef.current = undefined;
       const previous = socket;
       const next = new WebSocket(connectionUrl());
       socket = next;
       socketRef.current = next;
       lastMessageAt = Date.now();
+      let opened = false;
       if (previous && previous.readyState !== WebSocket.CLOSED) previous.close();
+      connectTimer = window.setTimeout(() => { if (socket === next && next.readyState !== WebSocket.OPEN) next.close(4000); }, connectTimeoutMs);
       next.onopen = () => {
         if (!active || socket !== next) return;
+        window.clearTimeout(connectTimer);
+        connectTimer = undefined;
+        opened = true;
         lastMessageAt = Date.now();
+        failedConnects = 0;
+        setConnectFailures(0);
         if (!receivedSnapshot) setStatus(cachedSnapshot ? "Refreshing conversation" : "Loading conversation");
+        else setStatus((current) => current === "Reconnecting…" || current === "Connecting session" ? "Ready" : current);
       };
       next.onclose = (event) => {
         if (!active || socket !== next) return;
+        window.clearTimeout(connectTimer);
+        connectTimer = undefined;
+        if (!opened) {
+          failedConnects += 1;
+          setConnectFailures(failedConnects);
+        }
         setLoadingEarlierMessages(false);
         failPendingQueue("Connection lost");
         if (event.code === 1008) { setStatus("Disconnected"); return; }
@@ -822,6 +843,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     return () => {
       active = false;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(connectTimer);
       window.clearTimeout(flushTimerRef.current);
       flushTimerRef.current = undefined;
       window.clearInterval(watchdog);
@@ -955,7 +977,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       onDecide: (approvalId, approve) => { if (!send({ type: approve ? "approve-tool" : "deny-tool", approvalId })) setStatus("Connection is not ready"); else setApprovalBusyId(approvalId); },
     };
   }, [snapshot?.approvals, approvalBusyId]);
-  const statusIsError = commandNotice ? commandNotice.kind === "error" : Boolean(runtimeError) || !["Connecting session", "Loading conversation", "Refreshing conversation", "Reconnecting…", "Compacting context", "AI is working", "Ready", "Changing model", "Changing thinking level", "Preparing fork", "Forking session", "Rolling back latest message", "Restoring rolled back message"].includes(status) && !status.startsWith("Running ");
+  const statusIsError = commandNotice ? commandNotice.kind === "error" : Boolean(runtimeError) || !["Connecting session", "Loading conversation", "Refreshing conversation", ...(connectFailures >= connectFailureNoticeLimit ? [] : ["Reconnecting…"]), "Compacting context", "AI is working", "Ready", "Changing model", "Changing thinking level", "Preparing fork", "Forking session", "Rolling back latest message", "Restoring rolled back message"].includes(status) && !status.startsWith("Running ");
 
   function applyAuthoritativeQueueState(state: QueueState) {
     if (state.confirmedOperationId) setOptimisticQueueOperations((current) => current.filter((operation) => operation.id !== state.confirmedOperationId));
@@ -1302,6 +1324,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       <div className="chat-title"><h2>{title}</h2><button className="subtle-icon-button" title="Rename session" disabled={isLoading || Boolean(leafEntryId)} onClick={() => setRenameOpen(true)}><Pencil size={14} /></button>{!isSubagent && <SubagentBadge items={agentItems} open={subagentListOpen} onToggle={() => setSubagentListOpen((open) => !open)} />}<span className={`status-dot ${statusIsError ? "error" : ""}`} role="status" title={runtimeError || (statusIsError || commandNotice ? displayStatus : undefined)}><i className={statusIsError ? "error" : active || isLoading || commandBusy || idleSubagentsWorking ? "working" : ""} /><span>{displayStatus}</span></span></div>
       <div className="chat-header-actions"><span className="chat-context-usage" aria-label={sessionContextPercent == null ? "Context usage unavailable" : `Context usage ${sessionContextPercent.toFixed(1)}%`}>{sessionContextPercent == null ? "—" : `${sessionContextPercent.toFixed(1)}%`}</span><div className="session-info-root" ref={infoRef}><button className="subtle-icon-button" title="Session information" disabled={isLoading} aria-expanded={infoOpen} onClick={() => setInfoOpen((current) => !current)}><Info size={16} /></button>{infoOpen && <div className="session-info-panel"><h3>Session information</h3><dl><div><dt>Created</dt><dd>{new Date(session.created).toLocaleString()}</dd></div><div><dt>Updated</dt><dd>{new Date(session.modified).toLocaleString()}</dd></div><div><dt>Messages</dt><dd>{snapshot?.totalDisplayMessages ?? session.messageCount}</dd></div><div><dt>Context</dt><dd>{sessionContextPercent == null ? "Unknown" : `${sessionContextPercent.toFixed(1)}% · ${number(snapshot?.stats?.contextUsage?.tokens || 0)} / ${number(snapshot?.stats?.contextUsage?.contextWindow || 0)}`}</dd></div><div><dt>Cache retention</dt><dd className="session-retention-cell"><span>{cacheRetentionSource === "session" ? "Session override" : cacheRetentionValue ? "Default" : "Unknown"}</span><span className="session-retention-control" role="group" aria-label="Cache retention">{(["short", "long"] as const).map((value) => <button type="button" className={cacheRetentionValue === value ? "active" : ""} aria-pressed={cacheRetentionValue === value} disabled={isLoading || Boolean(leafEntryId)} title={`Use ${value} prompt cache retention for this Session`} onClick={() => send({ type: "set-cache-retention", value })} key={value}>{value}</button>)}</span></dd></div>{!isSubagent && <div><dt>Model preset</dt><dd className="session-preset-cell"><Select ariaLabel="Session model preset" value={presetValue} options={presetOptions} disabled={isLoading || active || Boolean(leafEntryId)} onChange={(value) => { send({ type: "set-model-preset", presetId: value }); }} /></dd></div>}<div><dt>Input total</dt><dd>{number(snapshot?.stats?.tokens.input ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.inputMs} description="Time spent in model requests before the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Output total</dt><dd>{number(snapshot?.stats?.tokens.output ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.outputMs} description="Time spent in model requests after the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Model speed</dt><ModelSpeedCell speed={snapshot?.modelSpeed} /></div><div><dt>Cost</dt><dd>${number(snapshot?.stats?.cost ?? 0)}</dd></div></dl><div className="session-info-actions"><button type="button" onClick={() => void navigator.clipboard.writeText(sessionPermalink(workspace.id, session.id, undefined, leafEntryId)).then(() => { setSessionLinkCopied(true); window.setTimeout(() => setSessionLinkCopied(false), 1200); })}>{sessionLinkCopied ? <Check size={14} /> : <Link2 size={14} />}{sessionLinkCopied ? "Session URL copied" : "Copy session URL"}</button><div className="chat-width-control" aria-label="Conversation width">{(["compact", "wide", "full"] as const).map((width) => <button className={chatWidth === width ? "active" : ""} title={`${width} conversation width`} onClick={() => selectWidth(width)} key={width}>{width}</button>)}</div></div></div>}</div></div>
     </header>
+    {connectFailures >= connectFailureNoticeLimit && <div className="chat-connection-notice" role="alert"><TriangleAlert size={14} /><span>Cannot reach the Ark Code agent service.</span><span className="chat-connection-notice-detail">Retrying the connection in the background.</span></div>}
     {leafEntryId && <div className="historical-branch-banner"><span>Historical conversation branch</span><SessionReference link={`agent://workspace/${encodeURIComponent(workspace.id)}/session/${encodeURIComponent(session.id)}`}>Open current conversation</SessionReference></div>}
     {subagentListOpen && agentItems.length > 0 && <SubagentList items={agentItems} sessionId={session.id} />}</div>
     <div ref={conversationRef} className={`conversation ${isLoading ? "conversation-loading" : allMessages.length === 0 ? "conversation-empty" : ""}`} onScroll={(event) => updateConversationPosition(event.currentTarget, { fromScroll: true })}>

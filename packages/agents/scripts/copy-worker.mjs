@@ -13,6 +13,8 @@ async function copy(sourceRelative, targetRelative) {
 
 // Every style sheet the frontend imports, in the order of `agents-electron-frontend-module.ts` and
 // `agents-app-v2.tsx`. `tsc` emits JavaScript only, so the assets are copied next to the output.
+// `palette.generated.css` comes first because `agents.css` starts with its `@import`.
+await copy('src/ui/style/palette.generated.css', 'lib/ui/style/palette.generated.css');
 await copy('src/ui/style/tokens.css', 'lib/ui/style/tokens.css');
 await copy('src/ui/style/agents.css', 'lib/ui/style/agents.css');
 await copy('src/ui/style/conversation-parity.css', 'lib/ui/style/conversation-parity.css');

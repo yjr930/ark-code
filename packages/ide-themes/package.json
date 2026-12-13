@@ -14,6 +14,7 @@
     "clean": "tsc -b --clean"
   },
   "dependencies": {
+    "@arkcode/palette": "0.0.0",
     "@theia/core": "1.74.0",
     "@theia/monaco": "1.74.0"
   },

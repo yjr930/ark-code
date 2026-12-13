@@ -19,7 +19,7 @@
  * when they are set. The web archive always uses the tar.gz format.
  */
 import { execFile } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -209,6 +209,75 @@ function reachableNodes(nodes) {
   return reachable;
 }
 
+/**
+ * Collects every symbolic link under a directory as paths relative to that directory.
+ * Windows directory junctions report as symbolic links and are collected as well.
+ */
+function symbolicLinksUnder(directory, base = directory) {
+  const found = [];
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) found.push(relative(base, path));
+    else if (info.isDirectory()) found.push(...symbolicLinksUnder(path, base));
+  }
+  return found;
+}
+
+/**
+ * Fails when the staged tree still holds a symbolic link, so that a link which carries a build host
+ * path never reaches the archive. The released 0.7.0 service archive held such a link, because the
+ * `dereference` option of `cpSync` did not cover a nested link inside a directory that the copy
+ * already followed.
+ */
+export function assertNoSymbolicLinks(directory) {
+  const links = symbolicLinksUnder(directory);
+  if (links.length > 0) {
+    throw new Error(`The staged payload ${directory} still holds symbolic links after the copy: ${links.join(", ")}`);
+  }
+  return directory;
+}
+
+/**
+ * Copies one directory tree and replaces every symbolic link, nested ones included, with a copy of
+ * its target content. The copy resolves each link itself instead of trusting `cpSync` with
+ * `dereference: true`, which kept the nested `.bin/marked` link of `@earendil-works/pi-tui` in the
+ * released 0.7.0 archive while the link target was an absolute path of the build host.
+ * A link whose target does not exist fails with the link path and the target path.
+ */
+export function copyTreeResolvingLinks(source, destination) {
+  copyEntryResolvingLinks(resolve(source), resolve(destination), new Set());
+}
+
+function copyEntryResolvingLinks(source, destination, followedTargets) {
+  const info = lstatSync(source);
+  if (info.isSymbolicLink()) {
+    const target = readlinkSync(source);
+    const absolute = isAbsolute(target) ? target : resolve(dirname(source), target);
+    let real;
+    try {
+      real = realpathSync(absolute);
+    } catch (error) {
+      throw new Error(`The symbolic link ${source} points to the missing target ${target}: ${error.message}`, { cause: error });
+    }
+    if (followedTargets.has(real)) {
+      throw new Error(`The symbolic link ${source} points to ${target}, and the copy already follows that target`);
+    }
+    copyEntryResolvingLinks(real, destination, new Set([...followedTargets, real]));
+    return;
+  }
+  if (info.isDirectory()) {
+    mkdirSync(destination, { recursive: true });
+    for (const entry of readdirSync(source)) copyEntryResolvingLinks(join(source, entry), join(destination, entry), followedTargets);
+    return;
+  }
+  if (!info.isFile()) throw new Error(`The copied dependency holds ${source} with the type ${info.type || "unknown"}, so the copy cannot replace it`);
+  mkdirSync(dirname(destination), { recursive: true });
+  cpSync(source, destination, { force: true });
+  // The copy keeps the executable bits and gives the owner write access, so staging removal works.
+  chmodSync(destination, 0o644 | (info.mode & 0o111));
+}
+
 function isEscaping(relativePath) {
   return !relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
 }
@@ -243,7 +312,7 @@ async function copyServiceModules(staging) {
     if (copied.some((prefix) => entry.target === prefix || entry.target.startsWith(`${prefix}${sep}`))) continue;
     const destination = join(staging, entry.target);
     mkdirSync(dirname(destination), { recursive: true });
-    cpSync(entry.real, destination, { recursive: true, dereference: true, force: true });
+    copyTreeResolvingLinks(entry.real, destination);
     copied.push(entry.target);
   }
   for (const required of [
@@ -315,6 +384,7 @@ async function buildService(options) {
   }
   const moduleCount = await copyServiceModules(staging);
   if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
+  assertNoSymbolicLinks(join(staging, "node_modules"));
 
   const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
   await writeManifest(staging, {

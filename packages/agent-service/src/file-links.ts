@@ -45,6 +45,17 @@ export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId
   // Preserve the supplied spelling until safePath checks private path segments.
   const candidates = [...new Set<string>(paths)];
   const results: Array<FileLink | undefined> = new Array(candidates.length);
+  async function checkCandidate(requested: string, requestedPath: string): Promise<FileLink | undefined> {
+    try {
+      const candidate = await workspaces.safePath(workspace, requestedPath);
+      const stat = await lstat(candidate);
+      const type = stat.isFile() ? "file" : stat.isDirectory() ? "directory" : undefined;
+      if (type) return { input: requested, path: relative(workspaceDirectory, candidate).split(sep).join("/"), type, absolutePath: candidate };
+    } catch {
+      // Unavailable targets remain ordinary message text.
+    }
+    return undefined;
+  }
   let cursor = 0;
   async function worker(): Promise<void> {
     while (cursor < candidates.length) {
@@ -54,10 +65,11 @@ export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId
       try {
         const driveRelative = process.platform === "win32" && /^[a-z]:/i.test(requested) && !isAbsolute(requested);
         const requestedPath = isAbsolute(requested) ? requested : driveRelative ? `${resolve(baseDirectory, requested.slice(0, 2))}${sep}${requested.slice(2)}` : `${baseDirectory}${sep}${requested}`;
-        const candidate = await workspaces.safePath(workspace, requestedPath);
-        const stat = await lstat(candidate);
-        const type = stat.isFile() ? "file" : stat.isDirectory() ? "directory" : undefined;
-        if (type) results[index] = { input: requested, path: relative(workspaceDirectory, candidate).split(sep).join("/"), type, absolutePath: candidate };
+        const bareName = !isAbsolute(requested) && !/[\\/]/.test(requested) && !/^[a-z]:/i.test(requested);
+        let link = await checkCandidate(requested, requestedPath);
+        // A bare name mentioned in a Session whose working directory is a subdirectory may refer to a Workspace-root file.
+        if (!link && bareName && baseDirectory !== workspaceDirectory) link = await checkCandidate(requested, `${workspaceDirectory}${sep}${requested}`);
+        if (link) results[index] = link;
       } catch {
         // Unavailable targets remain ordinary message text.
       }

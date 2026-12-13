@@ -37,6 +37,44 @@ const CLIENT_ID_HEADER = 'X-ArkCode-Client-Id';
 const CLIENT_VERSION_HEADER = 'X-ArkCode-Client-Version';
 const REQUIRES_SERVICE_API_HEADER = 'X-ArkCode-Requires-Service-Api';
 
+/**
+ * Node error codes that mean the service did not answer a request.
+ *
+ * `ETIMEDOUT` covers the request timeout of `AgentServiceHttp` and the snapshot timeouts of the
+ * session streams; the other codes cover a socket that was reset, refused or unresolved.
+ */
+const REACHABILITY_ERROR_CODES: ReadonlySet<string> = new Set([
+    'ETIMEDOUT',
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'EPIPE',
+    'ENOTFOUND',
+    'EHOSTUNREACH'
+]);
+
+/** Status message reported while the service answers `/api/health` but no session request. */
+export const SESSION_REQUEST_FAILURE_MESSAGE = 'The Ark Code agent service is not responding to session requests.';
+
+/** At most one degradation from a session-level failure within this interval. */
+const REQUEST_FAILURE_THROTTLE_MS = 10_000;
+
+/**
+ * True when a session-level failure means the service stopped answering requests.
+ *
+ * A transport failure carries status `0`. A `401` answer stays with the unauthorized handling of
+ * the probe, and any other status means the service answered, so the phase stays `connected`.
+ */
+export function isSessionRequestReachabilityFailure(error: unknown): boolean {
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    if (typeof code !== 'string' || !REACHABILITY_ERROR_CODES.has(code)) {
+        return false;
+    }
+    if (error instanceof AgentServiceHttpError) {
+        return error.statusCode === 0;
+    }
+    return true;
+}
+
 export type AgentServiceChangeReason = 'probe' | 'connect' | 'disconnect' | 'start' | 'stop';
 
 export interface AgentServiceConnectionChange {
@@ -101,6 +139,10 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     protected pendingOperations = 0;
     protected generation = 0;
     protected disposed = false;
+    /** Set while the reported phase is `unreachable` because of a session-level failure. */
+    protected degradedByRequest = false;
+    /** Time of the last degradation, so repeated failures leave the phase in place. */
+    protected requestFailureAt = 0;
 
     constructor() {
         this.home = resolveAgentServiceHome();
@@ -192,6 +234,54 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     async getStatus(): Promise<AgentServiceStatus> {
         await this.ready();
         return this.probe();
+    }
+
+    /**
+     * Reports a failed session-level request.
+     *
+     * `/api/health` answers while the service process is alive, so a service that cannot serve
+     * session requests still looked `connected` to the shell. A transport failure now drops the
+     * reported phase to `unreachable` together with a message; the next successful probe or
+     * request restores `connected`. One degradation happens at most every ten seconds, and a
+     * degraded phase stays in place until it recovers.
+     */
+    reportRequestFailure(error: unknown): void {
+        if (this.disposed || !isSessionRequestReachabilityFailure(error)) {
+            return;
+        }
+        if (this.statusValue.phase !== 'connected') {
+            return;
+        }
+        const now = Date.now();
+        if (now - this.requestFailureAt < REQUEST_FAILURE_THROTTLE_MS) {
+            return;
+        }
+        this.requestFailureAt = now;
+        this.degradedByRequest = true;
+        console.warn(`[agent-service] a session request did not reach the service: ${describeError(error)}`);
+        this.applyStatus({
+            ...this.statusValue,
+            phase: 'unreachable',
+            error: SESSION_REQUEST_FAILURE_MESSAGE,
+            updatedAt: now
+        }, 'probe');
+    }
+
+    /** Reports a successful session request and clears a phase degraded by a failed one. */
+    reportRequestSuccess(): void {
+        if (this.disposed || !this.degradedByRequest) {
+            return;
+        }
+        this.degradedByRequest = false;
+        if (this.statusValue.phase !== 'unreachable') {
+            return;
+        }
+        this.applyStatus({
+            ...this.statusValue,
+            phase: 'connected',
+            error: undefined,
+            updatedAt: Date.now()
+        }, 'probe');
     }
 
     async connect(input: AgentServiceConnectInput): Promise<AgentServiceStatus> {
@@ -490,6 +580,9 @@ export class AgentServiceConnection implements BackendApplicationContribution {
 
     protected applyStatus(next: AgentServiceStatus, reason: AgentServiceChangeReason, force = false): void {
         const previous = this.statusValue;
+        // Any status that reaches `connected` comes from a successful probe or request, so the
+        // degradation of a failed session request ends here.
+        this.degradedByRequest = next.phase === 'connected' ? false : this.degradedByRequest;
         this.statusValue = { ...next, workspace: previous.workspace };
         const changed = previous.phase !== next.phase
             || previous.url !== next.url

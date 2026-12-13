@@ -6,6 +6,16 @@
  * <home>/run/arkcode.json, the service log lives in <home>/logs/arkcode.log, and the health check
  * targets https://127.0.0.1:<port>/api/health with the self-signed service certificate.
  *
+ * The stop command owns the configured TCP port. It stops the recorded pid, then stops every other
+ * listener on that port (netstat on Windows, lsof elsewhere), waits up to 5 s for the port to become
+ * free, and exits nonzero with the surviving pids when the port stays bound. The state file is
+ * removed only after the port is free. Both start paths clear a listener that holds the port while
+ * /api/health does not answer, and they stop with a failure instead of spawning a second service
+ * process on the same port.
+ *
+ * The service log rotates before an append when it exceeds 20 * 1024 * 1024 bytes. The current file
+ * moves to arkcode.log.1 and the earlier files shift to arkcode.log.2 and arkcode.log.3.
+ *
  * `desktop` delegates to the unchanged desktop development launcher at
  * app/scripts/arkcode-dev/arkcode.mjs. The service commands never call the desktop launcher.
  *
@@ -79,6 +89,9 @@ const logsDir = join(home, 'logs');
 const logPath = join(logsDir, 'arkcode.log');
 const defaultPort = 8444;
 const startTimeoutMs = 30000;
+const maxLogFileBytes = 20 * 1024 * 1024;
+const logArchiveCount = 3;
+const portReleaseTimeoutMs = 5000;
 
 const helpText = `Ark Code agent service
 
@@ -444,6 +457,118 @@ async function waitForExit(pid, timeoutMilliseconds) {
     return !isAlive(pid);
 }
 
+/** Describes a pid list for lifecycle messages. */
+function describePids(pids) {
+    return pids.length === 1 ? `pid ${pids[0]}` : `pids ${pids.join(', ')}`;
+}
+
+/**
+ * Returns the deduplicated pids that listen on one TCP port. Windows reads netstat rows whose local
+ * address ends with :<port> and whose state is LISTENING; other platforms read lsof and report no
+ * listener when lsof is unavailable.
+ */
+function findPortListeners(port) {
+    const numericPort = Number(port);
+    if (!Number.isInteger(numericPort) || numericPort < 1 || numericPort > 65535) {
+        return [];
+    }
+    const addressSuffix = `:${numericPort}`;
+    const found = new Set();
+    if (isWindows) {
+        const result = spawnSync('netstat', ['-ano', '-p', 'TCP'], {
+            encoding: 'utf8',
+            timeout: 15000,
+            windowsHide: true,
+            maxBuffer: 16 * 1024 * 1024,
+        });
+        if (result.error || typeof result.stdout !== 'string') {
+            return [];
+        }
+        for (const line of result.stdout.split(/\r?\n/)) {
+            const columns = line.trim().split(/\s+/);
+            if (columns.length < 5 || columns[3].toUpperCase() !== 'LISTENING') {
+                continue;
+            }
+            if (!columns[1].endsWith(addressSuffix)) {
+                continue;
+            }
+            const pid = Number(columns[4]);
+            if (Number.isInteger(pid) && pid > 0) {
+                found.add(pid);
+            }
+        }
+        return [...found];
+    }
+    const result = spawnSync('lsof', ['-nP', `-iTCP:${numericPort}`, '-sTCP:LISTEN', '-t'], {
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true,
+    });
+    if (result.error || typeof result.stdout !== 'string') {
+        return [];
+    }
+    for (const token of result.stdout.split(/\s+/)) {
+        const pid = Number(token);
+        if (Number.isInteger(pid) && pid > 0) {
+            found.add(pid);
+        }
+    }
+    return [...found];
+}
+
+/** Stops one process tree with the command path that the stop command uses. */
+async function killServiceProcessTree(pid) {
+    if (isWindows) {
+        const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            encoding: 'utf8',
+            timeout: 15000,
+            windowsHide: true,
+        });
+        await waitForExit(pid, 5000);
+        return result.error ?? null;
+    }
+    signalProcessGroup(pid, 'SIGTERM');
+    if (!(await waitForExit(pid, 5000))) {
+        signalProcessGroup(pid, 'SIGKILL');
+        await waitForExit(pid, 2000);
+    }
+    return null;
+}
+
+/** Polls the port listeners until the port is free and returns the surviving pids. */
+async function waitForPortRelease(port, timeoutMilliseconds = portReleaseTimeoutMs) {
+    const deadline = Date.now() + timeoutMilliseconds;
+    while (Date.now() < deadline) {
+        if (findPortListeners(port).length === 0) {
+            return [];
+        }
+        await delay(200);
+    }
+    return findPortListeners(port);
+}
+
+/**
+ * Clears listeners that hold a port while /api/health does not answer, so a start cannot create a
+ * second service process on the same port. Returns the pids that still hold the port.
+ */
+async function clearStalePortListeners(port, url) {
+    const listeners = findPortListeners(port);
+    if (listeners.length === 0) {
+        return { killed: [], remaining: [] };
+    }
+    process.stdout.write(`Warning: port ${port} is held by ${describePids(listeners)} while ${url}/api/health does not answer.\n`);
+    const killed = [];
+    for (const listenerPid of listeners) {
+        if (!isAlive(listenerPid)) {
+            continue;
+        }
+        await killServiceProcessTree(listenerPid);
+        killed.push(listenerPid);
+        process.stdout.write(`Stopped stale service process ${listenerPid} holding port ${port}.\n`);
+    }
+    return { killed, remaining: await waitForPortRelease(port) };
+}
+
 /** Waits for /api/health to report the expected version and serviceApi. */
 async function waitForExpectedHealth(port, expected, timeoutMilliseconds = 30000) {
     const deadline = Date.now() + timeoutMilliseconds;
@@ -639,6 +764,31 @@ function logTailMessage(lineCount = 30) {
     return text ? `Last log lines:\n${text}\n` : '';
 }
 
+/**
+ * Rotates a log file before an append. A file larger than maxLogFileBytes moves to <path>.1, the
+ * earlier archives shift by one, and at most logArchiveCount archives stay on disk.
+ */
+function prepareLogFile(path) {
+    try {
+        if (!existsSync(path) || statSync(path).size <= maxLogFileBytes) {
+            return;
+        }
+        for (let index = logArchiveCount; index >= 1; index -= 1) {
+            const source = index === 1 ? path : `${path}.${index - 1}`;
+            const target = `${path}.${index}`;
+            if (!existsSync(source)) {
+                continue;
+            }
+            if (existsSync(target)) {
+                unlinkSync(target);
+            }
+            renameSync(source, target);
+        }
+    } catch (error) {
+        process.stderr.write(`arkcode: cannot rotate the log ${path}: ${error.message}\n`);
+    }
+}
+
 function reportStarted({ pid, url, alreadyRunning = false }) {
     const lines = [
         alreadyRunning ? 'arkcode is already running and healthy.' : 'arkcode started.',
@@ -676,8 +826,13 @@ async function startService(context) {
     if (state) {
         removeStateFile();
     }
+    const stale = await clearStalePortListeners(config.port, url);
+    if (stale.remaining.length > 0) {
+        fail(`Port ${config.port} is still held by ${describePids(stale.remaining)}; the service was not started. See ${logPath}`);
+    }
 
     mkdirSync(logsDir, { recursive: true });
+    prepareLogFile(logPath);
     const logHandle = openSync(logPath, 'a');
     let child;
     try {
@@ -731,14 +886,34 @@ function signalProcessGroup(pid, signal) {
 }
 
 async function stopService() {
+    const config = readConfig();
+    const port = config.port;
     const state = readState();
     if (!state) {
-        const config = readConfig();
-        if (await checkHealth(config.port)) {
-            process.stdout.write(`arkcode is healthy at ${serviceUrl(config.port)} but has no state file at ${statePath}.\n`);
-        } else {
-            process.stdout.write('arkcode is already stopped.\n');
+        const listeners = findPortListeners(port);
+        if (listeners.length === 0) {
+            if (await checkHealth(port)) {
+                process.stdout.write(`arkcode is healthy at ${serviceUrl(port)} but has no state file at ${statePath}.\n`);
+            } else {
+                process.stdout.write('arkcode is already stopped.\n');
+            }
+            return;
         }
+        process.stdout.write(`No state file at ${statePath}; port ${port} is held by ${describePids(listeners)}.\n`);
+        const handled = new Set();
+        for (const listenerPid of listeners) {
+            if (handled.has(listenerPid) || !isAlive(listenerPid)) {
+                continue;
+            }
+            handled.add(listenerPid);
+            await killServiceProcessTree(listenerPid);
+            process.stdout.write(`Stopped stale service process ${listenerPid} holding port ${port}.\n`);
+        }
+        const remaining = await waitForPortRelease(port);
+        if (remaining.length > 0) {
+            fail(`Port ${port} is still held by ${describePids(remaining)}. ${logTailMessage(20)}`);
+        }
+        process.stdout.write(`arkcode stopped. Port ${port} is free.\n`);
         return;
     }
 
@@ -746,33 +921,42 @@ async function stopService() {
     if (!Number.isInteger(pid) || pid <= 1) {
         fail(`State file ${statePath} has an invalid pid: ${state.pid}`);
     }
-    if (!isAlive(pid)) {
-        removeStateFile();
+    const recordedAlive = isAlive(pid);
+    if (recordedAlive) {
+        process.stdout.write(`Stopping arkcode (pid ${pid})...\n`);
+        const killError = await killServiceProcessTree(pid);
+        if (killError) {
+            fail(`taskkill failed: ${killError.message}`);
+        }
+        if (isAlive(pid)) {
+            fail(`Process ${pid} is still running. State file ${statePath} was kept. ${logTailMessage(20)}`);
+        }
+    }
+
+    const handled = new Set(recordedAlive ? [pid] : []);
+    for (const listenerPid of findPortListeners(port)) {
+        if (handled.has(listenerPid) || !isAlive(listenerPid)) {
+            continue;
+        }
+        handled.add(listenerPid);
+        await killServiceProcessTree(listenerPid);
+        process.stdout.write(`Stopped stale service process ${listenerPid} holding port ${port}.\n`);
+    }
+
+    const remaining = await waitForPortRelease(port);
+    if (remaining.length > 0) {
+        fail(`Port ${port} is still held by ${describePids(remaining)}. State file ${statePath} was kept. ${logTailMessage(20)}`);
+    }
+    removeStateFile();
+    if (recordedAlive) {
+        process.stdout.write(`arkcode stopped (pid ${pid}).\n`);
+        return;
+    }
+    if (handled.size === 0) {
         process.stdout.write(`arkcode is already stopped. Removed stale state file ${statePath}.\n`);
         return;
     }
-
-    process.stdout.write(`Stopping arkcode (pid ${pid})...\n`);
-    if (isWindows) {
-        const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8' });
-        if (result.error) {
-            fail(`taskkill failed: ${result.error.message}`);
-        }
-        await waitForExit(pid, 5000);
-    } else {
-        signalProcessGroup(pid, 'SIGTERM');
-        const terminated = await waitForExit(pid, 5000);
-        if (!terminated) {
-            signalProcessGroup(pid, 'SIGKILL');
-            await waitForExit(pid, 2000);
-        }
-    }
-
-    if (isAlive(pid)) {
-        fail(`Process ${pid} is still running. State file ${statePath} was kept. ${logTailMessage(20)}`);
-    }
-    removeStateFile();
-    process.stdout.write(`arkcode stopped (pid ${pid}).\n`);
+    process.stdout.write(`arkcode stopped. Removed stale state file ${statePath} and released port ${port}.\n`);
 }
 
 function runNpmScript(script) {
@@ -1159,8 +1343,12 @@ async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000) 
     }
 }
 
-/** Starts an installed agent-service release, records the state file and returns its pid. */
-function startInstalledService(context, releaseDirectory, config) {
+/**
+ * Starts an installed agent-service release, records the state file and returns its pid.
+ * A listener that holds the port without answering /api/health is stopped first, and the function
+ * throws when the port stays bound.
+ */
+async function startInstalledService(context, releaseDirectory, config) {
     const entry = join(releaseDirectory, 'dist', 'index.js');
     if (!existsSync(entry)) {
         throw new Error(`The agent service build is missing at ${entry}.`);
@@ -1170,7 +1358,12 @@ function startInstalledService(context, releaseDirectory, config) {
     if (webDirectory && existsSync(join(webDirectory, 'index.html'))) {
         environment.ARKCODE_WEB_DIR = webDirectory;
     }
+    const stale = await clearStalePortListeners(config.port, serviceUrl(config.port));
+    if (stale.remaining.length > 0) {
+        throw new Error(`Port ${config.port} is still held by ${describePids(stale.remaining)}; agent service ${releaseDirectory} was not started. See ${logPath}`);
+    }
     mkdirSync(logsDir, { recursive: true });
+    prepareLogFile(logPath);
     const logHandle = openSync(logPath, 'a');
     let child;
     try {
@@ -1284,7 +1477,7 @@ async function switchAgentService({ context, jobId, action, targetVersion, targe
     try {
         const stopped = await stopOldService(context, config, log);
         oldStopped = stopped.stopped;
-        const started = startInstalledService(context, targetPath, config);
+        const started = await startInstalledService(context, targetPath, config);
         startedPid = started.pid;
         await log(`Started agent service ${targetVersion} (pid ${startedPid}).`);
         await setJobPhase(prefix, jobId, 'health-check');
@@ -1336,7 +1529,7 @@ async function switchAgentService({ context, jobId, action, targetVersion, targe
         let rollbackStartedPid = null;
         try {
             const rollbackManifest = await readManifest(rollbackPath);
-            const rollback = startInstalledService(context, rollbackPath, config);
+            const rollback = await startInstalledService(context, rollbackPath, config);
             rollbackStartedPid = rollback.pid;
             await log(`Started rollback agent service ${rollbackVersion} (pid ${rollbackStartedPid}).`);
             await setJobPhase(prefix, jobId, 'health-check');
@@ -1978,6 +2171,7 @@ async function checkComponentUpdate(context, options) {
 function spawnUpdater(prefix, jobId) {
     const log = jobLogPath(prefix, jobId);
     mkdirSync(dirname(log), { recursive: true });
+    prepareLogFile(log);
     const logHandle = openSync(log, 'a');
     let child;
     try {

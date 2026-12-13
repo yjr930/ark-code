@@ -81,7 +81,7 @@ import type {
 import type { QuestionAnswer } from '../common/questions';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../common/agent-terminals';
 import type { AgentServiceConnection, AgentServiceConnectionChange } from './agent-service/connection';
-import { AgentServiceHttpError } from './agent-service/http';
+import { AgentServiceHttpError, type AgentServiceHttp } from './agent-service/http';
 import { withConversation } from './agent-service/preferences';
 import { AgentServiceClient } from './agent-service/service-client';
 import { readSessionSnapshot, SessionStream } from './agent-service/session-stream';
@@ -91,6 +91,8 @@ import type { ServiceSessionMetadata } from './agent-service/types';
 
 const STATUS_POLL_INTERVAL_MS = 1_000;
 const AUTH_POLL_INTERVAL_MS = 1_000;
+/** At most one `warning` frame for a failing statuses poll within this interval. */
+const STATUS_POLL_WARNING_INTERVAL_MS = 30_000;
 
 /**
  * RPC facade of one Theia frontend connection.
@@ -109,6 +111,8 @@ export class AgentsBackendService implements AgentsService {
     protected readonly authPolling = new Set<string>();
     protected statusTimer: NodeJS.Timeout | undefined;
     protected statusPolling = false;
+    /** Time of the last `warning` frame of a failing statuses poll, so the shell is not flooded. */
+    protected statusWarningAt = 0;
     /** Component change pump of this window; it polls while the maintenance view is open. */
     protected componentsWatching = false;
     protected componentsUnsubscribe: (() => void) | undefined;
@@ -166,7 +170,7 @@ export class AgentsBackendService implements AgentsService {
                 groups: []
             };
         }
-        const api = new AgentServiceClient(http);
+        const api = this.clientFor(http);
         const [workspaces, settings] = await Promise.all([
             api.listWorkspaces(),
             api.getGlobalSettings()
@@ -280,7 +284,12 @@ export class AgentsBackendService implements AgentsService {
      */
     fetchSessionSnapshot(id: string): Promise<AgentSnapshot> {
         const workspaceId = this.boundWorkspaceId();
-        return readSessionSnapshot(() => this.connection.requireHttp(), workspaceId, id);
+        return readSessionSnapshot(
+            () => this.connection.requireHttp(),
+            workspaceId,
+            id,
+            error => this.connection.reportRequestFailure(error)
+        );
     }
 
     async closeSession(id: string): Promise<void> {
@@ -909,7 +918,7 @@ export class AgentsBackendService implements AgentsService {
         if (!http || this.connection.currentStatus.phase !== 'connected') {
             return;
         }
-        this.componentsUnsubscribe = new AgentServiceClient(http).subscribeComponents(change => {
+        this.componentsUnsubscribe = this.clientFor(http).subscribeComponents(change => {
             if (this.disposed) {
                 return;
             }
@@ -937,15 +946,40 @@ export class AgentsBackendService implements AgentsService {
         }
         this.statusPolling = true;
         try {
-            const sessions = await new AgentServiceClient(http).listStatuses(workspace.id);
+            const sessions = await this.clientFor(http).listStatuses(workspace.id);
             if (!this.disposed && this.workspaceValue?.id === workspace.id && this.connection.currentStatus.phase === 'connected') {
                 this.emit({ type: 'status', sessions });
             }
         } catch (error) {
-            console.warn(`[agent-service] session status poll failed: ${error instanceof Error ? error.message : String(error)}`);
+            const message = error instanceof Error ? error.message : String(error);
+            console.warn(`[agent-service] session status poll failed: ${message}`);
+            // A stalled statuses feed used to stop at the log. A transport failure now degrades the
+            // reported phase, so the shell leaves the connected view and shows the offline panel;
+            // the next successful health probe restores the phase and closes that panel again.
+            this.connection.reportRequestFailure(error);
+            this.reportStatusPollFailure(message);
         } finally {
             this.statusPolling = false;
         }
+    }
+
+    /**
+     * Emits a throttled `warning` frame for a poll failure the phase change did not report.
+     *
+     * The `warning` frame has no clearing counterpart, so a transport failure uses the phase
+     * change above instead; only a service error that leaves the phase `connected` needs the
+     * frame, and it then waits for a snapshot or for the user to dismiss the banner.
+     */
+    protected reportStatusPollFailure(message: string): void {
+        if (this.disposed || this.connection.currentStatus.phase !== 'connected') {
+            return;
+        }
+        const now = Date.now();
+        if (now - this.statusWarningAt < STATUS_POLL_WARNING_INTERVAL_MS) {
+            return;
+        }
+        this.statusWarningAt = now;
+        this.emit({ type: 'warning', message: `The Ark Code agent service connection did not answer the session status poll: ${message}` });
     }
 
     protected startAuthPolling(flowId: string): void {
@@ -992,7 +1026,7 @@ export class AgentsBackendService implements AgentsService {
         }
         this.authPolling.add(flowId);
         try {
-            const flow = await new AgentServiceClient(http).getSubscriptionLogin(flowId);
+            const flow = await this.clientFor(http).getSubscriptionLogin(flowId);
             if (this.connection.currentStatus.phase !== 'connected') {
                 return;
             }
@@ -1029,7 +1063,16 @@ export class AgentsBackendService implements AgentsService {
     // ----- Helpers -----------------------------------------------------------------------
 
     protected api(): AgentServiceClient {
-        return new AgentServiceClient(this.connection.requireHttp());
+        return this.clientFor(this.connection.requireHttp());
+    }
+
+    /** Service client whose transport failures reach the connection watchdog of this IDE. */
+    protected clientFor(http: AgentServiceHttp): AgentServiceClient {
+        return new AgentServiceClient(
+            http,
+            error => this.connection.reportRequestFailure(error),
+            () => this.connection.reportRequestSuccess()
+        );
     }
 
     protected boundWorkspaceId(): string {
@@ -1060,7 +1103,12 @@ export class AgentsBackendService implements AgentsService {
     protected sessionStream(id: string): SessionStream {
         let stream = this.sessions.get(id);
         if (!stream) {
-            stream = new SessionStream(id, () => this.connection.requireHttp(), frame => this.emit(frame));
+            stream = new SessionStream(
+                id,
+                () => this.connection.requireHttp(),
+                frame => this.emit(frame),
+                error => this.connection.reportRequestFailure(error)
+            );
             this.sessions.set(id, stream);
         }
         return stream;

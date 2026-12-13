@@ -2,7 +2,7 @@ import { api } from "./api";
 import { fileLocation } from "./permalinks";
 import { cacheResolvedFileLinks, readPersistedFileLinks } from "./session-cache";
 import { FILE_LINK_ATTRIBUTE, FILE_LINK_ICON_CLASS, FILE_LINK_ICON_PATH, FILE_LINK_KIND_ATTRIBUTE, FILE_LINK_PATH_ATTRIBUTE } from "../../agents/src/common/file-link-rules";
-import { deferFileLinks, FILE_LINK_DELAY_MS, FileLinkResolver, FileLinkWorkQueue, FileLinkTextSnapshot, localFileHref, type CancelFileLinkWork, type FilePathToken, type ResolvedFileLink } from "./file-links";
+import { deferFileLinks, FILE_LINK_DELAY_MS, FileLinkResolver, FileLinkWorkQueue, FileLinkTextSnapshot, FilePathScanner, localFileHref, type CancelFileLinkWork, type FilePathToken, type ResolvedFileLink } from "./file-links";
 
 const resolver = new FileLinkResolver((workspaceId, paths, basePath) => api.resolveFileLinks(workspaceId, paths, basePath), { persist: (links) => cacheResolvedFileLinks(links) });
 const work = new FileLinkWorkQueue((run) => {
@@ -34,6 +34,8 @@ interface TextScan {
   batch?: { candidates: Candidate[]; waiting: number; writeIndex: number };
 }
 const skipped = new Set(["PRE", "IMG", "SVG", "MATH", "SCRIPT", "STYLE", "TEXTAREA", "BUTTON", "INPUT", "SELECT", "VIDEO", "AUDIO"]);
+/** Scanner steps one idle run performs before it yields; each step examines at most FILE_LINK_SCAN_CHARS characters. */
+const PREFETCH_SCAN_STEPS = 32;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 /** The trailing marker of a file link; the anchor title carries the tooltip. */
@@ -74,6 +76,9 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
   let text: TextScan | undefined;
   let anchorScan: { anchor: HTMLAnchorElement; cursor: Node | null } | undefined;
   const valid = (node: Node) => !cancelled && article.isConnected && node.isConnected && article.contains(node);
+  interface PrefetchScan { cursor: Node | null; scanner?: FilePathScanner; inputs: Set<string>; restarts: number }
+  let prefetch: PrefetchScan | undefined;
+  let prefetchJob: CancelFileLinkWork | undefined;
   function queueWrite(write: () => void) {
     let cancel: CancelFileLinkWork;
     cancel = work.enqueue(() => { writes.delete(cancel); if (!cancelled) write(); return true; });
@@ -87,6 +92,18 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
       pending.delete(cancel);
       if (!cancelled) receive(result);
     });
+    if (!completed) pending.add(cancel);
+  }
+  /**
+   * Queue one candidate without a delivery callback. The prefetch and the write scan build the same
+   * resolver entries, so the resolver sends one transport request per article instead of one per node.
+   */
+  function prefetchLookup(input: string, seen: Set<string>) {
+    if (seen.has(input)) return;
+    seen.add(input);
+    let completed = false;
+    let cancel: CancelFileLinkWork = () => {};
+    cancel = resolver.request(workspaceId, basePath, input, () => { completed = true; pending.delete(cancel); });
     if (!completed) pending.add(cancel);
   }
   function setLink(anchor: HTMLAnchorElement, result: ResolvedFileLink) {
@@ -119,6 +136,53 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
       next = next.parentNode;
     }
     return null;
+  }
+  /**
+   * Read the whole article once and queue every candidate before the write scan starts. The pass reads
+   * node data only; the tracked scanner keeps each idle run bounded and the normal scan joins the same
+   * resolver entries, so the resolver's poke batches the article into one transport request.
+   */
+  function prefetchStep(): boolean {
+    const state = prefetch;
+    if (!state || cancelled) { prefetch = undefined; return true; }
+    let remaining = PREFETCH_SCAN_STEPS;
+    while (remaining > 0) {
+      remaining -= 1;
+      if (state.scanner) {
+        if (state.scanner.done) state.scanner = undefined;
+        else {
+          for (const token of state.scanner.step()) prefetchLookup(token.input, state.inputs);
+          continue;
+        }
+      }
+      const node = state.cursor;
+      if (!node || !valid(node)) {
+        // React may replace the article content after this effect ran; restart the pass a bounded number of times.
+        if (article.isConnected && state.restarts < 3 && article.firstChild) {
+          state.restarts += 1;
+          state.cursor = article.firstChild;
+          continue;
+        }
+        prefetch = undefined;
+        return true;
+      }
+      if (node instanceof HTMLElement && node.tagName === "A") {
+        state.cursor = advance(node, true);
+        continue;
+      }
+      if (node instanceof Element && skipped.has(node.tagName)) {
+        state.cursor = advance(node, true);
+        continue;
+      }
+      state.cursor = advance(node);
+      if (node instanceof Text && node.length) state.scanner = new FilePathScanner(node.data, node.parentElement?.tagName === "CODE");
+    }
+    return false;
+  }
+  function startPrefetch() {
+    if (prefetch || cancelled) return;
+    prefetch = { cursor: article.firstChild, inputs: new Set(), restarts: 0 };
+    prefetchJob = work.enqueue(() => prefetchStep());
   }
   function scheduleScan() {
     if (cancelled || scanQueued) return;
@@ -271,12 +335,14 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
     if (started) return;
     delay?.();
     delay = undefined;
-    if (visible) delay = deferFileLinks(() => { started = true; scheduleScan(); }, undefined, Math.max(0, FILE_LINK_DELAY_MS - (performance.now() - committedAt)));
+    if (visible) delay = deferFileLinks(() => { started = true; startPrefetch(); scheduleScan(); }, undefined, Math.max(0, FILE_LINK_DELAY_MS - (performance.now() - committedAt)));
   });
   return () => {
     cancelled = true;
     unobserve();
     delay?.();
+    prefetch = undefined;
+    prefetchJob?.();
     scanCancel?.();
     text?.observer.disconnect();
     for (const cancel of writes) cancel();

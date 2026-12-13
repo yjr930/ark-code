@@ -1,6 +1,8 @@
 import * as React from '@theia/core/shared/react';
 import type { AgentMessage, AgentSnapshot, ExtensionsResponse, FileSearchEntry, QueuedMessage, SessionInfo, SessionModelOption, SkillsResponse } from '../../common/agents-types';
 import { AgentsClientStore, useAgentsSession } from '../client/agents-client';
+import { thinkingLevelLabel } from '../controls/level-labels';
+import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import { readStored, useAgentsUi, writeStored } from '../platform';
 import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, revokeAttachmentPreview, type PendingAttachment } from './attachments';
@@ -51,6 +53,19 @@ const builtinCommandSuggestions: ComposerSuggestion[] = [
     { id: 'command:compact', label: 'compact', detail: 'Compact the session context now', insert: '/compact', icon: 'archive' },
     { id: 'command:reload', label: 'reload', detail: 'Reload extensions, MCP, skills, and project context', insert: '/reload', icon: 'refresh' }
 ];
+
+/**
+ * The thinking menu keeps the empty `Default` entry, the current value that the model list does not
+ * offer, and every level the session reports. The trigger and the menu read the same label, so the
+ * capitalisation lives in the shared level label instead of in the style sheet.
+ */
+function thinkingSelectOptions(current: string, levels: readonly string[]): PopoverSelectOption[] {
+    const options: PopoverSelectOption[] = [];
+    if (!current) options.push({ value: '', label: 'Default' });
+    else if (!levels.includes(current)) options.push({ value: current, label: thinkingLevelLabel(current) });
+    for (const level of levels) options.push({ value: level, label: thinkingLevelLabel(level) });
+    return options;
+}
 
 const compactCommandPattern = /^\/compact(?:\s+([\s\S]*))?$/;
 const reloadCommandPattern = /^\/reload(?:\s+([\s\S]*))?$/;
@@ -1910,20 +1925,16 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                     </div>
                 </div>}
             </div>
-            <label className="arkcode-agents-runtime-select arkcode-agents-thinking-select">
-                <span className="arkcode-agents-sr-only">Session thinking level</span>
-                <select
-                    value={snapshot?.thinkingLevel || ''}
-                    aria-label="Session thinking level"
-                    onChange={event => {
-                        void client.setThinkingLevel(sessionId, event.currentTarget.value).catch(() => undefined);
-                    }}
-                >
-                    {!snapshot?.thinkingLevel && <option value="">Default</option>}
-                    {snapshot?.thinkingLevel && !thinkingLevels.includes(snapshot.thinkingLevel) && <option value={snapshot.thinkingLevel}>{snapshot.thinkingLevel}</option>}
-                    {thinkingLevels.map(level => <option value={level} key={level}>{level}</option>)}
-                </select>
-            </label>
+            <PopoverSelect
+                className="arkcode-agents-thinking-select"
+                ariaLabel="Session thinking level"
+                value={snapshot?.thinkingLevel || ''}
+                options={thinkingSelectOptions(snapshot?.thinkingLevel || '', thinkingLevels)}
+                direction="up"
+                onChange={value => {
+                    void client.setThinkingLevel(sessionId, value).catch(() => undefined);
+                }}
+            />
             <span className="arkcode-agents-composer-hint">Enter to send · Shift+Enter for a new line · @ files · / skills · $ MCP</span>
             <span className="arkcode-agents-composer-actions">
                 <button type="submit" className="arkcode-agents-send-button" title={active ? 'Send follow-up' : 'Send'} aria-label={active ? 'Send follow-up' : 'Send'} disabled={!canSend}>

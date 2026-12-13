@@ -1,10 +1,25 @@
 import * as React from 'react';
 import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
+import { thinkingLevelLabel } from '../controls/level-labels';
+import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+/** The queue modes of steering and follow-up messages; the two Agent default controls share them. */
+const QUEUE_MODE_OPTIONS: PopoverSelectOption[] = [
+    { value: 'all', label: 'All queued' },
+    { value: 'one-at-a-time', label: 'One at a time' }
+];
+
+/** The placeholder row keeps the wording of the unset state; the trigger repeats it while no retention is stored. */
+const CACHE_RETENTION_OPTIONS: PopoverSelectOption[] = [
+    { value: '', label: 'Select a retention…', disabled: true },
+    { value: 'short', label: 'short' },
+    { value: 'long', label: 'long' }
+];
 
 export function closestThinkingLevel(levels: readonly GlobalSettings['thinkingLevel'][] | undefined, requested: GlobalSettings['thinkingLevel']): GlobalSettings['thinkingLevel'] {
     const supported = levels?.length ? levels : THINKING_LEVELS;
@@ -395,24 +410,30 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             {settings && <div className="arkcode-agents-settings-form">
                 <div className="arkcode-agents-settings-row">
                     <Field label="Steering messages">
-                        <select value={steeringMode} disabled={defaultsBusy} onChange={event => {
-                            const value = event.target.value as typeof steeringMode;
-                            setSteeringMode(value);
-                            void saveDefaults({ steeringMode: value }, 'Steering mode saved.');
-                        }}>
-                            <option value="all">All queued</option>
-                            <option value="one-at-a-time">One at a time</option>
-                        </select>
+                        <PopoverSelect
+                            ariaLabel="Steering messages"
+                            value={steeringMode}
+                            options={QUEUE_MODE_OPTIONS}
+                            disabled={defaultsBusy}
+                            onChange={value => {
+                                const next = value as typeof steeringMode;
+                                setSteeringMode(next);
+                                void saveDefaults({ steeringMode: next }, 'Steering mode saved.');
+                            }}
+                        />
                     </Field>
                     <Field label="Follow-up messages">
-                        <select value={followUpMode} disabled={defaultsBusy} onChange={event => {
-                            const value = event.target.value as typeof followUpMode;
-                            setFollowUpMode(value);
-                            void saveDefaults({ followUpMode: value }, 'Follow-up mode saved.');
-                        }}>
-                            <option value="all">All queued</option>
-                            <option value="one-at-a-time">One at a time</option>
-                        </select>
+                        <PopoverSelect
+                            ariaLabel="Follow-up messages"
+                            value={followUpMode}
+                            options={QUEUE_MODE_OPTIONS}
+                            disabled={defaultsBusy}
+                            onChange={value => {
+                                const next = value as typeof followUpMode;
+                                setFollowUpMode(next);
+                                void saveDefaults({ followUpMode: next }, 'Follow-up mode saved.');
+                            }}
+                        />
                     </Field>
                 </div>
                 <div className="arkcode-agents-settings-toggle-list">
@@ -434,11 +455,14 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
         <SectionShell icon="clock" title="Prompt cache retention" description="How long a provider keeps the prompt cache entry each model request writes. A session can override this value in its information panel.">
             <div className="arkcode-agents-settings-form">
                 <Field label="Default retention" hint="Sent with every model request that has no session override.">
-                    <select value={cacheRetention ?? ''} disabled={retentionBusy} onChange={event => saveCacheRetention(event.target.value as CacheRetentionValue)}>
-                        <option value="" disabled>Select a retention…</option>
-                        <option value="short">short</option>
-                        <option value="long">long</option>
-                    </select>
+                    <PopoverSelect
+                        ariaLabel="Default retention"
+                        value={cacheRetention ?? ''}
+                        options={CACHE_RETENTION_OPTIONS}
+                        placeholder="Select a retention…"
+                        disabled={retentionBusy}
+                        onChange={value => saveCacheRetention(value as CacheRetentionValue)}
+                    />
                 </Field>
                 <div className="arkcode-agents-settings-actions">
                     {retentionBusy && <span className="arkcode-agents-settings-muted">Saving…</span>}
@@ -555,20 +579,30 @@ function AuthFlowView(props: { flow: SubscriptionAuthFlow; service: AgentsSettin
                 .then(() => setValue(''), reason => setError(errorText(reason)))
                 .finally(() => setBusy(false));
         }}>
-            <label>{prompt.message}
-                {prompt.type === 'select'
-                    ? <select value={value} onChange={event => {
+            {prompt.type === 'select'
+                ? <div className="arkcode-agents-auth-select-prompt">
+                    <span>{prompt.message}</span>
+                    <PopoverSelect
+                        ariaLabel={prompt.message}
+                        value={value}
+                        menuWidth="trigger"
+                        placeholder="Select…"
+                        options={[
+                            { value: '', label: 'Select…' },
+                            ...(prompt.options ?? []).map(option => ({ value: option.id, label: option.label }))
+                        ]}
+                        onChange={next => {
+                            setValue(next);
+                            setError(undefined);
+                        }}
+                    />
+                </div>
+                : <label>{prompt.message}
+                    <input type={prompt.type === 'secret' ? 'password' : 'text'} placeholder={prompt.placeholder} value={value} onChange={event => {
                         setValue(event.target.value);
                         setError(undefined);
-                    }}>
-                        <option value="">Select…</option>
-                        {(prompt.options ?? []).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-                    </select>
-                    : <input type={prompt.type === 'secret' ? 'password' : 'text'} placeholder={prompt.placeholder} value={value} onChange={event => {
-                        setValue(event.target.value);
-                        setError(undefined);
-                    }} />}
-            </label>
+                    }} />
+                </label>}
             {redirectPrompt && <small className="arkcode-agents-auth-hint">Paste the full URL from the browser address bar, including the code and state parameters.</small>}
             <div className="arkcode-agents-auth-actions">
                 <button type="submit" disabled={busy || !value.trim()}>Continue</button>
@@ -907,13 +941,17 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                     <SettingsProviderSelect providers={settings.providers} value={manageProvider} onChange={selectManageProvider} />
                 </Field>
                 <Field label="Default thinking level">
-                    <select value={thinkingLevel} disabled={busy || !provider || !model || !models.some(item => item.id === model)} onChange={event => {
-                        const value = event.target.value as GlobalSettings['thinkingLevel'];
-                        setThinkingLevel(value);
-                        saveModelDefaults(provider, model, value, 'Default thinking level saved.');
-                    }}>
-                        {thinkingLevels.map(level => <option key={level} value={level}>{level}</option>)}
-                    </select>
+                    <PopoverSelect
+                        ariaLabel="Default thinking level"
+                        value={thinkingLevel}
+                        options={thinkingLevels.map(level => ({ value: level, label: thinkingLevelLabel(level) }))}
+                        disabled={busy || !provider || !model || !models.some(item => item.id === model)}
+                        onChange={value => {
+                            const next = value as GlobalSettings['thinkingLevel'];
+                            setThinkingLevel(next);
+                            saveModelDefaults(provider, model, next, 'Default thinking level saved.');
+                        }}
+                    />
                 </Field>
             </div>
             {credentialProvider && <div className="arkcode-agents-provider-status-row">

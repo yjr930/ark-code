@@ -855,6 +855,7 @@ function buildSteps(full) {
         return ['npm run build'];
     }
     return [
+        'npm run build:palette',
         'npm run build:app-bar',
         'npm run build:ide-themes',
         'npm run build:editor-app',
@@ -900,6 +901,7 @@ function buildCommandScript(full) {
         lines.push('if errorlevel 1 exit /b %errorlevel%');
     } else {
         const steps = [
+            'build:palette',
             'build:app-bar',
             'build:ide-themes',
             'build:editor-app',

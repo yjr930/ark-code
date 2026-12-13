@@ -633,17 +633,59 @@ const componentWatcher = setInterval(() => {
 }, 2000);
 componentWatcher.unref();
 
+const SHUTDOWN_TIMEOUT_MS = 15_000;
+
+/** Ends upgraded WebSocket connections, because app.close() does not terminate them. */
+function terminateWebSockets(): void {
+  const server = app.websocketServer;
+  if (!server) return;
+  for (const client of server.clients) {
+    try {
+      client.terminate();
+    } catch (error) {
+      app.log.warn({ err: error }, "agent-service: WebSocket terminate failed during shutdown");
+    }
+  }
+}
+
 let shutdownPromise: Promise<void> | undefined;
-const shutdown = () => shutdownPromise ??= (async () => {
+const shutdown = (trigger: string) => shutdownPromise ??= (async () => {
+  app.log.info(`agent-service: shutdown started by ${trigger} (pid ${process.pid})`);
   clearInterval(componentWatcher);
   await componentService.flushClients().catch(() => undefined);
   terminals.dispose();
   await agents.dispose();
-  await app.close();
+  terminateWebSockets();
+  let shutdownTimer: NodeJS.Timeout | undefined;
+  const closed = await Promise.race([
+    app.close().then(() => "closed" as const),
+    new Promise<"timeout">((resolve) => { shutdownTimer = setTimeout(() => resolve("timeout"), SHUTDOWN_TIMEOUT_MS); shutdownTimer.unref(); }),
+  ]);
+  if (shutdownTimer) clearTimeout(shutdownTimer);
+  if (closed === "timeout") app.log.warn(`agent-service: app.close() did not finish within ${SHUTDOWN_TIMEOUT_MS} ms; exiting`);
 })();
-const exit = () => void shutdown().finally(() => process.exit(0));
-process.once("SIGINT", exit);
-process.once("SIGTERM", exit);
-process.on("message", (message) => { if (typeof message === "object" && message !== null && "type" in message && message.type === "arkcode-shutdown") exit(); });
+const exit = (trigger: string) => {
+  void shutdown(trigger)
+    .then(
+      () => app.log.info(`agent-service: shutdown completed by ${trigger}`),
+      (error: unknown) => app.log.error({ err: error }, `agent-service: shutdown by ${trigger} failed`),
+    )
+    .finally(() => process.exit(0));
+};
+process.once("SIGINT", () => exit("SIGINT"));
+process.once("SIGTERM", () => exit("SIGTERM"));
+process.once("SIGBREAK", () => exit("SIGBREAK"));
+process.on("message", (message) => { if (typeof message === "object" && message !== null && "type" in message && message.type === "arkcode-shutdown") exit("IPC arkcode-shutdown"); });
 
-await app.listen(config.listen);
+try {
+  const address = await app.listen(config.listen);
+  app.log.info(`agent-service: listening on ${address} (pid ${process.pid})`);
+} catch (error) {
+  const code = error instanceof Error && "code" in error ? (error as NodeJS.ErrnoException).code : undefined;
+  const reason = code === "EADDRINUSE" ? "the listen address is already in use" : "the listen call failed";
+  const detail = error instanceof Error ? error.message : String(error);
+  const line = `agent-service: cannot listen on ${config.listen.host}:${config.listen.port} because ${reason} (pid ${process.pid}, code ${code ?? "unknown"}): ${detail}`;
+  process.stderr.write(`${line}\n`);
+  app.log.error(line);
+  process.exit(1);
+}

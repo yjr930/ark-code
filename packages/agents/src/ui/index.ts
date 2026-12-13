@@ -36,6 +36,7 @@ export { buildConversationSegments, buildToolCallGroups, contentBlocks, type Con
 export { SessionList, sessionDisplayTitle, type SessionListProps } from './session-list';
 export { AgentsDialog, AgentsNameDialog, type AgentsDialogProps, type AgentsNameDialogProps } from './dialog';
 export { AgentsIcon, type AgentsIconName, type AgentsIconProps } from './icons';
+export { PopoverSelect, type PopoverSelectGroup, type PopoverSelectOption, type PopoverSelectProps } from './controls/popover-select';
 export { AgentsSettingsDialog, type AgentsSettingsDialogProps } from './settings/settings-dialog';
 export {
     ExtensionsSettingsSection,

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { AgentsService } from '../../common/agents-api';
 import type { TerminalSettings, TerminalSettingsResponse, TerminalShell } from '../../common/agents-types';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
 import { TERMINAL_COPY_SHORTCUT } from '../keyboard';
@@ -169,18 +170,22 @@ export function TerminalSettingsDialog(props: TerminalSettingsDialogProps): Reac
             {draft && response && <>
                 <section className="arkcode-terminal-settings-section">
                     <h3>Shell</h3>
-                    <label className="arkcode-terminal-settings-field">
+                    <div className="arkcode-terminal-settings-field">
                         <span>Shell profile</span>
-                        <select
+                        <PopoverSelect
+                            className="arkcode-terminal-settings-select"
+                            ariaLabel="Shell profile"
                             value={draft.shell}
                             disabled={saving}
-                            onChange={event => setDraft({ ...draft, shell: event.target.value as TerminalShell })}
-                        >
-                            {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                            {!options.some(option => option.value === draft.shell) && <option value={draft.shell}>{draft.shell} (unavailable)</option>}
-                        </select>
+                            menuWidth="auto"
+                            options={[
+                                ...options.map(option => ({ value: option.value, label: option.label })),
+                                ...(options.some(option => option.value === draft.shell) ? [] : [{ value: draft.shell, label: `${draft.shell} (unavailable)` }])
+                            ]}
+                            onChange={value => setDraft({ ...draft, shell: value as TerminalShell })}
+                        />
                         <small>{options.find(option => option.value === draft.shell)?.description ?? `Current shell: ${draft.shell}`}</small>
-                    </label>
+                    </div>
                     {draft.shell === 'custom' && <label className="arkcode-terminal-settings-field">
                         <span>Custom shell executable</span>
                         <input

@@ -276,8 +276,9 @@ export function enhanceFileLinks(root: HTMLElement, options: FileLinkEnhanceOpti
 
     const rewrite = (node: Text, length: number, edits: readonly ResolvedEdit[]): void => {
         if (cancelled || !node.isConnected || node.data.length !== length) return;
+        // A directory names no text to open, so it keeps its plain text and gets no icon.
         const confirmed = edits
-            .filter((edit): edit is ResolvedEdit & { result: FileLinkResolution } => Boolean(edit.result))
+            .filter((edit): edit is ResolvedEdit & { result: FileLinkResolution } => edit.result?.type === 'file')
             .sort((left, right) => right.start - left.start);
         for (const edit of confirmed) {
             if (edit.start < 0 || edit.end > node.data.length) continue;

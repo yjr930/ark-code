@@ -1,0 +1,16 @@
+{
+  "name": "@arkcode/palette",
+  "version": "0.0.0",
+  "private": true,
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "watch": "tsc -b -w",
+    "clean": "tsc -b --clean"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "typescript": "~5.9.3"
+  }
+}

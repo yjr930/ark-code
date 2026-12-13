@@ -59,7 +59,7 @@ import type {
 } from '../../common/agents-types';
 import type { TerminalDimensions } from '../../common/agent-terminals';
 import type { QuestionAnswer } from '../../common/questions';
-import type { AgentServiceHttp } from './http';
+import type { AgentServiceHttp, AgentServiceRequestOptions } from './http';
 import type {
     ServiceCreateSessionResponse,
     ServiceFileLinksResponse,
@@ -93,36 +93,58 @@ const FILE_SEARCH_TIMEOUT_MS = 45_000;
 /** Typed REST client of the Ark Code agent service. */
 export class AgentServiceClient {
 
-    constructor(readonly http: AgentServiceHttp) {}
+    constructor(
+        readonly http: AgentServiceHttp,
+        /** Receives transport failures, so the connection can report a degraded phase. */
+        protected readonly reportFailure?: (error: unknown) => void,
+        /** Runs after a request answered, so a degraded phase can recover without a probe. */
+        protected readonly reportSuccess?: () => void
+    ) {}
+
+    /**
+     * Runs one request and reports its outcome to the connection watchdog.
+     *
+     * The failure is rethrown unchanged, so every method keeps its own error handling.
+     */
+    protected async request<T>(method: string, path: string, body?: unknown, options?: AgentServiceRequestOptions): Promise<T> {
+        try {
+            const result = await this.http.request<T>(method, path, body, options);
+            this.reportSuccess?.();
+            return result;
+        } catch (error) {
+            this.reportFailure?.(error);
+            throw error;
+        }
+    }
 
     health(): Promise<ServiceHealth> {
-        return this.http.request<ServiceHealth>('GET', '/api/health', undefined, { timeoutMs: 5000 });
+        return this.request<ServiceHealth>('GET', '/api/health', undefined, { timeoutMs: 5000 });
     }
 
     session(): Promise<ServiceSessionAuth> {
-        return this.http.request<ServiceSessionAuth>('GET', '/api/auth/session', undefined, { timeoutMs: 5000 });
+        return this.request<ServiceSessionAuth>('GET', '/api/auth/session', undefined, { timeoutMs: 5000 });
     }
 
     login(username: string, password: string): Promise<ServiceSessionAuth> {
-        return this.http.request<ServiceSessionAuth>('POST', '/api/auth/login', { username, password }, { timeoutMs: 15_000 });
+        return this.request<ServiceSessionAuth>('POST', '/api/auth/login', { username, password }, { timeoutMs: 15_000 });
     }
 
     async listWorkspaces(): Promise<ServiceWorkspace[]> {
-        const response = await this.http.request<{ workspaces: ServiceWorkspace[] }>('GET', '/api/workspaces');
+        const response = await this.request<{ workspaces: ServiceWorkspace[] }>('GET', '/api/workspaces');
         return Array.isArray(response.workspaces) ? response.workspaces : [];
     }
 
     addWorkspace(path: string, name = basename(path)): Promise<ServiceWorkspace> {
-        return this.http.request<ServiceWorkspace>('POST', '/api/workspaces', { name, path });
+        return this.request<ServiceWorkspace>('POST', '/api/workspaces', { name, path });
     }
 
     async listSessions(workspaceId: string): Promise<SessionInfo[]> {
-        const response = await this.http.request<ServiceSessionsResponse>('GET', this.workspacePath(workspaceId, '/sessions'));
+        const response = await this.request<ServiceSessionsResponse>('GET', this.workspacePath(workspaceId, '/sessions'));
         return Array.isArray(response.sessions) ? response.sessions : [];
     }
 
     async listStatuses(workspaceId: string): Promise<SessionRuntimeStatus[]> {
-        const response = await this.http.request<ServiceStatusesResponse>('GET', this.workspacePath(workspaceId, '/session-statuses'));
+        const response = await this.request<ServiceStatusesResponse>('GET', this.workspacePath(workspaceId, '/session-statuses'));
         return (Array.isArray(response.statuses) ? response.statuses : []).map(status => ({
             id: status.id,
             state: status.state,
@@ -136,116 +158,116 @@ export class AgentServiceClient {
     }
 
     async listSessionGroups(workspaceId: string): Promise<SessionGroup[]> {
-        const response = await this.http.request<ServiceGroupsResponse>('GET', this.workspacePath(workspaceId, '/session-groups'));
+        const response = await this.request<ServiceGroupsResponse>('GET', this.workspacePath(workspaceId, '/session-groups'));
         return Array.isArray(response.groups) ? response.groups : [];
     }
 
     createSessionGroup(workspaceId: string, name: string): Promise<SessionGroup> {
-        return this.http.request<SessionGroup>('POST', this.workspacePath(workspaceId, '/session-groups'), { name });
+        return this.request<SessionGroup>('POST', this.workspacePath(workspaceId, '/session-groups'), { name });
     }
 
     renameSessionGroup(workspaceId: string, groupId: string, name: string): Promise<SessionGroup> {
-        return this.http.request<SessionGroup>('PATCH', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}`), { name });
+        return this.request<SessionGroup>('PATCH', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}`), { name });
     }
 
     async deleteSessionGroup(workspaceId: string, groupId: string): Promise<void> {
-        await this.http.request<void>('DELETE', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}`));
+        await this.request<void>('DELETE', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}`));
     }
 
     async moveSessionGroup(workspaceId: string, groupId: string, direction: 'up' | 'down'): Promise<SessionGroup[]> {
-        const response = await this.http.request<ServiceGroupsResponse>('POST', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}/move`), { direction });
+        const response = await this.request<ServiceGroupsResponse>('POST', this.workspacePath(workspaceId, `/session-groups/${encodeURIComponent(groupId)}/move`), { direction });
         return Array.isArray(response.groups) ? response.groups : [];
     }
 
     async updateSession(workspaceId: string, sessionId: string, patch: { name?: string; pinned?: boolean; archived?: boolean; groups?: string[] }): Promise<ServiceSessionMetadata> {
-        return this.http.request<ServiceSessionMetadata>('PATCH', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`), patch);
+        return this.request<ServiceSessionMetadata>('PATCH', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`), patch);
     }
 
     createSession(workspaceId: string): Promise<ServiceCreateSessionResponse> {
-        return this.http.request<ServiceCreateSessionResponse>('POST', this.workspacePath(workspaceId, '/sessions'));
+        return this.request<ServiceCreateSessionResponse>('POST', this.workspacePath(workspaceId, '/sessions'));
     }
 
     deleteSession(workspaceId: string, sessionId: string): Promise<void> {
-        return this.http.request<void>('DELETE', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`));
+        return this.request<void>('DELETE', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`));
     }
 
     abortSession(workspaceId: string, sessionId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/abort`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/abort`));
     }
 
     forkSession(workspaceId: string, sessionId: string, entryId: string): Promise<ServiceForkResponse> {
-        return this.http.request<ServiceForkResponse>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/fork`), { entryId });
+        return this.request<ServiceForkResponse>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/fork`), { entryId });
     }
 
     rollbackSession(workspaceId: string, sessionId: string, entryId: string): Promise<ServiceRollbackView> {
-        return this.http.request<ServiceRollbackView>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/rollback`), { entryId });
+        return this.request<ServiceRollbackView>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/rollback`), { entryId });
     }
 
     restoreRollback(workspaceId: string, sessionId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/rollback/restore`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/rollback/restore`));
     }
 
     reloadSession(workspaceId: string, sessionId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/reload`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/reload`));
     }
 
     autonameSession(workspaceId: string, sessionId: string): Promise<{ name: string }> {
-        return this.http.request<{ name: string }>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/autoname`));
+        return this.request<{ name: string }>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/autoname`));
     }
 
     getSessionSubagents(workspaceId: string, sessionId: string): Promise<SubagentSessionState> {
-        return this.http.request<SubagentSessionState>('GET', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/subagents`));
+        return this.request<SubagentSessionState>('GET', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/subagents`));
     }
 
     approveTool(workspaceId: string, sessionId: string, approvalId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}/approve`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}/approve`));
     }
 
     denyTool(workspaceId: string, sessionId: string, approvalId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}/deny`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}/deny`));
     }
 
     updateQueue(workspaceId: string, sessionId: string, itemId: string, change: { direction?: 'up' | 'down'; mode?: 'steering' | 'followUp' }, operationId: string): Promise<ServiceQueueResponse> {
-        return this.http.request<ServiceQueueResponse>('PATCH', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`), {
+        return this.request<ServiceQueueResponse>('PATCH', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`), {
             ...change,
             operationId
         });
     }
 
     takeQueuedMessage(workspaceId: string, sessionId: string, itemId: string, operationId: string): Promise<ServiceQueueResponse> {
-        return this.http.request<ServiceQueueResponse>('DELETE', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}?operationId=${encodeURIComponent(operationId)}`));
+        return this.request<ServiceQueueResponse>('DELETE', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}?operationId=${encodeURIComponent(operationId)}`));
     }
 
     mergeFollowUps(workspaceId: string, sessionId: string, operationId: string): Promise<ServiceQueueResponse> {
-        return this.http.request<ServiceQueueResponse>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/merge-follow-ups`), { operationId });
+        return this.request<ServiceQueueResponse>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/queue/merge-follow-ups`), { operationId });
     }
 
     answerQuestion(workspaceId: string, sessionId: string, toolCallId: string, answers: QuestionAnswer[]): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(toolCallId)}/answer`), { answers });
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(toolCallId)}/answer`), { answers });
     }
 
     dismissQuestion(workspaceId: string, sessionId: string, toolCallId: string): Promise<void> {
-        return this.http.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(toolCallId)}/dismiss`));
+        return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(toolCallId)}/dismiss`));
     }
 
     getGlobalSettings(): Promise<ServiceGlobalSettings> {
-        return this.http.request<ServiceGlobalSettings>('GET', '/api/settings/global');
+        return this.request<ServiceGlobalSettings>('GET', '/api/settings/global');
     }
 
     saveGlobalSettings(input: ServiceGlobalSettingsInput): Promise<ServiceGlobalSettings> {
-        return this.http.request<ServiceGlobalSettings>('PUT', '/api/settings/global', input);
+        return this.request<ServiceGlobalSettings>('PUT', '/api/settings/global', input);
     }
 
     saveSystemPrompt(append: string): Promise<void> {
-        return this.http.request<void>('PUT', '/api/settings/system-prompt', { append });
+        return this.request<void>('PUT', '/api/settings/system-prompt', { append });
     }
 
     saveFilePreferences(files: GlobalSettings['files']): Promise<void> {
-        return this.http.request<void>('PUT', '/api/settings/preferences', { files });
+        return this.request<void>('PUT', '/api/settings/preferences', { files });
     }
 
     async getModels(providerId: string): Promise<ModelOption[]> {
-        const response = await this.http.request<ServiceModelListResponse>('GET', `/api/settings/models?provider=${encodeURIComponent(providerId)}`);
+        const response = await this.request<ServiceModelListResponse>('GET', `/api/settings/models?provider=${encodeURIComponent(providerId)}`);
         return Array.isArray(response.models) ? response.models : [];
     }
 
@@ -256,23 +278,23 @@ export class AgentServiceClient {
     }
 
     saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings> {
-        return this.http.request<ModelPresetSettings>('PUT', '/api/settings/model-presets', settings);
+        return this.request<ModelPresetSettings>('PUT', '/api/settings/model-presets', settings);
     }
 
     async getProjectInstructions(): Promise<ProjectInstructionsResponse> {
-        return this.http.request<ProjectInstructionsResponse>('GET', '/api/settings/project-instructions');
+        return this.request<ProjectInstructionsResponse>('GET', '/api/settings/project-instructions');
     }
 
     saveProjectInstructions(input: ProjectInstructionsSettings): Promise<ProjectInstructionsResponse> {
-        return this.http.request<ProjectInstructionsResponse>('PUT', '/api/settings/project-instructions', input);
+        return this.request<ProjectInstructionsResponse>('PUT', '/api/settings/project-instructions', input);
     }
 
     getSessionAutomation(): Promise<SessionAutomationResponse> {
-        return this.http.request<SessionAutomationResponse>('GET', '/api/settings/session-automation');
+        return this.request<SessionAutomationResponse>('GET', '/api/settings/session-automation');
     }
 
     saveSessionAutomation(settings: SessionAutomationSettings): Promise<SessionAutomationResponse> {
-        return this.http.request<SessionAutomationResponse>('PUT', '/api/settings/session-automation', settings);
+        return this.request<SessionAutomationResponse>('PUT', '/api/settings/session-automation', settings);
     }
 
     /** Approval settings have no read route of their own; the preferences carry the global values. */
@@ -282,74 +304,74 @@ export class AgentServiceClient {
     }
 
     saveApprovalSettings(input: ApprovalSettingsInput): Promise<DeleteCommandApprovalSettings> {
-        return this.http.request<DeleteCommandApprovalSettings>('PUT', '/api/settings/approvals', input);
+        return this.request<DeleteCommandApprovalSettings>('PUT', '/api/settings/approvals', input);
     }
 
     getWorkspaceApprovalSettings(workspaceId: string): Promise<ApprovalSettingsView> {
-        return this.http.request<ApprovalSettingsView>('GET', this.workspacePath(workspaceId, '/approvals'));
+        return this.request<ApprovalSettingsView>('GET', this.workspacePath(workspaceId, '/approvals'));
     }
 
     saveWorkspaceApprovalSettings(workspaceId: string, input: WorkspaceApprovalSettingsInput): Promise<ApprovalSettingsView> {
-        return this.http.request<ApprovalSettingsView>('PUT', this.workspacePath(workspaceId, '/approvals'), input);
+        return this.request<ApprovalSettingsView>('PUT', this.workspacePath(workspaceId, '/approvals'), input);
     }
 
     getSystemPrompt(): Promise<SystemPromptPreview> {
-        return this.http.request<SystemPromptPreview>('GET', '/api/settings/system-prompt', undefined, { timeoutMs: 60_000 });
+        return this.request<SystemPromptPreview>('GET', '/api/settings/system-prompt', undefined, { timeoutMs: 60_000 });
     }
 
     saveCacheRetentionDefault(value: CacheRetentionValue): Promise<{ cacheRetention: CacheRetentionValue }> {
-        return this.http.request<{ cacheRetention: CacheRetentionValue }>('PUT', '/api/settings/cache-retention', { value });
+        return this.request<{ cacheRetention: CacheRetentionValue }>('PUT', '/api/settings/cache-retention', { value });
     }
 
     async getPreferences(): Promise<ServicePreferencesResponse> {
-        return this.http.request<ServicePreferencesResponse>('GET', '/api/settings/preferences');
+        return this.request<ServicePreferencesResponse>('GET', '/api/settings/preferences');
     }
 
     async getSessionModels(): Promise<SessionModelOption[]> {
-        const response = await this.http.request<ServiceSessionModelListResponse>('GET', '/api/settings/session-models');
+        const response = await this.request<ServiceSessionModelListResponse>('GET', '/api/settings/session-models');
         return Array.isArray(response.models) ? response.models : [];
     }
 
     refreshModels(): Promise<ServiceModelRefreshResponse> {
-        return this.http.request<ServiceModelRefreshResponse>('POST', '/api/settings/models/refresh');
+        return this.request<ServiceModelRefreshResponse>('POST', '/api/settings/models/refresh');
     }
 
     getModelPreferences(): Promise<ModelPreferences> {
-        return this.http.request<ModelPreferences>('GET', '/api/settings/model-preferences');
+        return this.request<ModelPreferences>('GET', '/api/settings/model-preferences');
     }
 
     saveModelPreferences(input: { enabledModels: string[]; defaultProvider: string; defaultModel: string; thinkingLevel: GlobalSettings['thinkingLevel'] }): Promise<ModelPreferences> {
-        return this.http.request<ModelPreferences>('PUT', '/api/settings/model-preferences', input);
+        return this.request<ModelPreferences>('PUT', '/api/settings/model-preferences', input);
     }
 
     loginApiKey(providerId: string, apiKey: string): Promise<ServiceGlobalSettings> {
-        return this.http.request<ServiceGlobalSettings>('POST', `/api/settings/providers/${encodeURIComponent(providerId)}/api-key`, { apiKey });
+        return this.request<ServiceGlobalSettings>('POST', `/api/settings/providers/${encodeURIComponent(providerId)}/api-key`, { apiKey });
     }
 
     logoutProvider(providerId: string): Promise<ServiceGlobalSettings> {
-        return this.http.request<ServiceGlobalSettings>('DELETE', `/api/settings/providers/${encodeURIComponent(providerId)}/credential`);
+        return this.request<ServiceGlobalSettings>('DELETE', `/api/settings/providers/${encodeURIComponent(providerId)}/credential`);
     }
 
     startSubscriptionLogin(providerId: string): Promise<SubscriptionAuthFlow> {
-        return this.http.request<SubscriptionAuthFlow>('POST', '/api/settings/subscription-logins', { providerId });
+        return this.request<SubscriptionAuthFlow>('POST', '/api/settings/subscription-logins', { providerId });
     }
 
     getSubscriptionLogin(flowId: string): Promise<SubscriptionAuthFlow> {
-        return this.http.request<SubscriptionAuthFlow>('GET', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}`);
+        return this.request<SubscriptionAuthFlow>('GET', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}`);
     }
 
     answerSubscriptionLogin(flowId: string, promptId: string, value: string): Promise<SubscriptionAuthFlow> {
-        return this.http.request<SubscriptionAuthFlow>('POST', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}/answer`, { promptId, value });
+        return this.request<SubscriptionAuthFlow>('POST', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}/answer`, { promptId, value });
     }
 
     cancelSubscriptionLogin(flowId: string): Promise<void> {
-        return this.http.request<void>('DELETE', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}`);
+        return this.request<void>('DELETE', `/api/settings/subscription-logins/${encodeURIComponent(flowId)}`);
     }
 
     async listSkills(workspaceId: string): Promise<SkillsResponse> {
         const [response, preferences] = await Promise.all([
-            this.http.request<ServiceSkillsResponse>('GET', `/api/skills?workspaceId=${encodeURIComponent(workspaceId)}`),
-            this.http.request<ServicePreferencesResponse>('GET', '/api/settings/preferences')
+            this.request<ServiceSkillsResponse>('GET', `/api/skills?workspaceId=${encodeURIComponent(workspaceId)}`),
+            this.request<ServicePreferencesResponse>('GET', '/api/settings/preferences')
         ]);
         return {
             builtin: response.builtin ?? [],
@@ -362,106 +384,106 @@ export class AgentServiceClient {
     }
 
     saveSkillSelection(selection: SkillSelection): Promise<ServiceSkillsSaveResponse> {
-        return this.http.request<ServiceSkillsSaveResponse>('PUT', '/api/skills/selection', selection);
+        return this.request<ServiceSkillsSaveResponse>('PUT', '/api/skills/selection', selection);
     }
 
     reloadSkills(): Promise<{ reloaded: number }> {
-        return this.http.request<{ reloaded: number }>('POST', '/api/skills/reload');
+        return this.request<{ reloaded: number }>('POST', '/api/skills/reload');
     }
 
     listMcpServers(workspaceId: string): Promise<McpServersResponse> {
-        return this.http.request<McpServersResponse>('GET', `/api/mcp?workspaceId=${encodeURIComponent(workspaceId)}`);
+        return this.request<McpServersResponse>('GET', `/api/mcp?workspaceId=${encodeURIComponent(workspaceId)}`);
     }
 
     setMcpEnabled(name: string, enabled: boolean, workspaceId: string): Promise<{ ok: true }> {
-        return this.http.request<{ ok: true }>('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/state`, { enabled, workspaceId });
+        return this.request<{ ok: true }>('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/state`, { enabled, workspaceId });
     }
 
     listExtensions(workspaceId: string): Promise<ExtensionsResponse> {
-        return this.http.request<ExtensionsResponse>('GET', `/api/extensions?workspaceId=${encodeURIComponent(workspaceId)}`);
+        return this.request<ExtensionsResponse>('GET', `/api/extensions?workspaceId=${encodeURIComponent(workspaceId)}`);
     }
 
     reloadExtensions(): Promise<{ reloaded: number }> {
-        return this.http.request<{ reloaded: number }>('POST', '/api/extensions/reload');
+        return this.request<{ reloaded: number }>('POST', '/api/extensions/reload');
     }
 
     async resolveFileLinks(workspaceId: string, paths: string[], basePath?: string): Promise<ServiceFileLinksResponse> {
-        return this.http.request<ServiceFileLinksResponse>('POST', this.workspacePath(workspaceId, '/file-links/resolve'), {
+        return this.request<ServiceFileLinksResponse>('POST', this.workspacePath(workspaceId, '/file-links/resolve'), {
             paths,
             ...(basePath !== undefined ? { basePath } : {})
         });
     }
 
     async searchWorkspaceFiles(workspaceId: string, query: string): Promise<FileSearchEntry[]> {
-        const response = await this.http.request<ServiceFileSearchResponse>('GET', this.workspacePath(workspaceId, `/file-search?q=${encodeURIComponent(query)}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
+        const response = await this.request<ServiceFileSearchResponse>('GET', this.workspacePath(workspaceId, `/file-search?q=${encodeURIComponent(query)}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
         return Array.isArray(response.entries) ? response.entries : [];
     }
 
     async listTerminals(workspaceId: string): Promise<TerminalInfo[]> {
-        const response = await this.http.request<ServiceTerminalsResponse>('GET', this.workspacePath(workspaceId, '/terminals'));
+        const response = await this.request<ServiceTerminalsResponse>('GET', this.workspacePath(workspaceId, '/terminals'));
         return Array.isArray(response.terminals) ? response.terminals : [];
     }
 
     createTerminal(workspaceId: string, dimensions?: TerminalDimensions): Promise<TerminalInfo> {
-        return this.http.request<TerminalInfo>('POST', this.workspacePath(workspaceId, '/terminals'), dimensions ?? {});
+        return this.request<TerminalInfo>('POST', this.workspacePath(workspaceId, '/terminals'), dimensions ?? {});
     }
 
     deleteTerminal(workspaceId: string, terminalId: string): Promise<void> {
-        return this.http.request<void>('DELETE', this.workspacePath(workspaceId, `/terminals/${encodeURIComponent(terminalId)}`));
+        return this.request<void>('DELETE', this.workspacePath(workspaceId, `/terminals/${encodeURIComponent(terminalId)}`));
     }
 
     getTerminalSettings(): Promise<TerminalSettingsResponse> {
-        return this.http.request<TerminalSettingsResponse>('GET', '/api/settings/terminal');
+        return this.request<TerminalSettingsResponse>('GET', '/api/settings/terminal');
     }
 
     saveTerminalSettings(settings: TerminalSettings): Promise<TerminalSettingsResponse> {
-        return this.http.request<TerminalSettingsResponse>('PUT', '/api/settings/terminal', settings);
+        return this.request<TerminalSettingsResponse>('PUT', '/api/settings/terminal', settings);
     }
 
     // ----- MCP advanced capabilities -------------------------------------
 
     async setMcpAdvanced(name: string, enabled: boolean): Promise<void> {
-        await this.http.request<{ ok: true }>('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/advanced`, { enabled });
+        await this.request<{ ok: true }>('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/advanced`, { enabled });
     }
 
     getMcpBrowserStatus(): Promise<McpBrowserStatus> {
-        return this.http.request<McpBrowserStatus>('GET', '/api/mcp/browser');
+        return this.request<McpBrowserStatus>('GET', '/api/mcp/browser');
     }
 
     installMcpBrowser(): Promise<McpBrowserStatus> {
-        return this.http.request<McpBrowserStatus>('POST', '/api/mcp/install-browser');
+        return this.request<McpBrowserStatus>('POST', '/api/mcp/install-browser');
     }
 
     // ----- Provider plugins and instances -------------------------------
 
     getProviderPlugins(): Promise<ProviderPluginsResponse> {
-        return this.http.request<ProviderPluginsResponse>('GET', '/api/settings/provider-plugins');
+        return this.request<ProviderPluginsResponse>('GET', '/api/settings/provider-plugins');
     }
 
     reloadProviderPlugins(): Promise<ProviderPluginsReloadResult> {
-        return this.http.request<ProviderPluginsReloadResult>('POST', '/api/settings/provider-plugins/reload', undefined, { timeoutMs: 60_000 });
+        return this.request<ProviderPluginsReloadResult>('POST', '/api/settings/provider-plugins/reload', undefined, { timeoutMs: 60_000 });
     }
 
     createProviderInstance(input: ProviderInstanceInput): Promise<ProviderInstanceCreateResult> {
-        return this.http.request<ProviderInstanceCreateResult>('POST', '/api/settings/provider-instances', input, { timeoutMs: 60_000 });
+        return this.request<ProviderInstanceCreateResult>('POST', '/api/settings/provider-instances', input, { timeoutMs: 60_000 });
     }
 
     deleteProviderInstance(providerId: string): Promise<ProviderInstanceResult> {
-        return this.http.request<ProviderInstanceResult>('DELETE', `/api/settings/provider-instances/${encodeURIComponent(providerId)}`, undefined, { timeoutMs: 60_000 });
+        return this.request<ProviderInstanceResult>('DELETE', `/api/settings/provider-instances/${encodeURIComponent(providerId)}`, undefined, { timeoutMs: 60_000 });
     }
 
     // ----- Components ----------------------------------------------------
 
     getComponents(): Promise<ComponentsResponse> {
-        return this.http.request<ComponentsResponse>('GET', '/api/components', undefined, { timeoutMs: 30_000 });
+        return this.request<ComponentsResponse>('GET', '/api/components', undefined, { timeoutMs: 30_000 });
     }
 
     getComponentJob(jobId: string): Promise<ComponentJob> {
-        return this.http.request<ComponentJob>('GET', `/api/components/jobs/${encodeURIComponent(jobId)}`);
+        return this.request<ComponentJob>('GET', `/api/components/jobs/${encodeURIComponent(jobId)}`);
     }
 
     updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
-        return this.http.request<ComponentJobStart>('POST', `/api/components/${component}/${action}`, version ? { version } : {}, { timeoutMs: 30_000 });
+        return this.request<ComponentJobStart>('POST', `/api/components/${component}/${action}`, version ? { version } : {}, { timeoutMs: 30_000 });
     }
 
     /**
@@ -521,31 +543,31 @@ export class AgentServiceClient {
     // ----- Memory --------------------------------------------------------
 
     loadMemory(workspaceId: string): Promise<MemorySnapshot> {
-        return this.http.request<MemorySnapshot>('GET', this.memoryPath(workspaceId));
+        return this.request<MemorySnapshot>('GET', this.memoryPath(workspaceId));
     }
 
     createMemoryEntry(workspaceId: string, draft: MemoryDraft): Promise<MemoryEntry> {
-        return this.http.request<MemoryEntry>('POST', `${this.memoryPath(workspaceId)}/entries`, draft);
+        return this.request<MemoryEntry>('POST', `${this.memoryPath(workspaceId)}/entries`, draft);
     }
 
     updateMemoryEntry(workspaceId: string, entryId: string, patch: MemoryEntryPatch): Promise<MemoryEntry> {
-        return this.http.request<MemoryEntry>('PATCH', `${this.memoryPath(workspaceId)}/entries/${encodeURIComponent(entryId)}`, patch);
+        return this.request<MemoryEntry>('PATCH', `${this.memoryPath(workspaceId)}/entries/${encodeURIComponent(entryId)}`, patch);
     }
 
     async deleteMemoryEntry(workspaceId: string, entryId: string, revision: number): Promise<void> {
-        await this.http.request<void>('DELETE', `${this.memoryPath(workspaceId)}/entries/${encodeURIComponent(entryId)}?revision=${encodeURIComponent(String(revision))}`);
+        await this.request<void>('DELETE', `${this.memoryPath(workspaceId)}/entries/${encodeURIComponent(entryId)}?revision=${encodeURIComponent(String(revision))}`);
     }
 
     getMemoryProposal(workspaceId: string, proposalId: string): Promise<MemoryProposalReview> {
-        return this.http.request<MemoryProposalReview>('GET', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}`);
+        return this.request<MemoryProposalReview>('GET', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}`);
     }
 
     confirmMemoryProposal(workspaceId: string, proposalId: string, input: MemoryConfirmation): Promise<MemoryProposal> {
-        return this.http.request<MemoryProposal>('POST', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}/confirm`, input);
+        return this.request<MemoryProposal>('POST', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}/confirm`, input);
     }
 
     dismissMemoryProposal(workspaceId: string, proposalId: string): Promise<MemoryProposal> {
-        return this.http.request<MemoryProposal>('POST', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}/dismiss`);
+        return this.request<MemoryProposal>('POST', `${this.memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}/dismiss`);
     }
 
     /** The export route answers Markdown instead of JSON, so it cannot use the JSON request helper. */
@@ -558,40 +580,40 @@ export class AgentServiceClient {
     }
 
     getMemorySettings(): Promise<GlobalMemorySettingsResponse> {
-        return this.http.request<GlobalMemorySettingsResponse>('GET', '/api/settings/memory');
+        return this.request<GlobalMemorySettingsResponse>('GET', '/api/settings/memory');
     }
 
     saveMemorySettings(patch: Partial<MemorySettings>): Promise<GlobalMemorySettingsResponse> {
-        return this.http.request<GlobalMemorySettingsResponse>('PATCH', '/api/settings/memory', patch);
+        return this.request<GlobalMemorySettingsResponse>('PATCH', '/api/settings/memory', patch);
     }
 
     getWorkspaceMemorySettings(workspaceId: string): Promise<WorkspaceMemorySettingsResponse> {
-        return this.http.request<WorkspaceMemorySettingsResponse>('GET', `${this.memoryPath(workspaceId)}/settings`);
+        return this.request<WorkspaceMemorySettingsResponse>('GET', `${this.memoryPath(workspaceId)}/settings`);
     }
 
     saveWorkspaceMemorySettings(workspaceId: string, patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse> {
-        return this.http.request<WorkspaceMemorySettingsResponse>('PATCH', `${this.memoryPath(workspaceId)}/settings`, patch);
+        return this.request<WorkspaceMemorySettingsResponse>('PATCH', `${this.memoryPath(workspaceId)}/settings`, patch);
     }
 
     // ----- Notebook ------------------------------------------------------
 
     getNotebook(workspaceId: string): Promise<NotebookContent> {
-        return this.http.request<ServiceNotebookResponse>('GET', this.workspacePath(workspaceId, '/notebook'));
+        return this.request<ServiceNotebookResponse>('GET', this.workspacePath(workspaceId, '/notebook'));
     }
 
     saveNotebook(workspaceId: string, content: string): Promise<NotebookContent> {
-        return this.http.request<ServiceNotebookResponse>('PUT', this.workspacePath(workspaceId, '/notebook'), { content });
+        return this.request<ServiceNotebookResponse>('PUT', this.workspacePath(workspaceId, '/notebook'), { content });
     }
 
     // ----- Workspace files -----------------------------------------------
 
     async listWorkspaceFiles(workspaceId: string, path: string): Promise<FileEntry[]> {
-        const response = await this.http.request<{ entries: FileEntry[] }>('GET', this.workspacePath(workspaceId, `/files?path=${encodeURIComponent(path)}`));
+        const response = await this.request<{ entries: FileEntry[] }>('GET', this.workspacePath(workspaceId, `/files?path=${encodeURIComponent(path)}`));
         return Array.isArray(response.entries) ? response.entries : [];
     }
 
     readWorkspaceFile(workspaceId: string, path: string): Promise<FileContent> {
-        return this.http.request<FileContent>('GET', this.workspacePath(workspaceId, `/file?path=${encodeURIComponent(path)}`));
+        return this.request<FileContent>('GET', this.workspacePath(workspaceId, `/file?path=${encodeURIComponent(path)}`));
     }
 
     async readWorkspaceImage(workspaceId: string, path: string): Promise<WorkspaceBinaryFile> {

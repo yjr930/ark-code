@@ -1,6 +1,7 @@
 import * as React from '@theia/core/shared/react';
 import type { GlobalMemorySettingsResponse, MemoryOverridesPatch, MemorySettings, WorkspaceMemorySettingsResponse } from '../../common/agents-types';
 import type { AgentsClientStore } from '../client/agents-client';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 
 export interface MemorySettingsSectionProps {
@@ -130,21 +131,20 @@ export function MemorySettingsSection(props: MemorySettingsSectionProps): React.
                                 <strong>{field.label}</strong>
                                 <span id={statusId}>Global default: {defaults?.[field.key] ? 'On' : 'Off'} · Effective: {effective[field.key] ? 'On' : 'Off'}</span>
                             </div>
-                            <select
+                            <PopoverSelect
                                 className="arkcode-agents-memory-override-select"
-                                aria-label={field.label}
-                                aria-describedby={statusId}
+                                ariaLabel={field.label}
                                 value={choice}
                                 disabled={busy}
-                                onChange={event => {
-                                    const next = event.target.value as OverrideChoice;
+                                menuWidth="trigger"
+                                options={overrideOptions.map(option => ({ value: option.value, label: option.label }))}
+                                onChange={value => {
+                                    const next = value as OverrideChoice;
                                     if (next !== choice) {
                                         void saveOverride(field.key, next);
                                     }
                                 }}
-                            >
-                                {overrideOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                            </select>
+                            />
                         </div>;
                     })}
                 </div>}

@@ -12,7 +12,6 @@ import {
     isFilePathCandidate,
     localFileHref,
     setFileLinkTransport,
-    stripFileLineReference,
     type FileLinkResolution
 } from './file-links';
 
@@ -217,26 +216,7 @@ function createMarkdownComponents(
             return <a {...rest} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
         },
         code({ node: _node, className: codeClassName, children, ...rest }) {
-            const text = typeof children === 'string' ? children : Array.isArray(children) ? children.join('') : '';
-            const block = /language-/.test(codeClassName || '');
-            if (!block && onFileOpen && looksLikeFilePath(text)) {
-                const input = stripFileLineReference(text.trim());
-                return <code
-                    {...rest}
-                    className={[codeClassName, 'arkcode-agents-file-link'].filter(Boolean).join(' ')}
-                    data-arkcode-file-link="true"
-                    role="link"
-                    tabIndex={0}
-                    title={input}
-                    onClick={() => onFileOpen(input)}
-                    onKeyDown={event => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            onFileOpen(input);
-                        }
-                    }}
-                >{children}<FileLinkIcon /></code>;
-            }
+            // Inline code stays plain here; the link scanner rewrites it after the host confirms the file.
             return <code {...rest} className={codeClassName}>{children}</code>;
         },
         img({ node: _node, src, alt }) {

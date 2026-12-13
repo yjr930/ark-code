@@ -1,0 +1,139 @@
+# 主题与调色板映射
+
+本文说明 Ark Code 的颜色分层、主题到调色板的解析顺序，以及为第三方主题指定 Ark 调色板的配置方法。
+
+## 适用范围
+
+本指南适用于 Ark Code IDE 与随服务一起发布的 Web UI。
+
+Ark Code 的颜色分两层：调色板负责 Agents 界面与 app 条，工作台主题负责编辑器与其余工作台部件。
+
+## 颜色分层
+
+### 调色板
+
+调色板数据只有一处来源：`packages/palette/src/index.ts`。
+
+| 调色板 id | 名称 | 分组 | 说明 |
+| --- | --- | --- | --- |
+| `ark-dark` | Ark Dark | dark | Neutral charcoal with mint accents |
+| `graphite` | Graphite | dark | Soft gray with amber accents |
+| `midnight` | Midnight | dark | Deep navy with blue accents |
+| `paper` | Paper | light | Warm paper with forest accents |
+| `snow` | Snow | light | Cool white with indigo accents |
+
+每套调色板包含 `PALETTE_ROLES` 列出的全部颜色角色，角色清单见本文末节。
+
+### 调色板决定的范围
+
+- Agents app 的全部界面：会话区、会话列表、输入区、设置页与对话框。
+- app 条在 Agents app 激活时的底色。
+- Agents app 的强调色：按钮、选中行、焦点标记、运行卡片与工具卡片的描边。
+
+### 工作台主题决定的范围
+
+- 编辑器的背景、前景与语法着色，由主题的 VS Code 颜色键决定。
+- 侧栏、活动栏、状态栏、菜单、文件树与其余 Theia 部件。
+- Terminal app 的界面与 ANSI 颜色，Terminal app 的 shell 读取 `--theia-*` 变量。
+
+理由：Agents 界面需要的角色（运行卡片、工具卡片、用户气泡、强调色配对）在 VS Code 颜色键里没有对应项，因此由调色板提供。
+
+### 选择结果的落点
+
+调色板 id 写入文档根元素的 `data-arkcode-palette` 属性，`packages/agents/src/ui/style/palette.generated.css` 依据该属性声明 `--arkcode-agents-*` 变量。
+
+Web UI 依据文档根元素的 `data-theme` 属性声明同一组角色，变量名去掉前缀。
+
+## 解析顺序
+
+主题到调色板的解析按以下顺序进行，命中的第一项生效：
+
+1. 主题 id 等于调色板 id 时，使用该调色板。Ark Code 自带的主题属于这一种。
+2. 偏好 `arkcode.theme.palettes` 中存在以主题 id 为键的条目时，使用该条目的调色板 id。
+3. 同一偏好中存在以主题 label 为键的条目时，使用该条目的调色板 id。
+4. 以上都没有命中时，按主题类型取默认值：`dark` 与 `hc` 类型使用 `ark-dark`，`light` 与 `hcLight` 类型使用 `snow`。
+
+偏好条目的值必须是调色板 id，脚本忽略其他值。
+
+修改该偏好后界面立即重绘，不需要重启 IDE。
+
+## 为第三方主题指定调色板
+
+第三方主题的 VS Code 颜色键只描述编辑器与工作台。让 Agents 界面跟随该主题的色调，需要在用户设置的 `arkcode.theme.palettes` 里增加一条映射。
+
+用户设置文件位置：
+
+- Linux 与 macOS：`~/.theia/settings.json`
+- Windows：`%USERPROFILE%\.theia\settings.json`
+
+示例，映射 Theia 自带的两套主题：
+
+```json
+{
+  "arkcode.theme.palettes": {
+    "Dark Modern": "graphite",
+    "Default Light Modern": "paper"
+  }
+}
+```
+
+键可以使用主题 label 或主题 id：第一行用的是 `Dark Modern`，它是主题 id 为 `Default Dark Modern` 的显示名称；第二行用的是主题 id `Default Light Modern`。同一偏好里两种写法都可以混用，先查 id 再查 label。
+
+值必须是 `ark-dark`、`graphite`、`midnight`、`paper`、`snow` 之一。
+
+没有映射的第三方主题按主题类型使用 `ark-dark` 或 `snow`，Agents 界面因此仍有完整的角色配色。
+
+### 查找主题的 id 与 label
+
+1. 在命令面板执行 `Preferences: Color Theme`，列表里当前主题的名称就是 label。
+2. 当前主题的 id 保存在用户设置的 `workbench.colorTheme` 字段。
+
+Ark Code 自带主题的 id 等于调色板 id，不需要配置映射：
+
+| 主题 label | 主题 id 与调色板 id |
+| --- | --- |
+| Ark Dark | `ark-dark` |
+| Graphite | `graphite` |
+| Midnight | `midnight` |
+| Paper | `paper` |
+| Snow | `snow` |
+
+### 交给 AI 助手时的说明
+
+告诉 AI 助手当前主题的 label 与目标调色板 id，AI 助手只需在 `arkcode.theme.palettes` 里增加一条映射。这一步改的是用户设置文件，不涉及代码与构建。
+
+## 新增调色板或修改颜色
+
+调色板数据只有 `packages/palette/src/index.ts` 一处来源。
+
+1. 修改已有颜色：在 `palettes` 里找到对应的调色板，改 `colors` 里的角色值。
+2. 新增调色板：在 `PALETTE_IDS` 里加入 id，并在 `palettes` 里补齐该 id 的全部角色；`Record<PaletteId, Palette>` 类型要求补齐。
+3. 运行 `npm run build:palette`：构建 `@arkcode/palette`，随后由 `scripts/generate-palette-css.mjs` 写出生成文件。
+4. 运行 `npm run palette:check`：比较磁盘上的生成文件与调色板数据，不一致时以非零码退出。
+
+新增调色板后，还需要在 Web 的主题列表 `packages/agents-web/src/theme.ts` 里加入一项，包含 id、name、group 与 description，预览色由 `palettes[id].colors` 自动取得。IDE 的主题列表由 `PALETTE_IDS` 派生，不需要手工添加。
+
+### 生成文件与归属
+
+| 文件 | 生成者 | 消费方 |
+| --- | --- | --- |
+| `packages/agents/src/ui/style/palette.generated.css` | `scripts/generate-palette-css.mjs` | `packages/agents/src/ui/style/agents.css`，通过 `@import` 引入 |
+| `packages/agents-web/src/palette.generated.css` | `scripts/generate-palette-css.mjs` | `packages/agents-web/src/styles.css`，通过 `@import` 引入 |
+
+`scripts/generate-palette-css.mjs` 生成上述文件。手工修改的内容会在下一次 `npm run build:palette` 时被覆盖，`npm run palette:check` 会报告不一致。
+
+Web 生成文件的第一行是 `:root:not([data-theme])`，它在 `packages/agents-web/src/theme.ts` 写入 `data-theme` 之前提供首次绘制的颜色。
+
+`npm run build` 先执行 `build:palette`，再构建 `@arkcode/agents` 与 `@arkcode/agents-web`。
+
+## 角色清单
+
+CSS 变量名是角色名的 kebab 形式：Web 使用 `--bg` 与 `--surface-2`，Agents 界面使用 `--arkcode-agents-bg` 与 `--arkcode-agents-surface-2`。
+
+| 分组 | 角色 |
+| --- | --- |
+| 界面底色与描边 | `bg`、`sidebar`、`surface`、`surface-2`、`surface-3`、`hover`、`line`、`line-soft`、`input` |
+| 文字 | `text`、`text-soft`、`muted`、`muted-2` |
+| 强调色 | `accent`、`accent-ink`、`accent-soft` |
+| 状态 | `danger`、`warning`、`info`、`saved`、`session-ready` |
+| Agents 专属面 | `run-surface`、`run-surface-open`、`run-line`、`tool-surface`、`tool-surface-open`、`tool-line`、`user-card`、`user-card-line`、`user-accent` |

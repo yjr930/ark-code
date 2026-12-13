@@ -1,6 +1,7 @@
 import * as React from '@theia/core/shared/react';
 import type { MemoryDraft, MemoryEntry, MemorySource, MemoryStatus, MemoryType } from '../../common/agents-types';
 import { parseSessionLink } from '../conversation/markdown';
+import { PopoverSelect } from '../controls/popover-select';
 import { useAgentsUi } from '../platform';
 
 /** Scope labels of a Memory entry; the badge and the draft form share them. */
@@ -186,12 +187,17 @@ export function MemoryDraftFields(props: MemoryDraftFieldsProps): React.ReactEle
     const update = (change: Partial<MemoryDraft>): void => onChange({ ...draft, ...change });
     return <div className="arkcode-agents-memory-fields">
         <div className="arkcode-agents-memory-field-row">
-            <label className="arkcode-agents-settings-field">
+            <div className="arkcode-agents-settings-field">
                 <span>Scope</span>
-                <select value={draft.type} onChange={event => update({ type: event.target.value as MemoryType })}>
-                    {Object.entries(memoryTypeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-            </label>
+                <PopoverSelect
+                    className="arkcode-agents-memory-select"
+                    ariaLabel="Scope"
+                    value={draft.type}
+                    menuWidth="auto"
+                    options={Object.entries(memoryTypeLabels).map(([value, label]) => ({ value, label }))}
+                    onChange={value => update({ type: value as MemoryType })}
+                />
+            </div>
             <label className="arkcode-agents-settings-field">
                 <span>Review after</span>
                 <input value={reviewDateText(draft.reviewAfter)} placeholder="yyyy/mm/dd" inputMode="numeric" autoComplete="off" aria-describedby={reviewNoteId} onChange={event => update({ reviewAfter: event.target.value })} />

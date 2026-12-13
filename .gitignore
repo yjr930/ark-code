@@ -17,6 +17,9 @@ coverage/
 test-results/
 playwright-report/
 
+# Electron 运行数据目录（各配置目录下的 app-data 与 user-data）
+/data/
+
 # 临时目录
 tmp/
 temp/

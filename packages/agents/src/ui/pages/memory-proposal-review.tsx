@@ -1,6 +1,7 @@
 import * as React from '@theia/core/shared/react';
 import type { MemoryDraft, MemoryEntry, MemoryProposal, MemoryProposalReview as MemoryProposalDetail } from '../../common/agents-types';
 import type { AgentsClientStore } from '../client/agents-client';
+import { PopoverSelect, type PopoverSelectGroup } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { cleanMemoryDraft, MemoryDraftFields, MemorySourceNote, memoryStatusLabels, readMemoryFailure, type MemoryFailure } from './memory-draft-fields';
 
@@ -84,6 +85,9 @@ export function MemoryProposalReview(props: MemoryProposalReviewProps): React.Re
     const selected = target ? candidates.find(entry => entry.id === target.id) : undefined;
     const compared = selected ?? matches[0];
     const pending = detail?.proposal.status === 'pending';
+    // `target !== undefined` is the gate that replaces the native `required` attribute of the old
+    // select: the suggestion cannot be confirmed before the user picks a save target, and the disabled
+    // submit button and the check in `confirm` both read this flag.
     const canConfirm = Boolean(
         draft
         && detail
@@ -114,6 +118,11 @@ export function MemoryProposalReview(props: MemoryProposalReviewProps): React.Re
 
     const confirm = (event: React.FormEvent): void => {
         event.preventDefault();
+        // The save target replaces the native `required` gate: an Enter key in a field of this form
+        // reaches here without a native validation pass, so the model value decides.
+        if (target === undefined) {
+            return;
+        }
         if (!canConfirm || !draft || !detail) {
             return;
         }
@@ -124,6 +133,29 @@ export function MemoryProposalReview(props: MemoryProposalReviewProps): React.Re
             reason: reason.trim() || undefined
         }));
     };
+
+    /*
+     * The save target menu keeps the row order of the native `<optgroup>` markup: the disabled
+     * placeholder, the new record, the duplicates block and the other entries block. The shared
+     * control reads one form for the whole menu, so the leading rows sit in a first group.
+     */
+    const targetGroups: PopoverSelectGroup[] = [
+        {
+            label: 'Save as',
+            options: [
+                { value: '', label: 'Choose how to save', disabled: true },
+                { value: 'new', label: 'Create a new entry' }
+            ]
+        },
+        ...(matches.length > 0 ? [{
+            label: 'Possible duplicates or conflicts',
+            options: matches.map(entry => ({ value: entry.id, label: `${entry.title} · ${memoryStatusLabels[entry.status]}` }))
+        }] : []),
+        ...(otherEntries.length > 0 ? [{
+            label: 'Other existing entries',
+            options: otherEntries.map(entry => ({ value: entry.id, label: `${entry.title} · ${memoryStatusLabels[entry.status]}` }))
+        }] : [])
+    ];
 
     return <section className="arkcode-agents-memory-panel arkcode-agents-memory-form" aria-busy={loading || saving}>
         <div className="arkcode-agents-memory-panel-head">
@@ -176,22 +208,20 @@ export function MemoryProposalReview(props: MemoryProposalReviewProps): React.Re
                     </div>
                     <fieldset disabled={saving || loading}>
                         <MemoryDraftFields draft={draft} onChange={setDraft} />
-                        <label className="arkcode-agents-settings-field">
+                        <div className="arkcode-agents-settings-field">
                             <span>Save suggestion as</span>
-                            <select value={target === null ? 'new' : target?.id ?? ''} onChange={event => {
-                                const value = event.target.value;
-                                setTarget(value === 'new' ? null : candidates.find(entry => entry.id === value));
-                            }} required>
-                                <option value="" disabled>Choose how to save</option>
-                                <option value="new">Create a new entry</option>
-                                {matches.length > 0 && <optgroup label="Possible duplicates or conflicts">
-                                    {matches.map(entry => <option value={entry.id} key={entry.id}>{entry.title} · {memoryStatusLabels[entry.status]}</option>)}
-                                </optgroup>}
-                                {otherEntries.length > 0 && <optgroup label="Other existing entries">
-                                    {otherEntries.map(entry => <option value={entry.id} key={entry.id}>{entry.title} · {memoryStatusLabels[entry.status]}</option>)}
-                                </optgroup>}
-                            </select>
-                        </label>
+                            <PopoverSelect
+                                className="arkcode-agents-memory-select"
+                                ariaLabel="Save suggestion as"
+                                value={target === null ? 'new' : target?.id ?? ''}
+                                placeholder="Choose how to save"
+                                menuWidth="auto"
+                                groups={targetGroups}
+                                onChange={value => {
+                                    setTarget(value === 'new' ? null : candidates.find(entry => entry.id === value));
+                                }}
+                            />
+                        </div>
                         {matches.length > 0 && <p className="arkcode-agents-memory-warning">
                             Possible duplicates or conflicts: {matches.map(entry => entry.title).join(', ')}. Choose an entry to review and update it.
                         </p>}

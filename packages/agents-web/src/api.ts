@@ -5,20 +5,63 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  if (init?.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(withBasePath(path), {
-    credentials: "same-origin",
-    ...init,
-    headers,
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => undefined);
-    throw new ApiError(body?.error || response.statusText || `Request failed (${response.status})`, response.status);
+const defaultRequestTimeoutMs = 15_000;
+/** Update, rollback and component jobs wait for downloads and installations, so they get a longer timeout. */
+const longRequestTimeoutMs = 120_000;
+
+/** The timeout abort uses status 0, which no HTTP response carries, so callers can tell it apart from an HTTP error. */
+const requestTimeoutStatus = 0;
+
+type RequestOptions = RequestInit & { timeoutMs?: number };
+
+function timeoutMessage(timeoutMs: number): string {
+  return `The Ark Code service did not respond within ${timeoutMs / 1000} seconds.`;
+}
+
+/**
+ * Composes the caller signal with the timeout signal. `AbortSignal.any` handles this natively; the listener wiring keeps a caller abort working where it is unavailable.
+ */
+function composeSignals(timeoutSignal: AbortSignal, callerSignal: AbortSignal | null | undefined): { signal: AbortSignal; release: () => void } {
+  if (!callerSignal) return { signal: timeoutSignal, release: () => undefined };
+  if (typeof AbortSignal.any === "function") return { signal: AbortSignal.any([timeoutSignal, callerSignal]), release: () => undefined };
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (timeoutSignal.aborted || callerSignal.aborted) controller.abort();
+  else {
+    timeoutSignal.addEventListener("abort", abort);
+    callerSignal.addEventListener("abort", abort);
   }
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  return { signal: controller.signal, release: () => { timeoutSignal.removeEventListener("abort", abort); callerSignal.removeEventListener("abort", abort); } };
+}
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { timeoutMs = defaultRequestTimeoutMs, ...fetchInit } = init ?? {};
+  const headers = new Headers(fetchInit.headers);
+  if (fetchInit.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  const composed = composeSignals(controller.signal, fetchInit.signal);
+  try {
+    const response = await fetch(withBasePath(path), {
+      credentials: "same-origin",
+      ...fetchInit,
+      headers,
+      signal: composed.signal,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => undefined);
+      throw new ApiError(body?.error || response.statusText || `Request failed (${response.status})`, response.status);
+    }
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  } catch (reason) {
+    if (timedOut) throw new ApiError(timeoutMessage(timeoutMs), requestTimeoutStatus);
+    throw reason;
+  } finally {
+    window.clearTimeout(timer);
+    composed.release();
+  }
 }
 
 function memoryPath(workspaceId: string): string {
@@ -50,13 +93,13 @@ export const api = {
   createProviderInstance: (input: { pluginId: string; name: string; apiKey: string }) => request<import("./types").ProviderInstanceCreateResult>("/api/settings/provider-instances", { method: "POST", body: JSON.stringify(input) }),
   deleteProviderInstance: (providerId: string) => request<import("./types").ProviderInstanceResult>(`/api/settings/provider-instances/${encodeURIComponent(providerId)}`, { method: "DELETE" }),
   releaseInfo: (checkLatest = false) => request<import("./types").ReleaseInfo>(`/api/settings/release${checkLatest ? "?latest=true" : ""}`),
-  updateRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/update", { method: "POST" }),
+  updateRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/update", { method: "POST", timeoutMs: longRequestTimeoutMs }),
   restartRelease: () => request<{ restartScheduled: boolean }>("/api/settings/release/restart", { method: "POST" }),
-  rollbackRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/rollback", { method: "POST" }),
+  rollbackRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/rollback", { method: "POST", timeoutMs: longRequestTimeoutMs }),
   health: () => request<import("./types").HealthInfo>("/api/health"),
   components: () => request<import("./types").ComponentsResponse>("/api/components"),
   updateComponent: (component: "agent-service" | "agents-web", action: "update" | "rollback", version?: string) => request<import("./types").ComponentJobStart>(`/api/components/${component}/${action}`, { method: "POST", body: JSON.stringify(version ? { version } : {}) }),
-  componentJob: (jobId: string) => request<import("./types").ComponentJob>(`/api/components/jobs/${encodeURIComponent(jobId)}`),
+  componentJob: (jobId: string) => request<import("./types").ComponentJob>(`/api/components/jobs/${encodeURIComponent(jobId)}`, { timeoutMs: longRequestTimeoutMs }),
   saveGlobalSettings: (settings: Omit<import("./types").GlobalSettings, "providers"> & { apiKey?: string }) => request<import("./types").GlobalSettings>("/api/settings/global", { method: "PUT", body: JSON.stringify(settings) }),
   saveGlobalAgentDefaults: (settings: Pick<import("./types").GlobalSettings, "steeringMode" | "followUpMode" | "compactionEnabled" | "retryEnabled">) => request<typeof settings>("/api/settings/agent-defaults", { method: "PUT", body: JSON.stringify(settings) }),
   providerModels: (provider: string) => request<{ models: import("./types").ModelOption[] }>(`/api/settings/models?provider=${encodeURIComponent(provider)}`),

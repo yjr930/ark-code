@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { ModelPreferences, ModelPreset, ModelPresetSettings, ModelPresetTier, PresetThinkingLevel } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
+import { thinkingLevelLabel } from '../controls/level-labels';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
 import { enabledModelOptions, modelReferenceValue, parseModelReference, type AgentsSettingsSectionProps } from './settings-types';
@@ -263,15 +265,17 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
                             })}
                         />
                         {tier.model
-                            ? <select
-                                aria-label={`Tier thinking level in ${selected.name || 'this preset'}`}
+                            ? <PopoverSelect
+                                ariaLabel={`Tier thinking level in ${selected.name || 'this preset'}`}
                                 value={tier.thinkingLevel ?? ''}
+                                menuWidth="auto"
+                                options={[
+                                    { value: '', label: 'Select level…', disabled: true },
+                                    ...levelsFor(tier).map(level => ({ value: level, label: thinkingLevelLabel(level) }))
+                                ]}
                                 disabled={busy}
-                                onChange={event => updateTier(tier.id, current => ({ ...current, thinkingLevel: event.target.value as PresetThinkingLevel }))}
-                            >
-                                <option value="" disabled>Select level…</option>
-                                {levelsFor(tier).map(level => <option key={level} value={level}>{level}</option>)}
-                            </select>
+                                onChange={value => updateTier(tier.id, current => ({ ...current, thinkingLevel: value as PresetThinkingLevel }))}
+                            />
                             : <span className="arkcode-agents-settings-muted">Inherits the main session</span>}
                         <button
                             type="button"

@@ -54,6 +54,9 @@ Ark Code（Electron，单前端、单后端）
 - app-bar 的 Terminal 应用是独立应用；Editor 不包含 Theia 的底部终端面板。
 - Editor 的左侧视图为 Explorer、Search 与 Source Control；没有右侧面板；没有底部面板。
 - Editor 的活动栏是左面板标题行中的横向图标条，图标依次为 Explorer、Search 与 Source Control，随后是视图操作与附加视图菜单。
+- 布局恢复之后，shell 补齐左侧默认视图：恢复的布局缺少哪个视图容器，shell 就按图标顺序（Explorer、Source Control 与 Search）创建并停靠对应的视图容器。
+- 补齐后的视图容器使用 Theia 贡献里的 `defaultWidgetOptions` 排位（Explorer 为 100、Search 为 200、Source Control 为 300），因此图标顺序与手动打开视图时的顺序一致。
+- 补齐动作不改变当前选中的视图，当前视图保持原样；左面板处于收起状态时，收起宽度按新增图标后的图标条重新计算。
 - 左列由侧边栏内容占满，活动栏不占用左列，左列留作后续使用。
 - Editor 的左侧视图容器只接受上述三个视图自带的视图部分；插件注册的视图不显示在左侧。
 - Editor 的顶部保留菜单栏，菜单行同时是窗口的标题条带，高度为 32 像素；app-bar 位于窗口左侧，宽 48 像素，纵向排列四个应用按钮（Agent、Editor、Terminal、Browser）。
@@ -198,6 +201,9 @@ app/packages/app-bar/
 - 保留主编辑器区域与状态栏。
 - 顶部菜单栏保留；菜单项按模式过滤，空菜单整项移除。
 - 布局恢复会重新展开面板，`refreshWorkbenchMode()` 在 `onDidInitializeLayout` 之后再次应用模式。
+- `refreshEditorLayout()` 再次应用 Editor 布局之后调用 `ensureDefaultLeftViews()`：该方法按 `EDITOR_DEFAULT_LEFT_VIEWS` 的顺序遍历 Explorer、Search 与 Source Control，跳过左面板已持有的视图容器，其余容器通过 `WidgetManager.getOrCreateWidget` 创建，并按 `AbstractViewContribution.openView` 的同一路径停靠到左侧区域（`shell.addWidget(widget, { area: 'left', rank })`）。
+- 补齐期间保持当前选中视图：停靠不传激活选项，也不调用 `activateWidget`；左面板的收起宽度在补齐结束后重新计算。
+- 已存储的布局缺少 `scm-view-container` 时，`restoreLayout()` 返回真值且 `createDefaultLayout()` 不运行，活动栏不会因为该容器缺失而无法显示 Source Control 图标；该场景由 `ensureDefaultLeftViews()` 补齐。
 
 ### 4.4 菜单、命令与状态栏
 

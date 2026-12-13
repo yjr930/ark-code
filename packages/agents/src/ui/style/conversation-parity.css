@@ -161,3 +161,38 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* ----- images inline in a user message ---------------------------------- */
+
+/*
+ * An attached image of a user message stays in the reading flow at the marker position: it takes at
+ * most half of the message width and at most five reading lines of height, so a tall screenshot
+ * never pushes the text away. The button shrinks to the image, so the border sits around the picture
+ * and not around the column. A click expands the image in place; the lightbox stays for tool images.
+ */
+.arkcode-agents-user-message .arkcode-agents-user-message-image {
+    width: fit-content;
+    max-width: 50%;
+    align-self: flex-start;
+    margin: var(--arkcode-agents-space-md) 0;
+    cursor: zoom-in;
+}
+
+.arkcode-agents-user-message .arkcode-agents-user-message-image .arkcode-agents-message-image {
+    max-width: 100%;
+    max-height: calc(5 * var(--arkcode-agents-font-reading) * var(--arkcode-agents-line-reading));
+    margin: 0;
+}
+
+.arkcode-agents-user-message .arkcode-agents-user-message-image.arkcode-agents-user-message-image-expanded {
+    max-width: 100%;
+    cursor: zoom-out;
+}
+
+.arkcode-agents-user-message .arkcode-agents-user-message-image.arkcode-agents-user-message-image-expanded .arkcode-agents-message-image {
+    max-height: none;
+}
+
+/* The parts keep the order of the draft, and a file chip keeps the width of its name. */
+.arkcode-agents-user-parts { min-width: 0; display: flex; flex-direction: column; }
+.arkcode-agents-user-parts > .arkcode-agents-user-file { align-self: flex-start; max-width: 100%; }

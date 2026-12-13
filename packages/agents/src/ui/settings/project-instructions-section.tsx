@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ProjectInstructionsMode, ProjectInstructionsSettings } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, errorText } from './sections';
 import type { AgentsSettingsSectionProps } from './settings-types';
@@ -76,10 +77,16 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
                     ? 'Each new session receives one hidden message built from the detected files and your additional instructions.'
                     : 'The instruction files are part of the system prompt. Read the result in the effective system prompt preview in Agent behavior.'}
             >
-                <select value={draft.mode} disabled={busy} onChange={event => setDraft({ ...draft, mode: event.target.value as ProjectInstructionsMode })}>
-                    <option value="system">System prompt</option>
-                    <option value="message">Session message</option>
-                </select>
+                <PopoverSelect
+                    ariaLabel="Delivery mode"
+                    value={draft.mode}
+                    options={[
+                        { value: 'system', label: 'System prompt' },
+                        { value: 'message', label: 'Session message' }
+                    ]}
+                    disabled={busy}
+                    onChange={value => setDraft({ ...draft, mode: value as ProjectInstructionsMode })}
+                />
             </Field>
             <div className="arkcode-agents-parity-files">
                 <span>Detected files</span>

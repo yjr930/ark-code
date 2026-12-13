@@ -2,8 +2,9 @@
  * Visual tokens of the Agents interface.
  * Every token is declared in this one place and referenced by the other style files, so spacing,
  * control heights, rows, radii, borders, surfaces, type, icons, focus and motion have a single
- * source. Colors derive from Theia theme variables, so the dark theme and the light theme resolve
- * the same declarations.
+ * source. The palette roles come from `palette.generated.css`, which declares them on the document
+ * root for the active `data-arkcode-palette` value; the other tokens derive from those roles and from
+ * Theia theme variables, so every palette resolves the same declarations.
  */
 
 :is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
@@ -223,23 +224,23 @@
     /* The chevron stroke follows the faint metadata step on light surfaces. */
     --arkcode-agents-select-chevron: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%236b6b6b'%20stroke-width='2'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M6%209l6%206%206-6'/%3E%3C/svg%3E");
     --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
-    /* The raised surface is the card surface and the page background is the snow page tone. */
-    --arkcode-agents-surface-raised: #ffffff;
-    --arkcode-agents-bg: #f4f6fa;
-    /* The Web Snow page and card pair: the page is #f4f6fa and the card is white. */
-    --arkcode-agents-settings-page-surface: #f4f6fa;
-    --arkcode-agents-settings-card-surface: #ffffff;
-    --arkcode-agents-settings-nav-surface: #edf0f6;
-    --arkcode-agents-settings-line: #d7dbe6;
-    --arkcode-agents-settings-control-border: #d7dbe6;
+    /* The raised surface is the card surface; the page background is the palette `bg` role. */
+    --arkcode-agents-surface-raised: var(--arkcode-agents-surface);
+    /* The page, card, navigation and line surfaces repeat palette roles, so every light palette keeps
+       its own paper tone instead of the Snow tone. */
+    --arkcode-agents-settings-page-surface: var(--arkcode-agents-bg);
+    --arkcode-agents-settings-card-surface: var(--arkcode-agents-surface);
+    --arkcode-agents-settings-nav-surface: var(--arkcode-agents-sidebar);
+    --arkcode-agents-settings-line: var(--arkcode-agents-line);
+    --arkcode-agents-settings-control-border: var(--arkcode-agents-line);
 }
 
-/* The same card-over-page order in dark: #252526 over the editor #1e1e1e, with a 1.3:1 line. */
+/* The same card-over-page order in dark, taken from the palette roles of the active theme. */
 :is(.arkcode-agents-settings-page, .arkcode-agents-settings-dialog)[data-arkcode-agents-theme="dark"] {
-    --arkcode-agents-settings-page-surface: var(--theia-editor-background);
-    --arkcode-agents-settings-card-surface: var(--theia-editorWidget-background, #252526);
-    --arkcode-agents-settings-nav-surface: var(--theia-sideBar-background, #252526);
-    --arkcode-agents-settings-line: #373737;
+    --arkcode-agents-settings-page-surface: var(--arkcode-agents-bg);
+    --arkcode-agents-settings-card-surface: var(--arkcode-agents-surface);
+    --arkcode-agents-settings-nav-surface: var(--arkcode-agents-sidebar);
+    --arkcode-agents-settings-line: var(--arkcode-agents-line);
     --arkcode-agents-settings-control-border: var(--arkcode-agents-border-control);
 }
 

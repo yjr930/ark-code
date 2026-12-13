@@ -7,6 +7,11 @@ const packageJson = JSON.parse(readFileSync(new URL("./package.json", import.met
 // Keep in sync with the supported serviceApi array in scripts/write-manifest.mjs.
 const supportedServiceApi = [1];
 
+// `@arkcode/palette` compiles to CommonJS for the desktop shell, and the workspace link resolves to
+// `packages/palette/lib`, which the Rollup CommonJS plugin skips because it only covers
+// `node_modules` by default.
+const workspaceCommonJs = /[\\/]packages[\\/]palette[\\/]lib[\\/]/;
+
 export default defineConfig({
   base: "./",
   plugins: [react()],
@@ -21,5 +26,9 @@ export default defineConfig({
       "/ws": { target: "wss://localhost:8444", secure: false, ws: true },
     },
   },
-  build: { outDir: "../../lib/agents-web", emptyOutDir: true },
+  build: {
+    outDir: "../../lib/agents-web",
+    emptyOutDir: true,
+    commonjsOptions: { include: [/node_modules/, workspaceCommonJs] },
+  },
 });

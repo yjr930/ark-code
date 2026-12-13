@@ -2,6 +2,7 @@ import * as React from '@theia/core/shared/react';
 import type { MemoryEntry, MemoryEntryPatch, MemoryStatus, MemoryType } from '../../common/agents-types';
 import type { AgentsClientStore } from '../client/agents-client';
 import { useAgentsClientState } from '../client/agents-client';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
 import { useAgentsUi } from '../platform';
@@ -295,20 +296,34 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                                 <span>Search entries</span>
                                 <input type="search" value={query} placeholder="Search Memory…" onChange={event => setQuery(event.target.value)} />
                             </label>
-                            <label className="arkcode-agents-settings-field">
+                            <div className="arkcode-agents-settings-field">
                                 <span>Type</span>
-                                <select value={typeFilter} onChange={event => setTypeFilter(event.target.value as MemoryType | '')}>
-                                    <option value="">All types</option>
-                                    {Object.entries(memoryTypeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                                </select>
-                            </label>
-                            <label className="arkcode-agents-settings-field">
+                                <PopoverSelect
+                                    className="arkcode-agents-memory-select"
+                                    ariaLabel="Type"
+                                    value={typeFilter}
+                                    menuWidth="trigger"
+                                    options={[
+                                        { value: '', label: 'All types' },
+                                        ...Object.entries(memoryTypeLabels).map(([value, label]) => ({ value, label }))
+                                    ]}
+                                    onChange={value => setTypeFilter(value as MemoryType | '')}
+                                />
+                            </div>
+                            <div className="arkcode-agents-settings-field">
                                 <span>Status</span>
-                                <select value={statusFilter} onChange={event => setStatusFilter(event.target.value as MemoryStatus | '')}>
-                                    <option value="">All statuses</option>
-                                    {Object.entries(memoryStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                                </select>
-                            </label>
+                                <PopoverSelect
+                                    className="arkcode-agents-memory-select"
+                                    ariaLabel="Status"
+                                    value={statusFilter}
+                                    menuWidth="trigger"
+                                    options={[
+                                        { value: '', label: 'All statuses' },
+                                        ...Object.entries(memoryStatusLabels).map(([value, label]) => ({ value, label }))
+                                    ]}
+                                    onChange={value => setStatusFilter(value as MemoryStatus | '')}
+                                />
+                            </div>
                         </div>
                         {entries.length === 0
                             ? <p className="arkcode-agents-memory-empty">{allEntries.length > 0 ? 'No entries match these filters.' : 'No Memory entries yet.'}</p>

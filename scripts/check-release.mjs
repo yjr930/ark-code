@@ -1,6 +1,10 @@
 /**
  * Verifies a release archive of the merged agent release.
  *
+ * Both archives are rejected when they carry a symbolic link, because release archives must carry
+ * real files: the install path dereferences the link on a machine where the build host path does not
+ * exist.
+ *
  * The web archive is checked for its page, its assets and its release manifest.
  *
  * The service archive is checked as a product installer archive. The smoke extracts it, asserts the
@@ -17,7 +21,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -103,6 +107,32 @@ async function readJson(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
+const symbolicLinkRule = "Release archives must carry real files, because the install path dereferences symbolic links on a machine where the build host path does not exist.";
+
+async function assertNoSymbolicLinks(root, component) {
+  const pending = [""];
+  const links = [];
+  while (pending.length > 0) {
+    const prefix = pending.pop();
+    const directory = prefix ? join(root, prefix) : root;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const absolutePath = join(root, relativePath);
+      const info = await lstat(absolutePath);
+      if (info.isSymbolicLink()) {
+        const target = await readlink(absolutePath).catch(() => "<unreadable>");
+        links.push(`${relativePath} -> ${target}`);
+        continue;
+      }
+      if (info.isDirectory()) pending.push(relativePath);
+    }
+  }
+  if (links.length > 0) {
+    throw new Error(`The ${component} release archive contains symbolic links. ${symbolicLinkRule}\n${links.map((link) => `  ${link}`).join("\n")}`);
+  }
+  console.log(`Symbolic link check passed: the ${component} payload carries real files`);
+}
+
 async function assertFile(path, label) {
   let info;
   try {
@@ -147,6 +177,7 @@ async function checkWeb(archive) {
   const extracted = await mkdtemp(join(probeRoot(), "arkcode-web-check-"));
   try {
     await extractArchive(archive, extracted);
+    await assertNoSymbolicLinks(extracted, "agent-web");
     await assertFile(join(extracted, "index.html"), "index.html");
     await assertFile(join(extracted, "arkcode.svg"), "arkcode.svg");
     await assertDirectory(join(extracted, "assets"), "assets");
@@ -404,6 +435,7 @@ async function checkService(archive) {
   let cleanupError = null;
   try {
     await extractArchive(archive, extracted);
+    await assertNoSymbolicLinks(extracted, "agent-service");
     const manifest = await readJson(join(extracted, "RELEASE.json"));
     assertCommonManifest(manifest, "agent-service");
     assert.equal(manifest.version, version, "The service archive name and RELEASE.json version must match");

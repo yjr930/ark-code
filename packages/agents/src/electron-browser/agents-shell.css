@@ -7,9 +7,10 @@
  */
 
 /*
- * The Agent shell takes the shared Agents palette from agents.css: snow in light, ark dark in dark.
- * Only the shell-specific line and side tokens are declared here. The terminal shell keeps the
- * Theia palette, because the terminal page is a workbench surface rather than an Agent surface.
+ * The Agent shell takes the shared Agents palette, which the document element carries for the
+ * palette that the workbench theme selects. Only the shell-specific line and side tokens are
+ * declared here. The terminal shell keeps the Theia palette, because the terminal page is a
+ * workbench surface rather than an Agent surface.
  */
 .arkcode-agents-shell {
     --arkcode-agents-shell-line: var(--arkcode-agents-line-soft);
@@ -82,8 +83,8 @@
     grid-template-rows: minmax(0, 1fr);
 }
 
-/* The Agent shell paints the sidebar with the palette's sidebar role; the conversation owns its own
-   palette in agents.css, so no descendant override is needed here. */
+/* The Agent shell paints the sidebar with the palette sidebar role; the palette sits on the
+   document element, so no descendant override is needed here. */
 .arkcode-agents-shell.sidebar-resizing {
     cursor: col-resize;
     user-select: none;
@@ -163,11 +164,14 @@
  * Page navigation at the bottom of the sidebar.
  * The three entries share one weight, so Memory, Notebook and Settings read as peer destinations;
  * only the active entry carries the accent marker and the count badge of pending suggestions.
+ * A 1 px hairline separates the navigation from the session list above, and the larger top padding
+ * keeps the first page row clear of that line. The Web sidebar footer uses the same hairline.
  */
 
 .arkcode-agents-shell-pages {
     flex: none;
-    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    padding: var(--arkcode-agents-space-lg) var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border-top: 1px solid var(--arkcode-agents-line-soft);
     display: flex;
     flex-direction: column;
     gap: var(--arkcode-agents-space-2xs);
@@ -517,31 +521,18 @@
 body:not(.arkcode-workbench-mode-editor) #arkcode-app-bar .arkcode-app-bar-item.active {
     color: var(--theia-foreground);
     background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
-    box-shadow: inset 2px 0 0 var(--theia-focusBorder);
+    box-shadow: inset 2px 0 0 var(--arkcode-agents-accent, var(--theia-focusBorder));
 }
 
 /*
- * The app rail paints the surface of the current app. The Agent app uses the Agents surface, the
- * `--arkcode-agents-bg` pair of the palette in `../ui/style/agents.css`: #f4f6fa in light and #0d0d0e
- * in dark, which is also the Agent conversation background.
+ * The app rail paints the surface of the current app. The Agent app reads the shared palette role,
+ * which the document element carries for the palette that the workbench theme selects.
  */
 body:has(.arkcode-app-host-content-agents) #arkcode-app-bar {
-    --arkcode-app-rail-background: #f4f6fa;
+    --arkcode-app-rail-background: var(--arkcode-agents-bg, var(--theia-sideBar-background));
 }
 
-body.theia-dark:has(.arkcode-app-host-content-agents) #arkcode-app-bar {
-    --arkcode-app-rail-background: #0d0d0e;
-}
-
-/*
- * The Terminal shell resolves its own surface from the Theia palette: `--arkcode-agents-bg` is the
- * editor background in dark and #f4f6fa in light, where `../ui/style/tokens.css` sets the Agents page
- * tone. The rail repeats that pair, so it continues the Terminal shell surface in both themes.
- */
+/* The Terminal shell paints its own surface from the Theia palette, so the rail repeats it. */
 body:has(.arkcode-app-host-content-terminal) #arkcode-app-bar {
-    --arkcode-app-rail-background: #f4f6fa;
-}
-
-body.theia-dark:has(.arkcode-app-host-content-terminal) #arkcode-app-bar {
     --arkcode-app-rail-background: var(--theia-editor-background);
 }

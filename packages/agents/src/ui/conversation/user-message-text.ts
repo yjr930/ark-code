@@ -43,16 +43,48 @@ const ATTACHMENT_ENTRY = /^-\s+(.+?):\s+((?:[A-Za-z]:[\\/]|[\\/]|\.).*)$/;
 const IMAGE_NOTE_LINE = /^\[Image: original .*\]\s*$/;
 
 /** Inline marker that the composer leaves at the position of an attachment chip. */
-const ATTACHMENT_MARKER = /\[Attachment \d+: [^\]\n]*\]/;
+const ATTACHMENT_MARKER = /\[Attachment (\d+): ([^\]\n]*)\]/;
+
+/** One run of a user message in the order the user wrote it. */
+export type UserMessagePart =
+    | { kind: 'text'; text: string }
+    | { kind: 'attachment'; number: number; name: string };
+
+export interface UserMessageParts extends UserMessageText {
+    /** The text and the attachment positions in the order of the stored prompt. */
+    parts: UserMessagePart[];
+}
+
+function pushTextPart(parts: UserMessagePart[], text: string): void {
+    if (!text) return;
+    const last = parts[parts.length - 1];
+    if (last && last.kind === 'text') last.text += text;
+    else parts.push({ kind: 'text', text });
+}
 
 /**
- * Removes the attachment markers together with the single space that separated each one from the
- * words around it: a marker that touches both sides leaves nothing, and a marker with a space on
- * either side leaves one space. Spacing farther from a marker, line breaks and trailing spaces of
- * markdown stay as they are.
+ * Drops invisible text runs and the outer whitespace of the message, so a rendered part starts and
+ * ends on the characters the user wrote. Whitespace inside the message stays with its text run.
  */
-function stripAttachmentMarkers(text: string): string {
+function trimParts(parts: UserMessagePart[]): UserMessagePart[] {
+    const kept = parts.filter(part => part.kind === 'attachment' || part.text.trim() !== '');
+    const first = kept.find(part => part.kind === 'text');
+    if (first && first.kind === 'text') first.text = first.text.trimStart();
+    const last = [...kept].reverse().find(part => part.kind === 'text');
+    if (last && last.kind === 'text') last.text = last.text.trimEnd();
+    return kept.filter(part => part.kind === 'attachment' || part.text !== '');
+}
+
+/**
+ * Splits the text at the attachment markers and removes the single space that separated each marker
+ * from the words around it: a marker that touches both sides leaves nothing, and a marker with a
+ * space on either side leaves one space for the plain text. Spacing farther from a marker, line
+ * breaks and trailing spaces of markdown stay as they are. A marker without a matching note entry is
+ * removed and contributes no attachment part.
+ */
+function splitAttachmentMarkers(text: string, attachments: readonly UserMessageAttachment[]): { text: string; parts: UserMessagePart[] } {
     const pattern = new RegExp(ATTACHMENT_MARKER.source, 'g');
+    const parts: UserMessagePart[] = [];
     let result = '';
     let cursor = 0;
     let match = pattern.exec(text);
@@ -62,12 +94,25 @@ function stripAttachmentMarkers(text: string): string {
         // A space already taken by the marker before this one never counts twice.
         const spaceBefore = start > cursor && text[start - 1] === ' ';
         const spaceAfter = text[end] === ' ';
-        result += text.slice(cursor, spaceBefore ? start - 1 : start);
-        if ((spaceBefore || spaceAfter) && !result.endsWith(' ')) result += ' ';
+        const segment = text.slice(cursor, spaceBefore ? start - 1 : start);
+        result += segment;
+        pushTextPart(parts, segment);
+        const number = Number(match[1]);
+        const attachment = Number.isInteger(number) ? attachments[number - 1] : undefined;
+        if (attachment) parts.push({ kind: 'attachment', number, name: attachment.name });
+        if ((spaceBefore || spaceAfter) && !result.endsWith(' ')) {
+            result += ' ';
+            /* A removed marker without an attachment leaves its one space in the text, so the words
+             * around it stay separated in the rendered part. */
+            if (!attachment) pushTextPart(parts, ' ');
+        }
         cursor = spaceAfter ? end + 1 : end;
         match = pattern.exec(text);
     }
-    return result + text.slice(cursor);
+    const tail = text.slice(cursor);
+    result += tail;
+    pushTextPart(parts, tail);
+    return { text: result, parts: trimParts(parts) };
 }
 
 function trimLineEnd(line: string): string {
@@ -118,16 +163,28 @@ function stripAttachmentList(lines: string[]): { lines: string[]; attachments: U
 }
 
 /**
- * Maps a stored user text block to the text the user wrote plus the attachments the prompt named.
- * The caller decides what to show; this function only separates the internal notes from the text.
+ * Maps a stored user text block to the text the user wrote plus the attachment positions the composer
+ * left in it. The caller decides what to show; this function only separates the internal notes from
+ * the text.
  */
-export function userMessageText(raw: string): UserMessageText {
+export function userMessageParts(raw: string): UserMessageParts {
     /* The image note follows the attachment list in the prompt, so the note leaves first and the list
      * stays trailing for the list pass. */
     const kept = raw.split('\n').filter(line => !IMAGE_NOTE_LINE.test(trimLineEnd(line)));
     const { lines, attachments } = stripAttachmentList(kept);
+    const split = splitAttachmentMarkers(lines.join('\n'), attachments);
     return {
-        text: stripAttachmentMarkers(lines.join('\n')).replace(/\n{3,}/g, '\n\n').trim(),
+        text: split.text.replace(/\n{3,}/g, '\n\n').trim(),
+        parts: split.parts,
         attachments
     };
+}
+
+/**
+ * Maps a stored user text block to the text the user wrote plus the attachments the prompt named.
+ * Existing callers that only need the plain text keep using this form.
+ */
+export function userMessageText(raw: string): UserMessageText {
+    const { text, attachments } = userMessageParts(raw);
+    return { text, attachments };
 }

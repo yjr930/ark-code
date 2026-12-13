@@ -5,7 +5,7 @@ import { contentBlocks } from './conversation-segments';
 import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMarkdown } from './conversation-format';
 import { Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
-import { isImageAttachmentName, userMessageText, type UserMessageAttachment } from './user-message-text';
+import { isImageAttachmentName, userMessageParts, type UserMessageAttachment, type UserMessagePart } from './user-message-text';
 import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
 import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
@@ -200,6 +200,25 @@ function UserMessageClamp(props: {
     </>;
 }
 
+/**
+ * An attached image of a user message. A click expands the image in place, so the reading position
+ * stays in the conversation; the lightbox stays reserved for images that a tool call produced.
+ */
+function UserMessageImage(props: { source: string; number?: number }): React.ReactElement {
+    const [expanded, setExpanded] = React.useState(false);
+    const alt = props.number ? `Attached image ${props.number}` : 'Attached image';
+    return <button
+        type="button"
+        className={`arkcode-agents-message-image-button arkcode-agents-user-message-image ${expanded ? 'arkcode-agents-user-message-image-expanded' : ''}`}
+        aria-expanded={expanded}
+        title={expanded ? 'Collapse image' : 'Expand image'}
+        onClick={() => setExpanded(value => !value)}
+    >
+        <img className="arkcode-agents-message-image" src={props.source} alt={alt} />
+        {props.number ? <span className="arkcode-agents-message-image-index" aria-hidden="true">{props.number}</span> : undefined}
+    </button>;
+}
+
 /** Fork and rollback buttons for one session entry; nothing renders without a branch handler. */
 export function BranchActions(props: { entryId?: string; allowFork?: boolean; branches?: MessageBranchActions }): React.ReactElement | null {
     const { entryId, branches } = props;
@@ -326,8 +345,6 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
         const clampKey = `clamp:${identity}`;
         // A permalink target starts expanded, so the linked message shows its whole text.
         const clampExpanded = disclosures[clampKey] ?? target;
-        /* The clamp holds the text blocks alone; images and other blocks keep their own place below
-         * it, so a long text never hides an attachment. */
         const textBlocks: { block: ContentBlock; index: number }[] = [];
         const otherBlocks: { block: ContentBlock; index: number }[] = [];
         contentBlocksOfMessage.forEach((block, index) => {
@@ -335,24 +352,85 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             (text ? textBlocks : otherBlocks).push({ block, index });
         });
         /* The service appends the saved attachment paths, the composer leaves a marker at every
-         * chip and the provider adds an image note. A user message shows the text without those
-         * notes and lists the non-image attachments under the text, before the image blocks. */
-        const writtenTexts = new Map<number, string>();
+         * chip and the provider adds an image note. A user message keeps every attachment at the
+         * marker position, so text and attachments follow the order of the draft that sent them; an
+         * image block without a marker follows the parts, so an old message keeps its images. */
+        const parsedBlocks = textBlocks.flatMap(entry => entry.block.type === 'text'
+            ? [{ index: entry.index, parsed: userMessageParts(entry.block.text || '') }]
+            : []);
         const attachments: UserMessageAttachment[] = [];
         const seenAttachments = new Set<string>();
-        for (const entry of textBlocks) {
-            if (entry.block.type !== 'text') continue;
-            const written = userMessageText(entry.block.text || '');
-            writtenTexts.set(entry.index, written.text);
-            for (const attachment of written.attachments) {
+        for (const entry of parsedBlocks) {
+            for (const attachment of entry.parsed.attachments) {
                 const key = `${attachment.name}\n${attachment.path}`;
                 if (seenAttachments.has(key)) continue;
                 seenAttachments.add(key);
                 attachments.push(attachment);
             }
         }
-        const writtenBlocks = textBlocks.filter(entry => Boolean(writtenTexts.get(entry.index)));
+        const hasMarkers = parsedBlocks.some(entry => entry.parsed.parts.some(part => part.kind === 'attachment'));
+        const imageBlocks = otherBlocks.filter(entry => entry.block.type === 'image' && entry.block.data && entry.block.mimeType);
+        /* The note lists the payload in send order and the composer numbered the markers in the same
+         * order, so the i-th image entry of the note owns the i-th image block. */
+        const imageEntryIndex = new Map<number, number>();
+        let imageEntryCount = 0;
+        attachments.forEach((attachment, index) => {
+            if (isImageAttachmentName(attachment.name)) imageEntryIndex.set(index + 1, imageEntryCount++);
+        });
+        const imageBlockByNumber = new Map<number, { block: ContentBlock; index: number }>();
+        const inlineImageBlocks = new Set<number>();
+        if (hasMarkers) {
+            for (const [number, entryIndex] of imageEntryIndex) {
+                const entry = imageBlocks[entryIndex];
+                if (!entry) continue;
+                imageBlockByNumber.set(number, entry);
+                inlineImageBlocks.add(entry.index);
+            }
+        }
+        const extraImageBlocks = imageBlocks.filter(entry => !inlineImageBlocks.has(entry.index));
+        /* The deduplicated file row stays for messages that carry no markers, so a historical message
+         * keeps its non-image attachments visible; a new message already shows every chip inline. */
         const fileReferences = attachments.filter(attachment => !isImageAttachmentName(attachment.name));
+        const renderUserImage = (entry: { block: ContentBlock; index: number }): React.ReactNode => {
+            if (entry.block.type !== 'image' || !entry.block.data || !entry.block.mimeType) return null;
+            return <UserMessageImage
+                key={`image-${entry.index}`}
+                source={`data:${entry.block.mimeType};base64,${entry.block.data}`}
+                number={imageNumbers.get(entry.index)}
+            />;
+        };
+        const renderPart = (blockIndex: number, part: UserMessagePart, partIndex: number): React.ReactNode => {
+            if (part.kind === 'text') {
+                if (!part.text.trim()) return null;
+                return <Markdown
+                    source={part.text}
+                    className="arkcode-agents-message-markdown arkcode-agents-text-block"
+                    fileBasePath={props.fileBasePath}
+                    onImageOpen={props.onImageOpen}
+                    onFileOpen={props.onFileOpen}
+                    onSessionLink={props.onSessionLink}
+                    key={`${blockIndex}-${partIndex}`}
+                />;
+            }
+            const image = imageBlockByNumber.get(part.number);
+            if (image) return renderUserImage(image);
+            return <span
+                key={`${blockIndex}-${partIndex}`}
+                className="arkcode-agents-user-file"
+                title={part.name}
+                aria-label={part.name}
+            >
+                <AgentsIcon name="file" size={12} />
+                <span className="arkcode-agents-user-file-name">{part.name}</span>
+            </span>;
+        };
+        const parts = parsedBlocks
+            .flatMap(entry => entry.parsed.parts.map((part, partIndex) => renderPart(entry.index, part, partIndex)))
+            .filter((node): node is React.ReactElement => Boolean(node));
+        const textFlow = parts.length ? <div className="arkcode-agents-user-parts">{parts}</div> : null;
+        /* An inline attachment or an image breaks the reading height, so the five-line clamp applies
+         * only to a message that has neither. */
+        const clampable = !hasMarkers && imageBlocks.length === 0;
         return <article
             id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
             data-message-id={messageId}
@@ -371,19 +449,13 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 </div>}
             </div>
             <div className="arkcode-agents-message-content">
-                {writtenBlocks.length > 0 && <UserMessageClamp
-                    expanded={clampExpanded}
-                    onExpandedChange={expanded => onDisclosureChange(clampKey, expanded)}
-                >{writtenBlocks.map(entry => <Markdown
-                    source={writtenTexts.get(entry.index) || ''}
-                    className="arkcode-agents-message-markdown arkcode-agents-text-block"
-                    fileBasePath={props.fileBasePath}
-                    onImageOpen={props.onImageOpen}
-                    onFileOpen={props.onFileOpen}
-                    onSessionLink={props.onSessionLink}
-                    key={entry.index}
-                />)}</UserMessageClamp>}
-                {fileReferences.length > 0 && <div className="arkcode-agents-user-files" role="list">
+                {clampable && textFlow
+                    ? <UserMessageClamp
+                        expanded={clampExpanded}
+                        onExpandedChange={expanded => onDisclosureChange(clampKey, expanded)}
+                    >{textFlow}</UserMessageClamp>
+                    : textFlow}
+                {!hasMarkers && fileReferences.length > 0 && <div className="arkcode-agents-user-files" role="list">
                     {fileReferences.map(file => <span
                         key={`${file.name}\n${file.path}`}
                         className="arkcode-agents-user-file"
@@ -395,7 +467,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                         <span className="arkcode-agents-user-file-name">{file.name}</span>
                     </span>)}
                 </div>}
-                {otherBlocks.map(entry => renderBlock(entry.block, entry.index))}
+                {extraImageBlocks.map(renderUserImage)}
             </div>
         </article>;
     }

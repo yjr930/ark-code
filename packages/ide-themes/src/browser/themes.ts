@@ -1,41 +1,21 @@
 /**
  * Color themes for the Ark Code IDE workbench.
  *
- * The five palettes repeat the Web UI palettes in `packages/agents-web/src/styles.css`, and the
- * identifiers and labels repeat `packages/agents-web/src/theme.ts`, so the IDE and the Web UI show
- * the same color scheme. The palette field names also follow that stylesheet.
+ * The five palettes are the shared palettes of `@arkcode/palette`, which the Web UI and the desktop
+ * Agents shell render as well, so the IDE, the Web UI and the Agents app show the same colors. The
+ * palette identifiers, labels and descriptions come from that package.
  *
  * The workbench colors use VS Code color keys, and Theia maps every key `x.y` to the CSS variable
  * `--theia-x-y`. Syntax colors are derived from the same palette and raised to a WCAG contrast of
  * 4.5:1 against `editor.background` when the palette value is lower.
  */
 
+import { PALETTE_IDS, Palette, PaletteId, palettes } from '@arkcode/palette';
+
 export type IdeThemeType = 'dark' | 'light';
 
-export interface IdeThemePalette {
-    bg: string;
-    sidebar: string;
-    surface: string;
-    surface2: string;
-    surface3: string;
-    hover: string;
-    line: string;
-    lineSoft: string;
-    muted: string;
-    muted2: string;
-    text: string;
-    textSoft: string;
-    accent: string;
-    accentInk: string;
-    accentSoft: string;
-    danger: string;
-    warning: string;
-    info: string;
-    saved: string;
-    sessionReady: string;
-    userAccent: string;
-    input: string;
-}
+/** The palette roles of `@arkcode/palette`, keyed by role name. */
+export type IdeThemePalette = Palette['colors'];
 
 export interface IdeTheme {
     id: string;
@@ -58,168 +38,22 @@ export interface IdeThemeJson {
     tokenColors: IdeThemeTokenColor[];
 }
 
-const ARK_DARK: IdeThemePalette = {
-    bg: '#0d0d0e',
-    sidebar: '#111112',
-    surface: '#121213',
-    surface2: '#181819',
-    surface3: '#202022',
-    hover: '#202022',
-    line: '#29292c',
-    lineSoft: '#202022',
-    muted: '#929297',
-    muted2: '#65656a',
-    text: '#e8e8e9',
-    textSoft: '#c9c9cc',
-    accent: '#d8f7e8',
-    accentInk: '#10281d',
-    accentSoft: '#17231d',
-    danger: '#fda4af',
-    warning: '#f2c66d',
-    info: '#93c5fd',
-    saved: '#c4b5fd',
-    sessionReady: '#4ade80',
-    userAccent: '#83c9ff',
-    input: '#101011',
-};
+/**
+ * Builds the workbench theme of a palette. The label, the type and the description come from the
+ * shared palette, so the theme picker shows the same words as the Web UI and the Agents app.
+ */
+function ideTheme(id: PaletteId): IdeTheme {
+    const palette: Palette = palettes[id];
+    return {
+        id: palette.id,
+        label: palette.label,
+        type: palette.group,
+        description: palette.description,
+        palette: palette.colors,
+    };
+}
 
-const GRAPHITE: IdeThemePalette = {
-    bg: '#151515',
-    sidebar: '#1b1b1b',
-    surface: '#1d1d1d',
-    surface2: '#242424',
-    surface3: '#2d2d2d',
-    hover: '#292929',
-    line: '#353535',
-    lineSoft: '#292929',
-    muted: '#a09d98',
-    muted2: '#77736d',
-    text: '#eeeae3',
-    textSoft: '#d3cfc7',
-    accent: '#f4c97a',
-    accentInk: '#32230b',
-    accentSoft: '#302819',
-    danger: '#ffaca8',
-    warning: '#f4c97a',
-    info: '#8ec5d6',
-    saved: '#c7a7e8',
-    sessionReady: '#74c991',
-    userAccent: '#8ec5d6',
-    input: '#171717',
-};
-
-const MIDNIGHT: IdeThemePalette = {
-    bg: '#090d18',
-    sidebar: '#0d1321',
-    surface: '#0f1626',
-    surface2: '#151f33',
-    surface3: '#1c2941',
-    hover: '#17233a',
-    line: '#26344f',
-    lineSoft: '#18243a',
-    muted: '#8d9ab1',
-    muted2: '#64718a',
-    text: '#e8eef9',
-    textSoft: '#c7d2e6',
-    accent: '#a9c7ff',
-    accentInk: '#10264c',
-    accentSoft: '#15294a',
-    danger: '#ffabb8',
-    warning: '#f5c26b',
-    info: '#7dd3fc',
-    saved: '#c4b5fd',
-    sessionReady: '#5ee0a0',
-    userAccent: '#63d5c6',
-    input: '#0b1120',
-};
-
-const PAPER: IdeThemePalette = {
-    bg: '#f4f1e8',
-    sidebar: '#ebe7dc',
-    surface: '#fffdf7',
-    surface2: '#f7f3e9',
-    surface3: '#e9e4d7',
-    hover: '#e5e0d4',
-    line: '#d5d0c3',
-    lineSoft: '#e3ded2',
-    muted: '#716d65',
-    muted2: '#8a857b',
-    text: '#292824',
-    textSoft: '#48463f',
-    accent: '#287052',
-    accentInk: '#f3fff9',
-    accentSoft: '#dcebe3',
-    danger: '#b33f52',
-    warning: '#9a6200',
-    info: '#2d6f9f',
-    saved: '#7356a8',
-    sessionReady: '#2f8a5c',
-    userAccent: '#2f6f9e',
-    input: '#fffefb',
-};
-
-const SNOW: IdeThemePalette = {
-    bg: '#f4f6fa',
-    sidebar: '#edf0f6',
-    surface: '#ffffff',
-    surface2: '#f7f8fc',
-    surface3: '#e7eaf2',
-    hover: '#e8ebf3',
-    line: '#d7dbe6',
-    lineSoft: '#e5e8ef',
-    muted: '#667085',
-    muted2: '#8991a2',
-    text: '#222838',
-    textSoft: '#41495c',
-    accent: '#5267d9',
-    accentInk: '#ffffff',
-    accentSoft: '#e0e5ff',
-    danger: '#b53e55',
-    warning: '#956000',
-    info: '#3976b8',
-    saved: '#7357ba',
-    sessionReady: '#339566',
-    userAccent: '#247b80',
-    input: '#ffffff',
-};
-
-export const IDE_THEMES: IdeTheme[] = [
-    {
-        id: 'ark-dark',
-        label: 'Ark Dark',
-        type: 'dark',
-        description: 'Neutral charcoal with mint accents',
-        palette: ARK_DARK,
-    },
-    {
-        id: 'graphite',
-        label: 'Graphite',
-        type: 'dark',
-        description: 'Soft gray with amber accents',
-        palette: GRAPHITE,
-    },
-    {
-        id: 'midnight',
-        label: 'Midnight',
-        type: 'dark',
-        description: 'Deep navy with blue accents',
-        palette: MIDNIGHT,
-    },
-    {
-        id: 'paper',
-        label: 'Paper',
-        type: 'light',
-        description: 'Warm paper with forest accents',
-        palette: PAPER,
-    },
-    {
-        id: 'snow',
-        label: 'Snow',
-        type: 'light',
-        description: 'Cool white with indigo accents',
-        palette: SNOW,
-    },
-];
+export const IDE_THEMES: IdeTheme[] = PALETTE_IDS.map(ideTheme);
 
 /** Contrast that body text and syntax colors have to reach against their background. */
 const MINIMUM_CONTRAST = 4.5;

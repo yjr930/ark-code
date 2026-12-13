@@ -3,6 +3,7 @@ import type { SessionGroup, SessionInfo, SessionStatusView } from '../common/age
 import { AgentsClientStore, useAgentsClientState } from './client/agents-client';
 import { AgentsDialog, AgentsNameDialog } from './dialog';
 import { sessionLinkFor } from './conversation/markdown';
+import { userMessageText } from './conversation/user-message-text';
 import { AgentsIcon, type AgentsIconName } from './icons';
 import { useAgentsUi } from './platform';
 
@@ -17,7 +18,10 @@ export interface SessionListProps {
 
 /** A stable label for a session that has no generated title yet. */
 export function sessionDisplayTitle(session?: { name?: string; firstMessage?: string }): string {
-    const title = session?.name?.trim() || session?.firstMessage?.trim();
+    /* The stored prompt carries the internal attachment notes, so the label shows the written text. */
+    const name = session?.name ? userMessageText(session.name).text.trim() : '';
+    const firstMessage = session?.firstMessage ? userMessageText(session.firstMessage).text.trim() : '';
+    const title = name || firstMessage;
     return title && title !== '(no messages)' ? title : 'New session';
 }
 

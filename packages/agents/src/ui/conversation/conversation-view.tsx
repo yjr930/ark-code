@@ -12,6 +12,7 @@ import type {
 import type { QuestionAnswer } from '../../common/questions';
 import { isSubagentActive } from '../../common/subagent-types';
 import { AgentsClientStore, useAgentsClientState, useAgentsSession } from '../client/agents-client';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { AgentsNameDialog } from '../dialog';
 import { sessionDisplayTitle } from '../session-list';
@@ -23,6 +24,17 @@ import type { FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
 import { TurnView } from './turn';
+import { userMessageText } from './user-message-text';
+
+/**
+ * A Session without a generated name falls back to the stored first prompt, and the stored prompt
+ * keeps the attachment markers of the composer and the attachment list of the service. The title
+ * inputs pass the same rewrite the message body uses, so the header never shows an internal note. A
+ * title the user chose passes unchanged, because it carries no marker and no note.
+ */
+function titleInput(raw?: string): string | undefined {
+    return raw ? userMessageText(raw).text : raw;
+}
 
 export interface ConversationViewProps {
     client: AgentsClientStore;
@@ -177,18 +189,20 @@ function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
                 {/* A subagent session delegates with the tier of its parent, so the preset stays hidden. */}
                 {!snapshot?.subagents?.managed && <div>
                     <dt>Model preset</dt>
-                    <dd className="arkcode-agents-rail-control">
-                        <select
-                            className="arkcode-agents-rail-select"
-                            aria-label="Session model preset"
+                    <dd className="arkcode-agents-rail-control arkcode-agents-rail-preset-row">
+                        <PopoverSelect
+                            className="arkcode-agents-rail-preset"
+                            ariaLabel="Session model preset"
                             value={presetValue}
                             disabled={props.disabled || !presetsKnown}
                             title={presetsKnown ? undefined : 'Loading the model presets'}
-                            onChange={event => props.onSetPreset(event.currentTarget.value || null)}
-                        >
-                            <option value="">{defaultPreset ? `Default · ${defaultPreset.name}` : 'Default'}</option>
-                            {availablePresets.map(preset => <option value={preset.id} key={preset.id}>{preset.name}</option>)}
-                        </select>
+                            direction="down"
+                            options={[
+                                { value: '', label: defaultPreset ? `Default · ${defaultPreset.name}` : 'Default' },
+                                ...availablePresets.map(preset => ({ value: preset.id, label: preset.name }))
+                            ]}
+                            onChange={value => props.onSetPreset(value || null)}
+                        />
                     </dd>
                 </div>}
                 <div>
@@ -723,7 +737,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         : waitingForApproval ? 'waiting-approval'
             : waitingForAnswer ? 'waiting-answer'
                 : working ? 'working' : 'ready';
-    const title = sessionDisplayTitle({ name: snapshot?.name || sessionInfo?.name, firstMessage: sessionInfo?.firstMessage });
+    const title = sessionDisplayTitle({
+        name: titleInput(snapshot?.name || sessionInfo?.name),
+        firstMessage: titleInput(sessionInfo?.firstMessage)
+    });
     const sessionUri = sessionLinkFor(clientState.workspace?.id, sessionId);
     const sessionShareLink = sessionLinkFor(clientState.workspace?.id, sessionId, targetMessageId || snapshot?.targetMessageId, snapshot?.leafEntryId);
     const contextPercent = snapshot?.stats?.contextUsage?.percent;
@@ -806,10 +823,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         () => stickyUserId ? messages.find(message => message.messageId === stickyUserId) : undefined,
         [messages, stickyUserId]
     );
-    const stickyUserText = React.useMemo(
-        () => stickyUserMessage ? messageMarkdown(stickyUserMessage).trim().split('\n', 1)[0] || `${roles.user} message` : '',
-        [stickyUserMessage, roles.user]
-    );
+    /* The sticky bar shows the words of the user message, so the markers of the composer and the
+     * attachment list of the service leave through the rewrite the message body uses. */
+    const stickyUserText = React.useMemo(() => {
+        if (!stickyUserMessage) return '';
+        const first = userMessageText(messageMarkdown(stickyUserMessage)).text.split('\n').find(line => line.trim() !== '');
+        return first?.trim() || `${roles.user} message`;
+    }, [stickyUserMessage, roles.user]);
     const questionGroups = React.useMemo(() => new Map(view.questions.map(group => [group.toolCallId, group])), [view.questions]);
     const questions = React.useMemo(
         () => ({ groups: questionGroups, busyId: questionBusyId, onAnswer: answerQuestion, onDismiss: dismissQuestion }),

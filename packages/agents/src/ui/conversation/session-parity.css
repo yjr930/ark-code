@@ -194,27 +194,33 @@
     cursor: default;
 }
 
-.arkcode-agents-rail-select {
-    width: 100%;
+/*
+ * The Model preset cell holds the shared popover select. The cell lets the menu leave its box, and
+ * the control keeps the 26 px rail box, right aligned so the menu opens towards the rail body.
+ */
+.arkcode-agents-session-rail-body dd.arkcode-agents-rail-preset-row {
+    overflow: visible;
+}
+
+.arkcode-agents-rail-preset {
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-end;
+}
+
+.arkcode-agents-rail-preset .arkcode-agents-popover-select-trigger {
     min-width: 0;
     height: 26px;
     min-height: 26px;
     padding: 3px 26px 3px var(--arkcode-agents-space-md);
-    appearance: none;
-    color: var(--arkcode-agents-text-body);
-    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
     border-radius: var(--arkcode-agents-radius-control);
-    background-color: var(--arkcode-agents-surface-sunken);
-    background-image: var(--arkcode-agents-select-chevron);
-    background-position: var(--arkcode-agents-select-chevron-position);
-    background-size: 12px 12px;
-    background-repeat: no-repeat;
-    line-height: 18px;
     font-size: var(--arkcode-agents-font-body);
+    line-height: 18px;
 }
 
-.arkcode-agents-rail-select:disabled {
-    opacity: .55;
+.arkcode-agents-rail-preset .arkcode-agents-popover-select-menu {
+    right: 0;
+    left: auto;
 }
 
 .arkcode-agents-session-rail-actions {

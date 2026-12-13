@@ -1,6 +1,7 @@
 import * as React from '@theia/core/shared/react';
 import type { MemoryDraft, MemoryEntry, MemoryEntryPatch, MemoryStatus } from '../../common/agents-types';
 import type { AgentsClientStore } from '../client/agents-client';
+import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { cleanMemoryDraft, draftFromMemoryEntry, emptyMemoryDraft, MemoryDraftFields, memoryStatusLabels, readMemoryFailure, type MemoryFailure } from './memory-draft-fields';
 
@@ -70,12 +71,18 @@ export function MemoryEntryEditor(props: MemoryEntryEditorProps): React.ReactEle
         <fieldset disabled={saving}>
             <MemoryDraftFields draft={draft} onChange={setDraft} showSourceNote={!fromNotebook} source={entry?.source} />
             {entry && <>
-                <label className="arkcode-agents-settings-field">
+                <div className="arkcode-agents-settings-field">
                     <span>Status</span>
-                    <select value={status} onChange={event => setStatus(event.target.value as MemoryStatus)}>
-                        {Object.entries(memoryStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                    </select>
-                </label>
+                    {/* The trigger sits in the disabled fieldset, so the browser keeps it inert while the form saves. */}
+                    <PopoverSelect
+                        className="arkcode-agents-memory-select"
+                        ariaLabel="Status"
+                        value={status}
+                        menuWidth="auto"
+                        options={Object.entries(memoryStatusLabels).map(([value, label]) => ({ value, label }))}
+                        onChange={value => setStatus(value as MemoryStatus)}
+                    />
+                </div>
                 <label className="arkcode-agents-settings-field">
                     <span>Reason for this change (optional)</span>
                     <input value={reason} onChange={event => setReason(event.target.value)} />

@@ -16,7 +16,16 @@ interface SnapshotWaiter {
 }
 
 /** The service did not answer a snapshot request in time. */
-class SnapshotTimeoutError extends Error { }
+class SnapshotTimeoutError extends Error {
+    /** Transport code the session failure classifier reads. */
+    readonly code = 'ETIMEDOUT';
+}
+
+/** The service closed a session socket from its side. */
+class SessionStreamClosedError extends Error {
+    /** Transport code the session failure classifier reads. */
+    readonly code = 'ECONNRESET';
+}
 
 /**
  * One agent WebSocket of one Session.
@@ -40,7 +49,9 @@ export class SessionStream {
     constructor(
         readonly sessionId: string,
         protected readonly httpProvider: () => AgentServiceHttp,
-        protected readonly emit: (frame: AgentsFrame) => void
+        protected readonly emit: (frame: AgentsFrame) => void,
+        /** Receives stream failures, so the connection can report a degraded phase. */
+        protected readonly reportFailure?: (error: unknown) => void
     ) { }
 
     get workspaceId(): string | undefined {
@@ -88,7 +99,10 @@ export class SessionStream {
         this.opening = { options: { ...options }, promise: waiter.promise };
         void waiter.promise.then(
             () => this.clearOpening(waiter.promise),
-            () => this.clearOpening(waiter.promise)
+            error => {
+                this.clearOpening(waiter.promise);
+                this.reportFailure?.(error);
+            }
         );
         socket.on('message', (raw: WebSocket.RawData) => {
             if (this.socket === socket) {
@@ -100,6 +114,7 @@ export class SessionStream {
                 return;
             }
             console.warn(`[agent-service] session ${this.sessionId} WebSocket error: ${error.message}`);
+            this.reportFailure?.(error);
         });
         socket.on('close', () => {
             if (this.socket !== socket) {
@@ -111,7 +126,7 @@ export class SessionStream {
             }
             // The facade reports every connection loss that is not caused by a service command,
             // so a closed socket does not add a second notice to the session.
-            this.rejectPending(new Error('The connection to the Ark Code agent service for this session was closed.'));
+            this.rejectPending(new SessionStreamClosedError('The connection to the Ark Code agent service for this session was closed.'));
         });
         return waiter.promise;
     }
@@ -156,6 +171,7 @@ export class SessionStream {
                 console.warn(`[agent-service] session ${this.sessionId} did not answer ${command.type}; using the cached snapshot.`);
                 return this.snapshotValue;
             }
+            this.reportFailure?.(error);
             throw error;
         }
     }
@@ -311,7 +327,9 @@ export class SessionStream {
 export async function readSessionSnapshot(
     httpProvider: () => AgentServiceHttp,
     workspaceId: string,
-    sessionId: string
+    sessionId: string,
+    /** Receives stream failures, so the connection can report a degraded phase. */
+    reportFailure?: (error: unknown) => void
 ): Promise<AgentSnapshot> {
     const socket = httpProvider().createWebSocket(sessionStreamPath(workspaceId, sessionId, {}, true), SNAPSHOT_OPEN_TIMEOUT_MS);
     return await new Promise<AgentSnapshot>((resolve, reject) => {
@@ -336,7 +354,9 @@ export async function readSessionSnapshot(
                 resolve(snapshot);
                 return;
             }
-            reject(error ?? new Error(`The agent service did not send a snapshot for session ${sessionId}.`));
+            const failure = error ?? new Error(`The agent service did not send a snapshot for session ${sessionId}.`);
+            reportFailure?.(failure);
+            reject(failure);
         };
         timer = setTimeout(() => finish(new SnapshotTimeoutError(`The agent service did not send a snapshot for session ${sessionId} within ${Math.round(SNAPSHOT_OPEN_TIMEOUT_MS / 1000)} seconds.`)), SNAPSHOT_OPEN_TIMEOUT_MS);
         timer.unref?.();
@@ -356,7 +376,7 @@ export async function readSessionSnapshot(
             }
         });
         socket.on('error', (error: Error) => finish(error instanceof Error ? error : new Error(String(error))));
-        socket.on('close', () => finish(new Error('The connection to the Ark Code agent service for this session was closed.')));
+        socket.on('close', () => finish(new SessionStreamClosedError('The connection to the Ark Code agent service for this session was closed.')));
     });
 }
 
