@@ -1,0 +1,327 @@
+# 安装与运行 Ark Code Agent
+
+本文说明 Ark Code Agent 发行版的下载校验流程与安装运行步骤。
+
+## 适用范围
+
+本指南适用于 `agent-service` 与随服务一起发布的 Web UI。
+
+发行归档通过安装脚本提供以下命令：
+
+- `arkcode`：管理 `agent-service` 与 Web UI。
+- `arkcode-ide`：为后续 IDE 发行通道保留的命令，当前是占位入口。
+
+桌面 IDE 不在本次发行范围内。
+
+## 前置条件
+
+- Node.js 22.19.0 或更新版本，并且 `node` 命令位于 `PATH`。
+- 可写的安装前缀目录。安装器默认使用用户级目录，安装时也可以用 `--prefix` 指定其他目录。
+- 能够访问 GitHub Releases 以下载归档。离线环境可以先在其他机器下载归档，再复制到目标机器。
+- 足够的磁盘空间用于保存安装内容（服务负载、Web UI 与运行依赖）。
+
+检查 Node.js 版本：
+
+```sh
+node --version
+```
+
+输出中的版本号应不低于 `v22.19.0`。
+
+发行归档包含服务运行依赖。安装发行版时，用户直接使用归档中的安装脚本，不执行 `npm install`，也不准备项目源码。
+
+支持的操作系统与架构：
+
+- Linux x64
+- Linux arm64
+- macOS x64
+- macOS arm64
+- Windows x64
+
+## 下载与校验
+
+从 GitHub Releases 页面下载与目标平台对应的服务归档：
+
+https://github.com/yjr930/ark-code/releases
+
+服务归档名称如下，`<version>` 是正式版本号：
+
+- `arckode-service-<version>-linux-x64.tar.gz`
+- `arckode-service-<version>-linux-arm64.tar.gz`
+- `arckode-service-<version>-darwin-x64.tar.gz`
+- `arckode-service-<version>-darwin-arm64.tar.gz`
+- `arckode-service-<version>-win32-x64.zip`
+
+服务归档已经包含 Web UI，首次安装使用服务归档即可。Web 归档 `arckode-web-<version>.tar.gz` 用于组件更新源。
+
+同一个 Release 提供 `SHA256SUMS` 校验文件。下载 `SHA256SUMS` 后，计算所下载归档的 SHA-256，并与 `SHA256SUMS` 中对应文件名前的摘要比对。
+
+Linux：
+
+```sh
+sha256sum arckode-service-<version>-linux-x64.tar.gz
+```
+
+macOS：
+
+```sh
+shasum -a 256 arckode-service-<version>-darwin-arm64.tar.gz
+```
+
+Windows PowerShell：
+
+```powershell
+Get-FileHash .\arckode-service-<version>-win32-x64.zip -Algorithm SHA256
+```
+
+`SHA256SUMS` 中的摘要为小写十六进制，`Get-FileHash` 输出大写十六进制，比对时忽略大小写。
+
+## 安装
+
+### Linux 与 macOS
+
+把归档解压到一个临时目录，再运行安装脚本：
+
+```sh
+mkdir arckode-install
+tar -xzf arckode-service-<version>-linux-x64.tar.gz -C arckode-install
+cd arckode-install
+./install.sh
+```
+
+归档解压后如果 `install.sh` 没有可执行权限，使用下面的命令运行：
+
+```sh
+bash install.sh
+```
+
+### Windows
+
+使用 PowerShell 解压归档，并运行安装脚本：
+
+```powershell
+Expand-Archive .\arckode-service-<version>-win32-x64.zip -DestinationPath .\arkcode-install
+cd .\arkcode-install
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+也可以在命令提示符中使用 `install.cmd` 运行安装脚本：
+
+```bat
+install.cmd
+```
+
+### 安装前缀
+
+安装器默认把文件写入以下前缀：
+
+- Unix：`$HOME/.local/share/arkcode`
+- Windows：`%LOCALAPPDATA%\ArkCode`
+
+安装结束时会打印实际使用的前缀。需要安装到其他目录时，使用 `--prefix`：
+
+```sh
+./install.sh --prefix "$HOME/arkcode"
+```
+
+Windows 在 `install.ps1` 或 `install.cmd` 后使用相同的选项：
+
+```bat
+install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
+```
+
+### 命令目录与 PATH
+
+安装器始终在前缀的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
+
+省略 `--bin-dir` 时，把实际前缀的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
+
+```sh
+export PATH="$HOME/.local/share/arkcode/bin:$PATH"
+```
+
+示例使用默认前缀。使用自定义前缀时，替换为实际前缀的 `bin` 目录。
+
+Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin`。使用自定义前缀时，用户把路径改为 `<prefix>\bin`。打开新的终端后，新的 `PATH` 生效。
+
+`--bin-dir <目录>` 让安装器额外在指定目录创建 `arkcode` 与 `arkcode-ide` 的命令入口。这个目录需要已经位于 `PATH` 中：
+
+```sh
+./install.sh --bin-dir "$HOME/.local/bin"
+```
+
+`--no-link` 跳过额外命令入口的创建。
+
+安装完成后，用户执行下面的命令确认 `arkcode` 可用：
+
+```sh
+arkcode --help
+```
+
+## 初始化与启动
+
+首次安装后，用户执行初始化。初始化写入服务配置，同时生成自签名证书并创建第一个工作区：
+
+```sh
+arkcode setup --username <用户名> --password <密码> --workspace <工作区绝对路径>
+```
+
+`--workspace` 接受绝对路径。路径包含空格时，使用引号包裹路径。
+
+初始化结果写入 `<ARKCODE_HOME>/config.json`，证书写入 `<ARKCODE_HOME>/tls/`。`ARKCODE_HOME` 的默认值为 `~/.arkcode`，Windows 的默认值为 `%USERPROFILE%\.arkcode`。
+
+在共享机器上，可以通过 `ARKCODE_USERNAME` 与 `ARKCODE_PASSWORD` 环境变量传入用户名与密码，避免密码出现在 shell 历史中。
+
+启动服务：
+
+```sh
+arkcode start
+```
+
+`arkcode start` 在后台启动服务，等待 `/api/health` 返回健康状态后退出。
+
+查看运行状态：
+
+```sh
+arkcode status
+```
+
+`arkcode status` 输出 JSON 格式的运行状态，服务健康时退出码为 0。
+
+查看日志：
+
+```sh
+arkcode logs --lines 100
+arkcode logs --follow
+```
+
+服务日志默认位于 `<ARKCODE_HOME>/logs/arkcode.log`。
+
+停止服务：
+
+```sh
+arkcode stop
+```
+
+重启服务：
+
+```sh
+arkcode restart
+```
+
+`arkcode restart` 先停止服务，再重新启动。
+
+初始化时可以追加 `--host` 与 `--port` 修改监听地址与端口。默认值为 `127.0.0.1` 与 `8444`。
+
+## 访问
+
+服务默认监听 `https://127.0.0.1:8444`。在浏览器打开这个地址，使用初始化时设置的用户名与密码登录。
+
+服务使用自签名证书，浏览器首次访问时会显示证书警告。确认地址与端口正确后，可以继续访问。
+
+自签名证书的主体备用名称包含 `localhost` 与 `127.0.0.1`。通过局域网地址访问时，浏览器会报告证书名称不匹配。
+
+需要局域网访问时，重新执行初始化并指定 `--host 0.0.0.0`：
+
+```sh
+arkcode setup --username <用户名> --password <密码> --workspace <工作区绝对路径> --host 0.0.0.0
+```
+
+重新执行初始化会重建服务运行数据（配置、证书与密码哈希）。工作区列表按本次参数重建。
+
+然后在主机防火墙上允许 TCP 8444 入站。使用其他端口时，改为对应端口。从局域网内的其他设备访问 `https://<主机地址>:8444`。局域网访问范围应限制在可信网络。
+
+公网访问使用 SSH 隧道，把服务器的回环端口转发到本机。下面的命令使用默认端口 8444：
+
+```sh
+ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
+```
+
+隧道建立后，在本机打开 `https://127.0.0.1:8444`。把 8444 直接暴露到公网需要额外的公网访问配置（反向代理、证书与访问控制）。
+
+## 管理布局
+
+安装前缀的目录结构如下：
+
+```text
+<prefix>/
+  bin/
+    arkcode
+    arkcode-ide
+    arkcode.mjs
+    arkcode-ide.mjs
+    platform.mjs
+  components.json
+  releases/
+    agent-service/<version>/
+    agents-web/<version>/
+  run/
+  logs/
+```
+
+Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
+
+`components.json` 记录组件管理数据（当前版本、上一版本、服务接口版本与最近任务）。
+
+`<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
+
+安装布局包含组件更新与回滚命令：
+
+```sh
+arkcode update service
+arkcode update web
+arkcode rollback service
+arkcode rollback web
+```
+
+这些命令属于安装布局的管理命令。首次安装不执行这些命令。命令从更新源读取组件归档，校验清单与 SHA-256 后切换版本。更新源由 `ARKCODE_RELEASE_FEED` 指定为本地 feed 目录或 HTTP feed 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。默认仓库为 `yjr930/ark-code`。使用前先确认目标版本已经出现在更新源中。
+
+0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装，或者从源码检出执行 `arkcode build` 与 `arkcode install`，让安装前缀中的更新器同步到新版本。
+
+本地 feed 使用 `<feed>/<component>/<version>/` 目录与 `<feed>/index.json` 索引。
+
+## IDE
+
+`arkcode-ide` 是为后续 IDE 发行通道保留的命令。当前发行版安装这个命令的占位入口。执行 `arkcode-ide help` 或 `arkcode-ide version` 可以查看保留状态，其他子命令会提示 IDE 尚未打包。
+
+桌面 IDE 不在本次发行范围内。IDE 的正式发行通道使用 `ide-<version>` tag，当前没有对应的 Release 资产。
+
+## 故障排查
+
+### `arkcode: command not found`
+
+`<prefix>/bin` 没有加入 `PATH`，或者安装时使用了其他 `--bin-dir`。重新打开终端，然后执行 `which arkcode` 检查命令位置；Windows 使用 `where arkcode`。
+
+### Node.js 版本不满足
+
+安装器或 `arkcode` 报告 Node.js 版本错误时，执行 `node --version` 检查版本。安装 Node.js 22.19.0 或更新版本。确认 `node` 位于 `PATH`。
+
+### macOS 启动时报 `spawn-helper` 权限错误
+
+解压或复制安装目录可能丢失 `spawn-helper` 的可执行权限。按芯片架构对当前服务版本执行：
+
+```sh
+chmod +x "<prefix>/releases/agent-service/<version>/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+```
+
+Intel Mac 把路径中的 `darwin-arm64` 改为 `darwin-x64`。如果这个路径不存在，检查当前服务版本的 `node_modules/node-pty/build/Release/spawn-helper`。
+
+### Windows 启动时报原生模块加载错误
+
+`node-pty` 依赖 Microsoft Visual C++ Redistributable。安装 x64 版本的运行库，然后重新执行 `arkcode start`：
+
+https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+### Linux 启动时报 `GLIBC_... not found`
+
+Linux 归档在 Ubuntu 24.04 环境中构建。运行环境需要 glibc 2.39 或更新版本。使用更旧的发行版时，可以在目标环境从源码构建服务，或者升级发行版。
+
+### 其他启动问题
+
+先执行 `arkcode status` 查看服务状态，再执行 `arkcode logs --lines 200` 查看最近的日志。
+
+## 开发与调试入口
+
+`node dist/index.js` 与 `node scripts/setup.mjs` 属于开发与调试入口。这两个命令依赖源码检出目录，以及开发构建产物与开发依赖。
+
+发行版的初始化入口为 `arkcode setup`，启动入口为 `arkcode start`。源码开发与调试流程见 [项目管理规范](../standard/README.md)。

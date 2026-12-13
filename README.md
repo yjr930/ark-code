@@ -4,4 +4,5 @@
 
 ## 文档
 
-- [项目管理规范](docs/project-management/README.md)
+- [安装与运行](docs/guides/install.md)
+- [项目管理规范](docs/standard/README.md)

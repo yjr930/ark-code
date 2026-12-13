@@ -6,6 +6,12 @@
  * from the current installation. After the archive is written, the release smoke check runs by
  * default.
  *
+ * The service archive is a product installer archive. It holds the service payload (dist/,
+ * node_modules/, package.json and scripts/setup.mjs), the bootstrap CLI (bin/arkcode.mjs,
+ * bin/platform.mjs and bin/arkcode-ide.mjs) and the installers (install.mjs, install.sh, install.ps1
+ * and install.cmd). The user installs the extracted archive with the installer and runs the
+ * installed `arkcode` command afterwards.
+ *
  * CLI (run from the app repository):
  *   node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke]
  *
@@ -13,7 +19,7 @@
  * when they are set. The web archive always uses the tar.gz format.
  */
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -28,6 +34,8 @@ const webDir = join(root, "packages/agents-web");
 const serviceApi = 1;
 const repository = "yjr930/ark-code";
 const supportedTargets = new Set(["linux/x64", "linux/arm64", "darwin/x64", "darwin/arm64", "win32/x64"]);
+const bootstrapFiles = ["arkcode.mjs", "platform.mjs", "arkcode-ide.mjs"];
+const installerFiles = ["install.mjs", "install.sh", "install.ps1", "install.cmd"];
 
 const help = `Ark Code agent release build
 
@@ -94,6 +102,13 @@ function assertServiceBuild() {
   ];
   for (const path of files) {
     if (!existsSync(path)) throw new Error(`The service build output is missing: ${path}. Run npm run build:agent-service and npm run build:agents-web first.`);
+  }
+}
+
+/** Requires the bootstrap CLI and the installers that turn the archive into a product installer. */
+function assertInstallerInputs() {
+  for (const path of [...bootstrapFiles.map((file) => join(root, "bin", file)), ...installerFiles.map((file) => join(root, file))]) {
+    if (!existsSync(path)) throw new Error(`The service installer input is missing: ${path}`);
   }
 }
 
@@ -268,6 +283,7 @@ async function runSmoke(archive, component) {
 async function buildService(options) {
   const triple = targetTriple();
   assertServiceBuild();
+  assertInstallerInputs();
   const servicePackage = readJson(join(serviceDir, "package.json"));
   const webPackage = readJson(join(webDir, "package.json"));
   const version = servicePackage.version;
@@ -287,6 +303,15 @@ async function buildService(options) {
   await cp(join(serviceDir, "package.json"), join(staging, "package.json"));
   await mkdir(join(staging, "scripts"), { recursive: true });
   await cp(join(serviceDir, "scripts/setup.mjs"), join(staging, "scripts/setup.mjs"));
+  await mkdir(join(staging, "bin"), { recursive: true });
+  for (const file of bootstrapFiles) await cp(join(root, "bin", file), join(staging, "bin", file));
+  for (const file of installerFiles) await cp(join(root, file), join(staging, file));
+  try {
+    chmodSync(join(staging, "install.sh"), 0o755);
+  } catch (error) {
+    if (process.platform !== "win32") throw new Error(`Cannot make install.sh executable in the staging directory: ${error.message}`, { cause: error });
+    console.warn(`Cannot set the install.sh mode on Windows: ${error.message}`);
+  }
   const moduleCount = await copyServiceModules(staging);
   if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
 
@@ -311,7 +336,7 @@ async function buildService(options) {
   await createArchive({
     staging,
     archive,
-    members: ["dist", "package.json", "node_modules", "scripts", "RELEASE.json"],
+    members: ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "RELEASE.json"],
     zip: triple.platform === "win32",
   });
   console.log(`Staged ${moduleCount} dependency trees and wrote ${archive}`);

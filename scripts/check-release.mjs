@@ -1,18 +1,23 @@
 /**
  * Verifies a release archive of the merged agent release.
  *
- * The web archive is checked for its page, its assets and its release manifest. The service archive
- * is extracted, unpacked into a temporary home, started with the real `dist/index.js` and checked
- * through `https://127.0.0.1:<port>/api/health`. The service process is stopped and the temporary
- * directory is removed afterwards.
+ * The web archive is checked for its page, its assets and its release manifest.
+ *
+ * The service archive is checked as a product installer archive. The smoke extracts it, asserts the
+ * service payload, the bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and
+ * the installers (install.mjs, install.sh, install.ps1 and install.cmd), and then installs the
+ * extracted archive into a temporary prefix with the archive installer: install.ps1 on Windows and
+ * install.sh on Unix. The installed `arkcode` wrapper runs `setup`, `start` and `status`, the smoke
+ * checks the health response and `arkcode-ide version`, and the cleanup runs `arkcode stop`. The
+ * temporary prefix, home and workspace are removed afterwards.
  *
  * CLI (run from the app repository):
  *   node scripts/check-release.mjs --archive <file> [--component service|web]
  */
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -68,7 +73,7 @@ function tarExecutable() {
 
 async function run(command, args, options = {}) {
   try {
-    return await exec(command, args, { timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, ...options });
+    return await exec(command, args, { timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...options });
   } catch (error) {
     const detail = `${error.stderr || ""}${error.stdout || ""}`.trim();
     throw new Error(`${command} ${args.join(" ")} failed: ${error.message}${detail ? `: ${detail.slice(-4000)}` : ""}`, { cause: error });
@@ -116,6 +121,16 @@ async function assertDirectory(path, label) {
     throw new Error(`The release archive is missing ${label}: ${path}`);
   }
   if (!info.isDirectory()) throw new Error(`The release archive entry ${label} is not a directory: ${path}`);
+}
+
+async function assertInstalledFile(path, label) {
+  let info;
+  try {
+    info = await stat(path);
+  } catch {
+    throw new Error(`The installer did not create ${label}: ${path}`);
+  }
+  if (!info.isFile()) throw new Error(`The installed entry ${label} is not a file: ${path}`);
 }
 
 function assertCommonManifest(manifest, component) {
@@ -183,52 +198,46 @@ function httpsHealth(port) {
   });
 }
 
+async function isHealthy(port) {
+  try {
+    const response = await httpsHealth(port);
+    if (response.status !== 200) return false;
+    return JSON.parse(response.body)?.status === "ok";
+  } catch {
+    return false;
+  }
+}
+
+async function waitForHealth(port, timeoutMilliseconds) {
+  const deadline = Date.now() + timeoutMilliseconds;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const response = await httpsHealth(port);
+      last = response;
+      if (response.status === 200) {
+        const body = JSON.parse(response.body);
+        if (body.status === "ok") return body;
+      }
+    } catch (error) {
+      last = error;
+    }
+    await delay(500);
+  }
+  throw new Error(`The installed service did not report a healthy /api/health response: ${last?.message || JSON.stringify(last)}`);
+}
+
+async function waitUntilStopped(port, timeoutMilliseconds) {
+  const deadline = Date.now() + timeoutMilliseconds;
+  while (Date.now() < deadline) {
+    if (!(await isHealthy(port))) return true;
+    await delay(500);
+  }
+  return !(await isHealthy(port));
+}
+
 function delay(milliseconds) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
-}
-
-function captureOutput(child) {
-  const chunks = [];
-  let size = 0;
-  const collect = (chunk) => {
-    const text = chunk.toString();
-    if (size >= 200000) return;
-    chunks.push(text.slice(0, 200000 - size));
-    size += text.length;
-  };
-  child.stdout?.on("data", collect);
-  child.stderr?.on("data", collect);
-  return () => chunks.join("").slice(-12000);
-}
-
-function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  return new Promise((resolvePromise) => {
-    const finish = (exited) => {
-      clearTimeout(timer);
-      child.off("exit", onExit);
-      resolvePromise(exited);
-    };
-    const onExit = () => finish(true);
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    child.once("exit", onExit);
-  });
-}
-
-async function stopService(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32") {
-    await exec("taskkill", ["/PID", String(child.pid), "/T", "/F"], { timeout: 60000, windowsHide: true }).catch(() => undefined);
-  } else {
-    child.kill("SIGTERM");
-  }
-  if (await waitForExit(child, 20000)) return;
-  if (process.platform === "win32") {
-    await exec("taskkill", ["/PID", String(child.pid), "/T", "/F"], { timeout: 60000, windowsHide: true }).catch(() => undefined);
-  } else {
-    child.kill("SIGKILL");
-  }
-  if (!(await waitForExit(child, 10000))) throw new Error(`The smoke service process ${child.pid} did not stop`);
 }
 
 async function removeDirectory(directory) {
@@ -237,6 +246,126 @@ async function removeDirectory(directory) {
   } catch (error) {
     console.warn(`Cannot remove the temporary directory ${directory}: ${error.message}`);
   }
+}
+
+async function readTextIfPresent(path, limit = 12000) {
+  try {
+    return (await readFile(path, "utf8")).slice(-limit);
+  } catch {
+    return "";
+  }
+}
+
+async function readJsonIfPresent(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Installed command path: <name>.cmd on Windows and <name> on other platforms. */
+function commandPath(directory, name) {
+  return join(directory, process.platform === "win32" ? `${name}.cmd` : name);
+}
+
+/**
+ * Quotes one argument for the cmd.exe command line.
+ * The smoke passes paths and plain words only, so a quote, percent sign or line break is an error
+ * instead of a silently rewritten argument.
+ */
+function quoteForCmd(value) {
+  const argument = String(value);
+  if (/["%\r\n]/.test(argument)) throw new Error(`The smoke cannot pass ${JSON.stringify(argument)} to cmd.exe`);
+  return `"${argument}"`;
+}
+
+/**
+ * Runs an installed command the way a user does.
+ * Windows runs the .cmd wrapper through cmd.exe with the /d /s /c quoting rule, and Unix executes
+ * the wrapper file directly.
+ */
+function runWrapper(wrapper, args, options = {}) {
+  if (process.platform !== "win32") return run(wrapper, args, options);
+  const comspec = process.env.ComSpec || join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+  const line = [wrapper, ...args].map(quoteForCmd).join(" ");
+  return run(comspec, ["/d", "/s", "/c", `"${line}"`], { windowsVerbatimArguments: true, ...options });
+}
+
+/**
+ * Makes an installed POSIX launcher executable before the smoke calls it.
+ * A checkout can carry bin/*.mjs without the execute bit, and the --bin-dir entry on Unix is a link
+ * to that file. The smoke reports every mode it has to set.
+ */
+async function ensureLauncherMode(path) {
+  if (process.platform === "win32") return;
+  try {
+    const info = await stat(path);
+    if ((info.mode & 0o111) === 0o111) return;
+  } catch {
+    return;
+  }
+  await chmod(path, 0o755);
+  console.warn(`Set the execute bit on ${path} before invoking it.`);
+}
+
+/** Runs the archive installer: install.ps1 on Windows and install.sh on Unix. */
+function installArchive(extracted, { prefix, binDirectory, env }) {
+  const timeout = 10 * 60 * 1000;
+  if (process.platform === "win32") {
+    return run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(extracted, "install.ps1"), "--prefix", prefix, "--bin-dir", binDirectory], { cwd: extracted, env, timeout });
+  }
+  return run("sh", [join(extracted, "install.sh"), "--prefix", prefix, "--bin-dir", binDirectory], { cwd: extracted, env, timeout });
+}
+
+/** Runs `arkcode status` and parses the JSON document it prints. */
+async function readServiceStatus(wrapper, options) {
+  const result = await runWrapper(wrapper, ["status"], options);
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(`arkcode status did not print JSON: ${error.message}\n${result.stdout}${result.stderr}`, { cause: error });
+  }
+}
+
+/**
+ * Stops the installed service after the smoke.
+ * `arkcode stop` owns the recorded process tree, so the smoke calls it first and only removes the
+ * recorded pid tree when the health endpoint still answers. A service that outlives both steps is
+ * an error.
+ */
+async function stopSmokeService({ wrapper, env, home, statePath, port }) {
+  const state = await readJsonIfPresent(statePath);
+  const healthy = await isHealthy(port);
+  if (!state && !healthy) return;
+  if (!existsSync(wrapper)) {
+    if (healthy) throw new Error(`The smoke service is still running at https://127.0.0.1:${port} and the launcher ${wrapper} is missing.`);
+    return;
+  }
+  const recordedPid = Number(state?.pid);
+  if (state) {
+    try {
+      await runWrapper(wrapper, ["stop"], { cwd: home, env, timeout: 2 * 60 * 1000 });
+    } catch (error) {
+      console.warn(`arkcode stop did not finish cleanly: ${error.message}`);
+    }
+  }
+  if (await waitUntilStopped(port, 30000)) return;
+  if (Number.isInteger(recordedPid) && recordedPid > 1) {
+    if (process.platform === "win32") {
+      await exec("taskkill", ["/PID", String(recordedPid), "/T", "/F"], { timeout: 60000, windowsHide: true }).catch(() => undefined);
+    } else {
+      for (const target of [-recordedPid, recordedPid]) {
+        try {
+          process.kill(target, "SIGKILL");
+        } catch {
+          // The process or its group is already gone.
+        }
+      }
+    }
+    if (await waitUntilStopped(port, 15000)) return;
+  }
+  throw new Error(`The smoke service is still answering at https://127.0.0.1:${port} after arckode stop.`);
 }
 
 async function checkService(archive) {
@@ -252,9 +381,12 @@ async function checkService(archive) {
 
   const temporary = await mkdtemp(join(probeRoot(), "arkcode-service-check-"));
   const extracted = join(temporary, "payload");
+  const prefix = join(temporary, "prefix");
+  const binDirectory = join(temporary, "bin");
   const home = join(temporary, "home");
   const workspace = join(temporary, "workspace");
-  const port = await freePort();
+  const statePath = join(home, "run", "arkcode.json");
+  const servicePort = await freePort();
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (/^(?:ARKCODE_|PI_|ELECTRON_)/.test(key)) delete env[key];
@@ -266,8 +398,9 @@ async function checkService(archive) {
     USERPROFILE: home,
     NODE_ENV: "production",
   });
-  let child;
-  let output = () => "";
+  const arkcode = commandPath(binDirectory, "arkcode");
+  let primaryError = null;
+  let cleanupError = null;
   try {
     await extractArchive(archive, extracted);
     const manifest = await readJson(join(extracted, "RELEASE.json"));
@@ -284,8 +417,16 @@ async function checkService(archive) {
     for (const [path, label] of [
       ["dist/index.js", "dist/index.js"],
       ["dist/agents-web/index.html", "dist/agents-web/index.html"],
+      ["dist/agents-web/RELEASE.json", "dist/agents-web/RELEASE.json"],
       ["package.json", "package.json"],
       ["scripts/setup.mjs", "scripts/setup.mjs"],
+      ["bin/arkcode.mjs", "bin/arkcode.mjs"],
+      ["bin/platform.mjs", "bin/platform.mjs"],
+      ["bin/arkcode-ide.mjs", "bin/arkcode-ide.mjs"],
+      ["install.mjs", "install.mjs"],
+      ["install.sh", "install.sh"],
+      ["install.ps1", "install.ps1"],
+      ["install.cmd", "install.cmd"],
     ]) await assertFile(join(extracted, path), label);
     for (const [path, label] of [
       ["node_modules/node-pty", "node_modules/node-pty"],
@@ -298,62 +439,57 @@ async function checkService(archive) {
 
     await mkdir(home, { recursive: true });
     await mkdir(workspace, { recursive: true });
-    await exec(process.execPath, [join(extracted, "scripts/setup.mjs"), "--username", smokeUsername, "--password", smokePassword, "--workspace", workspace, "--port", String(port)], {
-      cwd: extracted,
-      env,
-      timeout: 5 * 60 * 1000,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const install = await installArchive(extracted, { prefix, binDirectory, env });
+    if (install.stdout.trim()) console.log(install.stdout.trim());
 
-    child = spawn(process.execPath, [join(extracted, "dist/index.js")], {
-      cwd: extracted,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    output = captureOutput(child);
-    let exited = false;
-    child.once("exit", () => {
-      exited = true;
-    });
+    for (const [path, label] of [
+      [join(prefix, "bin", "arkcode.mjs"), "prefix/bin/arkcode.mjs"],
+      [join(prefix, "bin", "platform.mjs"), "prefix/bin/platform.mjs"],
+      [join(prefix, "bin", "arkcode-ide.mjs"), "prefix/bin/arkcode-ide.mjs"],
+      [commandPath(join(prefix, "bin"), "arkcode"), "prefix/bin/arkcode"],
+      [commandPath(join(prefix, "bin"), "arkcode-ide"), "prefix/bin/arkcode-ide"],
+      [join(prefix, "components.json"), "prefix/components.json"],
+      [join(home, "install.json"), "home/install.json"],
+      [arkcode, "bin/arkcode"],
+      [commandPath(binDirectory, "arkcode-ide"), "bin/arkcode-ide"],
+    ]) await assertInstalledFile(path, label);
 
-    const deadline = Date.now() + 90000;
-    let last;
-    let health;
-    while (Date.now() < deadline) {
-      if (exited) throw new Error(`The smoke service exited before the health check passed:\n${output()}`);
-      try {
-        const response = await httpsHealth(port);
-        last = response;
-        if (response.status === 200) {
-          const body = JSON.parse(response.body);
-          if (body.status === "ok") {
-            health = body;
-            break;
-          }
-        }
-      } catch (error) {
-        last = error;
-      }
-      await delay(500);
-    }
-    if (!health) throw new Error(`The smoke service did not report a healthy /api/health response: ${last?.message || JSON.stringify(last)}\n${output()}`);
+    await ensureLauncherMode(arkcode);
+    await ensureLauncherMode(commandPath(binDirectory, "arkcode-ide"));
+    const wrapperOptions = { cwd: temporary, env, timeout: 4 * 60 * 1000 };
+    await runWrapper(arkcode, ["setup", "--username", smokeUsername, "--password", smokePassword, "--workspace", workspace, "--port", String(servicePort)], wrapperOptions);
+    await runWrapper(arkcode, ["start"], wrapperOptions);
+
+    const status = await readServiceStatus(arkcode, wrapperOptions);
+    assert.equal(status.healthy, true, "arkcode status must report a healthy service");
+    assert.equal(status.running, true, "arkcode status must report a running service");
+    assert.ok(Number.isInteger(status.pid) && status.pid > 0, `arkcode status must report the service pid: ${JSON.stringify(status.pid)}`);
+    assert.equal(status.configured?.port, servicePort, `arkcode status must report the configured port ${servicePort}: ${JSON.stringify(status.configured)}`);
+    assert.equal(status.configured?.exists, true, "arkcode status must report the existing configuration");
+    assert.ok(String(status.url ?? "").includes(`:${servicePort}`), `arkcode status must report the service URL with port ${servicePort}: ${status.url}`);
+
+    const health = await waitForHealth(servicePort, 15000);
     assert.equal(health.version, manifest.version, "The running service must report the archive version");
+    console.log(`Service status: healthy pid=${status.pid} url=${status.url}`);
     console.log(`Service health: status=${health.status} version=${health.version} serviceApi=${health.serviceApi}`);
+
+    const ide = await runWrapper(commandPath(binDirectory, "arkcode-ide"), ["version"], wrapperOptions);
+    assert.match(ide.stdout, /reserved/i, `arkcode-ide version must report the reserved IDE channel: ${ide.stdout}${ide.stderr}`);
+    console.log(`IDE channel: ${ide.stdout.trim()}`);
     console.log(`Release archive check passed: agent-service ${manifest.version} on ${archivePlatform}/${archiveArchitecture}`);
   } catch (error) {
-    if (output()) console.error(`--- service output ---\n${output()}`);
-    throw error;
+    primaryError = error;
+    const log = await readTextIfPresent(join(home, "logs", "arkcode.log"));
+    if (log) console.error(`--- service log ---\n${log}`);
   } finally {
-    if (child) {
-      try {
-        await stopService(child);
-      } catch (error) {
-        console.warn(error.message);
-      }
-    }
+    cleanupError = await stopSmokeService({ wrapper: arkcode, env, home, statePath, port: servicePort }).then(
+      () => null,
+      (error) => error,
+    );
     await removeDirectory(temporary);
   }
+  if (primaryError) throw primaryError;
+  if (cleanupError) throw cleanupError;
 }
 
 async function main() {

@@ -53,6 +53,7 @@ import {
     stageReleasePayload,
     updateJob,
     validateVersion,
+    writeCommandWrapper,
     writeComponents,
     writeInstallRecord,
     writePending
@@ -67,6 +68,7 @@ const webDir = join(appRoot, 'lib', 'agents-web');
 const webPackagePath = join(appRoot, 'packages', 'agents-web', 'package.json');
 const componentReleaseScript = join(appRoot, 'scripts', 'component-release.mjs');
 const setupScript = join(serviceDir, 'scripts', 'setup.mjs');
+const ideLauncherScript = join(appRoot, 'bin', 'arkcode-ide.mjs');
 const desktopScript = join(appRoot, 'scripts', 'arkcode-dev', 'arkcode.mjs');
 const appPackagePath = join(appRoot, 'package.json');
 const home = resolve(process.env.ARKCODE_HOME || join(homedir(), '.arkcode'));
@@ -91,7 +93,8 @@ Commands:
   status                Print service state as JSON. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
   serve                 Run the service in the foreground with inherited stdio.
-  setup [args...]       Forward to the service setup script.
+  setup [args...]       Forward to the setup script of the current service release, or of the
+                        source checkout.
   build                 Build the Web UI first, then the service.
   install [--prefix <path>]
                         Install the built service and Web into a service prefix.
@@ -127,6 +130,52 @@ Startup errors:
   Missing config        Run: arkcode setup --username <name> --password <password> --workspace <path>
   Missing service build Run: arkcode build
 `;
+
+// Installed releases expose the management commands. The source checkout help also lists the
+// build and release commands, which an installed release does not carry.
+const installedHelpText = `Ark Code agent service
+
+Usage:
+  arkcode <command> [options]
+
+Commands:
+  start                 Start the service in the background and wait for /api/health.
+  stop                  Stop the recorded service process tree.
+  restart               Stop the service, then start it again.
+  status                Print service state as JSON. Exits nonzero when unhealthy.
+  logs [--lines <n>]    Print the log tail. --follow streams appended lines.
+  serve                 Run the service in the foreground with inherited stdio.
+  setup [args...]       Forward to the setup script of the installed service release.
+  components [--json]   Print the installed component versions and registry.
+  update <service|web> [--to <version>] [--check] [--allow-prerelease] [--wait]
+                        Update an installed component from the release feed.
+  rollback <service|web> [--to <version>] [--wait]
+                        Roll an installed component back to the previous version.
+  version               Print the app, service, web and pi SDK versions.
+  help                  Print this help.
+
+Environment:
+  ARKCODE_HOME          Service home directory. Default: ${join(homedir(), '.arkcode')}
+  ARKCODE_INSTALL_PREFIX
+                        Installed service prefix. Overrides <home>/install.json.
+  ARKCODE_RELEASE_FEED  Local directory or HTTP feed used by update and rollback.
+  ARKCODE_RELEASE_REPOSITORY
+                        GitHub repository for releases. Default: yjr930/ark-code
+
+Files:
+  config                ${configPath}
+  state                 ${statePath}
+  log                   ${logPath}
+  component registry    <prefix>/components.json
+  install record        ${installRecordPath(home)}
+
+Startup errors:
+  Missing config        Run: arkcode setup --username <name> --password <password> --workspace <path>
+`;
+
+function helpTextFor(context) {
+    return context?.installed ? installedHelpText : helpText;
+}
 
 function fail(message, exitCode = 1) {
     process.stderr.write(`arkcode: ${message}\n`);
@@ -789,11 +838,23 @@ async function runServe(context) {
     process.exit(code);
 }
 
-function runSetup(forwardedArguments) {
-    if (!existsSync(setupScript)) {
-        fail(`Setup script not found at ${setupScript}.`);
+function runSetup(context, forwardedArguments) {
+    if (!context.installed) {
+        if (!existsSync(setupScript)) {
+            fail(`Setup script not found at ${setupScript}. Run: arkcode install`);
+        }
+        return forwardSetup(setupScript, forwardedArguments);
     }
-    const result = spawnSync(process.execPath, [setupScript, ...forwardedArguments], {
+    const releaseDirectory = installedCurrentRelease(context, 'agent-service');
+    const installedSetup = join(releaseDirectory, 'scripts', 'setup.mjs');
+    if (!existsSync(installedSetup)) {
+        fail(`Setup script not found at ${installedSetup}. Reinstall Ark Code to restore it.`);
+    }
+    return forwardSetup(installedSetup, forwardedArguments);
+}
+
+function forwardSetup(script, forwardedArguments) {
+    const result = spawnSync(process.execPath, [script, ...forwardedArguments], {
         cwd: process.cwd(),
         stdio: 'inherit',
         env: { ...process.env, ARKCODE_HOME: home },
@@ -2187,6 +2248,9 @@ async function installComponents(argumentsList) {
     if (!existsSync(componentReleaseScript)) {
         fail(`Component release helper not found at ${componentReleaseScript}.`);
     }
+    if (!existsSync(ideLauncherScript)) {
+        fail(`The IDE launcher is missing at ${ideLauncherScript}. Restore app/bin/arkcode-ide.mjs before running arkcode install.`);
+    }
     const prefix = resolve(requestedPrefix ?? await resolvePrefix({ env: process.env, home }));
     if (existsSync(prefix) && !statSync(prefix).isDirectory()) {
         fail(`The install prefix is not a directory: ${prefix}`);
@@ -2246,6 +2310,13 @@ async function installComponents(argumentsList) {
             linkServiceNodeModules(serviceRelease);
         },
     });
+    // The installed CLI resolves `arkcode setup` from the release, so the setup script belongs to
+    // the service payload. A release created by an older source install may lack it.
+    const releaseSetupScript = join(serviceRelease, 'scripts', 'setup.mjs');
+    if (!existsSync(releaseSetupScript)) {
+        mkdirSync(dirname(releaseSetupScript), { recursive: true });
+        copyFileSync(join(serviceDir, 'scripts', 'setup.mjs'), releaseSetupScript);
+    }
     const webRelease = componentReleaseDir(prefix, 'agent-web', webVersion);
     const webResult = await stageComponentRelease({
         directory: webRelease,
@@ -2261,8 +2332,12 @@ async function installComponents(argumentsList) {
     mkdirSync(prefixBin, { recursive: true });
     const cliTarget = join(prefixBin, 'arkcode.mjs');
     const platformTarget = join(prefixBin, 'platform.mjs');
+    const ideTarget = join(prefixBin, 'arkcode-ide.mjs');
     copyFileSync(realpathSync(fileURLToPath(import.meta.url)), cliTarget);
     copyFileSync(fileURLToPath(new URL('./platform.mjs', import.meta.url)), platformTarget);
+    copyFileSync(ideLauncherScript, ideTarget);
+    const arkcodeWrapper = await writeCommandWrapper({ directory: prefixBin, name: 'arkcode', target: cliTarget });
+    const ideWrapper = await writeCommandWrapper({ directory: prefixBin, name: 'arkcode-ide', target: ideTarget });
     const now = new Date().toISOString();
     await writeComponents(prefix, {
         schemaVersion: SCHEMA_VERSION,
@@ -2290,7 +2365,7 @@ async function installComponents(argumentsList) {
     });
     const ideRoot = resolve(appRoot, '..');
     await writeInstallRecord(home, { servicePrefix: prefix, ideRoot, writtenBy: 'arkcode install' });
-    const files = [cliTarget, platformTarget, registryPath(prefix), installRecordPath(home)];
+    const files = [cliTarget, platformTarget, ideTarget, arkcodeWrapper, ideWrapper, releaseSetupScript, registryPath(prefix), installRecordPath(home)];
     if (!serviceResult.reused) {
         files.push(join(serviceRelease, 'RELEASE.json'));
     }
@@ -2524,7 +2599,7 @@ switch (command) {
     case 'help':
     case '--help':
     case '-h':
-        process.stdout.write(helpText);
+        process.stdout.write(helpTextFor(await loadContext().catch(() => null)));
         break;
     case 'start':
         if (forwardedArguments.length > 0) {
@@ -2561,7 +2636,7 @@ switch (command) {
         await runServe(await loadContext());
         break;
     case 'setup':
-        runSetup(forwardedArguments);
+        await runSetup(await loadContext(), forwardedArguments);
         break;
     case 'build':
         if (forwardedArguments.length > 0) {
@@ -2621,8 +2696,9 @@ switch (command) {
         }
         printVersion(await loadContext());
         break;
-    default:
+    default: {
         process.stderr.write(`arkcode: unknown command: ${command}\n\n`);
-        process.stderr.write(helpText);
+        process.stderr.write(helpTextFor(await loadContext().catch(() => null)));
         process.exit(1);
+    }
 }

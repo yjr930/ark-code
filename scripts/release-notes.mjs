@@ -52,6 +52,10 @@ export function buildReleaseNotes({ version, previousTag, commits, date, reposit
   lines.push("", "## 完整对比", "");
   const target = `${TAG_PREFIX}${version}`;
   lines.push(previousTag ? `https://github.com/${repository}/compare/${previousTag}...${target}` : `https://github.com/${repository}/releases/tag/${target}`);
+  lines.push("", "## 安装", "");
+  lines.push(`安装指南见 https://github.com/${repository}/blob/main/app/docs/guides/install.md。`);
+  lines.push("", "下载与平台对应的服务归档并解压后，运行归档中的安装脚本。安装完成后使用以下命令初始化并启动服务：");
+  lines.push("", "```sh", "arkcode setup --username <用户名> --password <密码> --workspace <工作区绝对路径>", "arkcode start", "```");
   return `${lines.join("\n")}\n`;
 }
 

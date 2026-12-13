@@ -24,7 +24,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync, realpathSync } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { homedir, tmpdir } from 'node:os';
@@ -2007,6 +2007,111 @@ export async function writeFailed(prefix, component, failure) {
     };
     await writeComponents(prefix, registry);
     return registry;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command wrappers
+// ---------------------------------------------------------------------------------------------
+
+/** Escapes a value for a POSIX sh double-quoted string. */
+function posixDoubleQuote(value) {
+    return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('$', '\\$').replaceAll('`', '\\`')}"`;
+}
+
+/** Escapes a value for a Windows cmd argument list. */
+function windowsDoubleQuote(value) {
+    if (value.includes('"')) {
+        throw new Error(`Cannot write a command wrapper for ${value}: the path contains a double quote.`);
+    }
+    return `"${value.replaceAll('%', '%%')}"`;
+}
+
+/**
+ * Text of a generated command launcher for a .mjs entry point.
+ * Windows writes a .cmd file with @echo off and %*; every other platform writes a sh script that
+ * execs Node so exit codes and signals pass through.
+ */
+export function commandWrapperText(name, target, platform = process.platform) {
+    if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+        throw new Error(`Invalid command name: ${JSON.stringify(name)}.`);
+    }
+    requireAbsolutePath(target, 'command wrapper target');
+    if (platform === 'win32') {
+        return `@echo off\r\nnode ${windowsDoubleQuote(target)} %*\r\n`;
+    }
+    return `#!/bin/sh\nexec node ${posixDoubleQuote(target)} "$@"\n`;
+}
+
+/** Launcher path for a command name: <name>.cmd on Windows, <name> on other platforms. */
+export function commandWrapperPath(directory, name, platform = process.platform) {
+    requirePathText(directory, 'commandWrapperPath directory');
+    return join(directory, platform === 'win32' ? `${name}.cmd` : name);
+}
+
+/** Writes the launcher for target into directory and returns its path. */
+export async function writeCommandWrapper({ directory, name, target, platform = process.platform }) {
+    const path = commandWrapperPath(directory, name, platform);
+    const text = commandWrapperText(name, target, platform);
+    await mkdir(directory, { recursive: true });
+    if (platform === 'win32') {
+        await writeFile(path, text);
+        return path;
+    }
+    await writeFile(path, text, { mode: 0o755 });
+    await chmod(path, 0o755);
+    return path;
+}
+
+/**
+ * Creates a command shim in another directory so the command can sit on PATH.
+ * POSIX links the launcher into place; Windows writes a .cmd launcher that runs target.
+ * An existing entry counts as owned by Ark Code when it is a link to the launcher or when it holds
+ * exactly the launcher text; any other entry is left alone unless force is set.
+ * Returns { path, action } with action linked, created, replaced or unchanged.
+ */
+export async function createCommandShim({ directory, name, target, wrapperPath, force = false, platform = process.platform }) {
+    requirePathText(directory, 'createCommandShim directory');
+    const linkTarget = requireAbsolutePath(wrapperPath, 'createCommandShim wrapperPath');
+    const shim = platform === 'win32' ? commandWrapperPath(directory, name, platform) : join(directory, name);
+    const expected = platform === 'win32' ? commandWrapperText(name, target, platform) : null;
+    await mkdir(directory, { recursive: true });
+    let existing = null;
+    try {
+        existing = await lstat(shim);
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            throw new Error(`Cannot inspect the command shim ${shim}: ${error.message}`);
+        }
+    }
+    if (existing) {
+        if (existing.isDirectory()) {
+            throw new Error(`Refusing to replace ${shim}: the entry is a directory.`);
+        }
+        let owned = false;
+        let unchanged = false;
+        if (existing.isSymbolicLink()) {
+            const value = await readlink(shim).catch(() => null);
+            owned = typeof value === 'string' && resolve(dirname(shim), value) === linkTarget;
+            unchanged = owned;
+        } else if (existing.isFile()) {
+            const text = await readFile(shim, 'utf8').catch(() => null);
+            owned = expected !== null ? text === expected : typeof text === 'string' && text.includes(linkTarget);
+            unchanged = owned;
+        }
+        if (!owned && !force) {
+            throw new Error(`Refusing to replace ${shim}: the entry does not belong to Ark Code. Pass --force to replace it.`);
+        }
+        if (unchanged) {
+            return { path: shim, action: 'unchanged' };
+        }
+        await rm(shim, { force: true });
+    }
+    if (platform === 'win32') {
+        await writeFile(shim, expected);
+        return { path: shim, action: existing ? 'replaced' : 'created' };
+    }
+    await symlink(linkTarget, shim);
+    return { path: shim, action: existing ? 'replaced' : 'linked' };
 }
 
 // ---------------------------------------------------------------------------------------------
