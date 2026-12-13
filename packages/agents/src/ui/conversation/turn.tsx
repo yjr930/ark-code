@@ -203,6 +203,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                     onCopyMessageLink={props.onCopyMessageLink}
                     onSessionLink={props.onSessionLink}
                     onFileOpen={props.onFileOpen}
+                    fileBasePath={props.fileBasePath}
                     subagentRuns={props.subagentRuns}
                     questions={props.questions}
                     onReviewMemory={props.onReviewMemory}

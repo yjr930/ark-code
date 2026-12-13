@@ -104,31 +104,6 @@ export function AgentsNotebookPage(props: AgentsNotebookPageProps): React.ReactE
         }
     }
 
-    function reload(): void {
-        if (timerRef.current !== undefined) {
-            window.clearTimeout(timerRef.current);
-            timerRef.current = undefined;
-        }
-        setStatus('loading');
-        setError(undefined);
-        void client.loadNotebook().then(() => {
-            if (!mountedRef.current) {
-                return;
-            }
-            const loaded = client.getState().notebook?.content ?? '';
-            contentRef.current = loaded;
-            savedRef.current = loaded;
-            loadedRef.current = true;
-            setContent(loaded);
-            setStatus('saved');
-        }).catch((reason: unknown) => {
-            if (mountedRef.current) {
-                setStatus('failed');
-                setError(describeError(reason));
-            }
-        });
-    }
-
     function rememberSelection(editor: HTMLTextAreaElement): void {
         selectionRef.current = { start: editor.selectionStart, end: editor.selectionEnd };
         const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd);
@@ -194,24 +169,16 @@ export function AgentsNotebookPage(props: AgentsNotebookPageProps): React.ReactE
     }, []);
 
     const canSaveSelection = Boolean(selection.trim()) && status !== 'loading';
-    const lines = content ? content.split('\n').length : 0;
 
     return <section className="arkcode-agents-settings-page arkcode-agents-notebook-page" data-arkcode-agents-theme={platform.getTheme()} aria-label="Notebook">
         <header className="arkcode-agents-page-head">
             <div className="arkcode-agents-page-head-title">
-                <h2><AgentsIcon name="file" size={16} />Notebook</h2>
-                <p title={state.workspace?.path}>{state.workspace?.name ?? 'This workspace'} · {content ? (lines === 1 ? '1 line' : `${lines} lines`) : 'Empty'}</p>
+                <h2><AgentsIcon name="notebook-pen" size={18} />Notebook</h2>
+                <p title={state.workspace?.path}>{state.workspace?.path ?? 'This workspace'}</p>
             </div>
             <div className="arkcode-agents-page-actions">
-                <span className={`arkcode-agents-notebook-status is-${status}`} role="status" aria-live="polite">
-                    {status === 'loading' || status === 'saving' ? <AgentsIcon name="loader" size={12} className="arkcode-agents-memory-spinner" /> : status === 'failed' ? <AgentsIcon name="warning" size={12} /> : <AgentsIcon name="check" size={12} />}
-                    {statusText[status]}
-                </span>
-                <button type="button" className="arkcode-agents-secondary-button" title="Replace the editor with the saved notebook" disabled={status === 'loading'} onClick={reload}>
-                    <AgentsIcon name="refresh" size={14} />
-                    <span>Reload</span>
-                </button>
-                <button type="button" className="arkcode-agents-secondary-button" title="Start a Memory draft from the selected text" disabled={!canSaveSelection} onClick={() => {
+                <span className={`arkcode-agents-notebook-status is-${status}`} role="status" aria-live="polite">{statusText[status]}</span>
+                {canSaveSelection && <button type="button" className="arkcode-agents-secondary-button" title="Start a Memory draft from the selected text" onClick={() => {
                     const editor = editorRef.current;
                     if (!editor) {
                         return;
@@ -221,7 +188,7 @@ export function AgentsNotebookPage(props: AgentsNotebookPageProps): React.ReactE
                 }}>
                     <AgentsIcon name="sparkles" size={14} />
                     <span>Save to Memory</span>
-                </button>
+                </button>}
             </div>
         </header>
         {error && <div className="arkcode-agents-notebook-error" role="alert">

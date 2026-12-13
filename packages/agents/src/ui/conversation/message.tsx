@@ -37,6 +37,8 @@ export interface MessageViewProps {
     onCopyMessageLink: (messageId: string) => void;
     onSessionLink: (link: ParsedSessionLink) => void;
     onFileOpen: (path: string) => void;
+    /** Directory that relative file links resolve against; the Session working directory. */
+    fileBasePath?: string;
     /** Present when the host can open provider credentials from a failed response. */
     onOpenProviderSettings?: () => void;
     /** Opens the pending suggestion of a `memory_propose` result; the row hides the action without it. */
@@ -56,6 +58,7 @@ function ThinkingBlock(props: {
     onDisclosureChange: (key: string, open: boolean) => void;
     onImageOpen: (source: string, alt: string) => void;
     onFileOpen: (path: string) => void;
+    fileBasePath?: string;
     onSessionLink: (link: ParsedSessionLink) => void;
 }): React.ReactElement {
     const opened = useHasOpened(props.open);
@@ -63,7 +66,7 @@ function ThinkingBlock(props: {
         if (event.currentTarget.open !== props.open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
     }}>
         <summary>Reasoning</summary>
-        {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
+        {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
     </details>;
 }
 
@@ -121,6 +124,7 @@ function sameMessageViewProps(previous: MessageViewProps, next: MessageViewProps
         && previous.onCopyMessageLink === next.onCopyMessageLink
         && previous.onSessionLink === next.onSessionLink
         && previous.onFileOpen === next.onFileOpen
+        && previous.fileBasePath === next.fileBasePath
         && previous.onOpenProviderSettings === next.onOpenProviderSettings
         && pairingUnchanged(previous, next);
 }
@@ -199,19 +203,30 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     const infoKey = `info:${identity}`;
     const infoOpen = disclosures[infoKey] ?? false;
     const contentBlocksOfMessage = contentBlocks(message.content);
+    // A user message numbers its images in block order, so the numbers match the composer chips of
+    // the draft that sent them. Results of a tool call are not part of that draft and stay unnumbered.
+    const imageNumbers = new Map<number, number>();
+    if (message.role === 'user') {
+        let imageNumber = 0;
+        contentBlocksOfMessage.forEach((block, index) => {
+            if (block.type === 'image' && block.data && block.mimeType) imageNumbers.set(index, ++imageNumber);
+        });
+    }
     const assistantError = message.role === 'assistant' && message.stopReason === 'error' ? message.errorMessage || 'Unknown response error' : undefined;
     const credentialError = Boolean(assistantError && /invalid_grant|oauth|refresh token|refresh failed|unauthorized|authentication|credentials?|401/i.test(assistantError));
 
     const renderBlock = (block: ContentBlock, index: number) => {
         if (block.type === 'text') {
             return block.text
-                ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} />
+                ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} />
                 : null;
         }
         if (block.type === 'image' && block.data && block.mimeType) {
             const source = `data:${block.mimeType};base64,${block.data}`;
+            const number = imageNumbers.get(index);
             return <button type="button" className="arkcode-agents-message-image-button arkcode-agents-text-block" onClick={() => props.onImageOpen(source, 'Attached image')} key={index}>
-                <img className="arkcode-agents-message-image" src={source} alt="Attached image" />
+                <img className="arkcode-agents-message-image" src={source} alt={number ? `Attached image ${number}` : 'Attached image'} />
+                {number ? <span className="arkcode-agents-message-image-index" aria-hidden="true">{number}</span> : undefined}
             </button>;
         }
         if (block.type === 'thinking') {
@@ -225,6 +240,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 onDisclosureChange={onDisclosureChange}
                 onImageOpen={props.onImageOpen}
                 onFileOpen={props.onFileOpen}
+                fileBasePath={props.fileBasePath}
                 onSessionLink={props.onSessionLink}
             />;
         }
@@ -247,6 +263,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     onCopyMessageLink={props.onCopyMessageLink}
                     onSessionLink={props.onSessionLink}
                     onFileOpen={props.onFileOpen}
+                    fileBasePath={props.fileBasePath}
                     subagentRuns={props.subagentRuns}
                     questions={props.questions}
                     onReviewMemory={props.onReviewMemory}

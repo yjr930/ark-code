@@ -46,32 +46,32 @@ https://github.com/yjr930/ark-code/releases
 
 服务归档名称如下，`<version>` 是正式版本号：
 
-- `arckode-service-<version>-linux-x64.tar.gz`
-- `arckode-service-<version>-linux-arm64.tar.gz`
-- `arckode-service-<version>-darwin-x64.tar.gz`
-- `arckode-service-<version>-darwin-arm64.tar.gz`
-- `arckode-service-<version>-win32-x64.zip`
+- `arkcode-service-<version>-linux-x64.tar.gz`
+- `arkcode-service-<version>-linux-arm64.tar.gz`
+- `arkcode-service-<version>-darwin-x64.tar.gz`
+- `arkcode-service-<version>-darwin-arm64.tar.gz`
+- `arkcode-service-<version>-win32-x64.zip`
 
-服务归档已经包含 Web UI，首次安装使用服务归档即可。Web 归档 `arckode-web-<version>.tar.gz` 用于组件更新源。
+服务归档已经包含 Web UI，首次安装使用服务归档即可。Web 归档 `arkcode-web-<version>.tar.gz` 用于组件更新源。
 
 同一个 Release 提供 `SHA256SUMS` 校验文件。下载 `SHA256SUMS` 后，计算所下载归档的 SHA-256，并与 `SHA256SUMS` 中对应文件名前的摘要比对。
 
 Linux：
 
 ```sh
-sha256sum arckode-service-<version>-linux-x64.tar.gz
+sha256sum arkcode-service-<version>-linux-x64.tar.gz
 ```
 
 macOS：
 
 ```sh
-shasum -a 256 arckode-service-<version>-darwin-arm64.tar.gz
+shasum -a 256 arkcode-service-<version>-darwin-arm64.tar.gz
 ```
 
 Windows PowerShell：
 
 ```powershell
-Get-FileHash .\arckode-service-<version>-win32-x64.zip -Algorithm SHA256
+Get-FileHash .\arkcode-service-<version>-win32-x64.zip -Algorithm SHA256
 ```
 
 `SHA256SUMS` 中的摘要为小写十六进制，`Get-FileHash` 输出大写十六进制，比对时忽略大小写。
@@ -83,9 +83,9 @@ Get-FileHash .\arckode-service-<version>-win32-x64.zip -Algorithm SHA256
 把归档解压到一个临时目录，再运行安装脚本：
 
 ```sh
-mkdir arckode-install
-tar -xzf arckode-service-<version>-linux-x64.tar.gz -C arckode-install
-cd arckode-install
+mkdir arkcode-install
+tar -xzf arkcode-service-<version>-linux-x64.tar.gz -C arkcode-install
+cd arkcode-install
 ./install.sh
 ```
 
@@ -100,7 +100,7 @@ bash install.sh
 使用 PowerShell 解压归档，并运行安装脚本：
 
 ```powershell
-Expand-Archive .\arckode-service-<version>-win32-x64.zip -DestinationPath .\arkcode-install
+Expand-Archive .\arkcode-service-<version>-win32-x64.zip -DestinationPath .\arkcode-install
 cd .\arkcode-install
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```

@@ -2,7 +2,8 @@ import { lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { WorkspaceService } from "./workspaces.js";
 
-type FileLink = { input: string; path: string; type: "file" | "directory" };
+type FileLink = { input: string; path: string; type: "file" | "directory"; absolutePath: string };
+const BASE_PATH_MESSAGE = "basePath must be a Workspace-relative directory path of at most 2048 characters";
 
 function invalidInput(message: string): never {
   throw Object.assign(new Error(message), { statusCode: 400 });
@@ -14,19 +15,27 @@ function isNetworkOrUri(path: string): boolean {
   return /^[a-z][a-z\d+.-]*:/i.test(path);
 }
 
-export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId: string, input: unknown): Promise<{ links: Array<{ input: string; path: string; type: "file" | "directory" }> }> {
+export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId: string, input: unknown): Promise<{ links: FileLink[] }> {
   const workspace = workspaces.get(workspaceId);
   if (!input || typeof input !== "object" || Array.isArray(input)) invalidInput("File link input must be an object");
   const { paths, basePath = "" } = input as Record<string, unknown>;
   if (!Array.isArray(paths) || paths.length > 64 || paths.some((path) => typeof path !== "string" || path.length > 2048 || path.includes("\0"))) invalidInput("paths must contain at most 64 strings of at most 2048 characters");
-  if (typeof basePath !== "string" || basePath.length > 2048 || basePath.includes("\0") || isAbsolute(basePath) || isNetworkOrUri(basePath) || /^[a-z]:/i.test(basePath)) invalidInput("basePath must be a Workspace-relative directory path of at most 2048 characters");
+  // A Session working directory arrives as a host absolute path, so the resolver accepts either form
+  // and resolves against the Workspace-relative directory.
+  if (typeof basePath !== "string" || basePath.length > 2048 || basePath.includes("\0") || isNetworkOrUri(basePath) || (!isAbsolute(basePath) && /^[a-z]:/i.test(basePath))) invalidInput(BASE_PATH_MESSAGE);
+  let relativeBasePath = basePath;
+  if (isAbsolute(basePath)) {
+    const computed = relative(workspace.path, resolve(basePath));
+    if (computed && (isAbsolute(computed) || computed === ".." || computed.startsWith(`..${sep}`) || computed.startsWith("../"))) invalidInput(BASE_PATH_MESSAGE);
+    relativeBasePath = computed.split(/[\\/]+/).filter(Boolean).join("/");
+  }
 
   let workspaceDirectory: string;
   let baseDirectory: string;
   try {
-    baseDirectory = await workspaces.safePath(workspace, basePath);
+    baseDirectory = await workspaces.safePath(workspace, relativeBasePath);
     if (!(await lstat(baseDirectory)).isDirectory()) invalidInput("basePath must point to a directory");
-    workspaceDirectory = basePath === "" ? baseDirectory : await workspaces.safePath(workspace);
+    workspaceDirectory = relativeBasePath === "" ? baseDirectory : await workspaces.safePath(workspace);
   } catch (error) {
     if (error && typeof error === "object" && "statusCode" in error) throw error;
     const code = (error as NodeJS.ErrnoException).code;
@@ -48,7 +57,7 @@ export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId
         const candidate = await workspaces.safePath(workspace, requestedPath);
         const stat = await lstat(candidate);
         const type = stat.isFile() ? "file" : stat.isDirectory() ? "directory" : undefined;
-        if (type) results[index] = { input: requested, path: relative(workspaceDirectory, candidate).split(sep).join("/"), type };
+        if (type) results[index] = { input: requested, path: relative(workspaceDirectory, candidate).split(sep).join("/"), type, absolutePath: candidate };
       } catch {
         // Unavailable targets remain ordinary message text.
       }

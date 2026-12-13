@@ -1,5 +1,5 @@
 import * as React from '@theia/core/shared/react';
-import type { MemoryEntry, MemoryEntryPatch, MemoryStatus } from '../../common/agents-types';
+import type { MemoryEntry, MemoryEntryPatch, MemoryStatus, MemoryType } from '../../common/agents-types';
 import type { AgentsClientStore } from '../client/agents-client';
 import { useAgentsClientState } from '../client/agents-client';
 import { AgentsDialog } from '../dialog';
@@ -62,6 +62,9 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
     const [notice, setNotice] = React.useState<string>();
     const [failure, setFailure] = React.useState<PageFailure>();
     const [editor, setEditor] = React.useState<MemoryEditorState>();
+    const [query, setQuery] = React.useState('');
+    const [typeFilter, setTypeFilter] = React.useState<MemoryType | ''>('');
+    const [statusFilter, setStatusFilter] = React.useState<MemoryStatus | ''>('');
     const editorRef = React.useRef<HTMLDivElement>(null);
     const reviewVisible = props.proposalId !== undefined;
 
@@ -186,7 +189,15 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
     };
 
     const pending = (memory?.proposals ?? []).filter(proposal => proposal.status === 'pending');
-    const entries = sortEntries(memory?.entries ?? []);
+    const allEntries = sortEntries(memory?.entries ?? []);
+    const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const entries = allEntries.filter(entry => {
+        if ((typeFilter && entry.type !== typeFilter) || (statusFilter && entry.status !== statusFilter)) {
+            return false;
+        }
+        const text = [entry.title, entry.summary, entry.body, ...entry.tags].join('\n').toLowerCase();
+        return terms.every(term => text.includes(term));
+    });
     const workspaceName = state.workspace?.name ?? 'This workspace';
     const formOpen = editor !== undefined || reviewVisible;
     const pageFailure = failure?.scope === 'page' ? failure : undefined;
@@ -195,7 +206,7 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
     return <section className="arkcode-agents-settings-page arkcode-agents-memory-page" data-arkcode-agents-theme={platform.getTheme()} aria-label="Memory">
         <header className="arkcode-agents-page-head">
             <div className="arkcode-agents-page-head-title">
-                <h2><AgentsIcon name="sparkles" size={16} />Memory</h2>
+                <h2><AgentsIcon name="book-open" size={18} />Memory</h2>
                 <p title={state.workspace?.path}>{workspaceName}</p>
             </div>
             <div className="arkcode-agents-page-actions">
@@ -227,7 +238,7 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                         ? <MemoryProposalReview
                             client={props.client}
                             proposalId={props.proposalId}
-                            entries={entries}
+                            entries={allEntries}
                             enabled={enabled}
                             onChanged={() => void props.client.loadMemory().catch(() => undefined)}
                             onClose={() => props.onReviewProposal(undefined)}
@@ -249,13 +260,12 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                 </div>
 
                 {memory && props.proposalId === undefined && <>
-                    <section className="arkcode-agents-memory-panel" aria-labelledby="arkcode-agents-memory-suggestions">
+                    <section className={`arkcode-agents-memory-panel arkcode-agents-memory-suggestions${pending.length === 0 ? ' is-empty' : ''}`} aria-labelledby="arkcode-agents-memory-suggestions">
                         <div className="arkcode-agents-memory-panel-head">
-                            <div>
-                                <h3 id="arkcode-agents-memory-suggestions">Pending suggestions</h3>
-                                {pending.length === 0 && <p>No suggestion is waiting for review.</p>}
-                            </div>
-                            {pending.length > 0 && <span className="arkcode-agents-memory-badge is-count">{pending.length} to review</span>}
+                            <h3 id="arkcode-agents-memory-suggestions">Pending suggestions</h3>
+                            {pending.length === 0
+                                ? <p>No suggestions waiting for review.</p>
+                                : <span className="arkcode-agents-memory-badge is-count">{pending.length} to review</span>}
                         </div>
                         {pending.map(proposal => <div className="arkcode-agents-memory-suggestion" key={proposal.id}>
                             <div>
@@ -269,10 +279,7 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
 
                     <section className="arkcode-agents-memory-entries" aria-labelledby="arkcode-agents-memory-entry-list" aria-busy={busy}>
                         <div className="arkcode-agents-memory-panel-head">
-                            <div>
-                                <h3 id="arkcode-agents-memory-entry-list">Entries</h3>
-                                <p>{entries.length === 1 ? '1 entry' : `${entries.length} entries`} in this workspace.</p>
-                            </div>
+                            <h3 id="arkcode-agents-memory-entry-list">Entries</h3>
                             <button type="button" className="arkcode-agents-primary-button" disabled={!memory.enabled || busy || formOpen} onClick={() => {
                                 setFailure(undefined);
                                 setNotice(undefined);
@@ -283,8 +290,28 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                             </button>
                         </div>
                         {!memory.enabled && !editor && <p className="arkcode-agents-memory-note">Memory is off for this workspace. Enable it in the settings below to add entries.</p>}
+                        <div className="arkcode-agents-memory-filters">
+                            <label className="arkcode-agents-settings-field">
+                                <span>Search entries</span>
+                                <input type="search" value={query} placeholder="Search Memory…" onChange={event => setQuery(event.target.value)} />
+                            </label>
+                            <label className="arkcode-agents-settings-field">
+                                <span>Type</span>
+                                <select value={typeFilter} onChange={event => setTypeFilter(event.target.value as MemoryType | '')}>
+                                    <option value="">All types</option>
+                                    {Object.entries(memoryTypeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                                </select>
+                            </label>
+                            <label className="arkcode-agents-settings-field">
+                                <span>Status</span>
+                                <select value={statusFilter} onChange={event => setStatusFilter(event.target.value as MemoryStatus | '')}>
+                                    <option value="">All statuses</option>
+                                    {Object.entries(memoryStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                                </select>
+                            </label>
+                        </div>
                         {entries.length === 0
-                            ? <p className="arkcode-agents-memory-empty">No Memory entries yet.</p>
+                            ? <p className="arkcode-agents-memory-empty">{allEntries.length > 0 ? 'No entries match these filters.' : 'No Memory entries yet.'}</p>
                             : <div className="arkcode-agents-memory-entry-list">
                                 {entries.map(entry => <article className="arkcode-agents-memory-entry" key={entry.id}>
                                     <div className="arkcode-agents-memory-entry-head">
@@ -296,13 +323,16 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                                         <span className={`arkcode-agents-memory-badge status-${entry.status}`}>{memoryStatusLabels[entry.status]}</span>
                                     </div>
                                     <p className="arkcode-agents-memory-entry-summary">{entry.summary}</p>
-                                    <pre className="arkcode-agents-memory-entry-text">{entry.body}</pre>
-                                    <div className="arkcode-agents-memory-entry-meta">
-                                        <span>Updated <time dateTime={entry.updatedAt} title={entry.updatedAt}>{entryDate(entry.updatedAt)}</time></span>
-                                        {entry.verifiedAt && <span>Verified {entryDate(entry.verifiedAt)}</span>}
-                                        {entry.reviewAfter && <span>Review after {entry.reviewAfter.slice(0, 10)}</span>}
-                                        {entry.changeReason && <span title={entry.changeReason}>Last change: {entry.changeReason}</span>}
-                                    </div>
+                                    <details className="arkcode-agents-memory-entry-body">
+                                        <summary>View body and details</summary>
+                                        <pre className="arkcode-agents-memory-entry-text">{entry.body}</pre>
+                                        <div className="arkcode-agents-memory-entry-meta">
+                                            <span>Updated <time dateTime={entry.updatedAt} title={entry.updatedAt}>{entryDate(entry.updatedAt)}</time></span>
+                                            {entry.verifiedAt && <span>Verified {entryDate(entry.verifiedAt)}</span>}
+                                            {entry.reviewAfter && <span>Review after {entry.reviewAfter.slice(0, 10)}</span>}
+                                            {entry.changeReason && <span title={entry.changeReason}>Last change: {entry.changeReason}</span>}
+                                        </div>
+                                    </details>
                                     <MemorySourceNote source={entry.source} onShowSession={props.onShowSession} onOpenNotebook={props.onOpenNotebook} />
                                     <div className="arkcode-agents-memory-entry-actions">
                                         <button type="button" className="arkcode-agents-secondary-button" disabled={busy || formOpen} onClick={() => {

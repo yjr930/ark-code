@@ -18,6 +18,7 @@ import { readStored, useAgentsUi, writeStored } from '../platform';
 import { ApprovalCard } from './approval-card';
 import { BackgroundQuestions } from './background-questions';
 import { compactDuration, errorText, formatNumber, messageMarkdown } from './conversation-format';
+import type { FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentList, subagentListItems } from './subagent-badge';
 import { TurnView } from './turn';
@@ -49,6 +50,30 @@ const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home'
 
 /** Storage key of the Session information rail; the expanded state survives session switches. */
 const sessionRailStorageKey = 'arkcode.agents.sessionInfoRail';
+
+/** Storage key of the conversation width; the reading width survives session switches. */
+const conversationWidthStorageKey = 'arkcode.agents.chatWidth';
+
+/** Reading widths of the message column: the content column never grows past the selected width. */
+type ConversationWidth = 'compact' | 'wide' | 'full';
+
+const conversationWidths: readonly ConversationWidth[] = ['compact', 'wide', 'full'];
+
+const conversationWidthLabels: Record<ConversationWidth, string> = { compact: 'Compact', wide: 'Wide', full: 'Full' };
+
+function readConversationWidth(value: unknown): ConversationWidth {
+    return conversationWidths.includes(value as ConversationWidth) ? value as ConversationWidth : 'wide';
+}
+
+/**
+ * One name per header status state. The dot and the label span carry the same name, so the light
+ * and the text cannot disagree; `ready` is the default look and adds no class.
+ */
+type StatusTone = 'ready' | 'working' | 'waiting-answer' | 'waiting-approval' | 'error';
+
+function statusToneClass(tone: StatusTone): string {
+    return tone === 'ready' ? '' : tone;
+}
 
 /** Width of the conversation pane below which the rail starts collapsed. */
 const narrowPaneWidth = 720;
@@ -93,9 +118,11 @@ interface SessionInfoRailProps {
     linkCopied: boolean;
     /** A run holds the Session, or the reader sees a historical branch. */
     disabled: boolean;
+    width: ConversationWidth;
     presets?: ModelPresetSettings;
     onClose: () => void;
     onCopyLink: () => void;
+    onSelectWidth: (width: ConversationWidth) => void;
     onSetRetention: (value: CacheRetentionValue) => void;
     onSetPreset: (presetId: string | null) => void;
 }
@@ -142,7 +169,7 @@ function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
                                 title={`Use ${value} prompt cache retention for this session`}
                                 onClick={() => props.onSetRetention(value)}
                                 key={value}
-                            >{value}</button>)}
+                            >{value === 'short' ? 'Short' : 'Long'}</button>)}
                         </span>
                     </dd>
                 </div>
@@ -182,6 +209,16 @@ function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
             </dl>
             <code className="arkcode-agents-session-info-link" title={props.sessionLink}>{props.sessionLink}</code>
             <div className="arkcode-agents-session-rail-actions">
+                <span className="arkcode-agents-rail-toggle-group" role="group" aria-label="Conversation width">
+                    {conversationWidths.map(width => <button
+                        type="button"
+                        className={width === props.width ? 'active' : ''}
+                        aria-pressed={width === props.width}
+                        title={`${conversationWidthLabels[width]} conversation width`}
+                        onClick={() => props.onSelectWidth(width)}
+                        key={width}
+                    >{conversationWidthLabels[width]}</button>)}
+                </span>
                 <button type="button" onClick={props.onCopyLink}>
                     <AgentsIcon name={props.linkCopied ? 'check' : 'link'} size={14} />
                     {props.linkCopied ? 'Session URL copied' : 'Copy session URL'}
@@ -202,11 +239,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [sessionLinkCopied, setSessionLinkCopied] = React.useState(false);
     /** `null` means the reader made no choice yet, so the pane width decides. */
     const [railChoice, setRailChoice] = React.useState<boolean | null>(null);
+    const [chatWidth, setChatWidth] = React.useState<ConversationWidth>('wide');
     const [paneNarrow, setPaneNarrow] = React.useState(false);
-    const [stickyUser, setStickyUser] = React.useState(false);
+    const [stickyUserId, setStickyUserId] = React.useState<string>();
     const [approvalBusyId, setApprovalBusyId] = React.useState<string>();
     const [railBusy, setRailBusy] = React.useState(false);
-    const [reloadBusy, setReloadBusy] = React.useState(false);
     const [loadingEarlier, setLoadingEarlier] = React.useState(false);
     const [actionError, setActionError] = React.useState<string>();
     const [questionBusyId, setQuestionBusyId] = React.useState<string>();
@@ -242,6 +279,16 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         };
     }, [platform]);
 
+    React.useEffect(() => {
+        let cancelled = false;
+        void readStored<unknown>(platform, conversationWidthStorageKey, null).then(value => {
+            if (!cancelled) setChatWidth(readConversationWidth(value));
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [platform]);
+
     React.useLayoutEffect(() => {
         const element = sectionRef.current;
         if (!element) return;
@@ -259,6 +306,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setRailChoice(next);
         void writeStored(platform, sessionRailStorageKey, next);
     };
+    /** Stores the reading width so the message column keeps the chosen size across sessions. */
+    const selectWidth = (width: ConversationWidth): void => {
+        setChatWidth(width);
+        void writeStored(platform, conversationWidthStorageKey, width);
+    };
 
     React.useEffect(() => {
         if (!railOpen || clientState.modelPresets) return;
@@ -267,15 +319,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
 
     const snapshot = view.snapshot;
     const messages = React.useMemo(() => snapshot?.messages.filter(message => message.role !== 'system') ?? [], [snapshot?.messages]);
-    /** Last user message the sticky bar offers; an injected instruction message is not a question. */
-    const lastUserMessage = React.useMemo(() => {
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-            const message = messages[index];
-            if (message.role === 'user' && message.instructions !== true) return message;
-        }
-        return undefined;
-    }, [messages]);
-    const lastUserMessageId = lastUserMessage?.messageId;
     const subagentRuns = React.useMemo(
         () => (snapshot?.subagents?.origin ? snapshot.subagents.parentRuns : snapshot?.subagents?.runs) || [],
         [snapshot?.subagents]
@@ -303,10 +346,9 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setAtBottom(true);
         setBranchBusy(undefined);
         setComposerRevision(0);
-        setStickyUser(false);
+        setStickyUserId(undefined);
         setApprovalBusyId(undefined);
         setRailBusy(false);
-        setReloadBusy(false);
         followRef.current = true;
         initialScrollRef.current = false;
         lastScrollTopRef.current = 0;
@@ -372,17 +414,47 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         };
     }, [sessionId, scheduleScrollToBottom]);
 
-    /** Reads the user message the bar names from the current DOM position of the transcript. */
+    /**
+     * Mirrors the chat page: the bar names the last user card whose top has passed the transcript
+     * top, so a card that is only partly scrolled out still keeps the bar visible. The loop walks
+     * the rendered cards in order and stops at the first card below the top edge; when every card
+     * is below it the bar is hidden.
+     */
     const updateStickyUser = React.useCallback((element: HTMLDivElement) => {
-        if (!lastUserMessageId) {
-            setStickyUser(false);
+        const containerTop = element.getBoundingClientRect().top;
+        let nextMessageId: string | undefined;
+        for (const card of element.querySelectorAll<HTMLElement>('.arkcode-agents-user-message[data-message-id]')) {
+            if (card.getClientRects().length === 0) continue;
+            if (card.getBoundingClientRect().top > containerTop + 1) break;
+            nextMessageId = card.dataset.messageId;
+        }
+        setStickyUserId(current => current === nextMessageId ? current : nextMessageId);
+    }, []);
+
+    /*
+     * The bar must follow every layout change, not only scrolling. The transcript resizes with the
+     * rail or the width mode, the snapshot replaces the message list, new content grows the list,
+     * and the window can change its size. A ResizeObserver covers the transcript and its content; a
+     * resize listener covers the window; the dependencies cover each replaced or extended list.
+     */
+    React.useEffect(() => {
+        const element = scrollRef.current;
+        if (!element) {
+            setStickyUserId(undefined);
             return;
         }
-        const containerTop = element.getBoundingClientRect().top;
-        const node = Array.from(element.querySelectorAll<HTMLElement>('.arkcode-agents-user-message[data-message-id]'))
-            .find(item => item.dataset.messageId === lastUserMessageId);
-        setStickyUser(Boolean(node && node.getBoundingClientRect().top < containerTop - 1));
-    }, [lastUserMessageId]);
+        const update = () => updateStickyUser(element);
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(element);
+        const content = element.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
+        if (content) observer.observe(content);
+        window.addEventListener('resize', update);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener('resize', update);
+        };
+    }, [updateStickyUser, snapshot, messages, railOpen, chatWidth, sessionId, targetMessageId, loadingEarlier]);
 
     /**
      * Decides whether a scroll event moves the transcript away from the bottom on purpose. Content
@@ -475,10 +547,20 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         void platform.copyText(text).catch(reason => setActionError(errorText(reason, 'Cannot copy to the clipboard.')));
     }, [platform]);
 
-    const openFile = React.useCallback((path: string) => {
+    /**
+     * A resolved link carries the host path of the file, so the click opens that path instead of
+     * resolving the Workspace-relative path again. An unresolved call, made from inline code or an
+     * enhanced anchor before the host answered, asks the host once with the Session directory.
+     */
+    const openFile = React.useCallback((path: string, resolved?: FileLinkResolution) => {
+        const open = (link: { path: string; absolutePath?: string }) => platform.openFile(link.absolutePath ?? link.path);
+        if (resolved) {
+            void open(resolved).catch(reason => setActionError(errorText(reason, `Cannot open ${path}.`)));
+            return;
+        }
         void platform.resolveFileLinks([path], cwdRef.current)
             .then(result => result.links[0])
-            .then(link => link ? platform.openFile(link.path) : undefined)
+            .then(link => link ? open(link) : undefined)
             .catch(reason => setActionError(errorText(reason, `Cannot open ${path}.`)));
     }, [platform]);
 
@@ -534,23 +616,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             .catch(failure => setActionError(errorText(failure, 'Cannot change the model preset.')))
             .finally(() => setRailBusy(false));
     }, [client, railBusy, sessionId]);
-
-    /**
-     * Reloads the skills, extensions and MCP servers of an idle session from the header. The
-     * conditions match the `/reload` command of the composer.
-     */
-    const reloadResources = React.useCallback(() => {
-        if (reloadBusy) return;
-        if (!snapshot || !snapshot.isIdle || snapshot.activity || snapshot.queue.length > 0) {
-            client.notify('Wait for the session and queue to finish before reloading.', sessionId);
-            return;
-        }
-        setReloadBusy(true);
-        void client.reloadSession(sessionId)
-            .then(() => client.notify('Session resources reloaded.', sessionId))
-            .catch(failure => setActionError(errorText(failure, 'Cannot reload the session resources.')))
-            .finally(() => setReloadBusy(false));
-    }, [client, reloadBusy, sessionId, snapshot]);
 
     const restoreComposerDraft = React.useCallback(async (draft: string) => {
         await writeStored(platform, composerDraftKey(sessionId), draft);
@@ -612,8 +677,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         : view.error ? 'Error'
             : waitingForApproval ? 'Waiting for approval'
                 : waitingForAnswer ? 'Waiting for answer'
-                    : snapshot.isIdle ? 'Ready' : 'Working';
+                    : snapshot.isIdle ? 'Ready' : 'AI is working';
     const statusError = Boolean(view.error) || clientState.statuses[sessionId]?.state === 'error';
+    /* The tone follows the label chain, so the light marks the state the reader reads in the header. */
+    const statusTone: StatusTone = statusError ? 'error'
+        : waitingForApproval ? 'waiting-approval'
+            : waitingForAnswer ? 'waiting-answer'
+                : snapshot && !snapshot.isIdle ? 'working' : 'ready';
     const title = sessionDisplayTitle({ name: snapshot?.name || sessionInfo?.name, firstMessage: sessionInfo?.firstMessage });
     const sessionUri = sessionLinkFor(clientState.workspace?.id, sessionId);
     const sessionShareLink = sessionLinkFor(clientState.workspace?.id, sessionId, targetMessageId || snapshot?.targetMessageId, snapshot?.leafEntryId);
@@ -630,6 +700,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         : parentStatus.waitingForApproval ? 'waiting for approval'
             : parentStatus.waitingForAnswer ? 'waiting for answer'
                 : parentStatus.state;
+    const parentStateTone: StatusTone = parentStateError ? 'error'
+        : parentStatus?.waitingForApproval ? 'waiting-approval'
+            : parentStatus?.waitingForAnswer ? 'waiting-answer'
+                : parentStatus?.state === 'running' ? 'working' : 'ready';
     const parentRequestLink = React.useMemo(() => {
         if (!origin) return undefined;
         const parsed = origin.parentLink ? parseSessionLink(origin.parentLink) : undefined;
@@ -653,18 +727,37 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             .catch(failure => setActionError(errorText(failure, 'Cannot close the open questions.')))))
             .then(() => undefined);
     }, [backgroundGroups, client, sessionId]);
+    /**
+     * A send always returns the transcript to the bottom. A manual scroll may have stopped the
+     * follow mode earlier, so the callback clears that state before the new turn renders; the
+     * snapshot layout effect and the ResizeObserver keep following from there.
+     */
+    const followNewPrompt = React.useCallback(() => {
+        followRef.current = true;
+        scrollInputAtRef.current = 0;
+        setAtBottom(true);
+        scheduleScrollToBottom();
+    }, [scheduleScrollToBottom]);
+
     const composer = React.useMemo(() => {
         if (!props.composer || !React.isValidElement(props.composer)) return props.composer;
         // A new key remounts the composer so it reloads the draft written for a rolled back message.
-        return React.cloneElement(props.composer, { key: `arkcode-agents-composer-${composerRevision}` });
-    }, [props.composer, composerRevision]);
+        return React.cloneElement(props.composer as React.ReactElement<{ onSend?: () => void }>, {
+            key: `arkcode-agents-composer-${composerRevision}`,
+            onSend: followNewPrompt
+        });
+    }, [props.composer, composerRevision, followNewPrompt]);
     const roles = React.useMemo(
         () => ({ user: origin ? 'Parent Agent' : 'User', assistant: origin ? 'SubAgent' : 'AI' }),
         [Boolean(origin)]
     );
+    const stickyUserMessage = React.useMemo(
+        () => stickyUserId ? messages.find(message => message.messageId === stickyUserId) : undefined,
+        [messages, stickyUserId]
+    );
     const stickyUserText = React.useMemo(
-        () => lastUserMessage ? messageMarkdown(lastUserMessage).trim().split('\n', 1)[0] || `${roles.user} message` : '',
-        [lastUserMessage, roles.user]
+        () => stickyUserMessage ? messageMarkdown(stickyUserMessage).trim().split('\n', 1)[0] || `${roles.user} message` : '',
+        [stickyUserMessage, roles.user]
     );
     const questionGroups = React.useMemo(() => new Map(view.questions.map(group => [group.toolCallId, group])), [view.questions]);
     const questions = React.useMemo(
@@ -681,15 +774,21 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             window.setTimeout(() => setSessionLinkCopied(false), 1200);
         }).catch(failure => setActionError(errorText(failure, 'Cannot copy the session link.')));
     };
-    const scrollToLastUserMessage = () => {
+    const scrollToStickyUser = () => {
         const element = scrollRef.current;
-        if (!element || !lastUserMessageId) return;
+        if (!element || !stickyUserId) return;
         const node = Array.from(element.querySelectorAll<HTMLElement>('.arkcode-agents-user-message[data-message-id]'))
-            .find(item => item.dataset.messageId === lastUserMessageId);
+            .find(item => item.dataset.messageId === stickyUserId);
         if (!node) return;
         followRef.current = false;
         setAtBottom(false);
-        node.scrollIntoView({ block: 'start' });
+        const containerTop = element.getBoundingClientRect().top;
+        const barHeight = element.querySelector<HTMLElement>('.arkcode-agents-sticky-user')?.getBoundingClientRect().height ?? 0;
+        element.scrollTop = Math.max(0, element.scrollTop + node.getBoundingClientRect().top - containerTop - barHeight - 8);
+        node.classList.remove('arkcode-agents-sticky-flash');
+        void node.offsetWidth;
+        node.classList.add('arkcode-agents-sticky-flash');
+        window.setTimeout(() => node.classList.remove('arkcode-agents-sticky-flash'), 1200);
     };
     const openProviderSettings = React.useMemo(
         () => platform.openProviderSettings ? () => platform.openProviderSettings?.() : undefined,
@@ -697,9 +796,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     );
     const viewingBranch = Boolean(snapshot?.leafEntryId);
     const railControlsDisabled = !snapshot || !snapshot.isIdle || Boolean(viewingBranch) || readOnly;
-    /** The header reload needs the idle conditions of the `/reload` command. */
-    const reloadAvailable = Boolean(snapshot?.isIdle) && !snapshot?.activity && (snapshot?.queue.length ?? 0) === 0
-        && !readOnly && !viewingBranch;
     const hasSnapshot = Boolean(snapshot);
     const rollbackEntryId = snapshot?.rollbackEntryId;
     const rollbackPending = Boolean(snapshot?.rollback);
@@ -711,7 +807,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         onRollback: rollbackToHere
     }, [projectMode, hasSnapshot, viewingBranch, rollbackEntryId, rollbackPending, branchBusy, forkFromHere, rollbackToHere]);
 
-    return <MarkdownLineBreaksProvider lineBreaks={markdownLineBreaks}><section ref={sectionRef} className={`arkcode-agents-conversation ${railOpen ? 'arkcode-agents-session-rail-open' : ''} ${readOnly ? 'historical-branch' : ''}`} data-arkcode-agents-theme={platform.getTheme()} aria-busy={!snapshot && view.loading}>
+    return <MarkdownLineBreaksProvider lineBreaks={markdownLineBreaks}><section ref={sectionRef} className={`arkcode-agents-conversation arkcode-agents-width-${chatWidth} ${railOpen ? 'arkcode-agents-session-rail-open' : ''} ${readOnly ? 'historical-branch' : ''}`} data-arkcode-agents-theme={platform.getTheme()} aria-busy={!snapshot && view.loading}>
         {origin && <div className="arkcode-agents-parent-bar" aria-label="Parent Agent status">
             <AgentsIcon name="sparkles" size={14} />
             <span>Parent Agent</span>
@@ -720,8 +816,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 : <button type="button" className="arkcode-agents-parent-link" title="Open parent session" onClick={() => openSessionLink({ sessionId: origin.parentSessionId })}>
                     {parentTitle || 'Parent session'}
                 </button>}
-            <span className={`arkcode-agents-status arkcode-agents-parent-status ${parentStateError ? 'error' : ''}`} title={parentStatus?.errorMessage}>
-                <i className={parentStateError ? 'error' : parentStatus?.state === 'running' ? 'working' : ''} />
+            <span className={`arkcode-agents-status arkcode-agents-parent-status ${statusToneClass(parentStateTone)}`} title={parentStatus?.errorMessage}>
+                <i className={statusToneClass(parentStateTone)} />
                 <span>{parentStateLabel}</span>
             </span>
             {!origin.parentDeleted && parentRequestTargeted && parentRequestLink && <button type="button" className="arkcode-agents-parent-request" title="Open the request message in the parent session" onClick={() => openSessionLink(parentRequestLink)}>Open parent request</button>}
@@ -734,8 +830,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         <AgentsIcon name="pencil" size={14} />
                     </button>}
                     <SubagentBadge items={subagentItems} open={subagentOpen} onToggle={() => setSubagentOpen(open => !open)} />
-                    <span className={`arkcode-agents-status ${statusError ? 'error' : ''}`} title={view.error}>
-                        <i className={statusError ? 'error' : snapshot && !snapshot.isIdle ? 'working' : ''} />
+                    <span className={`arkcode-agents-status ${statusToneClass(statusTone)}`} title={view.error}>
+                        <i className={statusToneClass(statusTone)} />
                         <span>{status}</span>
                     </span>
                     {approvals.length > 0 && <span className="arkcode-agents-approval-badge" title={`${approvals.length === 1 ? 'One delete command waits' : `${approvals.length} delete commands wait`} for approval`}>
@@ -744,16 +840,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     </span>}
                 </div>
                 <div className="arkcode-agents-conversation-actions">
-                    <button
-                        type="button"
-                        className="arkcode-agents-title-action"
-                        title="Reload resources"
-                        aria-label="Reload resources"
-                        disabled={!reloadAvailable || reloadBusy}
-                        onClick={reloadResources}
-                    >
-                        <AgentsIcon name="refresh" size={14} />
-                    </button>
                     <span className="arkcode-agents-context-usage" title="Context usage">{contextPercent === undefined || contextPercent === null ? '—' : `${contextPercent.toFixed(1)}%`}</span>
                     <button
                         type="button"
@@ -805,11 +891,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         if (event.target === event.currentTarget && scrollKeys.has(event.key)) markScrollInput();
                     }}
                 >
-                    {stickyUser && stickyUserText && <div className="arkcode-agents-sticky-user">
-                        <button type="button" title="Go to the last user message" onClick={scrollToLastUserMessage}>
+                    {stickyUserId && stickyUserText && <div className="arkcode-agents-sticky-user" data-message-id={stickyUserId}>
+                        <button type="button" title="Go to this user message" aria-label={`Go to ${roles.user} message ${stickyUserId}`} onClick={scrollToStickyUser}>
                             <span className="arkcode-agents-sticky-user-avatar"><AgentsIcon name="user" size={14} /></span>
                             <span className="arkcode-agents-sticky-user-label">{roles.user}</span>
-                            <span className="arkcode-agents-sticky-user-text">{stickyUserText}</span>
+                            <span className="arkcode-agents-sticky-user-text" title={stickyUserText}>{stickyUserText}</span>
                         </button>
                     </div>}
                     {!snapshot && view.loading
@@ -844,6 +930,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                                     onSessionLink={openSessionLink}
                                     onOpenProviderSettings={openProviderSettings}
                                     onFileOpen={openFile}
+                                    fileBasePath={cwd}
                                     subagentRuns={subagentRuns}
                                     branches={branches}
                                     questions={questions}
@@ -871,7 +958,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => setActionError(undefined)}><AgentsIcon name="x" size={12} /></button>
                 </div>}
                 {notices.map(notice => <div className="arkcode-agents-notice-row" role="status" key={notice.id}>
-                    <Markdown source={notice.message} className="arkcode-agents-notice-markdown" onImageOpen={openImage} onSessionLink={openSessionLink} onFileOpen={openFile} />
+                    <Markdown source={notice.message} className="arkcode-agents-notice-markdown" fileBasePath={cwd} onImageOpen={openImage} onSessionLink={openSessionLink} onFileOpen={openFile} />
                     <button type="button" title="Dismiss notice" aria-label="Dismiss notice" onClick={() => client.dismissNotice(notice.id)}><AgentsIcon name="x" size={12} /></button>
                 </div>)}
                 {!readOnly && <BackgroundQuestions
@@ -908,9 +995,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 sessionLink={sessionShareLink}
                 linkCopied={sessionLinkCopied}
                 disabled={railControlsDisabled || railBusy}
+                width={chatWidth}
                 presets={clientState.modelPresets}
                 onClose={toggleRail}
                 onCopyLink={copySessionLink}
+                onSelectWidth={selectWidth}
                 onSetRetention={setCacheRetention}
                 onSetPreset={setModelPreset}
             />}

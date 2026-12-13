@@ -87,6 +87,9 @@ import type {
     ServiceWorkspace
 } from './types';
 
+/** The service may build its file index on the first request, which takes longer than a plain read. */
+const FILE_SEARCH_TIMEOUT_MS = 45_000;
+
 /** Typed REST client of the Ark Code agent service. */
 export class AgentServiceClient {
 
@@ -390,7 +393,7 @@ export class AgentServiceClient {
     }
 
     async searchWorkspaceFiles(workspaceId: string, query: string): Promise<FileSearchEntry[]> {
-        const response = await this.http.request<ServiceFileSearchResponse>('GET', this.workspacePath(workspaceId, `/file-search?q=${encodeURIComponent(query)}`));
+        const response = await this.http.request<ServiceFileSearchResponse>('GET', this.workspacePath(workspaceId, `/file-search?q=${encodeURIComponent(query)}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
         return Array.isArray(response.entries) ? response.entries : [];
     }
 

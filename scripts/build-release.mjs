@@ -87,7 +87,7 @@ function targetTriple() {
 }
 
 function assertWebBuild() {
-  for (const path of [join(root, "lib/agents-web/index.html"), join(root, "lib/agents-web/assets")]) {
+  for (const path of [join(root, "lib/agents-web/index.html"), join(root, "lib/agents-web/arkcode.svg"), join(root, "lib/agents-web/assets")]) {
     if (!existsSync(path)) throw new Error(`The web build output is missing: ${path}. Run npm run build:agents-web first.`);
   }
 }
@@ -98,6 +98,7 @@ function assertServiceBuild() {
     join(serviceDir, "scripts/setup.mjs"),
     join(serviceDir, "package.json"),
     join(root, "lib/agents-web/index.html"),
+    join(root, "lib/agents-web/arkcode.svg"),
     join(root, "lib/agents-web/assets"),
   ];
   for (const path of files) {
@@ -294,7 +295,7 @@ async function buildService(options) {
   const initialSource = await readBuildSource(root);
   verifyBuildSource(initialSource, initialSource, version);
 
-  const name = `arckode-service-${version}-${triple.platform}-${triple.architecture}`;
+  const name = `arkcode-service-${version}-${triple.platform}-${triple.architecture}`;
   const staging = join(options.output, name);
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
@@ -354,11 +355,12 @@ async function buildWeb(options) {
   const initialSource = await readBuildSource(root);
   verifyBuildSource(initialSource, initialSource, version);
 
-  const name = `arckode-web-${version}`;
+  const name = `arkcode-web-${version}`;
   const staging = join(options.output, name);
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
   await cp(join(root, "lib/agents-web/index.html"), join(staging, "index.html"));
+  await cp(join(root, "lib/agents-web/arkcode.svg"), join(staging, "arkcode.svg"));
   await cp(join(root, "lib/agents-web/assets"), join(staging, "assets"), { recursive: true });
   const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
   await writeManifest(staging, {
@@ -375,7 +377,7 @@ async function buildWeb(options) {
     repository,
   });
   const archive = join(options.output, `${name}.tar.gz`);
-  await createArchive({ staging, archive, members: ["index.html", "assets", "RELEASE.json"], zip: false });
+  await createArchive({ staging, archive, members: ["index.html", "arkcode.svg", "assets", "RELEASE.json"], zip: false });
   console.log(`Wrote ${archive}`);
   if (options.smoke) await runSmoke(archive, "web");
   return archive;

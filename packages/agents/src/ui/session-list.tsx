@@ -134,6 +134,19 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
         setMenuOpen(true);
     };
 
+    /** The row menu trigger anchors the same menu that the context-menu path opens. */
+    const openRowMenu = (event: React.MouseEvent<HTMLButtonElement>): void => {
+        event.stopPropagation();
+        if (menuOpen) {
+            closeMenu();
+            return;
+        }
+        props.onMenuTarget(session.id);
+        const rect = event.currentTarget.getBoundingClientRect();
+        setMenuPoint(clampMenuPoint(rect.right - 180, rect.bottom + 4));
+        setMenuOpen(true);
+    };
+
     const run = (action: () => Promise<void>, fallback: string) => {
         setBusy(true);
         setError(undefined);
@@ -193,16 +206,13 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
             <div className="arkcode-agents-session-actions">
                 <button
                     type="button"
-                    className={`arkcode-agents-session-quick-action ${session.pinned ? 'active' : ''}`}
-                    title={session.pinned ? `Unpin ${title}` : `Pin ${title}`}
-                    aria-label={session.pinned ? `Unpin ${title}` : `Pin ${title}`}
-                    aria-pressed={session.pinned}
-                    disabled={busy}
-                    onClick={event => {
-                        event.stopPropagation();
-                        run(() => client.setSessionPinned(session.id, !session.pinned), 'Cannot update the session.');
-                    }}
-                ><AgentsIcon name="pin" size={14} /></button>
+                    className="arkcode-agents-session-quick-action arkcode-agents-row-menu-trigger"
+                    title={`Actions for ${title}`}
+                    aria-label={`Actions for ${title}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={openRowMenu}
+                ><AgentsIcon name="more" size={14} /></button>
             </div>
             {menuOpen && <>
                 <button type="button" className="arkcode-agents-menu-scrim" title="Close menu" aria-label="Close menu" onClick={() => closeMenu()} />
@@ -230,8 +240,8 @@ function SessionRow(props: SessionRowProps): React.ReactElement {
                         {menuItem('Delete selected', 'trash', () => props.onBulkDelete(props.selectedSessions), { danger: true })}
                     </> : <>
                         {menuItem('Rename', 'pencil', () => setRenameOpen(true), { autoFocus: true })}
-                        {menuItem('Manage groups…', undefined, () => props.onManageGroups(session))}
                         {menuItem('Copy session link', 'link', () => copyLinks([session]))}
+                        {menuItem('Manage groups', undefined, () => props.onManageGroups(session))}
                         {menuItem(session.pinned ? 'Unpin' : 'Pin', 'pin', () => {
                             run(() => client.setSessionPinned(session.id, !session.pinned), 'Cannot update the session.');
                         })}

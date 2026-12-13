@@ -6,6 +6,7 @@ import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import '@xterm/xterm/css/xterm.css';
 import { agentServiceConnectionPath, type AgentServiceConnectionService } from '../common/agent-service-api';
 import { agentsServicePath, type AgentsClient } from '../common/agents-api';
+import '../ui/style/tokens.css';
 import '../ui/style/agents.css';
 import '../ui/style/conversation-parity.css';
 import '../ui/style/settings-parity.css';

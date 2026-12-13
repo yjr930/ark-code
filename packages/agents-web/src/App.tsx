@@ -21,6 +21,7 @@ import { acknowledgeSessionStatus, countWorkingSessions, mergeSessionStatuses, r
 import { readAppearance, saveAppearance, subscribeAppearance, type AppearanceSettings } from "./appearance";
 import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "./version";
 import type { SessionInfo, Workspace } from "./types";
+import { workspaceRelativeDirectory } from "../../agents/src/common/file-link-rules";
 
 const Files = lazy(() => import("./components/Files").then((module) => ({ default: module.Files })));
 const Notebook = lazy(() => import("./components/Notebook").then((module) => ({ default: module.Notebook })));
@@ -290,6 +291,7 @@ export default function App() {
   const workspaceSessions = sessionListReady ? sessions : [];
   const loadingSessions = sessionsLoading || !sessionListReady;
   const selectedSession = workspaceSessions.find((item) => item.id === sessionId) || (sessionListReady && workspace && sessionId ? { id: sessionId, cwd: workspace.path, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: "", pinned: false, archived: false, groups: [] } : undefined);
+  const fileBasePath = workspaceRelativeDirectory(selectedSession?.cwd, workspace?.path);
   const refreshSessions = useCallback((removedFromActiveId?: string) => {
     if (!workspaceId) return;
     void api.sessions(workspaceId).then((result) => {
@@ -507,7 +509,7 @@ export default function App() {
   if (auth === "loading") return <div className="app-loading"><Box size={28} /><span>Ark Code</span></div>;
   if (auth === "out") return <Login onLogin={() => { void startSession().catch(() => setAuth("out")); }} />;
 
-  return <MarkdownLineBreaksContext.Provider value={appearance.markdownLineBreaks}><FileLinksContext.Provider value={workspace ? { workspaceId: workspace.id, workspacePath: workspace.path } : undefined}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResizing ? "sidebar-resizing" : ""}`} onClickCapture={(event) => {
+  return <MarkdownLineBreaksContext.Provider value={appearance.markdownLineBreaks}><FileLinksContext.Provider value={workspace ? { workspaceId: workspace.id, workspacePath: workspace.path, basePath: fileBasePath } : undefined}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResizing ? "sidebar-resizing" : ""}`} onClickCapture={(event) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
     const fileLink = event.target.closest<HTMLAnchorElement>('a[data-arkcode-file-link="true"]');
     if (fileLink) {

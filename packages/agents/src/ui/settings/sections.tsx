@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, McpServersResponse, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
+import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import type { AgentsSettingsSectionProps } from './settings-types';
@@ -357,7 +357,7 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             {!settings && !promptError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
             {settings && <div className="arkcode-agents-settings-form">
                 <Field label="Global append content">
-                    <textarea rows={6} value={systemPrompt} placeholder="Add shared instructions for your Agent" onChange={event => setSystemPrompt(event.target.value)} />
+                    <textarea rows={6} className="arkcode-agents-settings-system-prompt" value={systemPrompt} placeholder="Add shared instructions for your Agent" onChange={event => setSystemPrompt(event.target.value)} />
                 </Field>
                 <div className="arkcode-agents-settings-actions">
                     <button type="button" disabled={promptBusy || systemPrompt === savedPrompt} onClick={() => {
@@ -1190,7 +1190,7 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
 
 export function McpSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
     const clientState = useAgentsClientState(props.client);
-    const [data, setData] = React.useState<McpServersResponse>();
+    const data = clientState.mcpServers;
     const [busy, setBusy] = React.useState<string>();
     const [refreshing, setRefreshing] = React.useState(false);
     const [preferencesBusy, setPreferencesBusy] = React.useState(false);
@@ -1202,16 +1202,20 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
 
     const load = React.useCallback(async (): Promise<void> => {
         try {
-            setData(await props.service.listMcpServers());
+            await props.client.refreshMcpServers();
             setError(undefined);
         } catch (reason) {
             setError(errorText(reason));
         }
-    }, [props.service]);
+    }, [props.client]);
 
+    // The shell prefetches the servers at startup, so the section reads only when the store has none.
     React.useEffect(() => {
+        if (props.client.getState().mcpServers) {
+            return;
+        }
         void load();
-    }, [load]);
+    }, [load, props.client]);
 
     React.useEffect(() => {
         void props.client.loadMcpBrowserStatus().catch(reason => setError(errorText(reason)));

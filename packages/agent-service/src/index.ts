@@ -92,6 +92,9 @@ const extensions = new ExtensionService(workspaces, async (workspace) => {
   return createResourceLoader({ workspace, globalAppend: preferences.agent.systemPrompt.append, contextFilesInSystemPrompt: preferences.agent.projectInstructions.mode === "system" });
 }, () => agents.reloadIdleSessions());
 const fileSearch = new FileSearchIndex();
+// Build the file index of every configured workspace off the request path, so the first `@` in a
+// composer answers from a ready index instead of waiting for a build.
+for (const workspace of config.workspaces) fileSearch.warm(workspace.path);
 await mcp.ensureConfig();
 
 function workspaceFromQuery(workspaceId?: string) {
@@ -155,6 +158,7 @@ app.post<{ Body: { name?: string; path: string } }>("/api/workspaces", (request,
     workspaces.remove(workspace.id);
     throw error;
   }
+  fileSearch.warm(workspace.path);
   return reply.code(201).send(workspace);
 }));
 app.patch<{ Params: { workspaceId: string }; Body: { name: string } }>("/api/workspaces/:workspaceId", (request) => updateWorkspaces(async () => {

@@ -249,6 +249,7 @@ export interface FileLink {
     input: string;
     path: string;
     type: 'file' | 'directory';
+    absolutePath?: string;
 }
 
 export interface GlobalSettingsInput extends Omit<GlobalSettings, 'providers'> {

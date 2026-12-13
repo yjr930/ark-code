@@ -35,6 +35,8 @@ export interface ToolCallRowProps {
     subagentRuns: readonly SubagentRun[];
     questions: QuestionHandlers;
     onFileOpen?: (path: string) => void;
+    /** Directory that relative file links resolve against; the Session working directory. */
+    fileBasePath?: string;
     /** Opens the pending suggestion of a `memory_propose` result; the row hides the action without it. */
     onReviewMemory?: (proposalId: string) => void;
 }
@@ -167,6 +169,7 @@ interface SubagentTaskCardProps {
     onSessionLink: (link: ParsedSessionLink) => void;
     onImageOpen: (source: string, alt: string) => void;
     onFileOpen?: (path: string) => void;
+    fileBasePath?: string;
 }
 
 /** One delegated task: the row opens the child Session, the details hold its result, input and links. */
@@ -208,7 +211,7 @@ function SubagentTaskCard(props: SubagentTaskCardProps): React.ReactElement {
             {contentMounted && <>
                 <section className="arkcode-agents-subagent-result">
                     <strong>Result</strong>
-                    {task.result && <Markdown source={task.result} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
+                    {task.result && <Markdown source={task.result} className="arkcode-agents-message-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
                     {task.truncated && <p className="arkcode-agents-tool-note">Result truncated</p>}
                     {task.error && <p className="arkcode-agents-tool-note arkcode-agents-tool-error">{task.error}</p>}
                     {!task.result && !task.error && <p className="arkcode-agents-tool-note">{task.state ? subagentStateLabel(task.state) : 'Waiting for the task result'}</p>}
@@ -335,6 +338,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
                         onSessionLink={props.onSessionLink}
                         onImageOpen={props.onImageOpen}
                         onFileOpen={props.onFileOpen}
+                        fileBasePath={props.fileBasePath}
                     />
                     : <SubagentTaskCardUncontrolled
                         key={`subagent-task-${index}`}
@@ -346,6 +350,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
                         onSessionLink={props.onSessionLink}
                         onImageOpen={props.onImageOpen}
                         onFileOpen={props.onFileOpen}
+                        fileBasePath={props.fileBasePath}
                     />;
             })}
             {rawResult && <SubagentRawResult text={rawResult} />}
@@ -389,7 +394,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
                     {result && <section>
                         <strong>Result</strong>
                         <div>{contentBlocks(result.content).map((block, index) => {
-                            if (block.type === 'text') return block.text ? <Markdown source={block.text} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} /> : null;
+                            if (block.type === 'text') return block.text ? <Markdown source={block.text} className="arkcode-agents-message-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} /> : null;
                             if (block.type === 'image' && block.data && block.mimeType) {
                                 const source = `data:${block.mimeType};base64,${block.data}`;
                                 return <button type="button" className="arkcode-agents-message-image-button" onClick={() => props.onImageOpen(source, 'Tool result image')} key={index}>
@@ -411,7 +416,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
                     </section>}
                     {summaryMessage?.summary && <section>
                         <strong>Summary</strong>
-                        <Markdown source={summaryMessage.summary} className="arkcode-agents-message-markdown" onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
+                        <Markdown source={summaryMessage.summary} className="arkcode-agents-message-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />
                     </section>}
                     {!isSummary && <MessageTime timestamp={result?.timestamp ?? props.callTimestamp} className="arkcode-agents-tool-time" />}
                 </>}

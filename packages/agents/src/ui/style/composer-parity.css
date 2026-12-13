@@ -4,29 +4,29 @@
 
 /* A prompt sent while the session runs shows up before the authoritative queue frame. */
 .arkcode-agents-queued-message.pending {
-    border: 1px dashed var(--arkcode-agents-line-soft);
+    border: var(--arkcode-agents-border-width) dashed var(--arkcode-agents-border-hairline);
 }
 
 .arkcode-agents-queued-message.pending .arkcode-agents-queue-mode {
-    color: var(--arkcode-agents-muted);
-    background: var(--arkcode-agents-surface-2);
+    color: var(--arkcode-agents-text-muted);
+    background: var(--arkcode-agents-surface-sunken);
 }
 
 .arkcode-agents-queue-pending {
     align-items: center;
-    color: var(--arkcode-agents-muted-2);
+    color: var(--arkcode-agents-text-faint);
 }
 
 .arkcode-agents-queue-pending > span {
-    min-height: 24px;
+    min-height: var(--arkcode-agents-row-section);
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--arkcode-agents-space-xs);
     font-size: var(--arkcode-agents-font-micro);
 }
 
 .arkcode-agents-queued-message.failed .arkcode-agents-queue-pending {
-    color: var(--arkcode-agents-warning);
+    color: var(--arkcode-agents-text-warning);
 }
 
 .arkcode-agents-queue-pending-spinner {
@@ -36,18 +36,18 @@
 /* ----- attachment thumbnails -------------------------------------------- */
 
 .arkcode-agents-attachment > img.arkcode-agents-attachment-thumbnail {
-    width: 42px;
-    height: 42px;
+    width: 36px;
+    height: 36px;
     flex: none;
-    border-radius: 6px;
-    background: var(--arkcode-agents-surface-2);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
     object-fit: cover;
 }
 
 /* ----- file paths in rendered Markdown ---------------------------------- */
 
 .arkcode-agents-markdown .arkcode-agents-file-path {
-    color: var(--arkcode-agents-accent);
+    color: var(--arkcode-agents-text-accent);
     border-radius: 4px;
     text-decoration: underline dotted;
     cursor: pointer;
@@ -58,6 +58,161 @@
 }
 
 .arkcode-agents-markdown .arkcode-agents-file-path:focus-visible {
-    outline: 2px solid var(--arkcode-agents-accent);
+    outline: 2px solid var(--arkcode-agents-text-accent);
     outline-offset: 1px;
+}
+
+/* ----- inline reference chips ------------------------------------------- */
+
+/*
+ * The composer input is an editable box; the chips and the line breaks inside it are nodes that the
+ * composer builds, and React leaves them alone while the user types.
+ */
+.arkcode-agents-composer-input {
+    position: relative;
+    width: 100%;
+    min-height: 42px;
+    max-height: 220px;
+    padding: 2px 3px;
+    overflow-y: auto;
+    color: var(--arkcode-agents-text-strong);
+    outline: 0;
+    line-height: 19.5px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: text;
+}
+
+.arkcode-agents-composer-input:empty::before {
+    content: attr(data-placeholder);
+    color: var(--arkcode-agents-text-faint);
+    pointer-events: none;
+}
+
+.arkcode-agents-composer:has(.arkcode-agents-composer-input:focus-visible) {
+    border-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-agents-composer-chip {
+    max-width: 220px;
+    height: 20px;
+    margin: 0 1px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    vertical-align: baseline;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
+    border-radius: var(--arkcode-agents-radius-pill);
+    color: var(--arkcode-agents-text-accent);
+    background: var(--arkcode-agents-surface-accent-soft);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 18px;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+}
+
+.arkcode-agents-composer-chip:hover {
+    border-color: var(--arkcode-agents-border-accent);
+}
+
+.arkcode-agents-composer-chip:focus-visible {
+    outline: 2px solid var(--arkcode-agents-text-accent);
+    outline-offset: 1px;
+}
+
+.arkcode-agents-composer-chip-at {
+    flex: none;
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-composer-chip-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-composer-chip-attachment {
+    gap: 4px;
+    padding-left: 3px;
+}
+
+.arkcode-agents-composer-chip-badge {
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    border-radius: var(--arkcode-agents-radius-pill);
+    color: var(--arkcode-agents-bg);
+    background: var(--arkcode-agents-text-accent);
+    font-size: var(--arkcode-agents-font-micro);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.arkcode-agents-composer-chip-icon {
+    display: inline-flex;
+    flex: none;
+    color: var(--arkcode-agents-text-muted);
+}
+
+.arkcode-agents-composer-chip-icon svg {
+    width: 12px;
+    height: 12px;
+}
+
+.arkcode-agents-composer-chip-thumbnail {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    border-radius: 3px;
+    background: var(--arkcode-agents-surface-sunken);
+    object-fit: cover;
+}
+
+/* The chip menu floats over the composer; the composer keeps its corner inside the viewport. */
+.arkcode-agents-composer-chip-menu {
+    position: fixed;
+    z-index: 70;
+    min-width: 168px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-line);
+    border-radius: var(--arkcode-agents-radius-menu);
+    background: var(--arkcode-agents-surface-menu);
+    box-shadow: var(--arkcode-agents-shadow-menu);
+    outline: 0;
+}
+
+.arkcode-agents-composer-chip-menu > button {
+    min-height: var(--arkcode-agents-row-menu);
+    padding: 0 var(--arkcode-agents-row-padx);
+    display: flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-md);
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    color: var(--arkcode-agents-text-body);
+    background: transparent;
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.arkcode-agents-composer-chip-menu > button:hover,
+.arkcode-agents-composer-chip-menu > button.active {
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
+}
+
+.arkcode-agents-composer-chip-menu > button > svg {
+    flex: none;
+    color: var(--arkcode-agents-text-muted);
 }

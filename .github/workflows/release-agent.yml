@@ -105,7 +105,7 @@ jobs:
       - name: Upload the service artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arckode-service-${{ matrix.platform }}-${{ matrix.architecture }}
+          name: arkcode-service-${{ matrix.platform }}-${{ matrix.architecture }}
           path: |
             dist/release/*.tar.gz
             dist/release/*.zip
@@ -144,7 +144,7 @@ jobs:
       - name: Upload the web artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arckode-web
+          name: arkcode-web
           path: dist/release/*.tar.gz
           if-no-files-found: error
           retention-days: 30

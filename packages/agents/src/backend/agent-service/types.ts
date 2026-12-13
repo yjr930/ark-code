@@ -296,6 +296,7 @@ export interface ServiceFileLink {
     input: string;
     path: string;
     type: 'file' | 'directory';
+    absolutePath?: string;
 }
 
 export interface ServiceFileLinksResponse {

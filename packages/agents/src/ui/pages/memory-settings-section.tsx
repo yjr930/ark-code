@@ -83,7 +83,7 @@ export function MemorySettingsSection(props: MemorySettingsSectionProps): React.
     return <div className="arkcode-agents-memory-settings">
         <section className="arkcode-agents-settings-section" aria-labelledby="arkcode-agents-memory-defaults">
             <div className="arkcode-agents-settings-section-title">
-                <AgentsIcon name="sparkles" size={16} />
+                <AgentsIcon name="sparkles" size={17} />
                 <div>
                     <h3 id="arkcode-agents-memory-defaults">Global defaults</h3>
                     <p>Workspaces inherit these settings unless they have an override.</p>
@@ -112,9 +112,9 @@ export function MemorySettingsSection(props: MemorySettingsSectionProps): React.
 
         <section className="arkcode-agents-settings-section" aria-labelledby="arkcode-agents-memory-overrides">
             <div className="arkcode-agents-settings-section-title">
-                <AgentsIcon name="folder" size={16} />
+                <AgentsIcon name="folder" size={17} />
                 <div>
-                    <h3 id="arkcode-agents-memory-overrides">Workspace override</h3>
+                    <h3 id="arkcode-agents-memory-overrides">Workspace overrides</h3>
                     <p>You can configure the short index, review entries and proactive suggestions at any time. They take effect when Memory is on for the Workspace.</p>
                 </div>
             </div>

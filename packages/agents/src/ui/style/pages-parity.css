@@ -1,39 +1,42 @@
 /*
  * Parity layer: the standalone pages of the desktop shell.
  * Memory and Notebook start from `.arkcode-agents-settings-page`, which supplies the palette,
- * the typography and the two-row page frame of `../style/agents.css`; the rules below add the
- * page header, the Memory panels and the Notebook editor. Every color and font comes from an
- * `--arkcode-agents-*` variable so the shell keeps mapping the Theia theme.
+ * the typography and the two-row page frame; the rules below add the page header, the Memory
+ * panels and the Notebook editor.
+ * Section I of the visual spec. Every length, color and font size references a shared token;
+ * this file declares no tokens of its own.
  */
 
 /* ----- page frame -------------------------------------------------------- */
 
+/* The page head takes the 64 px settings head with the 14/650 title over the 11 px mono path. */
 .arkcode-agents-page-head {
-    min-height: 64px;
-    padding: 12px 24px;
+    min-height: var(--arkcode-agents-settings-header-height);
+    padding: 0 var(--arkcode-agents-space-2xl);
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    border-bottom: 1px solid var(--arkcode-agents-line-soft);
-    background: var(--arkcode-agents-bg);
+    gap: var(--arkcode-agents-space-xl);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    background: var(--arkcode-agents-settings-page-surface);
 }
 
 .arkcode-agents-page-head-title {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 0;
 }
 
 .arkcode-agents-page-head-title h2 {
-    margin: 0;
+    margin: 0 0 3px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-section);
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-title);
+    line-height: 19px;
     font-weight: 650;
 }
 
@@ -41,8 +44,10 @@
     min-width: 0;
     margin: 0;
     overflow: hidden;
-    color: var(--arkcode-agents-muted);
+    color: var(--arkcode-agents-text-muted);
+    font-family: var(--arkcode-agents-mono-family);
     font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-micro);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -52,7 +57,13 @@
     flex: none;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--arkcode-agents-space-md);
+}
+
+/* The page head carries the 34 px button row of the Web page header. */
+.arkcode-agents-page-actions > button {
+    min-height: var(--arkcode-agents-dialog-button-height);
+    border-radius: var(--arkcode-agents-settings-radius-button);
 }
 
 /* ----- memory page ------------------------------------------------------- */
@@ -64,10 +75,21 @@
     row-gap: 0;
 }
 
+/*
+ * The header shares the centred 880 px column of the body, including the stable scrollbar gutter of
+ * the scroll area under it: the column is centred in the width that remains left of that gutter, so
+ * the title and the actions sit on the left and right edges of the page panels. The bottom border
+ * stays on the full page width.
+ */
+.arkcode-agents-memory-page > .arkcode-agents-page-head {
+    padding-left: calc(max(0px, (100% - 880px - var(--theia-scrollbar-width, 10px)) / 2) + var(--arkcode-agents-space-2xl));
+    padding-right: calc(max(0px, (100% - 880px - var(--theia-scrollbar-width, 10px)) / 2) + var(--arkcode-agents-space-2xl) + var(--theia-scrollbar-width, 10px));
+}
+
 /* The bottom page inset sits on the scroll area, so the last panel clears the window edge. */
 .arkcode-agents-memory-page > .arkcode-agents-memory-scroll {
     min-width: 0;
-    padding-bottom: 8px;
+    padding-bottom: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-memory-scroll {
@@ -78,60 +100,62 @@
 
 .arkcode-agents-memory-content {
     width: 100%;
-    max-width: 980px;
+    max-width: 880px;
     margin: 0 auto;
-    padding: 20px 24px 48px;
+    padding: 20px var(--arkcode-agents-space-2xl) 48px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 18px;
 }
 
 .arkcode-agents-memory-editor-slot:empty {
     display: none;
 }
 
+/* Cards sit one step brighter than the page in both themes. */
 .arkcode-agents-memory-panel {
-    padding: 16px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 6px;
-    background: var(--arkcode-agents-surface);
+    gap: var(--arkcode-agents-space-lg);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-settings-card-surface);
 }
 
 .arkcode-agents-memory-panel-head {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--arkcode-agents-space-xs) var(--arkcode-agents-space-lg);
 }
 
 .arkcode-agents-memory-panel-head > div {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--arkcode-agents-space-xs);
 }
 
 .arkcode-agents-memory-panel-head h3 {
     margin: 0;
-    color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-reading);
-    font-weight: 620;
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-title);
+    line-height: 19px;
+    font-weight: 650;
 }
 
 .arkcode-agents-memory-panel-head p {
     margin: 0;
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-form {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
 }
 
 .arkcode-agents-memory-form fieldset {
@@ -140,7 +164,7 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
     border: 0;
 }
 
@@ -151,30 +175,55 @@
 .arkcode-agents-memory-fields {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
 }
 
 .arkcode-agents-memory-field-row {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
+}
+
+/* Form controls take the 36 px box and the 7 px input radius of the Web form. */
+.arkcode-agents-memory-page .arkcode-agents-settings-field > span {
+    line-height: 15px;
+}
+
+.arkcode-agents-memory-page .arkcode-agents-settings-field :is(input, select) {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: var(--arkcode-agents-settings-radius-input);
+}
+
+/* The chevron of the shared select sits 10 px from the right edge, so the text keeps 28 px. */
+.arkcode-agents-memory-page .arkcode-agents-settings-field select {
+    padding: 6px 28px 6px 10px;
+    line-height: 22px;
+}
+
+.arkcode-agents-memory-page .arkcode-agents-settings-field textarea {
+    min-height: 130px;
+    padding: 6px 10px;
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-note {
     margin: 0;
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-warning {
     margin: 0;
     display: flex;
     align-items: flex-start;
-    gap: 6px;
-    color: var(--arkcode-agents-warning);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-warning);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-warning > svg {
@@ -186,9 +235,10 @@
     margin: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--arkcode-agents-space-sm);
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-spinner {
@@ -197,17 +247,17 @@
 }
 
 .arkcode-agents-memory-failure {
-    padding: 8px 8px;
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-space-md);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-danger);
-    border: 1px solid color-mix(in srgb, var(--arkcode-agents-danger) 30%, var(--arkcode-agents-line));
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--arkcode-agents-danger) 8%, var(--arkcode-agents-surface));
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-danger);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-danger);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: color-mix(in srgb, var(--arkcode-agents-text-danger) 8%, var(--arkcode-agents-settings-card-surface));
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
 }
 
 .arkcode-agents-memory-failure > span {
@@ -218,8 +268,8 @@
 
 .arkcode-agents-memory-failure > button {
     flex: none;
-    min-height: 28px;
-    font-size: var(--arkcode-agents-font-dense);
+    min-height: var(--arkcode-agents-control-default);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-agents-memory-actions {
@@ -227,60 +277,81 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-memory-check {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    color: var(--arkcode-agents-text-soft);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
 }
 
 .arkcode-agents-memory-check > input {
     flex: none;
-    margin: 4px 0 0;
+    margin: var(--arkcode-agents-space-xs) 0 0;
+}
+
+/* ----- memory buttons ---------------------------------------------------- */
+
+/* The Memory page uses the 34 px button row; the primary fill keeps the 4.5:1 accent of agents.css. */
+.arkcode-agents-memory-page .arkcode-agents-primary-button,
+.arkcode-agents-memory-page .arkcode-agents-secondary-button,
+.arkcode-agents-memory-page .arkcode-agents-danger-button {
+    min-height: var(--arkcode-agents-dialog-button-height);
+    padding: 3px 10px;
+    gap: var(--arkcode-agents-space-sm);
+    font-size: var(--arkcode-agents-font-body);
+}
+
+.arkcode-agents-memory-page .arkcode-agents-primary-button {
+    border-radius: var(--arkcode-agents-settings-radius-button-primary);
+    font-weight: 650;
+}
+
+.arkcode-agents-memory-page .arkcode-agents-secondary-button {
+    border-radius: var(--arkcode-agents-settings-radius-button);
 }
 
 /* ----- memory badges and source lines ----------------------------------- */
 
 .arkcode-agents-memory-badge {
-    min-height: 20px;
-    padding: 0 6px;
+    min-height: 18px;
+    padding: 1px 6px;
     display: inline-flex;
     flex: none;
     align-items: center;
     color: var(--arkcode-agents-muted);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 999px;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: 5px;
     background: var(--arkcode-agents-surface-2);
-    font-size: var(--arkcode-agents-font-micro);
-    letter-spacing: .04em;
-    text-transform: uppercase;
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.35;
     white-space: nowrap;
 }
 
 .arkcode-agents-memory-badge.status-active {
-    color: var(--arkcode-agents-session-ready);
-    border-color: color-mix(in srgb, var(--arkcode-agents-session-ready) 32%, var(--arkcode-agents-line));
+    color: var(--arkcode-agents-text-ready);
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-ready) 32%, var(--arkcode-agents-settings-line));
 }
 
 .arkcode-agents-memory-badge.status-review {
-    color: var(--arkcode-agents-warning);
-    border-color: color-mix(in srgb, var(--arkcode-agents-warning) 32%, var(--arkcode-agents-line));
+    color: var(--arkcode-agents-text-warning);
+    border-color: var(--arkcode-agents-border-warning);
 }
 
 .arkcode-agents-memory-badge.status-archived {
-    color: var(--arkcode-agents-muted-2);
+    color: var(--arkcode-agents-text-faint);
 }
 
 .arkcode-agents-memory-badge.is-count {
     color: var(--arkcode-agents-accent);
     border-color: transparent;
-    background: var(--arkcode-agents-accent-soft);
+    background: transparent;
     font-size: var(--arkcode-agents-font-dense);
+    font-weight: 650;
     letter-spacing: 0;
     text-transform: none;
 }
@@ -290,13 +361,14 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--arkcode-agents-space-sm);
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-caption);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.45;
 }
 
 .arkcode-agents-memory-source-label {
-    color: var(--arkcode-agents-muted-2);
+    color: var(--arkcode-agents-text-faint);
     letter-spacing: .06em;
     text-transform: uppercase;
 }
@@ -305,65 +377,100 @@
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
-    color: var(--arkcode-agents-text-soft);
+    color: var(--arkcode-agents-text-body);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .arkcode-agents-memory-source-action {
-    min-height: 24px;
-    padding: 0 6px;
-    color: var(--arkcode-agents-accent);
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 4px;
+    min-height: var(--arkcode-agents-control-compact);
+    padding: 0 var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-accent);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     font: inherit;
-    font-size: var(--arkcode-agents-font-caption);
+    font-size: var(--arkcode-agents-font-dense);
     cursor: pointer;
 }
 
 .arkcode-agents-memory-source-action:hover {
-    background: var(--arkcode-agents-hover);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 /* ----- pending suggestions ---------------------------------------------- */
 
+/* A waiting suggestion is a sunken block inside the panel. */
 .arkcode-agents-memory-suggestion {
-    padding: 8px 12px;
+    padding: var(--arkcode-agents-card-pady) var(--arkcode-agents-card-padx);
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 6px;
-    background: var(--arkcode-agents-surface-2);
+    gap: var(--arkcode-agents-space-lg);
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
 }
 
 .arkcode-agents-memory-suggestion > div {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--arkcode-agents-space-xs);
 }
 
 .arkcode-agents-memory-suggestion h4 {
     margin: 0;
-    color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-ui);
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
     font-weight: 600;
 }
 
 .arkcode-agents-memory-suggestion p {
     margin: 0;
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-suggestion > button {
     flex: none;
-    min-height: 28px;
-    font-size: var(--arkcode-agents-font-dense);
+    min-height: var(--arkcode-agents-control-default);
+    font-size: var(--arkcode-agents-font-body);
+}
+
+/* A waiting panel keeps the accent tint of the Web panel. */
+.arkcode-agents-memory-suggestions:not(.is-empty) {
+    border-color: color-mix(in srgb, var(--arkcode-agents-accent) 16%, var(--arkcode-agents-settings-line));
+    background: color-mix(in srgb, var(--arkcode-agents-accent) 4%, var(--arkcode-agents-settings-card-surface));
+}
+
+.arkcode-agents-memory-suggestions .arkcode-agents-memory-panel-head {
+    align-items: baseline;
+    flex-wrap: wrap;
+}
+
+/*
+ * The empty panel is the thin divider row of the Web page: one 13 px line with the title on the
+ * left and the explanation on the right, closed by a hairline above the entries.
+ */
+.arkcode-agents-memory-suggestions.is-empty {
+    padding: 1px 0 9px;
+    border: 0;
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-line-soft);
+    border-radius: 0;
+    background: transparent;
+}
+
+.arkcode-agents-memory-suggestions.is-empty :is(h3, p) {
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
+}
+
+.arkcode-agents-memory-suggestions.is-empty h3 {
+    font-weight: 650;
 }
 
 /* ----- memory entries ---------------------------------------------------- */
@@ -371,30 +478,61 @@
 .arkcode-agents-memory-entries {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
 }
 
+/* The entries heading is the 20 px section layer above the 14 px card headings. */
+.arkcode-agents-memory-entries .arkcode-agents-memory-panel-head {
+    align-items: center;
+}
+
+.arkcode-agents-memory-entries .arkcode-agents-memory-panel-head h3 {
+    font-size: var(--arkcode-agents-font-section);
+    line-height: 27px;
+    font-weight: 650;
+    letter-spacing: -.02em;
+}
+
+/* The filter row is one 57 px field row: a 15 px label, a 6 px gap and a 36 px control. */
+.arkcode-agents-memory-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.arkcode-agents-memory-filters .arkcode-agents-settings-field {
+    min-width: 0;
+    gap: var(--arkcode-agents-space-sm);
+}
+
+/* The list owns the one border; an entry separates from its neighbour with a top border. */
 .arkcode-agents-memory-entry-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-settings-card-surface);
 }
 
 .arkcode-agents-memory-entry {
-    padding: 12px 16px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 8px;
-    background: var(--arkcode-agents-surface);
+    gap: var(--arkcode-agents-space-md);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.arkcode-agents-memory-entry + .arkcode-agents-memory-entry {
+    border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
 }
 
 .arkcode-agents-memory-entry-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-memory-entry-head h4 {
@@ -403,10 +541,11 @@
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 6px;
-    color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-ui);
-    font-weight: 620;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-reading);
+    line-height: var(--arkcode-agents-line-body);
+    font-weight: 650;
 }
 
 .arkcode-agents-memory-entry-head h4 > span {
@@ -418,28 +557,47 @@
 
 .arkcode-agents-memory-entry-head h4 > svg {
     flex: none;
-    color: var(--arkcode-agents-warning);
+    color: var(--arkcode-agents-text-warning);
 }
 
 .arkcode-agents-memory-entry-summary {
     margin: 0;
-    color: var(--arkcode-agents-text-soft);
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
+}
+
+/* The body and the meta line fold into a disclosure, so a long entry keeps the list scannable. */
+.arkcode-agents-memory-entry-body summary {
+    width: fit-content;
+    max-width: 100%;
+    padding-block: 3px;
+    color: var(--arkcode-agents-muted);
     font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.arkcode-agents-memory-entry-body summary:hover {
+    color: var(--arkcode-agents-text-strong);
+}
+
+.arkcode-agents-memory-entry-body[open] summary {
+    margin-bottom: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-memory-entry-text {
     max-height: 180px;
     margin: 0;
-    padding: 8px 12px;
+    padding: var(--arkcode-agents-space-md);
     overflow: auto;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 6px;
-    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text-body);
+    border: 0;
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    background: var(--arkcode-agents-surface-well);
     font-family: var(--arkcode-agents-mono-family);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
@@ -448,43 +606,53 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 12px;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-caption);
+    gap: var(--arkcode-agents-space-xs) var(--arkcode-agents-space-lg);
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.45;
     font-variant-numeric: tabular-nums;
+}
+
+.arkcode-agents-memory-entry-body .arkcode-agents-memory-entry-meta {
+    margin-top: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-memory-entry-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 4px;
+    gap: var(--arkcode-agents-space-sm);
 }
 
 .arkcode-agents-memory-entry-actions > button {
-    min-height: 28px;
-    font-size: var(--arkcode-agents-font-dense);
+    min-height: var(--arkcode-agents-dialog-button-height);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-agents-memory-entry-actions > button.is-danger {
-    color: var(--arkcode-agents-danger);
+    color: var(--arkcode-agents-text-danger);
 }
 
+/* The empty list is the same white card as the entry list, at one 13 px line. */
 .arkcode-agents-memory-empty {
     margin: 0;
-    padding: 12px 0;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-dense);
+    padding: 14px 16px;
+    color: var(--arkcode-agents-muted);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-settings-card-surface);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 1.55;
 }
 
 .arkcode-agents-memory-delete-name {
-    padding: 8px 8px;
+    padding: var(--arkcode-agents-space-md);
     overflow: hidden;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 6px;
-    background: var(--arkcode-agents-input);
-    font-size: var(--arkcode-agents-font-dense);
+    color: var(--arkcode-agents-text-body);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -494,33 +662,34 @@
 .arkcode-agents-memory-compare {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--arkcode-agents-space-lg);
 }
 
 .arkcode-agents-memory-compare > article {
     min-width: 0;
-    padding: 12px 12px;
+    padding: var(--arkcode-agents-card-padx);
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 8px;
-    background: var(--arkcode-agents-surface-2);
+    gap: var(--arkcode-agents-space-sm);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
 }
 
 .arkcode-agents-memory-compare h4 {
     margin: 0;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-caption);
-    font-weight: 650;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-micro);
+    line-height: var(--arkcode-agents-line-micro);
+    font-weight: 600;
     letter-spacing: .06em;
     text-transform: uppercase;
 }
 
 .arkcode-agents-memory-compare strong {
-    color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-ui);
-    font-weight: 620;
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-body);
+    font-weight: 600;
     overflow-wrap: anywhere;
 }
 
@@ -528,18 +697,18 @@
     margin: 0;
     color: var(--arkcode-agents-muted);
     font-size: var(--arkcode-agents-font-dense);
-    line-height: 1.5;
+    line-height: 1.45;
 }
 
 .arkcode-agents-memory-compare pre {
     max-height: 160px;
     margin: 0;
-    padding: 8px 8px;
+    padding: var(--arkcode-agents-space-md);
     overflow: auto;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 6px;
-    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text-body);
+    border: 0;
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    background: var(--arkcode-agents-surface-well);
     font-family: var(--arkcode-agents-mono-family);
     font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
@@ -552,24 +721,102 @@
 .arkcode-agents-memory-settings {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--arkcode-agents-space-xl);
 }
 
+/* The embedded cards take the audited settings pair: a white card with a 1.3:1 ring on the page. */
 .arkcode-agents-memory-settings .arkcode-agents-settings-section {
     max-width: none;
     margin-bottom: 0;
+    border-color: var(--arkcode-agents-settings-line);
+    background: var(--arkcode-agents-settings-card-surface);
 }
 
-.arkcode-agents-memory-override-select {
-    min-height: 28px;
-    flex: none;
-    padding: 0 8px;
-    color: var(--arkcode-agents-text);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 4px;
-    background: var(--arkcode-agents-input);
-    font: inherit;
+/* The card head keeps 20 px to the row list and drops the divider under the description. */
+.arkcode-agents-memory-settings .arkcode-agents-settings-section-title {
+    gap: 11px;
+    margin-bottom: 20px;
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-section-title h3 {
+    margin: 0 0 5px;
+    font-size: var(--arkcode-agents-font-title);
+    line-height: 19px;
+    font-weight: 650;
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-section-title p {
+    color: var(--arkcode-agents-muted);
     font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle-list {
+    margin-top: 0;
+    border-top: 0;
+}
+
+/* The 63 px setting row: a 13/700 title over an 11 px description. */
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle-row {
+    min-height: 63px;
+    padding: 9px 0;
+    gap: var(--arkcode-agents-space-xl);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle-row > div > strong {
+    font-size: var(--arkcode-agents-font-body);
+    line-height: 17px;
+    font-weight: 700;
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle-row > div > span {
+    color: var(--arkcode-agents-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1.4;
+}
+
+/* The 34x19 switch: a 15 px knob that travels between the 2 px insets. */
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle {
+    width: 34px;
+    height: 19px;
+    padding: 2px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--arkcode-agents-surface-3);
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle > span {
+    top: 2px;
+    left: 2px;
+    width: 15px;
+    height: 15px;
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle.enabled {
+    background: var(--arkcode-agents-accent);
+}
+
+.arkcode-agents-memory-settings .arkcode-agents-settings-toggle.enabled > span {
+    background: var(--arkcode-agents-accent-ink);
+    transform: translateX(15px);
+}
+
+/* The override select stands on the 38 px control row with the 7 px input radius. */
+.arkcode-agents-memory-override-select {
+    width: 164px;
+    height: var(--arkcode-agents-settings-control-height);
+    min-height: var(--arkcode-agents-settings-control-height);
+    flex: none;
+    padding: 7px 32px 7px 10px;
+    color: var(--arkcode-agents-text-strong);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-control-border);
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    background: var(--arkcode-agents-surface-sunken);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-agents-memory-override-select:disabled {
@@ -577,30 +824,35 @@
     cursor: default;
 }
 
+/* The override select shares the end column of the toggle rows above it. */
+.arkcode-agents-settings-toggle-row > .arkcode-agents-memory-override-select {
+    justify-self: end;
+}
+
 .arkcode-agents-memory-prompt {
-    padding: 12px 16px;
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 8px;
-    background: var(--arkcode-agents-surface);
+    padding: var(--arkcode-agents-card-pady) var(--arkcode-agents-card-padx);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-settings-card-surface);
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-agents-memory-prompt > summary {
-    color: var(--arkcode-agents-text-soft);
+    color: var(--arkcode-agents-text-body);
     font-weight: 600;
     cursor: pointer;
 }
 
 .arkcode-agents-memory-prompt > pre {
     max-height: 260px;
-    margin: 8px 0 0;
-    padding: 8px 12px;
+    margin: var(--arkcode-agents-space-md) 0 0;
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
     overflow: auto;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line-soft);
-    border-radius: 6px;
-    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text-body);
+    border: 0;
+    border-radius: var(--arkcode-agents-settings-radius-input);
+    background: var(--arkcode-agents-surface-well);
     font-family: var(--arkcode-agents-mono-family);
     font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
@@ -615,64 +867,74 @@
     flex-direction: column;
 }
 
+/* The status keeps one right-aligned 76 px column, so the head does not move between saves. */
 .arkcode-agents-notebook-status {
     display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 4px;
-    color: var(--arkcode-agents-muted);
+    justify-content: flex-end;
+    min-width: 76px;
+    color: var(--arkcode-agents-muted-2);
     font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
+    text-align: right;
     white-space: nowrap;
 }
 
-.arkcode-agents-notebook-status.is-saved {
-    color: var(--arkcode-agents-session-ready);
-}
-
 .arkcode-agents-notebook-status.is-failed {
-    color: var(--arkcode-agents-danger);
+    color: var(--arkcode-agents-text-danger);
 }
 
 .arkcode-agents-notebook-error {
-    margin: 8px 24px 0;
-    padding: 8px 8px;
+    margin: var(--arkcode-agents-space-md) var(--arkcode-agents-space-2xl) 0;
+    padding: var(--arkcode-agents-space-md);
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-danger);
-    border: 1px solid color-mix(in srgb, var(--arkcode-agents-danger) 30%, var(--arkcode-agents-line));
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--arkcode-agents-danger) 8%, var(--arkcode-agents-surface));
-    font-size: var(--arkcode-agents-font-dense);
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-danger);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-danger);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: color-mix(in srgb, var(--arkcode-agents-text-danger) 8%, var(--arkcode-agents-settings-card-surface));
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
 }
 
+/* The editor is a centred 780 px paper; the page inset stays 24 px around it. */
 .arkcode-agents-notebook-editor {
     flex: 1;
     min-height: 0;
-    padding: 12px 24px 20px;
+    padding: var(--arkcode-agents-space-2xl);
     display: flex;
+    justify-content: center;
+    overflow: hidden;
 }
 
 .arkcode-agents-notebook-editor > textarea {
     box-sizing: border-box;
-    width: 100%;
+    width: min(780px, 100%);
     height: 100%;
     min-height: 0;
-    padding: 8px;
+    padding: var(--arkcode-agents-space-2xl) 26px;
     resize: none;
-    color: var(--arkcode-agents-text);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 4px;
-    background: var(--arkcode-agents-input);
+    color: var(--arkcode-agents-text-strong);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
+    border-radius: var(--arkcode-agents-radius-dialog);
+    background: var(--arkcode-agents-settings-card-surface);
+    box-shadow: 0 16px 50px rgba(0, 0, 0, .12);
     font-family: var(--arkcode-agents-mono-family);
-    font-size: var(--arkcode-agents-font-ui);
-    line-height: 1.5;
-    tab-size: 4;
+    font-size: var(--arkcode-agents-font-reading);
+    line-height: 1.7;
+    tab-size: 2;
 }
 
 .arkcode-agents-notebook-editor > textarea:focus-visible {
-    outline: 1px solid var(--arkcode-agents-accent);
-    outline-offset: -1px;
+    border-color: var(--arkcode-agents-border-accent);
+    outline: none;
+    box-shadow: 0 16px 50px rgba(0, 0, 0, .12), var(--arkcode-agents-focus-glow);
+}
+
+.arkcode-agents-notebook-editor > textarea::placeholder {
+    color: var(--arkcode-agents-muted-2);
 }
 
 .arkcode-agents-notebook-editor > textarea:disabled {
@@ -684,7 +946,7 @@
 @media (max-width: 760px) {
     .arkcode-agents-page-head {
         flex-wrap: wrap;
-        padding: 12px 12px;
+        padding: var(--arkcode-agents-space-lg);
     }
 
     .arkcode-agents-page-actions {
@@ -693,7 +955,11 @@
     }
 
     .arkcode-agents-memory-content {
-        padding: 12px 12px 32px;
+        padding: var(--arkcode-agents-space-lg) var(--arkcode-agents-space-lg) 40px;
+    }
+
+    .arkcode-agents-memory-filters {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .arkcode-agents-memory-field-row,
@@ -702,10 +968,14 @@
     }
 
     .arkcode-agents-notebook-editor {
-        padding: 12px 12px 12px;
+        padding: var(--arkcode-agents-space-lg);
+    }
+
+    .arkcode-agents-notebook-editor > textarea {
+        padding: 18px 16px;
     }
 
     .arkcode-agents-notebook-error {
-        margin: 8px 12px 0;
+        margin: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg) 0;
     }
 }

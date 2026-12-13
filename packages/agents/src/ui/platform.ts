@@ -6,6 +6,7 @@ export interface AgentsFileLink {
     input: string;
     path: string;
     type: 'file' | 'directory';
+    absolutePath?: string;
 }
 
 export interface AgentsSessionOpenOptions {

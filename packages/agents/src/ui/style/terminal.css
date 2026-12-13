@@ -21,20 +21,20 @@
 }
 
 .arkcode-terminal-sidebar-head {
-    min-height: 28px;
-    padding: 0 12px;
+    min-height: 26px;
+    padding: 0 var(--arkcode-agents-row-padx);
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--arkcode-agents-space-md);
 }
 
 .arkcode-terminal-sidebar-head > span {
     min-width: 0;
     overflow: hidden;
-    color: var(--arkcode-agents-muted);
-    font-size: 11px;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-micro);
     font-weight: 650;
     letter-spacing: .06em;
     text-overflow: ellipsis;
@@ -46,24 +46,24 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 0;
+    gap: var(--arkcode-agents-space-2xs);
 }
 
 .arkcode-terminal-sidebar-actions > button {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     display: grid;
     place-items: center;
-    color: var(--arkcode-agents-muted);
+    color: var(--arkcode-agents-text-faint);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-terminal-sidebar-actions > button:hover:not(:disabled) {
-    color: var(--arkcode-agents-text);
-    background: var(--arkcode-agents-hover);
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-sidebar-actions > button:disabled {
@@ -74,38 +74,38 @@
 .arkcode-terminal-list {
     flex: 1;
     min-height: 0;
-    padding: 4px 8px 8px;
+    padding: var(--arkcode-agents-space-xs) var(--arkcode-agents-row-padx) var(--arkcode-agents-space-md);
     overflow-y: auto;
-    scrollbar-color: var(--arkcode-agents-line) transparent;
+    scrollbar-color: var(--arkcode-agents-border-hairline) transparent;
 }
 
 /* Dashed entry above the list, matching the New session row of the Agents sidebar. */
 .arkcode-terminal-new {
-    padding: 4px 0 8px;
+    padding: var(--arkcode-agents-space-xs) 0 var(--arkcode-agents-space-md);
 }
 
 .arkcode-terminal-new > button {
     width: 100%;
-    min-height: 28px;
-    padding: 0 8px;
+    min-height: var(--arkcode-agents-row-menu);
+    padding: 0 var(--arkcode-agents-row-padx);
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 6px;
-    color: var(--arkcode-agents-muted);
-    border: 1px dashed var(--arkcode-agents-line);
-    border-radius: 4px;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-muted);
+    border: var(--arkcode-agents-border-width) dashed var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
     background: transparent;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     text-align: left;
     cursor: pointer;
 }
 
 .arkcode-terminal-new > button:hover:not(:disabled) {
-    color: var(--arkcode-agents-text);
-    border-color: var(--arkcode-agents-muted-2);
-    background: var(--arkcode-agents-hover);
+    color: var(--arkcode-agents-text-strong);
+    border-color: var(--arkcode-agents-border-control);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-new > button:disabled {
@@ -115,43 +115,44 @@
 
 .arkcode-terminal-tab-row {
     min-width: 0;
+    min-height: var(--arkcode-agents-bar-height);
     display: flex;
     align-items: center;
-    border-radius: 6px;
+    border-radius: var(--arkcode-agents-radius-medium);
 }
 
 .arkcode-terminal-tab-row:hover {
-    background: var(--arkcode-agents-hover);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-tab-row.active {
-    background: var(--arkcode-agents-surface-3);
+    background: var(--arkcode-agents-surface-selected);
 }
 
 .arkcode-terminal-tab-open {
     min-width: 0;
-    height: 32px;
-    padding: 0 6px;
+    height: var(--arkcode-agents-bar-height);
+    padding: 0 var(--arkcode-agents-space-sm);
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 6px;
-    color: var(--arkcode-agents-text-soft);
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-body);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     text-align: left;
     cursor: pointer;
 }
 
 .arkcode-terminal-tab-row.active .arkcode-terminal-tab-open {
-    color: var(--arkcode-agents-text);
+    color: var(--arkcode-agents-text-strong);
 }
 
 .arkcode-terminal-tab-open:focus-visible {
-    outline: 1px solid var(--arkcode-agents-accent);
+    outline: var(--arkcode-agents-focus-ring-inset);
     outline-offset: -1px;
 }
 
@@ -187,8 +188,8 @@
 }
 
 .arkcode-terminal-tab-close {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 28px;
     margin-right: 4px;
     display: grid;
     flex: none;
@@ -217,31 +218,31 @@
 }
 
 .arkcode-terminal-sidebar-settings {
-    min-height: 32px;
+    min-height: var(--arkcode-agents-row-list);
     margin-top: auto;
-    padding: 0 12px;
+    padding: 0 var(--arkcode-agents-row-padx);
     display: flex;
     flex: none;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-muted);
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-muted);
     border: 0;
-    border-top: 1px solid var(--arkcode-agents-line-soft);
+    border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
     background: transparent;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     text-align: left;
     cursor: pointer;
 }
 
 .arkcode-terminal-sidebar-settings:hover,
 .arkcode-terminal-sidebar-settings.active {
-    color: var(--arkcode-agents-text);
-    background: var(--arkcode-agents-hover);
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-sidebar-settings.active {
-    box-shadow: inset 2px 0 0 var(--arkcode-agents-accent);
+    box-shadow: inset 2px 0 0 var(--arkcode-agents-text-accent);
 }
 
 .arkcode-terminal-rail {
@@ -270,34 +271,34 @@
 }
 
 .arkcode-terminal-head {
-    min-height: 28px;
-    padding: 0 8px 0 12px;
+    min-height: var(--arkcode-agents-bar-height);
+    padding: 0 var(--arkcode-agents-row-padx);
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    border-bottom: 1px solid var(--arkcode-agents-line-soft);
+    gap: var(--arkcode-agents-space-lg);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
 }
 
 .arkcode-terminal-heading {
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-text);
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-strong);
 }
 
 .arkcode-terminal-heading > svg {
     flex: none;
-    color: var(--arkcode-agents-muted);
+    color: var(--arkcode-agents-text-muted);
 }
 
 .arkcode-terminal-heading h2 {
     margin: 0;
     overflow: hidden;
-    font-size: 16px;
-    font-weight: 600;
+    font-size: var(--arkcode-agents-font-title);
+    font-weight: 650;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -305,10 +306,10 @@
 .arkcode-terminal-path {
     min-width: 0;
     max-width: 42%;
-    margin-left: 4px;
+    margin-left: var(--arkcode-agents-space-xs);
     overflow: hidden;
-    color: var(--arkcode-agents-muted-2);
-    font-size: 11px;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-caption);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -317,9 +318,9 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 6px;
-    color: var(--arkcode-agents-muted);
-    font-size: 11px;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
     white-space: nowrap;
 }
 
@@ -358,24 +359,24 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 4px;
+    gap: var(--arkcode-agents-space-xs);
 }
 
 .arkcode-terminal-toolbar > button {
-    width: 24px;
-    height: 24px;
+    width: var(--arkcode-agents-control-icon);
+    height: var(--arkcode-agents-control-icon);
     display: grid;
     place-items: center;
-    color: var(--arkcode-agents-muted);
+    color: var(--arkcode-agents-text-muted);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-terminal-toolbar > button:hover:not(:disabled) {
-    color: var(--arkcode-agents-text);
-    background: var(--arkcode-agents-hover);
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-toolbar > button:disabled {
@@ -420,98 +421,98 @@
     right: 10px;
     width: max-content;
     max-width: min(360px, calc(100% - 20px));
-    padding: 6px 8px 6px 12px;
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-row-padx) var(--arkcode-agents-space-sm) var(--arkcode-agents-card-padx);
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 6px;
-    background: var(--arkcode-agents-surface);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, .14);
-    font-size: 11px;
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-body);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-overlay);
+    box-shadow: var(--arkcode-agents-shadow-overlay);
+    font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
 }
 
 .arkcode-terminal-notice.error {
-    color: var(--arkcode-agents-danger);
-    border-color: color-mix(in srgb, var(--arkcode-agents-danger) 45%, var(--arkcode-agents-line));
+    color: var(--arkcode-agents-text-danger);
+    border-color: var(--arkcode-agents-border-danger);
 }
 
 .arkcode-terminal-notice > span {
     min-width: 0;
     flex: 1;
-    padding-top: 4px;
+    padding-top: var(--arkcode-agents-space-xs);
     overflow-wrap: anywhere;
 }
 
 .arkcode-terminal-notice > button {
-    width: 24px;
-    height: 24px;
+    width: var(--arkcode-agents-control-icon);
+    height: var(--arkcode-agents-control-icon);
     flex: none;
     display: grid;
     place-items: center;
     color: inherit;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-terminal-notice > button:hover {
-    background: var(--arkcode-agents-hover);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-terminal-empty {
     height: 100%;
-    padding: 24px 16px;
+    padding: var(--arkcode-agents-space-2xl) var(--arkcode-agents-space-xl);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    color: var(--arkcode-agents-muted);
+    gap: var(--arkcode-agents-space-md);
+    color: var(--arkcode-agents-text-muted);
     text-align: center;
 }
 
 .arkcode-terminal-empty-mark {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     display: grid;
     place-items: center;
-    color: var(--arkcode-agents-text-soft);
-    border: 1px solid var(--arkcode-agents-line);
-    border-radius: 8px;
-    background: var(--arkcode-agents-surface);
+    color: var(--arkcode-agents-text-body);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-large);
+    background: var(--arkcode-agents-surface-raised);
 }
 
 .arkcode-terminal-empty h3 {
     margin: 0;
-    color: var(--arkcode-agents-text);
-    font-size: 14px;
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-title);
     font-weight: 600;
 }
 
 .arkcode-terminal-empty p {
     max-width: 340px;
     margin: 0;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
 }
 
 .arkcode-terminal-empty > button {
-    min-height: 30px;
-    margin-top: 4px;
-    padding: 0 12px;
+    min-height: var(--arkcode-agents-control-default);
+    margin-top: var(--arkcode-agents-space-xs);
+    padding: 0 var(--arkcode-agents-card-padx);
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--arkcode-agents-space-sm);
     color: var(--arkcode-agents-accent-ink);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-medium);
     background: var(--arkcode-agents-accent);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     cursor: pointer;
 }
 
@@ -551,7 +552,7 @@
     border: 1px solid var(--arkcode-agents-line);
     border-radius: 6px;
     background: var(--arkcode-agents-surface-2);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
     line-height: 1.5;
 }
 
@@ -577,7 +578,7 @@
     align-items: center;
     gap: 6px;
     color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-terminal-spin {
@@ -593,7 +594,7 @@
 .arkcode-terminal-settings-section > h3 {
     margin: 0;
     color: var(--arkcode-agents-text);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
     font-weight: 650;
     letter-spacing: .04em;
     text-transform: uppercase;
@@ -607,7 +608,7 @@
 
 .arkcode-terminal-settings-field > span {
     color: var(--arkcode-agents-text-soft);
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-terminal-settings-field > small {
@@ -624,10 +625,10 @@
     padding: 0 8px;
     color: var(--arkcode-agents-text);
     border: 1px solid var(--arkcode-agents-line);
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-input);
     background: var(--arkcode-agents-input);
     font: inherit;
-    font-size: var(--arkcode-agents-font-dense);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-terminal-settings-textarea {
@@ -637,11 +638,21 @@
     font-family: var(--arkcode-agents-mono-family);
 }
 
-.arkcode-terminal-settings-field input:focus,
-.arkcode-terminal-settings-field select:focus,
-.arkcode-terminal-settings-textarea:focus {
+.arkcode-terminal-settings-field input:focus-visible,
+.arkcode-terminal-settings-field select:focus-visible,
+.arkcode-terminal-settings-textarea:focus-visible {
     outline: none;
     border-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-settings-field select {
+    padding: 0 calc(var(--arkcode-agents-space-md) + var(--arkcode-agents-space-xl)) 0 var(--arkcode-agents-space-md);
+    appearance: none;
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 4px 4px;
+    background-repeat: no-repeat;
+    line-height: calc(var(--arkcode-agents-control-default) - 2px);
 }
 
 .arkcode-terminal-settings-grid {

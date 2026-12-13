@@ -185,7 +185,7 @@ const RELEASE_SPECS = Object.freeze({
         packageDirectory: 'packages/agent-service',
         buildScript: 'build:agent-service',
         tagPrefix: 'service-',
-        archivePrefix: 'arckode-service',
+        archivePrefix: 'arkcode-service',
         platformArchive: true
     },
     web: {
@@ -195,7 +195,7 @@ const RELEASE_SPECS = Object.freeze({
         packageDirectory: 'packages/agents-web',
         buildScript: 'build:agents-web',
         tagPrefix: 'service-',
-        archivePrefix: 'arckode-web',
+        archivePrefix: 'arkcode-web',
         platformArchive: false
     },
     ide: {
@@ -205,7 +205,7 @@ const RELEASE_SPECS = Object.freeze({
         packageDirectory: null,
         buildScript: null,
         tagPrefix: 'ide-',
-        archivePrefix: 'arckode-ide',
+        archivePrefix: 'arkcode-ide',
         platformArchive: true
     }
 });
@@ -305,6 +305,7 @@ function checkPayloadFiles(component, directory, requireManifestFile = true) {
         requireDirectory(join(directory, 'node_modules'), 'Service node_modules');
     } else if (component === 'agent-web') {
         requireFile(join(directory, 'index.html'), 'Web entry');
+        requireFile(join(directory, 'arkcode.svg'), 'Web icon');
         requireDirectory(join(directory, 'assets'), 'Web assets');
     } else if (component === 'ide') {
         requireFile(join(directory, 'lib', 'backend', 'electron-main.js'), 'IDE main entry');

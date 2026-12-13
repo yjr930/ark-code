@@ -27,8 +27,8 @@ import { pathToFileURL } from "node:url";
 
 const exec = promisify(execFile);
 const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const serviceArchivePattern = /^arckode-service-(.+)-(linux|darwin|win32)-(x64|arm64)\.(tar\.gz|zip)$/;
-const webArchivePattern = /^arckode-web-(.+)\.(tar\.gz|zip)$/;
+const serviceArchivePattern = /^arkcode-service-(.+)-(linux|darwin|win32)-(x64|arm64)\.(tar\.gz|zip)$/;
+const webArchivePattern = /^arkcode-web-(.+)\.(tar\.gz|zip)$/;
 const smokeUsername = "release-smoke";
 const smokePassword = "temporary-release-smoke-password";
 
@@ -58,7 +58,7 @@ function parseArgs(argv) {
   if (!options.archive) throw new Error("Usage: node scripts/check-release.mjs --archive <file> [--component service|web]");
   options.archive = resolve(options.archive);
   if (!existsSync(options.archive)) throw new Error(`The archive does not exist: ${options.archive}`);
-  options.component ||= basename(options.archive).startsWith("arckode-web-") ? "web" : "service";
+  options.component ||= basename(options.archive).startsWith("arkcode-web-") ? "web" : "service";
   if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");
   return options;
 }
@@ -143,11 +143,12 @@ function assertCommonManifest(manifest, component) {
 
 async function checkWeb(archive) {
   const match = webArchivePattern.exec(basename(archive));
-  assert.ok(match, `The web archive name does not follow arckode-web-<version>.tar.gz: ${basename(archive)}`);
+  assert.ok(match, `The web archive name does not follow arkcode-web-<version>.tar.gz: ${basename(archive)}`);
   const extracted = await mkdtemp(join(probeRoot(), "arkcode-web-check-"));
   try {
     await extractArchive(archive, extracted);
     await assertFile(join(extracted, "index.html"), "index.html");
+    await assertFile(join(extracted, "arkcode.svg"), "arkcode.svg");
     await assertDirectory(join(extracted, "assets"), "assets");
     const assets = await readdir(join(extracted, "assets"));
     assert.ok(assets.length > 0, "The web archive assets directory is empty");
@@ -365,12 +366,12 @@ async function stopSmokeService({ wrapper, env, home, statePath, port }) {
     }
     if (await waitUntilStopped(port, 15000)) return;
   }
-  throw new Error(`The smoke service is still answering at https://127.0.0.1:${port} after arckode stop.`);
+  throw new Error(`The smoke service is still answering at https://127.0.0.1:${port} after arkcode stop.`);
 }
 
 async function checkService(archive) {
   const match = serviceArchivePattern.exec(basename(archive));
-  assert.ok(match, `The service archive name does not follow arckode-service-<version>-<platform>-<arch>: ${basename(archive)}`);
+  assert.ok(match, `The service archive name does not follow arkcode-service-<version>-<platform>-<arch>: ${basename(archive)}`);
   const version = match[1];
   const archivePlatform = match[2];
   const archiveArchitecture = match[3];

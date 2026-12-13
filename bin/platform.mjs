@@ -1076,11 +1076,11 @@ async function listGithubReleases(feed) {
 function archiveNameCandidates(component, version, platform, architecture) {
     if (component === 'agent-service') {
         return [
-            `arckode-service-${version}-${platform}-${architecture}.zip`,
-            `arckode-service-${version}-${platform}-${architecture}.tar.gz`
+            `arkcode-service-${version}-${platform}-${architecture}.zip`,
+            `arkcode-service-${version}-${platform}-${architecture}.tar.gz`
         ];
     }
-    return [`arckode-web-${version}.zip`, `arckode-web-${version}.tar.gz`];
+    return [`arkcode-web-${version}.zip`, `arkcode-web-${version}.tar.gz`];
 }
 
 /** Parses SHA256SUMS text into a Map of file name to lowercase hex digest. */
@@ -1747,7 +1747,7 @@ const SERVICE_REQUIRED_FILES = Object.freeze([
     'node_modules/@earendil-works/pi-coding-agent/package.json',
     'node_modules/node-pty'
 ]);
-const WEB_REQUIRED_FILES = Object.freeze(['index.html', 'assets', 'RELEASE.json']);
+const WEB_REQUIRED_FILES = Object.freeze(['index.html', 'arkcode.svg', 'assets', 'RELEASE.json']);
 
 /** Checks the files a release needs at runtime. */
 export async function checkRequiredFiles(component, directory) {

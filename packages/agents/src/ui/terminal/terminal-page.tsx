@@ -599,10 +599,6 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                 </div>
             </header>
             {selected && <div className={`arkcode-terminal-statusbar ${statusTone}`} role="status" aria-live="polite">
-                <span className={`arkcode-terminal-statusbar-state ${statusTone}`}>
-                    <span className="arkcode-terminal-status-dot" aria-hidden="true" />
-                    {statusText}
-                </span>
                 <span className="arkcode-terminal-statusbar-message">
                     {lastMessage
                         ? <>

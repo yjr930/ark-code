@@ -66,7 +66,6 @@ export function MemoryEntryEditor(props: MemoryEntryEditorProps): React.ReactEle
                 {fromNotebook && <p>The draft contains the text you selected in Notebook. Review it and save when ready.</p>}
                 {!props.enabled && !entry && <p>Open the Memory settings below and enable Memory before saving this draft.</p>}
             </div>
-            <button type="button" className="arkcode-agents-secondary-button" disabled={saving} onClick={props.onClose}>Cancel</button>
         </div>
         <fieldset disabled={saving}>
             <MemoryDraftFields draft={draft} onChange={setDraft} showSourceNote={!fromNotebook} source={entry?.source} />

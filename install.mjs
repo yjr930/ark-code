@@ -3,7 +3,7 @@
  * Installs an extracted Ark Code agent release into a service prefix.
  *
  * The release root holds the service payload (dist/, node_modules/, package.json,
- * scripts/setup.mjs, RELEASE.json), the Web UI build (dist/agents-web/ with index.html, assets/ and
+ * scripts/setup.mjs, RELEASE.json), the Web UI build (dist/agents-web/ with index.html, arkcode.svg, assets/ and
  * its RELEASE.json), the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and
  * bin/arkcode-ide.mjs) and this installer. The installer:
  *
@@ -48,7 +48,7 @@ const minimumNode = '22.19.0';
 /** Service archive entries that make up the service release payload. */
 const servicePayloadEntries = ['dist', 'node_modules', 'package.json', 'RELEASE.json'];
 /** agent-web entries copied from dist/agents-web into the Web release payload. */
-const webPayloadEntries = ['index.html', 'assets', 'RELEASE.json'];
+const webPayloadEntries = ['index.html', 'arkcode.svg', 'assets', 'RELEASE.json'];
 /** Bootstrap files copied from bin/ into <prefix>/bin. */
 const bootstrapFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
 /** Files the installer needs before it can stage anything. */
@@ -57,6 +57,7 @@ const requiredEntries = [
     'package.json',
     'dist/index.js',
     'dist/agents-web/index.html',
+    'dist/agents-web/arkcode.svg',
     'dist/agents-web/assets',
     'dist/agents-web/RELEASE.json',
     'scripts/setup.mjs',
@@ -82,7 +83,7 @@ ${usageText}
 Options:
   --prefix <path>   Install prefix. Default: $HOME/.local/share/arkcode on Unix and
                     %LOCALAPPDATA%\\ArkCode on Windows.
-  --bin-dir <dir>   Also link arckode and arckode-ide into this directory, which is expected to be
+  --bin-dir <dir>   Also link arkcode and arkcode-ide into this directory, which is expected to be
                     on PATH. The directory is created when it does not exist.
   --no-link         Skip the --bin-dir entries. Passing it together with --bin-dir is an error.
   --force           Replace a --bin-dir entry that does not belong to Ark Code.
@@ -90,7 +91,7 @@ Options:
 
 Files:
   <prefix>/bin/arkcode, <prefix>/bin/arkcode-ide   Launchers (arkcode.cmd on Windows)
-  <prefix>/bin/arkcode.mjs, platform.mjs, arckode-ide.mjs
+  <prefix>/bin/arkcode.mjs, platform.mjs, arkcode-ide.mjs
   <prefix>/releases/agent-service/<version>
   <prefix>/releases/agents-web/<version>
   <prefix>/components.json
@@ -184,7 +185,7 @@ function defaultPrefix(platform = process.platform, env = process.env, homeDirec
     return resolve(homeDirectory, '.local', 'share', 'arkcode');
 }
 
-function arckodeHome() {
+function arkcodeHome() {
     const configured = typeof process.env.ARKCODE_HOME === 'string' ? process.env.ARKCODE_HOME.trim() : '';
     return resolve(configured || join(homedir(), '.arkcode'));
 }
@@ -233,7 +234,7 @@ async function readAndCheckManifests() {
         fail(`This host cannot run Ark Code: ${error.message}`);
     }
     if (service.platform !== triple.platform || service.architecture !== triple.architecture) {
-        fail(`This archive targets ${service.platform}-${service.architecture}, and this host is ${triple.name}. Download the arckode-service-${service.version}-${triple.name} archive.`);
+        fail(`This archive targets ${service.platform}-${service.architecture}, and this host is ${triple.name}. Download the arkcode-service-${service.version}-${triple.name} archive.`);
     }
     return { service, web, serviceApi, triple };
 }
@@ -447,7 +448,7 @@ async function preparePrefix(prefix) {
 async function install(options) {
     const prefix = resolve(options.prefix ?? defaultPrefix());
     const binDirectory = options.binDir === null ? null : resolve(options.binDir);
-    const home = arckodeHome();
+    const home = arkcodeHome();
     const manifests = await readAndCheckManifests();
     // The IDE root belongs to the desktop launcher install. Keep a recorded value when it exists.
     const existingRecord = await readInstallRecord(home);

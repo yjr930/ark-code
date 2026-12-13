@@ -2321,7 +2321,7 @@ async function installComponents(argumentsList) {
     const webResult = await stageComponentRelease({
         directory: webRelease,
         manifest: webManifest,
-        requiredFiles: ['index.html'],
+        requiredFiles: ['index.html', 'arkcode.svg'],
         writeManifest,
         stage: async () => {
             mkdirSync(webRelease, { recursive: true });

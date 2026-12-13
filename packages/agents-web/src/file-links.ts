@@ -1,8 +1,11 @@
 import { createContext } from "react";
+import { FILE_LINK_DELIMITER, FILE_LINK_MAX_PATH, FILE_LINK_TRAILING_PUNCTUATION, isFilePathCandidate, localFileHref, stripFileLineReference } from "../../agents/src/common/file-link-rules";
 
-export const FileLinksContext = createContext<{ workspaceId: string; workspacePath: string } | undefined>(undefined);
+/** The canonical rules module owns these names; re-export them so existing imports keep working. */
+export { FILE_LINK_MAX_PATH, localFileHref, stripFileLineReference } from "../../agents/src/common/file-link-rules";
+
+export const FileLinksContext = createContext<{ workspaceId: string; workspacePath: string; basePath?: string } | undefined>(undefined);
 export const FILE_LINK_DELAY_MS = 1500;
-export const FILE_LINK_MAX_PATH = 2048;
 export const FILE_LINK_SCAN_CHARS = 2048;
 export type CancelFileLinkWork = () => void;
 export type FileLinkTimer = (run: () => void, delay: number) => CancelFileLinkWork;
@@ -20,37 +23,7 @@ export function deferFileLinks(run: () => void, schedule: FileLinkTimer = timer,
   return schedule(run, delay);
 }
 
-export function stripFileLineReference(path: string): string {
-  return path.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, "");
-}
-
-/** href decoding happens once; literal percent characters in prose remain unchanged. */
-export function localFileHref(href: string): string | undefined {
-  if (!href || href.length > FILE_LINK_MAX_PATH || /^[#?]/.test(href) || href.startsWith("//")) return;
-  const rawPath = stripFileLineReference(href.split(/[?#]/, 1)[0]!);
-  if (/^[a-z][a-z\d+.-]*:/i.test(rawPath) && !/^[a-z]:[\\/]/i.test(rawPath)) return;
-  try {
-    const path = stripFileLineReference(decodeURIComponent(rawPath));
-    if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return;
-    return path && !/[\u0000-\u001f\u007f]/.test(path) ? path : undefined;
-  } catch { return; }
-}
-
-export function isObviousFilePath(value: string, inlineCode = false): boolean {
-  if (!value || value.length > FILE_LINK_MAX_PATH || /[\u0000-\u001f\u007f]/.test(value)) return false;
-  if ((!inlineCode && /\s/.test(value)) || value.includes("@") || value.startsWith("//")) return false;
-  if (/^(?:www\.|[\w.-]+\.(?:com|org|net|io|dev|edu|gov)(?:\/|$))/i.test(value)) return false;
-  const path = stripFileLineReference(value);
-  if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return false;
-  if (path.includes("://") || /^[#?]/.test(path)) return false;
-  if (/^(?:\.{1,2}[\\/]|\/(?!\/)|[a-z]:[\\/]|\\\\)/i.test(path)) return /[^.\\/\s]/.test(path);
-  if (/[\\/]/.test(path)) return /^[\p{L}\p{N}_.~%+-]/u.test(path) && !/[<>|*?]/.test(path);
-  if (/^v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?$/i.test(path)) return false;
-  return /^(?:[\p{L}\p{N}_%+ -]+\.)+[a-z][a-z\d_-]{0,15}$/iu.test(path) || /^\.[a-z][\w.-]*$/i.test(path);
-}
-
 export interface FilePathToken { start: number; end: number; input: string }
-const delimiter = /[\s<>"'`()[\]{}，。；！？、：“”‘’「」《》,;!?]/u;
 
 /** A single step examines at most maxChars, even for a very long unbroken token. */
 export class FilePathScanner {
@@ -65,7 +38,7 @@ export class FilePathScanner {
       this.wholeCodeChecked = true;
       if (this.inlineCode && this.source.length <= Math.min(FILE_LINK_MAX_PATH, maxChars)) {
         const value = this.source.trim();
-        if (isObviousFilePath(value, true)) {
+        if (isFilePathCandidate(value, true)) {
           const start = this.source.indexOf(value);
           this.offset = this.source.length;
           return [{ start, end: start + value.length, input: stripFileLineReference(value) }];
@@ -76,13 +49,13 @@ export class FilePathScanner {
     const finish = (position: number) => {
       if (this.start < 0) return;
       if (position - this.start <= FILE_LINK_MAX_PATH) {
-        const raw = this.source.slice(this.start, position).replace(/[.:]+$/, "");
-        if (isObviousFilePath(raw)) tokens.push({ start: this.start, end: this.start + raw.length, input: stripFileLineReference(raw) });
+        const raw = this.source.slice(this.start, position).replace(FILE_LINK_TRAILING_PUNCTUATION, "");
+        if (isFilePathCandidate(raw)) tokens.push({ start: this.start, end: this.start + raw.length, input: stripFileLineReference(raw) });
       }
       this.start = -1;
     };
     while (this.offset < end) {
-      if (delimiter.test(this.source[this.offset]!)) finish(this.offset);
+      if (FILE_LINK_DELIMITER.test(this.source[this.offset]!)) finish(this.offset);
       else if (this.start < 0) this.start = this.offset;
       this.offset += 1;
     }

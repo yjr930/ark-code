@@ -208,7 +208,7 @@ export function MemoryDraftFields(props: MemoryDraftFieldsProps): React.ReactEle
         </label>
         <label className="arkcode-agents-settings-field">
             <span>Text (Markdown)</span>
-            <textarea rows={8} value={draft.body} onChange={event => update({ body: event.target.value })} required />
+            <textarea rows={6} value={draft.body} onChange={event => update({ body: event.target.value })} required />
         </label>
         <label className="arkcode-agents-settings-field">
             <span>Tags</span>

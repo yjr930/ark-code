@@ -3,7 +3,16 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markd
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import { AgentsUiContext } from '../platform';
-import { enhanceFileLinks, isFilePathCandidate, setFileLinkTransport, stripFileLineReference } from './file-links';
+import {
+    enhanceFileLinks,
+    FILE_LINK_ATTRIBUTE,
+    FILE_LINK_PATH_ATTRIBUTE,
+    isFilePathCandidate,
+    localFileHref,
+    setFileLinkTransport,
+    stripFileLineReference,
+    type FileLinkResolution
+} from './file-links';
 
 export const MarkdownLineBreaksContext = React.createContext(true);
 
@@ -89,10 +98,13 @@ export function looksLikeFilePath(value: string): boolean {
 export interface MarkdownProps {
     source: string;
     className?: string;
-    /** Directory that relative file links resolve against, as a Workspace-relative path. */
+    /**
+     * Directory that relative file links resolve against: a Workspace-relative directory, or an
+     * absolute directory inside the Workspace.
+     */
     fileBasePath?: string;
     onImageOpen?: (source: string, alt: string) => void;
-    onFileOpen?: (path: string) => void;
+    onFileOpen?: (path: string, resolved?: FileLinkResolution) => void;
     onSessionLink?: (link: ParsedSessionLink) => void;
 }
 
@@ -157,6 +169,29 @@ function createMarkdownComponents(
                     event.preventDefault();
                     onSessionLink?.(sessionLink);
                 }}>{children}</a>;
+            }
+            // A relative or absolute path behind a Markdown link names a file in the Workspace, so it
+            // opens through the host instead of leaving the application.
+            const input = href ? localFileHref(href) : undefined;
+            if (input && onFileOpen) {
+                const open = () => onFileOpen(input);
+                return <a
+                    {...rest}
+                    {...{ [FILE_LINK_ATTRIBUTE]: 'true', [FILE_LINK_PATH_ATTRIBUTE]: input }}
+                    className="arkcode-agents-file-link arkcode-agents-markdown-link"
+                    role="link"
+                    tabIndex={0}
+                    title={`Open ${input}`}
+                    onClick={event => {
+                        event.preventDefault();
+                        open();
+                    }}
+                    onKeyDown={event => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        open();
+                    }}
+                >{children}</a>;
             }
             return <a {...rest} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
         },
@@ -253,7 +288,10 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
         const container = containerRef.current;
         if (!container || !platform || !onFileOpen) return;
         setFileLinkTransport((paths, basePath) => platform.resolveFileLinks([...paths], basePath));
-        return enhanceFileLinks(container, { ...(fileBasePath ? { basePath: fileBasePath } : {}), onOpen: onFileOpen });
+        return enhanceFileLinks(container, {
+            ...(fileBasePath ? { basePath: fileBasePath } : {}),
+            onOpen: resolution => onFileOpen(resolution.path, resolution)
+        });
     }, [fileBasePath, onFileOpen, platform, source]);
 
     return <div key={source} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>

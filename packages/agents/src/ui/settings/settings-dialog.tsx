@@ -68,6 +68,10 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
     const sectionPanel = (section: AgentsSettingsSection, content: React.ReactNode): React.ReactElement => <div key={`${section}:${reloadToken}`} hidden={section !== props.section}>
         {content}
     </div>;
+    const currentSection = agentsSettingsSections.find(section => section.id === props.section) ?? agentsSettingsSections[0];
+    const sectionEyebrow = props.section === 'skills' || props.section === 'mcp' || props.section === 'extensions'
+        ? 'Agent resources'
+        : 'Global settings';
     const content = <>
         <header className={props.mode === 'page' ? 'arkcode-agents-settings-page-header' : 'arkcode-agents-settings-header'}>
             <div>
@@ -99,6 +103,11 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
                 </button>)}
             </nav>
             <div className="arkcode-agents-settings-content" ref={contentRef}>
+                {props.mode === 'page' && <div className="arkcode-agents-settings-content-heading">
+                    <span>{sectionEyebrow}</span>
+                    <h2>{currentSection.label}</h2>
+                    <p>{currentSection.description}</p>
+                </div>}
                 {visited.has('general') && sectionPanel('general', <GeneralSettingsSection {...sectionProps} />)}
                 {visited.has('providers') && sectionPanel('providers', <ProvidersSettingsSection {...sectionProps} active={props.section === 'providers'} />)}
                 {visited.has('skills') && sectionPanel('skills', <SkillsSettingsSection {...sectionProps} />)}
@@ -114,7 +123,7 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
         </div>
     </>;
     if (props.mode === 'page') {
-        return <section ref={dialogRef} tabIndex={-1} className="arkcode-agents-settings-page" data-arkcode-agents-theme={props.platform.getTheme()} aria-label="Settings" onKeyDown={event => {
+        return <section ref={dialogRef} tabIndex={-1} className="arkcode-agents-settings-page arkcode-agents-settings-shell" data-arkcode-agents-theme={props.platform.getTheme()} aria-label="Settings" onKeyDown={event => {
             if (event.key === 'Escape') props.onClose();
         }}>
             {content}

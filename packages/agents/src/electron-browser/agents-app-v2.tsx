@@ -407,6 +407,18 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         void store.loadMemory().catch(() => undefined);
     }, [serviceConnected, store, workspaceId]);
 
+    // The MCP probe takes seconds, so the shell reads the servers once the workspace is bound and the
+    // initial state load has finished; the settings section and the composer `$` list read that copy.
+    React.useEffect(() => {
+        if (!serviceConnected || !workspaceId) {
+            return;
+        }
+        if (store.getState().mcpServers) {
+            return;
+        }
+        void store.refreshMcpServers().catch(() => undefined);
+    }, [serviceConnected, store, workspaceId]);
+
     const openMemoryProposal = React.useCallback((proposalId: string): void => {
         setMemoryProposalId(proposalId);
         setPage('memory');

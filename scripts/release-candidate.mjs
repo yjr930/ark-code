@@ -24,12 +24,12 @@ export const AGENT_REPOSITORY = "yjr930/ark-code";
 
 /** GitHub Actions artifact names for the release, in publication order. */
 export const RELEASE_ARTIFACT_NAMES = Object.freeze([
-  "arckode-service-linux-x64",
-  "arckode-service-linux-arm64",
-  "arckode-service-darwin-x64",
-  "arckode-service-darwin-arm64",
-  "arckode-service-win32-x64",
-  "arckode-web",
+  "arkcode-service-linux-x64",
+  "arkcode-service-linux-arm64",
+  "arkcode-service-darwin-x64",
+  "arkcode-service-darwin-arm64",
+  "arkcode-service-win32-x64",
+  "arkcode-web",
 ]);
 
 const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
@@ -42,9 +42,9 @@ const STABLE_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 export function releaseArchiveNames(version) {
   if (!STABLE_VERSION_PATTERN.test(version || "")) throw new Error(`Expected a stable SemVer release version, received ${JSON.stringify(version)}`);
   return RELEASE_ARTIFACT_NAMES.map((name) => {
-    if (name === "arckode-web") return `arckode-web-${version}.tar.gz`;
-    const triple = name.replace("arckode-service-", "");
-    return `arckode-service-${version}-${triple}.${triple.startsWith("win32-") ? "zip" : "tar.gz"}`;
+    if (name === "arkcode-web") return `arkcode-web-${version}.tar.gz`;
+    const triple = name.replace("arkcode-service-", "");
+    return `arkcode-service-${version}-${triple}.${triple.startsWith("win32-") ? "zip" : "tar.gz"}`;
   });
 }
 

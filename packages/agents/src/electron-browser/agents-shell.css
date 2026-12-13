@@ -6,24 +6,41 @@
  * shared interface classes.
  */
 
-.arkcode-agents-shell,
+/*
+ * The Agent shell takes the shared Agents palette from agents.css: snow in light, ark dark in dark.
+ * Only the shell-specific line and side tokens are declared here. The terminal shell keeps the
+ * Theia palette, because the terminal page is a workbench surface rather than an Agent surface.
+ */
+.arkcode-agents-shell {
+    --arkcode-agents-shell-line: var(--arkcode-agents-line-soft);
+    --arkcode-agents-shell-side: var(--arkcode-agents-sidebar, var(--arkcode-agents-surface-2));
+
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    color: var(--arkcode-agents-text);
+    background: var(--arkcode-agents-bg);
+    transition: grid-template-columns .18s ease;
+}
+
 .arkcode-terminal-shell {
     --arkcode-agents-shell-line: var(--arkcode-agents-line-soft);
-    --arkcode-agents-shell-muted: var(--arkcode-agents-muted);
     --arkcode-agents-shell-side: var(--arkcode-agents-surface-2);
 
-    /* Ark Code desktop palette: every Agents color follows the active Theia theme. */
+    /* Ark Code desktop palette: every terminal color follows the active Theia theme. */
     --arkcode-agents-bg: var(--theia-editor-background);
     --arkcode-agents-surface: var(--theia-editorWidget-background, var(--theia-editor-background));
     --arkcode-agents-surface-2: var(--theia-sideBar-background);
     --arkcode-agents-surface-3: var(--theia-list-inactiveSelectionBackground, var(--theia-list-hoverBackground));
     --arkcode-agents-hover: var(--theia-list-hoverBackground);
     --arkcode-agents-line: var(--theia-widget-border, var(--theia-editorWidget-border));
-    --arkcode-agents-line-soft: var(--theia-editorWidget-border, var(--theia-widget-border));
-    --arkcode-agents-muted: var(--theia-descriptionForeground);
-    --arkcode-agents-muted-2: var(--theia-descriptionForeground);
-    --arkcode-agents-text: var(--theia-foreground);
-    --arkcode-agents-text-soft: var(--theia-foreground);
+    --arkcode-agents-line-soft: var(--arkcode-agents-border-hairline);
+    --arkcode-agents-muted: var(--arkcode-agents-text-muted);
+    --arkcode-agents-muted-2: var(--arkcode-agents-text-secondary);
+    --arkcode-agents-text: var(--arkcode-agents-text-strong);
+    --arkcode-agents-text-soft: var(--arkcode-agents-text-body);
     --arkcode-agents-accent: var(--theia-focusBorder);
     --arkcode-agents-accent-ink: var(--theia-button-foreground);
     --arkcode-agents-accent-soft: color-mix(in srgb, var(--theia-focusBorder) 18%, transparent);
@@ -65,42 +82,8 @@
     grid-template-rows: minmax(0, 1fr);
 }
 
-/* The shared interface defines a Web palette on its own roots; the desktop overrides it with Theia values. */
-.arkcode-agents-shell .arkcode-agents-conversation[data-arkcode-agents-theme],
-.arkcode-agents-shell .arkcode-agents-session-list[data-arkcode-agents-theme],
-.arkcode-agents-shell .arkcode-agents-settings-page[data-arkcode-agents-theme],
-.arkcode-agents-shell .arkcode-agents-settings-dialog[data-arkcode-agents-theme] {
-    --arkcode-agents-bg: var(--theia-editor-background);
-    --arkcode-agents-surface: var(--theia-editorWidget-background, var(--theia-editor-background));
-    --arkcode-agents-surface-2: var(--theia-sideBar-background);
-    --arkcode-agents-surface-3: var(--theia-list-inactiveSelectionBackground, var(--theia-list-hoverBackground));
-    --arkcode-agents-hover: var(--theia-list-hoverBackground);
-    --arkcode-agents-line: var(--theia-widget-border, var(--theia-editorWidget-border));
-    --arkcode-agents-line-soft: var(--theia-editorWidget-border, var(--theia-widget-border));
-    --arkcode-agents-muted: var(--theia-descriptionForeground);
-    --arkcode-agents-muted-2: var(--theia-descriptionForeground);
-    --arkcode-agents-text: var(--theia-foreground);
-    --arkcode-agents-text-soft: var(--theia-foreground);
-    --arkcode-agents-accent: var(--theia-focusBorder);
-    --arkcode-agents-accent-ink: var(--theia-button-foreground);
-    --arkcode-agents-accent-soft: color-mix(in srgb, var(--theia-focusBorder) 18%, transparent);
-    --arkcode-agents-danger: var(--theia-errorForeground);
-    --arkcode-agents-warning: var(--theia-editorWarning-foreground, var(--theia-charts-yellow));
-    --arkcode-agents-info: var(--theia-editorInfo-foreground, var(--theia-charts-blue));
-    --arkcode-agents-saved: var(--theia-textLink-foreground);
-    --arkcode-agents-session-ready: var(--theia-testing-iconPassed, var(--theia-terminal-ansiGreen));
-    --arkcode-agents-run-surface: var(--theia-editorWidget-background, var(--theia-editor-background));
-    --arkcode-agents-run-surface-open: var(--theia-list-hoverBackground);
-    --arkcode-agents-run-line: var(--theia-widget-border, var(--theia-editorWidget-border));
-    --arkcode-agents-tool-surface: var(--theia-editorWidget-background, var(--theia-editor-background));
-    --arkcode-agents-tool-surface-open: var(--theia-list-hoverBackground);
-    --arkcode-agents-tool-line: var(--theia-widget-border, var(--theia-editorWidget-border));
-    --arkcode-agents-user-card: color-mix(in srgb, var(--theia-focusBorder) 7%, var(--theia-editor-background));
-    --arkcode-agents-user-card-line: color-mix(in srgb, var(--theia-focusBorder) 24%, var(--theia-editor-background));
-    --arkcode-agents-user-accent: var(--theia-textLink-foreground);
-    --arkcode-agents-input: var(--theia-input-background);
-}
-
+/* The Agent shell paints the sidebar with the palette's sidebar role; the conversation owns its own
+   palette in agents.css, so no descendant override is needed here. */
 .arkcode-agents-shell.sidebar-resizing {
     cursor: col-resize;
     user-select: none;
@@ -117,20 +100,21 @@
 }
 
 .arkcode-agents-shell-sessions-header {
-    min-height: 28px;
-    padding: 0 12px;
+    min-height: 36px;
+    padding: 0 var(--arkcode-agents-space-lg) 0 calc(var(--arkcode-agents-row-padx) + var(--arkcode-agents-space-md));
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--arkcode-agents-space-md);
 }
 
 .arkcode-agents-shell-sessions-header > span {
     min-width: 0;
     overflow: hidden;
-    color: var(--arkcode-agents-shell-muted);
-    font-size: 11px;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
     font-weight: 650;
     letter-spacing: .06em;
     text-overflow: ellipsis;
@@ -142,25 +126,25 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 0;
+    gap: 1px;
 }
 
 .arkcode-agents-shell-session-actions > button {
-    width: 24px;
-    height: 24px;
+    width: 30px;
+    height: 30px;
     display: grid;
     place-items: center;
-    color: var(--arkcode-agents-shell-muted);
+    color: var(--arkcode-agents-text-faint);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-badge);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-agents-shell-session-actions > button:hover:not(:disabled),
 .arkcode-agents-shell-session-actions > button.active {
-    color: var(--theia-foreground);
-    background: var(--theia-toolbar-hoverBackground, rgba(128, 128, 128, .16));
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-agents-shell-session-actions > button:disabled {
@@ -183,27 +167,37 @@
 
 .arkcode-agents-shell-pages {
     flex: none;
-    padding: 8px 8px 8px;
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    border-top: 1px solid var(--arkcode-agents-shell-line);
+    gap: var(--arkcode-agents-space-2xs);
 }
 
+/*
+ * Footer rows follow the Web page navigation row: 36 px high, a 16 px icon, a 9 px gap and a 7 px
+ * corner. The active row carries the same 2 px accent marker as the selected session row.
+ */
 .arkcode-agents-shell-page {
-    min-height: 32px;
-    padding: 0 6px;
+    position: relative;
+    min-height: var(--arkcode-agents-row-sidebar);
+    padding: 0 var(--arkcode-agents-space-md);
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: var(--arkcode-agents-shell-muted);
+    gap: 9px;
+    color: var(--arkcode-agents-text-muted);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-row);
     background: transparent;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     text-align: left;
     cursor: pointer;
+}
+
+.arkcode-agents-shell-page > svg {
+    width: var(--arkcode-agents-icon-lg);
+    height: var(--arkcode-agents-icon-lg);
+    flex: none;
 }
 
 .arkcode-agents-shell-page > span:not(.arkcode-agents-shell-page-badge) {
@@ -214,32 +208,28 @@
     white-space: nowrap;
 }
 
-.arkcode-agents-shell-page:hover,
 .arkcode-agents-shell-page.active {
-    color: var(--theia-foreground);
-    background: var(--theia-toolbar-hoverBackground, rgba(128, 128, 128, .12));
-}
-
-.arkcode-agents-shell-page.active {
-    box-shadow: inset 2px 0 0 var(--theia-focusBorder, #007fd4);
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-hover);
+    box-shadow: inset 2px 0 var(--arkcode-agents-accent);
 }
 
 .arkcode-agents-shell-page:focus-visible {
-    outline: 1px solid var(--theia-focusBorder);
+    outline: var(--arkcode-agents-focus-ring-inset);
     outline-offset: -1px;
 }
 
 .arkcode-agents-shell-page-badge {
-    min-width: 18px;
-    min-height: 18px;
-    padding: 0 6px;
+    min-width: 16px;
+    min-height: 16px;
+    padding: 0 var(--arkcode-agents-space-xs);
     display: grid;
     flex: none;
     place-items: center;
-    color: var(--arkcode-agents-accent);
-    border-radius: 8px;
-    background: var(--arkcode-agents-accent-soft);
-    font-size: 11px;
+    color: var(--arkcode-agents-text-accent);
+    border-radius: var(--arkcode-agents-radius-small);
+    background: var(--arkcode-agents-surface-accent-soft);
+    font-size: var(--arkcode-agents-font-micro);
     font-variant-numeric: tabular-nums;
 }
 
@@ -266,7 +256,7 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--theia-editor-background);
+    background: var(--arkcode-agents-bg);
 }
 
 /* A connection-level message sits directly under the shell top edge and spans the main column, so it
@@ -274,18 +264,18 @@
 .arkcode-agents-shell-banner {
     flex: none;
     min-width: 0;
-    padding: 6px 12px;
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-row-padx);
     display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    border-bottom: 1px solid var(--arkcode-agents-shell-line);
-    background: var(--theia-editorWidget-background, var(--theia-editor-background));
-    font-size: 12px;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    background: var(--arkcode-agents-surface-raised);
+    font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
 }
 
 .arkcode-agents-shell-banner.error {
-    color: var(--theia-errorForeground, #f48771);
+    color: var(--arkcode-agents-text-danger);
 }
 
 .arkcode-agents-shell-banner > span {
@@ -295,20 +285,20 @@
 }
 
 .arkcode-agents-shell-banner > button {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     flex: none;
     display: grid;
     place-items: center;
     color: inherit;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-small);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-agents-shell-banner > button:hover {
-    background: var(--theia-toolbar-hoverBackground, rgba(128, 128, 128, .18));
+    background: var(--arkcode-agents-surface-hover);
 }
 
 .arkcode-agents-shell-main > .arkcode-agents-conversation,
@@ -343,49 +333,51 @@
 }
 
 .arkcode-agents-shell-empty-mark {
-    width: 46px;
-    height: 46px;
-    margin-bottom: 4px;
+    width: 40px;
+    height: 40px;
+    margin-bottom: var(--arkcode-agents-space-xs);
     display: grid;
     place-items: center;
-    color: var(--theia-foreground);
-    border: 1px solid var(--arkcode-agents-shell-line);
-    border-radius: 8px;
-    background: var(--theia-editorWidget-background, var(--theia-editor-background));
+    color: var(--arkcode-agents-text-strong);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-large);
+    background: var(--arkcode-agents-surface-raised);
 }
 
 .arkcode-agents-shell-empty h2 {
     margin: 0;
-    font-size: 16px;
+    font-size: var(--arkcode-agents-font-section);
+    line-height: var(--arkcode-agents-line-section);
     font-weight: 600;
 }
 
 .arkcode-agents-shell-empty p {
     margin: 0;
     max-width: 380px;
-    color: var(--arkcode-agents-shell-muted);
-    font-size: 12px;
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-reading);
     line-height: 1.5;
 }
 
 .arkcode-agents-shell-empty > button {
-    min-height: 30px;
-    margin-top: 8px;
-    padding: 0 12px;
+    min-height: var(--arkcode-agents-dialog-button-height);
+    margin-top: var(--arkcode-agents-space-md);
+    padding: 3px 12px;
     display: flex;
     align-items: center;
-    gap: 6px;
-    color: var(--theia-button-foreground, #fff);
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-accent-ink);
     border: 0;
-    border-radius: 4px;
-    background: var(--theia-button-background, #0e639c);
+    border-radius: var(--arkcode-agents-settings-radius-button-primary);
+    background: var(--arkcode-agents-accent);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
+    font-weight: 650;
     cursor: pointer;
 }
 
 .arkcode-agents-shell-empty > button:hover:not(:disabled) {
-    background: var(--theia-button-hoverBackground, #1177bb);
+    background: color-mix(in srgb, var(--arkcode-agents-accent) 88%, #000);
 }
 
 .arkcode-agents-shell-empty > button:disabled {
@@ -423,39 +415,39 @@
 }
 
 .arkcode-agents-shell-offline-mark {
-    width: 46px;
-    height: 46px;
-    margin-bottom: 4px;
+    width: 40px;
+    height: 40px;
+    margin-bottom: var(--arkcode-agents-space-xs);
     display: grid;
     place-items: center;
     color: var(--theia-editorWarning-foreground, var(--theia-charts-yellow, #cca700));
-    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
-    border-radius: 8px;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-large);
     background: var(--theia-editorWidget-background, var(--theia-editor-background));
 }
 
 .arkcode-agents-shell-offline-panel h2 {
     margin: 0;
-    font-size: 16px;
+    font-size: var(--arkcode-agents-font-title);
     font-weight: 600;
 }
 
 .arkcode-agents-shell-offline-panel > p {
     margin: 0;
     max-width: 420px;
-    color: var(--theia-descriptionForeground);
-    font-size: 12px;
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
     line-height: 1.5;
 }
 
 .arkcode-agents-shell-offline-url {
-    padding: 4px 8px;
+    padding: var(--arkcode-agents-space-xs) var(--arkcode-agents-row-padx);
     overflow-wrap: anywhere;
-    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
-    border-radius: 4px;
-    background: var(--theia-editorWidget-background, var(--theia-editor-background));
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-small);
+    background: var(--arkcode-agents-surface-sunken);
     font-family: var(--theia-code-font-family, monospace);
-    font-size: 11px;
+    font-size: var(--arkcode-agents-font-micro);
 }
 
 .arkcode-agents-shell-offline-error {
@@ -473,17 +465,17 @@
 }
 
 .arkcode-agents-shell-offline-action {
-    min-height: 30px;
-    padding: 0 12px;
+    min-height: var(--arkcode-agents-control-default);
+    padding: 0 var(--arkcode-agents-card-padx);
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--arkcode-agents-space-sm);
     color: var(--theia-button-foreground, #fff);
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--arkcode-agents-radius-medium);
     background: var(--theia-button-background, #0e639c);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--arkcode-agents-font-body);
     cursor: pointer;
 }
 
@@ -498,11 +490,32 @@
 
 /* The connect action is primary; start and retry stay secondary. */
 .arkcode-agents-shell-offline-action + .arkcode-agents-shell-offline-action {
-    color: var(--theia-foreground);
-    border: 1px solid var(--theia-widget-border, var(--theia-editorWidget-border));
+    color: var(--arkcode-agents-text-strong);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
     background: var(--theia-editorWidget-background, var(--theia-editor-background));
 }
 
 .arkcode-agents-shell-offline-action + .arkcode-agents-shell-offline-action:hover {
-    background: var(--theia-toolbar-hoverBackground, rgba(128, 128, 128, .16));
+    background: var(--arkcode-agents-surface-hover);
+}
+
+/*
+ * The workbench command palette floats above the Agents surfaces; the same 12 px corner as the
+ * Agents dialogs keeps the two floating surfaces consistent.
+ */
+.quick-input-widget,
+.monaco-workbench .quick-input-widget {
+    border-radius: 12px;
+}
+
+/*
+ * Workbench chrome of the Agent mode: the status bar keeps the theme's own pair
+ * (`statusBar-background` with `statusBar-foreground`), because the custom widget surface left the
+ * item foreground at the theme's white and the text became unreadable. The active app item keeps
+ * the 2 px accent marker of the selected rows over the theme foreground fill.
+ */
+body:not(.arkcode-workbench-mode-editor) #arkcode-app-bar .arkcode-app-bar-item.active {
+    color: var(--theia-foreground);
+    background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
+    box-shadow: inset 2px 0 0 #5267d9;
 }

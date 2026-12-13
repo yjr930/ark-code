@@ -1,0 +1,291 @@
+/*
+ * Visual tokens of the Agents interface.
+ * Every token is declared in this one place and referenced by the other style files, so spacing,
+ * control heights, rows, radii, borders, surfaces, type, icons, focus and motion have a single
+ * source. Colors derive from Theia theme variables, so the dark theme and the light theme resolve
+ * the same declarations.
+ */
+
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog,
+    .arkcode-agents-composer) {
+    /* ----- spacing: block padding and block gaps use md to 3xl, inline gaps use 2xs to sm. */
+    --arkcode-agents-space-2xs: 2px;
+    --arkcode-agents-space-xs: 4px;
+    --arkcode-agents-space-sm: 6px;
+    --arkcode-agents-space-md: 8px;
+    --arkcode-agents-space-lg: 12px;
+    --arkcode-agents-space-xl: 16px;
+    --arkcode-agents-space-2xl: 24px;
+    --arkcode-agents-space-3xl: 32px;
+
+    /*
+     * Control heights and row heights. The composer scale follows the Web composer: every control
+     * in it is 31 px high. The rail and sidebar rows follow the Web property and navigation rows.
+     */
+    --arkcode-agents-control-compact: 24px;
+    --arkcode-agents-control-default: 28px;
+    --arkcode-agents-control-large: 32px;
+    --arkcode-agents-control-icon: 24px;
+    --arkcode-agents-control-composer: 31px;
+    --arkcode-agents-control-rail-action: 30px;
+    --arkcode-agents-control-segment: 25px;
+    --arkcode-agents-row-list: 30px;
+    --arkcode-agents-row-menu: 34px;
+    --arkcode-agents-row-table: 30px;
+    --arkcode-agents-row-section: 24px;
+    --arkcode-agents-row-rail: 31px;
+    --arkcode-agents-row-sidebar: 36px;
+    --arkcode-agents-row-run: 38px;
+    --arkcode-agents-row-working: 41px;
+    --arkcode-agents-header-height: 64px;
+    --arkcode-agents-bar-height: 36px;
+
+    /* ----- radii: inner corners stay equal to or smaller than the outer corners. */
+    --arkcode-agents-radius-small: 4px;
+    --arkcode-agents-radius-medium: 6px;
+    --arkcode-agents-radius-control: 7px;
+    --arkcode-agents-radius-row: 7px;
+    --arkcode-agents-radius-segment: 4px;
+    --arkcode-agents-radius-large: 8px;
+    --arkcode-agents-radius-menu: 9px;
+    --arkcode-agents-radius-dialog: 12px;
+    --arkcode-agents-radius-composer: 13px;
+    --arkcode-agents-radius-pill: 999px;
+
+    /* Settings use their own control scale; the composer and conversation keep the shared scale. */
+    --arkcode-agents-settings-header-height: 64px;
+    --arkcode-agents-settings-control-height: 38px;
+    --arkcode-agents-settings-button-height: 32px;
+    --arkcode-agents-settings-row-height: 62px;
+    --arkcode-agents-settings-radius-input: 7px;
+    --arkcode-agents-settings-radius-button: 8px;
+    --arkcode-agents-settings-radius-button-primary: 9px;
+    --arkcode-agents-dialog-button-height: 34px;
+
+    /* Settings surfaces: the card sits one step brighter than the page in light and in dark. */
+    --arkcode-agents-settings-page-surface: var(--theia-editor-background);
+    --arkcode-agents-settings-card-surface: var(--theia-editorWidget-background, var(--theia-editor-background));
+    --arkcode-agents-settings-nav-surface: var(--theia-sideBar-background);
+    --arkcode-agents-settings-line: var(--arkcode-agents-border-hairline-strong);
+    --arkcode-agents-settings-control-border: var(--arkcode-agents-border-control);
+
+    /* ----- borders. */
+    --arkcode-agents-border-width: 1px;
+    --arkcode-agents-border-hairline: color-mix(in srgb, var(--theia-foreground) 8%, transparent);
+    --arkcode-agents-border-hairline-strong: color-mix(in srgb, var(--theia-foreground) 12%, transparent);
+    --arkcode-agents-border-control: color-mix(in srgb, var(--theia-foreground) 14%, transparent);
+    --arkcode-agents-border-emphasis: color-mix(in srgb, var(--theia-foreground) 22%, transparent);
+    --arkcode-agents-border-accent: color-mix(in srgb, var(--arkcode-agents-accent, var(--theia-focusBorder)) 55%, var(--arkcode-agents-border-hairline));
+    --arkcode-agents-border-warning: color-mix(in srgb, var(--arkcode-agents-warning, var(--theia-editorWarning-foreground)) 36%, var(--arkcode-agents-border-hairline));
+    --arkcode-agents-border-danger: color-mix(in srgb, var(--arkcode-agents-danger, var(--theia-errorForeground)) 40%, var(--arkcode-agents-border-hairline));
+
+    /* ----- surfaces. */
+    --arkcode-agents-surface-base: var(--arkcode-agents-bg, var(--theia-editor-background));
+    --arkcode-agents-surface-sidebar: var(--arkcode-agents-sidebar, var(--theia-sideBar-background));
+    /* The raised surface is the card surface: white over the snow page in light, #252526 over the
+       editor background in dark, so a card always reads brighter than the page it sits on. */
+    --arkcode-agents-surface-raised: var(--theia-editorWidget-background, var(--theia-editor-background));
+    --arkcode-agents-surface-overlay: var(--theia-editorWidget-background, var(--theia-editor-background));
+    --arkcode-agents-surface-menu: var(--theia-menu-background, var(--theia-editorWidget-background));
+    --arkcode-agents-surface-sunken: var(--theia-input-background);
+    --arkcode-agents-composer-surface: var(--arkcode-agents-surface-raised);
+    --arkcode-agents-surface-well: color-mix(in srgb, #000 22%, var(--theia-editor-background));
+    /* Hover and selected rows take the palette role, so the snow #e8ebf3 and its dark counterpart
+       replace the Theia list fills; the Theia values stay as the fallback. */
+    --arkcode-agents-surface-hover: var(--arkcode-agents-hover, var(--theia-list-hoverBackground));
+    --arkcode-agents-surface-selected: var(--arkcode-agents-hover, var(--theia-list-inactiveSelectionBackground, var(--theia-list-hoverBackground)));
+    --arkcode-agents-surface-accent-soft: var(--arkcode-agents-accent-soft, color-mix(in srgb, var(--theia-focusBorder) 10%, transparent));
+    --arkcode-agents-stop-surface: #4c171e;
+    --arkcode-agents-stop-ink: #ffffff;
+    --arkcode-agents-markdown-code-surface: var(--arkcode-agents-surface-sunken);
+
+    /*
+     * Text roles: primary text is the palette's text role (#222838 in snow), so the heading, body and
+     * control text share the Web value. The three-step muted scale separates stronger metadata from
+     * the faintest caption; the light theme pins the three contrast-audited values and keeps each
+     * step above 4.5:1 on its surface, while the dark theme derives every step from
+     * descriptionForeground. Accent text uses textLink, whose light and dark values carry more
+     * contrast than focusBorder; focusBorder stays as the fallback.
+     */
+    --arkcode-agents-text-strong: var(--arkcode-agents-text, var(--theia-editor-foreground, var(--theia-foreground)));
+    --arkcode-agents-text-body: var(--arkcode-agents-text, var(--theia-editor-foreground, var(--theia-foreground)));
+    --arkcode-agents-text-muted: color-mix(in srgb, var(--theia-descriptionForeground, var(--theia-foreground)) 70%, var(--theia-editor-foreground, var(--theia-foreground)));
+    --arkcode-agents-text-secondary: var(--theia-descriptionForeground, var(--theia-foreground));
+    --arkcode-agents-text-faint: color-mix(in srgb, var(--theia-descriptionForeground, var(--theia-foreground)) 90%, var(--theia-editor-background));
+    --arkcode-agents-text-disabled: var(--theia-disabledForeground, var(--theia-descriptionForeground));
+    --arkcode-agents-text-accent: var(--arkcode-agents-accent, var(--theia-textLink-foreground, var(--theia-focusBorder)));
+    --arkcode-agents-text-accent-active: var(--arkcode-agents-accent, var(--theia-textLink-activeForeground, var(--theia-focusBorder)));
+    --arkcode-agents-text-danger: var(--arkcode-agents-danger, var(--theia-errorForeground));
+    --arkcode-agents-text-warning: var(--arkcode-agents-warning, var(--theia-editorWarning-foreground, var(--theia-charts-yellow)));
+    --arkcode-agents-text-ready: var(--arkcode-agents-session-ready, var(--theia-testing-iconPassed, var(--theia-terminal-ansiGreen)));
+
+    /*
+     * Shadows: only layers that float above the content use them. The Web menu and composer
+     * shadows are tuned for its dark palette; on the snow page the same offset and blur carry a
+     * 16 to 18 percent alpha, and the dark theme uses the heavier Web alpha.
+     */
+    --arkcode-agents-shadow-overlay: 0 2px 8px var(--theia-widget-shadow, rgba(0, 0, 0, .35));
+    --arkcode-agents-shadow-popover: 0 6px 20px var(--theia-widget-shadow, rgba(0, 0, 0, .35));
+    --arkcode-agents-shadow-menu: 0 18px 50px rgba(34, 40, 56, .18);
+    --arkcode-agents-shadow-dialog: 0 16px 48px var(--theia-widget-shadow, rgba(0, 0, 0, .35));
+    --arkcode-agents-shadow-dialog-web: 0 24px 70px rgba(0, 0, 0, .46);
+    --arkcode-agents-composer-shadow: 0 18px 44px rgba(34, 40, 56, .14);
+    --arkcode-agents-sticky-shadow: 0 8px 22px rgba(34, 40, 56, .14);
+
+    /* ----- type scale: the Web batch is micro 9, caption 10, dense 11, ui 13, reading 14, section 20, page 26. */
+    --arkcode-agents-font-family: var(--arkcode-agents-host-font-family, Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    --arkcode-agents-mono-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    --arkcode-agents-font-mono: var(--arkcode-agents-mono-family);
+    --arkcode-agents-font-scale: var(--arkcode-agents-host-font-scale, 1);
+    --arkcode-agents-font-micro: calc(9px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-micro: calc(13px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-caption: calc(10px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-caption: calc(14px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-dense: calc(11px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-dense: calc(16px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-body: calc(13px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-body: calc(20px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-title: calc(14px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-title: calc(20px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-reading: calc(14px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-reading: 1.65;
+    --arkcode-agents-font-section: calc(20px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-section: calc(28px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-page: calc(26px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-line-page: calc(34px * var(--arkcode-agents-font-scale));
+    --arkcode-agents-font-display: var(--arkcode-agents-font-section);
+    --arkcode-agents-line-display: var(--arkcode-agents-line-section);
+    /* Former names of the ui and display sizes, kept so older references resolve to the Web batch. */
+    --arkcode-agents-font-ui: var(--arkcode-agents-font-body);
+
+    /* ----- icons, focus, radius and motion. */
+    /* Every select and trigger paints this one 4 px chevron with a 10 px right inset. */
+    --arkcode-agents-select-chevron: linear-gradient(45deg, transparent 50%, var(--arkcode-agents-text-faint) 50%), linear-gradient(135deg, var(--arkcode-agents-text-faint) 50%, transparent 50%);
+    --arkcode-agents-select-chevron-position: calc(100% - 14px) center, calc(100% - 10px) center;
+    --arkcode-agents-icon-sm: 12px;
+    --arkcode-agents-icon-md: 14px;
+    --arkcode-agents-icon-lg: 16px;
+    --arkcode-agents-focus-ring: 1px solid var(--theia-focusBorder);
+    --arkcode-agents-focus-ring-inset: 1px solid var(--theia-focusBorder);
+    --arkcode-agents-focus-glow: 0 0 0 2px color-mix(in srgb, var(--theia-focusBorder) 18%, transparent);
+    --arkcode-agents-transition-fast: 90ms ease;
+    --arkcode-agents-transition-base: 140ms ease;
+
+    /* Radius scale: badge, card and input are the three shared steps. */
+    --arkcode-agents-radius-badge: 6px;
+    --arkcode-agents-radius-card: 10px;
+    --arkcode-agents-radius-input: 12px;
+
+    /* ----- card and row insets: the content column itself is declared on the conversation root. */
+    --arkcode-agents-rail-width: 350px;
+    --arkcode-agents-card-padx: 12px;
+    --arkcode-agents-card-pady: 10px;
+    --arkcode-agents-row-padx: 8px;
+}
+
+/*
+ * The content column changes with the width mode, so the conversation root declares these tokens
+ * alone. Every column member inherits them; the composer must not declare them again, because its
+ * own copy would hide the compact and full overrides of the root.
+ * The scrollbar reserve is the width of the scrollbar that `scrollbar-gutter: stable` reserves on
+ * the right edge of the message column in Electron.
+ */
+.arkcode-agents-conversation {
+    --arkcode-agents-content-inset: 24px;
+    --arkcode-agents-content-max: 1180px;
+    --arkcode-agents-content-gutter: max(var(--arkcode-agents-content-inset), calc((100% - var(--arkcode-agents-content-max)) / 2));
+    --arkcode-agents-scrollbar-reserve: 15px;
+}
+
+/*
+ * The light descriptionForeground (#717171) reaches only 4.4:1 on the #f3 sidebar and editorWidget
+ * surfaces, below the 4.5:1 floor for metadata. The audit's three-step light scale pins stronger
+ * metadata at #4d4d4d, the middle step at #616161 and the faintest step at #6b6b6b; each value
+ * clears 4.5:1 on #f3f3f3 and on white. The dark theme derives the same steps from
+ * descriptionForeground. disabledForeground stays below 4.5:1 in both themes, so it is reserved
+ * for disabled controls and never for metadata.
+ */
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog,
+    .arkcode-agents-composer)[data-arkcode-agents-theme="light"] {
+    --arkcode-agents-text-muted: #4d4d4d;
+    --arkcode-agents-text-secondary: #616161;
+    --arkcode-agents-text-faint: #6b6b6b;
+    --arkcode-agents-text-warning: #8a6100;
+    --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
+    /* The raised surface is the card surface and the page background is the snow page tone. */
+    --arkcode-agents-surface-raised: #ffffff;
+    --arkcode-agents-bg: #f4f6fa;
+    /* The Web Snow page and card pair: the page is #f4f6fa and the card is white. */
+    --arkcode-agents-settings-page-surface: #f4f6fa;
+    --arkcode-agents-settings-card-surface: #ffffff;
+    --arkcode-agents-settings-nav-surface: #edf0f6;
+    --arkcode-agents-settings-line: #d7dbe6;
+    --arkcode-agents-settings-control-border: #d7dbe6;
+}
+
+/* The same card-over-page order in dark: #252526 over the editor #1e1e1e, with a 1.3:1 line. */
+:is(.arkcode-agents-settings-page, .arkcode-agents-settings-dialog)[data-arkcode-agents-theme="dark"] {
+    --arkcode-agents-settings-page-surface: var(--theia-editor-background);
+    --arkcode-agents-settings-card-surface: var(--theia-editorWidget-background, #252526);
+    --arkcode-agents-settings-nav-surface: var(--theia-sideBar-background, #252526);
+    --arkcode-agents-settings-line: #373737;
+    --arkcode-agents-settings-control-border: var(--arkcode-agents-border-control);
+}
+
+/* Dialog and composer roots inside a light surface inherit the same metadata roles. */
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog)[data-arkcode-agents-theme="light"]
+    :is(.arkcode-agents-composer, .arkcode-agents-dialog, .arkcode-agents-settings-dialog) {
+    --arkcode-agents-text-muted: #4d4d4d;
+    --arkcode-agents-text-secondary: #616161;
+    --arkcode-agents-text-faint: #6b6b6b;
+    --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
+}
+
+/* The composer surface is the Web's #f7f8fc panel in both themes. */
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog)[data-arkcode-agents-theme="light"]
+    :is(.arkcode-agents-composer, .arkcode-agents-dialog, .arkcode-agents-settings-dialog) {
+    --arkcode-agents-text-muted: #4d4d4d;
+    --arkcode-agents-text-secondary: #616161;
+    --arkcode-agents-text-faint: #6b6b6b;
+    --arkcode-agents-composer-surface: var(--arkcode-agents-surface-2);
+}
+
+/* Dark surfaces keep the Web dark stop fill and a darker code block behind accent text. */
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog,
+    .arkcode-agents-composer)[data-arkcode-agents-theme="dark"] {
+    --arkcode-agents-stop-surface: #a93649;
+    --arkcode-agents-markdown-code-surface: #2a2a2a;
+    --arkcode-agents-composer-shadow: 0 8px 24px rgba(0, 0, 0, .32);
+    --arkcode-agents-sticky-shadow: 0 8px 22px rgba(0, 0, 0, .45);
+}
+
+/* Dialog and composer roots inside a dark surface inherit the same dark fills; the composer
+   declares its own base tokens, so the dark values must reach it through a descendant selector. */
+:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+    .arkcode-agents-session-list, .arkcode-agents-settings-page,
+    .arkcode-agents-settings-dialog, .arkcode-agents-dialog)[data-arkcode-agents-theme="dark"]
+    :is(.arkcode-agents-composer, .arkcode-agents-dialog, .arkcode-agents-settings-dialog) {
+    --arkcode-agents-stop-surface: #a93649;
+    --arkcode-agents-markdown-code-surface: #2a2a2a;
+    --arkcode-agents-composer-shadow: 0 18px 44px rgba(0, 0, 0, .42);
+    --arkcode-agents-sticky-shadow: 0 8px 22px rgba(0, 0, 0, .45);
+    --arkcode-agents-shadow-menu: 0 18px 50px rgba(0, 0, 0, .46);
+}
+
+/* The well surface is the one token whose direction differs between the themes. */
+:is(.arkcode-agents-conversation[data-arkcode-agents-theme="light"],
+    .arkcode-agents-session-list[data-arkcode-agents-theme="light"],
+    .arkcode-agents-settings-page[data-arkcode-agents-theme="light"],
+    .arkcode-agents-settings-dialog[data-arkcode-agents-theme="light"]) {
+    --arkcode-agents-surface-well: color-mix(in srgb, #000 3%, var(--theia-editor-background));
+}

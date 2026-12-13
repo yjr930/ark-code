@@ -1,13 +1,28 @@
 import type { AgentsFileLink } from '../platform';
+import {
+    FILE_LINK_KIND_ATTRIBUTE,
+    FILE_LINK_MAX_PATH,
+    FILE_LINK_PATH_ATTRIBUTE,
+    fileLinkTokens
+} from '../../common/file-link-rules';
 
 /**
  * File paths in rendered Markdown become links only after the host confirms that the file exists.
- * The rules below mirror the Web UI: absolute paths, relative paths that contain a separator, and
- * a known file extension. Everything else stays plain text.
+ * The candidate rules and the attribute names come from `common/file-link-rules`, which the Web UI
+ * shares, so both surfaces recognize the same spans and publish the same markup.
  */
 
-/** Longer spans are prose, logs or pasted dumps; they never become links. */
-export const FILE_LINK_MAX_PATH = 400;
+/** Candidate rules and shared markup constants; re-exported for the Markdown renderer. */
+export {
+    FILE_LINK_ATTRIBUTE,
+    FILE_LINK_MAX_PATH,
+    FILE_LINK_PATH_ATTRIBUTE,
+    fileLinkTokens,
+    isFilePathCandidate,
+    localFileHref,
+    stripFileLineReference
+} from '../../common/file-link-rules';
+
 /** A confirmed resolution stays usable for a day; the cache lives in memory only. */
 export const FILE_LINK_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** An unresolved path is retried sooner, so a file created later still becomes a link. */
@@ -17,110 +32,20 @@ export const FILE_LINK_BATCH_SIZE = 32;
 export const FILE_LINK_CONCURRENCY = 2;
 /** Upper bound of cached resolutions; the oldest entry leaves the cache first. */
 export const FILE_LINK_CACHE_LIMIT = 2048;
-/** A single Text node longer than this is not tokenized; no path spans such a node. */
-export const FILE_LINK_SCAN_LIMIT = 20_000;
 /** Scanner margin around the viewport, matching the Web UI. */
 export const FILE_LINK_NEARBY_MARGIN = '200px';
-
-const FILE_EXTENSIONS = new Set([
-    'ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'json', 'jsonc', 'json5', 'map',
-    'md', 'mdx', 'markdown', 'txt', 'log', 'csv', 'tsv', 'xml', 'yml', 'yaml', 'toml', 'ini',
-    'conf', 'cfg', 'env', 'properties', 'lock', 'css', 'scss', 'sass', 'less', 'styl',
-    'html', 'htm', 'vue', 'svelte', 'astro', 'py', 'pyi', 'ipynb', 'rb', 'go', 'rs', 'java',
-    'kt', 'kts', 'scala', 'swift', 'php', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'm', 'mm',
-    'lua', 'pl', 'r', 'sql', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'bat', 'cmd', 'gradle',
-    'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'tif', 'tiff', 'avif', 'pdf',
-    'zip', 'tar', 'gz', 'tgz', 'rar', '7z', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'wasm',
-    'proto', 'graphql', 'gql', 'prisma', 'tmpl', 'hbs', 'ejs', 'pug', 'patch', 'diff'
-]);
-
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
-const SCHEME = /^[a-z][a-z\d+.-]*:/i;
-const WINDOWS_ABSOLUTE = /^[a-z]:[\\/]/i;
-const DOMAIN = /^(?:www\.|[\w.-]+\.(?:com|org|net|io|dev|edu|gov)(?:\/|$))/i;
-/** Token separators of bare prose. Quotes and brackets bound a path instead of belonging to it. */
-const DELIMITERS = /[\s<>"'`()[\]{}，。；！？、：“”‘’「」《》,;!?]/u;
-const TRAILING_PUNCTUATION = /[.:;,]+$/;
-
-export interface FileLinkToken {
-    start: number;
-    end: number;
-    input: string;
-}
 
 export interface FileLinkResolution {
     input: string;
     path: string;
     type: 'file' | 'directory';
+    /** Host path of the resolved file, present when the host resolves inside its Workspace. */
+    absolutePath?: string;
 }
 
 export type FileLinkTransport = (paths: readonly string[], basePath: string | undefined) => Promise<{ links: readonly AgentsFileLink[] }>;
 export type FileLinkListener = (result: FileLinkResolution | undefined) => void;
 export type CancelFileLinkLookup = () => void;
-
-/** Drop a `:12`, `:12:3` or `#L12` line reference, which points into a file instead of naming it. */
-export function stripFileLineReference(value: string): string {
-    return value.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, '');
-}
-
-/** The path ends in a known file extension. */
-export function hasKnownFileExtension(value: string): boolean {
-    const match = /\.([a-z][a-z\d]{0,9})$/i.exec(stripFileLineReference(value));
-    return Boolean(match && FILE_EXTENSIONS.has(match[1].toLowerCase()));
-}
-
-/**
- * A single span is a file path when it is absolute, or relative and contains a separator, and it
- * ends in a known extension. URLs, link fragments, e-mail addresses and over-long spans never pass.
- * Inline code may contain spaces; bare prose may not, because a space ends an unquoted path.
- */
-export function isFilePathCandidate(value: string, inlineCode = false): boolean {
-    const text = value.trim();
-    if (!text || text.length > FILE_LINK_MAX_PATH) return false;
-    if (CONTROL_CHARACTERS.test(text) || text.includes('://') || text.startsWith('//')) return false;
-    if (DOMAIN.test(text) || text.startsWith('#')) return false;
-    if (SCHEME.test(text) && !WINDOWS_ABSOLUTE.test(text)) return false;
-    if (text.includes('@')) return false;
-    if (/[<>|"]/.test(text)) return false;
-    if (!inlineCode && /\s/.test(text)) return false;
-    const absolute = WINDOWS_ABSOLUTE.test(text) || /^\\\\/.test(text) || text.startsWith('/') || text.startsWith('\\');
-    const separated = text.includes('/') || text.includes('\\');
-    if (!absolute && !separated) return false;
-    return hasKnownFileExtension(text);
-}
-
-/** Tokenize one Text node. Inline code first tries the whole span, then the prose rules. */
-export function fileLinkTokens(text: string, inlineCode = false): FileLinkToken[] {
-    if (!text || text.length > FILE_LINK_SCAN_LIMIT) return [];
-    if (inlineCode) {
-        const value = text.trim();
-        if (isFilePathCandidate(value, true)) {
-            const start = text.indexOf(value);
-            return [{ start, end: start + value.length, input: stripFileLineReference(value) }];
-        }
-    }
-    const tokens: FileLinkToken[] = [];
-    let start = -1;
-    for (let index = 0; index <= text.length; index += 1) {
-        const character = index < text.length ? text[index] : ' ';
-        if (!DELIMITERS.test(character)) {
-            if (start < 0) start = index;
-            continue;
-        }
-        if (start >= 0) {
-            pushToken(tokens, text, start, index);
-            start = -1;
-        }
-    }
-    return tokens;
-}
-
-function pushToken(tokens: FileLinkToken[], text: string, from: number, to: number): void {
-    // A sentence continues after the path, so trailing punctuation belongs to the prose.
-    const value = text.slice(from, to).replace(TRAILING_PUNCTUATION, '');
-    if (!value || !isFilePathCandidate(value)) return;
-    tokens.push({ start: from, end: from + value.length, input: stripFileLineReference(value) });
-}
 
 interface PendingLookup {
     key: string;
@@ -238,7 +163,12 @@ export class FileLinkResolver {
         const resolvedAt = this.now();
         for (const entry of batch) {
             const match = byInput.get(entry.input);
-            const result = match ? { input: match.input, path: match.path, type: match.type } : undefined;
+            const result: FileLinkResolution | undefined = match ? {
+                input: match.input,
+                path: match.path,
+                type: match.type,
+                ...(match.absolutePath ? { absolutePath: match.absolutePath } : {})
+            } : undefined;
             this.remember(entry.key, result, resolvedAt);
             for (const listener of [...entry.listeners]) {
                 entry.listeners.delete(listener);
@@ -271,9 +201,12 @@ export function clearFileLinks(): void {
 }
 
 export interface FileLinkEnhanceOptions {
-    /** Directory that relative paths resolve against, as a Workspace-relative path. */
+    /**
+     * Directory that relative paths resolve against: a Workspace-relative directory, or an absolute
+     * directory inside the Workspace.
+     */
     basePath?: string;
-    onOpen: (path: string) => void;
+    onOpen: (resolution: FileLinkResolution) => void;
 }
 
 /** Blocks that hold their own text; scanning them keeps off-screen content untouched. */
@@ -329,11 +262,13 @@ export function enhanceFileLinks(root: HTMLElement, options: FileLinkEnhanceOpti
             const anchor = document.createElement('a');
             anchor.className = 'arkcode-agents-file-path';
             anchor.dataset.arkcodeFileLink = 'true';
+            anchor.setAttribute(FILE_LINK_PATH_ATTRIBUTE, resolution.path);
+            anchor.setAttribute(FILE_LINK_KIND_ATTRIBUTE, resolution.type);
             anchor.setAttribute('role', 'link');
             anchor.tabIndex = 0;
             anchor.title = `Open ${resolution.path}`;
             anchor.textContent = target.data;
-            const open = (): void => options.onOpen(resolution.path);
+            const open = (): void => options.onOpen(resolution);
             anchor.addEventListener('click', event => {
                 event.preventDefault();
                 event.stopPropagation();

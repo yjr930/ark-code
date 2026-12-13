@@ -22,6 +22,7 @@ import type {
     GlobalMemorySettingsResponse,
     GlobalSettings,
     McpBrowserStatus,
+    McpServersResponse,
     MemoryConfirmation,
     MemoryDraft,
     MemoryEntry,
@@ -213,6 +214,8 @@ export interface AgentsClientState {
     approvalSettings?: ApprovalSettingsView;
     providerPlugins?: ProviderPluginsResponse;
     mcpBrowser?: McpBrowserStatus;
+    /** MCP servers of the bound workspace; every reader shares this list. */
+    mcpServers?: McpServersResponse;
     systemPrompt?: SystemPromptPreview;
     /** Global cache retention the settings page edits; a Session may override it. */
     cacheRetentionDefault?: CacheRetentionValue;
@@ -289,6 +292,8 @@ export class AgentsClientStore {
     /** Cancels the remaining work of a prefetch pass when the workspace or the store changes. */
     private prefetchGeneration = 0;
     private prefetching = false;
+    /** Probe every caller shares while it runs; the settings section and the composer read it once. */
+    private mcpServersRequest?: Promise<McpServersResponse>;
 
     constructor(service: AgentsService, storage?: AgentsUiPlatform['storage']) {
         this.service = service;
@@ -858,13 +863,17 @@ export class AgentsClientStore {
         await this.ensureDraftSessions();
         await this.ensureViewedSessions();
         const state = await this.service.getState();
+        const workspace = state.runtime.workspace ?? undefined;
+        // Server definitions come from the workspace configuration, so another workspace reads them again.
+        const workspaceChanged = workspace?.id !== this.state.workspace?.id;
         this.state = {
             ...this.state,
             sessions: state.sessions,
             groups: state.groups ?? [],
-            workspace: state.runtime.workspace ?? undefined,
+            workspace,
             settings: state.settings,
-            sessionsLoaded: true
+            sessionsLoaded: true,
+            mcpServers: workspaceChanged ? undefined : this.state.mcpServers
         };
         // The cached snapshots of the workspace are read before the shell reopens a Session, so the
         // reopen renders the cached conversation and the service snapshot replaces it.
@@ -1301,6 +1310,8 @@ export class AgentsClientStore {
     /** Reloads skills, extensions and MCP servers of an idle session. */
     async reloadSession(sessionId: string): Promise<void> {
         await this.run(sessionId, () => this.service.reloadSession(sessionId));
+        // The reload reads the MCP configuration again, so the shared list is fetched on the next read.
+        this.update({ mcpServers: undefined });
     }
 
     async autonameSession(sessionId: string): Promise<void> {
@@ -1584,6 +1595,29 @@ export class AgentsClientStore {
         const result = await this.runGlobal(() => this.service.deleteProviderInstance(providerId));
         this.update({ settings: result.global });
         await this.loadProviderPlugins();
+    }
+
+    // ----- MCP servers --------------------------------------------------
+
+    /**
+     * Reads the MCP servers of the bound workspace once per caller wave.
+     * A caller that arrives while the probe runs shares it, so the settings section and the
+     * composer never start a second probe; a failed probe keeps the previous list and rethrows.
+     */
+    async refreshMcpServers(): Promise<McpServersResponse> {
+        const pending = this.mcpServersRequest;
+        if (pending) return pending;
+        const request = (async (): Promise<McpServersResponse> => {
+            try {
+                const mcpServers = await this.runGlobal(() => this.service.listMcpServers());
+                this.update({ mcpServers });
+                return mcpServers;
+            } finally {
+                this.mcpServersRequest = undefined;
+            }
+        })();
+        this.mcpServersRequest = request;
+        return request;
     }
 
     // ----- MCP browser --------------------------------------------------

@@ -1954,7 +1954,7 @@ function ideServiceApiRejection(manifest, context) {
 //
 // The platform feed helpers select agent-service and agent-web releases; they reject the ide
 // component in both the feed index and the archive naming rules. This reader applies the same
-// rules to arckode-ide-<version>-<platform>-<arch> archives and the ide-<version> GitHub tag.
+// rules to arkcode-ide-<version>-<platform>-<arch> archives and the ide-<version> GitHub tag.
 // ---------------------------------------------------------------------------------------------
 
 async function fetchFeedText(url, { headers = {}, allowHttp = true, timeoutMilliseconds = 30000 } = {}) {
@@ -2104,8 +2104,8 @@ async function listIdeFeedVersions(feed) {
 
 function ideArchiveNames(version, triple) {
     return [
-        `arckode-ide-${version}-${triple.platform}-${triple.architecture}.zip`,
-        `arckode-ide-${version}-${triple.platform}-${triple.architecture}.tar.gz`
+        `arkcode-ide-${version}-${triple.platform}-${triple.architecture}.zip`,
+        `arkcode-ide-${version}-${triple.platform}-${triple.architecture}.tar.gz`
     ];
 }
 

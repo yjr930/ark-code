@@ -11,13 +11,14 @@ export const MarkdownLineBreaksContext = createContext(true);
 const pageScopedHtmlTags = ["style", "script", "link", "meta", "base", "iframe", "form", "object", "embed"];
 const pageScopedHtmlSelector = pageScopedHtmlTags.join(", ");
 
-export function Markdown({ source, className = "", resolveImage, onImageOpen, fileBasePath = "" }: { source: string; className?: string; resolveImage?: (source: string) => string; onImageOpen?: (source: string, alt: string) => void; fileBasePath?: string }) {
+export function Markdown({ source, className = "", resolveImage, onImageOpen, fileBasePath }: { source: string; className?: string; resolveImage?: (source: string) => string; onImageOpen?: (source: string, alt: string) => void; fileBasePath?: string }) {
   const markdownLineBreaks = useContext(MarkdownLineBreaksContext);
   const fileLinks = useContext(FileLinksContext);
   const workspaceId = fileLinks?.workspaceId;
   const workspacePath = fileLinks?.workspacePath;
+  const resolvedBasePath = fileBasePath ?? fileLinks?.basePath ?? "";
   const article = useRef<HTMLElement>(null);
-  const html = useMemo(() => {
+  const computedHtml = useMemo(() => {
     const resolveImageSource = resolveImage ?? (workspaceId && workspacePath ? (value: string) => workspaceImageUrl(value, workspaceId, workspacePath) : undefined);
     const parsed = new DOMParser().parseFromString(marked.parse(source, { async: false, breaks: markdownLineBreaks }) as string, "text/html");
     for (const element of parsed.querySelectorAll(pageScopedHtmlSelector)) element.replaceWith(parsed.createTextNode(element.textContent || ""));
@@ -42,15 +43,21 @@ export function Markdown({ source, className = "", resolveImage, onImageOpen, fi
     }
     return document.body.innerHTML;
   }, [source, resolveImage, workspaceId, workspacePath, markdownLineBreaks]);
+  // Rewriting the article clears the user's text selection and deletes the injected file-link anchors.
+  // React compares the dangerouslySetInnerHTML prop object by identity and rewrites the article when that
+  // identity changes, so reuse the previous string and object while the rendered html has the same content.
+  const previousHtml = useRef(computedHtml);
+  const html = computedHtml === previousHtml.current ? previousHtml.current : (previousHtml.current = computedHtml);
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
 
   useEffect(() => {
-    if (article.current && fileLinks?.workspaceId) return enhanceFileLinks(article.current, fileLinks.workspaceId, fileBasePath);
-  }, [source, html, fileLinks?.workspaceId, fileBasePath]);
+    if (article.current && fileLinks?.workspaceId) return enhanceFileLinks(article.current, fileLinks.workspaceId, resolvedBasePath);
+  }, [source, html, fileLinks?.workspaceId, resolvedBasePath]);
 
   function openImage(event: MouseEvent<HTMLElement>) {
     if (!onImageOpen || !(event.target instanceof HTMLImageElement)) return;
     onImageOpen(event.target.src, event.target.alt || "Image");
   }
 
-  return <article key={JSON.stringify([fileLinks?.workspaceId, fileBasePath])} ref={article} className={`markdown-body ${className}`.trim()} onClick={openImage} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <article key={JSON.stringify([fileLinks?.workspaceId, resolvedBasePath])} ref={article} className={`markdown-body ${className}`.trim()} onClick={openImage} dangerouslySetInnerHTML={innerHtml} />;
 }

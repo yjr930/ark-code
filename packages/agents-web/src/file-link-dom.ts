@@ -1,6 +1,7 @@
 import { api } from "./api";
 import { fileLocation } from "./permalinks";
 import { cacheResolvedFileLinks, readPersistedFileLinks } from "./session-cache";
+import { FILE_LINK_ATTRIBUTE, FILE_LINK_KIND_ATTRIBUTE, FILE_LINK_PATH_ATTRIBUTE } from "../../agents/src/common/file-link-rules";
 import { deferFileLinks, FILE_LINK_DELAY_MS, FileLinkResolver, FileLinkWorkQueue, FileLinkTextSnapshot, localFileHref, type CancelFileLinkWork, type FilePathToken, type ResolvedFileLink } from "./file-links";
 
 const resolver = new FileLinkResolver((workspaceId, paths, basePath) => api.resolveFileLinks(workspaceId, paths, basePath), { persist: (links) => cacheResolvedFileLinks(links) });
@@ -48,6 +49,7 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
   const pending = new Set<CancelFileLinkWork>();
   const writes = new Set<CancelFileLinkWork>();
   let cursor: Node | null = article.firstChild;
+  let restarts = 0;
   let text: TextScan | undefined;
   let anchorScan: { anchor: HTMLAnchorElement; cursor: Node | null } | undefined;
   const valid = (node: Node) => !cancelled && article.isConnected && node.isConnected && article.contains(node);
@@ -68,7 +70,9 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
   }
   function setLink(anchor: HTMLAnchorElement, result: ResolvedFileLink) {
     anchor.href = fileLocation(workspaceId, result.path, result.type);
-    anchor.dataset.arkcodeFileLink = "true";
+    anchor.setAttribute(FILE_LINK_ATTRIBUTE, "true");
+    anchor.setAttribute(FILE_LINK_PATH_ATTRIBUTE, result.path);
+    anchor.setAttribute(FILE_LINK_KIND_ATTRIBUTE, result.type);
     anchor.target = "_self";
     anchor.rel = "noreferrer noopener";
   }
@@ -177,7 +181,17 @@ export function enhanceFileLinks(article: HTMLElement, workspaceId: string, base
     // Bound both element traversal and text matching; a giant Text node uses many steps.
     for (let count = 0; cursor && count < 16; count += 1) {
       const node = cursor;
-      if (!valid(node)) { cursor = null; break; }
+      if (!valid(node)) {
+        // React may replace the article content after this effect ran; restart the scan a bounded number of times.
+        if (article.isConnected && restarts < 3 && article.firstChild) {
+          restarts += 1;
+          anchorScan = undefined;
+          cursor = article.firstChild;
+          continue;
+        }
+        cursor = null;
+        break;
+      }
       if (node instanceof HTMLElement && node.tagName === "A") {
         cursor = advance(node, true);
         if (!node.dataset.arkcodeLink && !node.dataset.arkcodeFileLink && localFileHref(node.getAttribute("href") || "")) {
