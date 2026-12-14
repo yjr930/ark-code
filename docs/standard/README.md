@@ -17,6 +17,8 @@
 
 只改文档的改动不进入阶段 2 到阶段 4，直接提交并推送到 main，提交信息用 `docs: <说明>`。该类改动也可以留着与下一次 prerelease 的提交一起进入 main。
 
+- 改动代码或执行发布工作的会话，在开始之前必须读本节。本节与其他说明冲突时以本节为准，两个 `AGENTS.md` 文件只承载入口说明与不可协商的规则。
+
 ### 术语
 
 - 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。源码方式没有安装目录，也没有组件注册表。
@@ -39,6 +41,8 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - 发起方式：改动代码后自动执行到本阶段。
 - 修改代码，然后运行包级检查与构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。
 - 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `versions/<label>` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
+- 源码改动只能通过新快照进入正在运行的实例，`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换。会话本身运行在这个 IDE 内部，停止或重启实例会结束会话，因此验证路径交给操作者，即先执行 `build --label <label>`，再执行 `start <label>`，或者执行 `preview` 命令。
+- `versions/<label>/lib` 是 `app/lib` 的副本，`versions/<label>/node_modules` 是指向 `app/node_modules` 的符号链接。`packages/*` 的构建产物由所有快照共享，`app/lib` 的构建产物属于该快照，因此改动涉及 `app/lib` 产物时需要重新构建快照，改动只涉及 `packages/*` 时需要执行该包的构建。
 - 本阶段不执行 `git commit`，也不执行 `git push`。
 
 ### 阶段 2 preview
@@ -52,6 +56,7 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - 发起方式：操作者主动发起。
 - 生成开发版本号之前，先读取本次要递增的组件的正式版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
+- 版本号由脚本推导，会话不向操作者询问版本号的选取方式。不带 `--bump` 的 `prerelease` 递增开发迭代号，所以 `0.8.0-dev.7` 变成 `0.8.0-dev.8`，`--bump` 与 `--label` 只在操作者明确要求移动核心版本号或指定标签时使用。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
 - 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的产物，然后提交并推送到 main。
 - IDE 的产物是 `versions/<label>` 快照。构建该快照时同时完成 latest 与 backup 的角色轮换。
