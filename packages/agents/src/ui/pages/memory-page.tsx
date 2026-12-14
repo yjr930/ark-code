@@ -15,12 +15,7 @@ export interface AgentsMemoryPageProps {
     client: AgentsClientStore;
     /** Proposal the shell asks to review, for example from a `memory_propose` result. */
     proposalId?: string;
-    /** Notebook selection the user saved; the draft form starts with this text. */
-    draftText?: string;
     onReviewProposal(proposalId?: string): void;
-    /** The draft form adopted the Notebook text, so the shell clears it. */
-    onDraftTextUsed(): void;
-    onOpenNotebook(): void;
     /** The Memory page opened a session message as the source of an entry. */
     onShowSession?(): void;
 }
@@ -89,17 +84,6 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
             active = false;
         };
     }, [loadAll]);
-
-    // A Notebook selection arrives as text and becomes a new draft; the shell clears the text after use.
-    React.useEffect(() => {
-        if (props.draftText === undefined) {
-            return;
-        }
-        setEditor({ kind: 'create', body: props.draftText });
-        setFailure(undefined);
-        setNotice(undefined);
-        props.onDraftTextUsed();
-    }, [props.draftText]);
 
     // The shell asks for a proposal review, which replaces an open form.
     React.useEffect(() => {
@@ -243,7 +227,6 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                             enabled={enabled}
                             onChanged={() => void props.client.loadMemory().catch(() => undefined)}
                             onClose={() => props.onReviewProposal(undefined)}
-                            onOpenNotebook={props.onOpenNotebook}
                             onShowSession={props.onShowSession}
                         />
                         : editor && editor.kind !== 'delete' && <MemoryEntryEditor
@@ -348,7 +331,7 @@ export function AgentsMemoryPage(props: AgentsMemoryPageProps): React.ReactEleme
                                             {entry.changeReason && <span title={entry.changeReason}>Last change: {entry.changeReason}</span>}
                                         </div>
                                     </details>
-                                    <MemorySourceNote source={entry.source} onShowSession={props.onShowSession} onOpenNotebook={props.onOpenNotebook} />
+                                    <MemorySourceNote source={entry.source} onShowSession={props.onShowSession} />
                                     <div className="arkcode-agents-memory-entry-actions">
                                         <button type="button" className="arkcode-agents-secondary-button" disabled={busy || formOpen} onClick={() => {
                                             setFailure(undefined);

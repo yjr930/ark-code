@@ -36,7 +36,6 @@ import type {
     ModelPresetSettings,
     ModelPresetsResponse,
     ModelSpeed,
-    NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
     ProviderInstanceCreateResult,
@@ -178,8 +177,6 @@ export const AGENT_COMMANDS = [
     'saveMemorySettings',
     'getWorkspaceMemorySettings',
     'saveWorkspaceMemorySettings',
-    'getNotebook',
-    'saveNotebook',
     'listWorkspaceFiles',
     'readWorkspaceFile',
     'readWorkspaceImage',
@@ -453,7 +450,7 @@ export interface AgentsService {
     /** Starts or stops the component change pump that feeds the `components` and `componentJob` frames. */
     setComponentsWatch(active: boolean): Promise<void>;
 
-    // ----- Memory and notebook -------------------------------------------
+    // ----- Memory ---------------------------------------------------------
 
     loadMemory(): Promise<MemorySnapshot>;
     getMemoryProposal(proposalId: string): Promise<MemoryProposalReview>;
@@ -468,8 +465,6 @@ export interface AgentsService {
     saveMemorySettings(patch: Partial<MemorySettings>): Promise<GlobalMemorySettingsResponse>;
     getWorkspaceMemorySettings(): Promise<WorkspaceMemorySettingsResponse>;
     saveWorkspaceMemorySettings(patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse>;
-    getNotebook(): Promise<NotebookContent>;
-    saveNotebook(content: string): Promise<NotebookContent>;
 
     // ----- Workspaces and files ------------------------------------------
 

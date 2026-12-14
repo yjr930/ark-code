@@ -57,7 +57,6 @@ import type {
     ModelPreferences,
     ModelPresetSettings,
     ModelPresetsResponse,
-    NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
     ProviderInstanceCreateResult,
@@ -789,7 +788,7 @@ export class AgentsBackendService implements AgentsService {
         this.stopComponentsWatch();
     }
 
-    // ----- Memory and notebook -----------------------------------------------------
+    // ----- Memory ----------------------------------------------------------------
 
     loadMemory(): Promise<MemorySnapshot> {
         return this.api().loadMemory(this.boundWorkspaceId());
@@ -837,14 +836,6 @@ export class AgentsBackendService implements AgentsService {
 
     saveWorkspaceMemorySettings(patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse> {
         return this.api().saveWorkspaceMemorySettings(this.boundWorkspaceId(), patch);
-    }
-
-    getNotebook(): Promise<NotebookContent> {
-        return this.api().getNotebook(this.boundWorkspaceId());
-    }
-
-    saveNotebook(content: string): Promise<NotebookContent> {
-        return this.api().saveNotebook(this.boundWorkspaceId(), content);
     }
 
     // ----- Workspace files -------------------------------------------------------

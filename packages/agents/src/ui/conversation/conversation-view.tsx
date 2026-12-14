@@ -948,15 +948,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 <p title={rollback.draft || undefined}>{rollback.draft.trim() ? rollback.draft : 'The latest message was removed from this conversation.'}</p>
             </div>
             <div className="arkcode-agents-rollback-actions">
-                {Boolean(rollback.draft.trim()) && <button
-                    type="button"
-                    className="arkcode-agents-secondary-button"
-                    disabled={Boolean(branchBusy)}
-                    onClick={() => {
-                        void restoreComposerDraft(rollback.draft)
-                            .then(() => client.notify('The rolled back message is back in the composer.', sessionId));
-                    }}
-                >Use draft</button>}
                 <button type="button" className="arkcode-agents-secondary-button" disabled={Boolean(branchBusy)} onClick={restoreRolledBackMessage}>Restore message</button>
             </div>
         </div>}

@@ -15,7 +15,6 @@ export interface MemoryProposalReviewProps {
     /** Reloads the Memory snapshot of the shell after a confirmation or a dismissal. */
     onChanged(): void;
     onClose(): void;
-    onOpenNotebook(): void;
     onShowSession?(): void;
 }
 
@@ -175,7 +174,7 @@ export function MemoryProposalReview(props: MemoryProposalReviewProps): React.Re
             <button type="button" className="arkcode-agents-secondary-button" onClick={reloadDetails}>Retry</button>
         </div>}
         {detail && <>
-            <MemorySourceNote source={detail.proposal.source} onShowSession={props.onShowSession} onOpenNotebook={props.onOpenNotebook} />
+            <MemorySourceNote source={detail.proposal.source} onShowSession={props.onShowSession} />
             {detail.proposal.status !== 'pending'
                 ? <p className="arkcode-agents-memory-message" role="status">
                     <AgentsIcon name="check" size={14} />

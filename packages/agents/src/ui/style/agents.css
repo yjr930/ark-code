@@ -2709,8 +2709,7 @@
 .arkcode-agents-memory-badge,
 .arkcode-agents-settings-badge,
 .arkcode-agents-approval-meta,
-.arkcode-agents-tool-status,
-.arkcode-agents-notebook-status {
+.arkcode-agents-tool-status {
     font-variant-numeric: tabular-nums;
 }
 

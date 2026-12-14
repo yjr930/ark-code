@@ -9,7 +9,7 @@ export type { MemorySettings, WorkspaceMemorySettings } from "./memory-settings.
 export type MemoryType = "user" | "feedback" | "project" | "reference";
 export type MemoryStatus = "active" | "review" | "archived";
 export type MemoryMessageSource = { kind: "message"; link: string; entryId: string; sessionId: string };
-export type MemorySource = MemoryMessageSource | { kind: "manual" | "notebook" } | { kind: "external"; url: string };
+export type MemorySource = MemoryMessageSource | { kind: "manual" } | { kind: "external"; url: string };
 export interface MemoryDraft {
   type: MemoryType;
   title: string;
@@ -19,7 +19,6 @@ export interface MemoryDraft {
   pinned: boolean;
   reviewAfter?: string | null;
   sourceUrl?: string | null;
-  fromNotebook?: boolean;
 }
 export interface MemoryEntry extends Pick<MemoryDraft, "type" | "title" | "summary" | "body" | "tags" | "pinned"> {
   id: string;
@@ -124,14 +123,14 @@ function source(value: unknown): MemorySource {
   const input = object(value);
   if (input.kind === "message") return messageSource(input);
   if (input.kind === "external") return { kind: "external", url: externalUrl(input.url) };
-  if (input.kind === "manual" || input.kind === "notebook") return { kind: input.kind };
+  if (input.kind === "manual") return { kind: "manual" };
   throw error(400, "Invalid Memory source");
 }
 function draft(value: unknown): MemoryDraft {
   const input = object(value);
-  const { type, pinned, tags, body, reviewAfter, sourceUrl, fromNotebook } = input;
+  const { type, pinned, tags, body, reviewAfter, sourceUrl } = input;
   if (type !== "user" && type !== "feedback" && type !== "project" && type !== "reference") throw error(400, "Invalid Memory type");
-  if (typeof pinned !== "boolean" || (fromNotebook !== undefined && typeof fromNotebook !== "boolean")) throw error(400, "Invalid Memory draft flags");
+  if (typeof pinned !== "boolean") throw error(400, "Invalid Memory draft flags");
   if (!Array.isArray(tags) || tags.length > 12) throw error(400, "Memory tags must be a list of up to 12 tags");
   if (typeof body !== "string" || !body.trim() || body.includes("\0")) throw error(400, "Memory body must be nonempty text");
   if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) throw error(413, "Memory body exceeds 8 KiB of UTF-8 text");
@@ -142,12 +141,10 @@ function draft(value: unknown): MemoryDraft {
     tags: [...new Set(tags.map((tag) => requiredText(tag, "tag", 40)))],
     ...(reviewAfter !== undefined ? { reviewAfter: reviewAfter === null ? null : isoDate(reviewAfter) } : {}),
     ...(sourceUrl !== undefined ? { sourceUrl: sourceUrl === null ? null : externalUrl(sourceUrl) } : {}),
-    ...(fromNotebook !== undefined ? { fromNotebook } : {}),
   };
 }
 function draftSource(value: MemoryDraft, previous: MemorySource = { kind: "manual" }): MemorySource {
   if (value.sourceUrl) return { kind: "external", url: value.sourceUrl };
-  if (value.fromNotebook) return { kind: "notebook" };
   return value.sourceUrl === null && previous.kind === "external" ? { kind: "manual" } : previous;
 }
 function content({ type, title, summary, body, tags, pinned }: MemoryDraft) {
@@ -223,7 +220,18 @@ function decodeStore(input: unknown): Store {
   }
   // Even an empty overrides object is authoritative. A v1 file without it has two explicit flags.
   const overrides = Object.hasOwn(data, "overrides") ? validateMemorySettingsPatch(data.overrides) : { enabled, autoIndex };
-  return { overrides, entries, proposals };
+  // Stored Memory files may contain legacy notebook sources; read them as manual entries.
+  const entriesList = entries.map((raw: unknown) => {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const entry = raw as Record<string, unknown>;
+      const entrySource = entry.source;
+      if (entrySource && typeof entrySource === "object" && !Array.isArray(entrySource) && (entrySource as Record<string, unknown>).kind === "notebook") {
+        return { ...entry, source: { kind: "manual" } };
+      }
+    }
+    return raw;
+  });
+  return { overrides, entries: entriesList as MemoryEntry[], proposals };
 }
 function validateStoreContent(data: Store): void {
   for (const raw of data.entries) {

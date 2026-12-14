@@ -1,8 +1,8 @@
 /*
  * Parity layer: the standalone pages of the desktop shell.
- * Memory and Notebook start from `.arkcode-agents-settings-page`, which supplies the palette,
- * the typography and the two-row page frame; the rules below add the page header, the Memory
- * panels and the Notebook editor.
+ * Memory starts from `.arkcode-agents-settings-page`, which supplies the palette,
+ * the typography and the two-row page frame; the rules below add the page header and the Memory
+ * panels.
  * Section I of the visual spec. Every length, color and font size references a shared token;
  * this file declares no tokens of its own.
  */
@@ -901,87 +901,6 @@
     overflow-wrap: anywhere;
 }
 
-/* ----- notebook page ----------------------------------------------------- */
-
-.arkcode-agents-settings-page.arkcode-agents-notebook-page {
-    display: flex;
-    flex-direction: column;
-}
-
-/* The status keeps one right-aligned 76 px column, so the head does not move between saves. */
-.arkcode-agents-notebook-status {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: flex-end;
-    min-width: 76px;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-dense);
-    line-height: var(--arkcode-agents-line-dense);
-    text-align: right;
-    white-space: nowrap;
-}
-
-.arkcode-agents-notebook-status.is-failed {
-    color: var(--arkcode-agents-text-danger);
-}
-
-.arkcode-agents-notebook-error {
-    margin: var(--arkcode-agents-space-md) var(--arkcode-agents-space-2xl) 0;
-    padding: var(--arkcode-agents-space-md);
-    display: flex;
-    align-items: center;
-    gap: var(--arkcode-agents-space-md);
-    color: var(--arkcode-agents-text-danger);
-    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-danger);
-    border-radius: var(--arkcode-agents-radius-medium);
-    background: color-mix(in srgb, var(--arkcode-agents-text-danger) 8%, var(--arkcode-agents-settings-card-surface));
-    font-size: var(--arkcode-agents-font-body);
-    line-height: var(--arkcode-agents-line-body);
-}
-
-/* The editor is a centred 780 px paper; the page inset stays 24 px around it. */
-.arkcode-agents-notebook-editor {
-    flex: 1;
-    min-height: 0;
-    padding: var(--arkcode-agents-space-2xl);
-    display: flex;
-    justify-content: center;
-    overflow: hidden;
-}
-
-.arkcode-agents-notebook-editor > textarea {
-    box-sizing: border-box;
-    width: min(780px, 100%);
-    height: 100%;
-    min-height: 0;
-    padding: var(--arkcode-agents-space-2xl) 26px;
-    resize: none;
-    color: var(--arkcode-agents-text-strong);
-    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
-    border-radius: var(--arkcode-agents-radius-dialog);
-    background: var(--arkcode-agents-settings-card-surface);
-    box-shadow: 0 16px 50px rgba(0, 0, 0, .12);
-    font-family: var(--arkcode-agents-mono-family);
-    font-size: var(--arkcode-agents-font-reading);
-    line-height: 1.7;
-    tab-size: 2;
-}
-
-.arkcode-agents-notebook-editor > textarea:focus-visible {
-    border-color: var(--arkcode-agents-border-accent);
-    outline: none;
-    box-shadow: 0 16px 50px rgba(0, 0, 0, .12), var(--arkcode-agents-focus-glow);
-}
-
-.arkcode-agents-notebook-editor > textarea::placeholder {
-    color: var(--arkcode-agents-muted-2);
-}
-
-.arkcode-agents-notebook-editor > textarea:disabled {
-    opacity: .6;
-}
-
 /* ----- narrow layouts ---------------------------------------------------- */
 
 @media (max-width: 760px) {
@@ -1006,17 +925,5 @@
     .arkcode-agents-memory-field-row,
     .arkcode-agents-memory-compare {
         grid-template-columns: minmax(0, 1fr);
-    }
-
-    .arkcode-agents-notebook-editor {
-        padding: var(--arkcode-agents-space-lg);
-    }
-
-    .arkcode-agents-notebook-editor > textarea {
-        padding: 18px 16px;
-    }
-
-    .arkcode-agents-notebook-error {
-        margin: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg) 0;
     }
 }

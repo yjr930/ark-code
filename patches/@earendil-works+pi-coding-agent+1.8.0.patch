@@ -1,0 +1,25 @@
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js
+index d398498..b194977 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js
+@@ -199,7 +199,7 @@ export function createFindToolDefinition(cwd, options) {
+                         // child to stop yet. Do not start fd.
+                         if (signal?.aborted)
+                             return;
+-                        const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
++                        const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+                         const rl = createInterface({ input: child.stdout });
+                         let stderr = "";
+                         // Results within the limit, stored only up to the first one past the byte cap:
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js
+index 7ef0a0d..0131cec 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/grep.js
+@@ -105,6 +105,7 @@ export function createGrepToolDefinition(cwd, options) {
+                         const child = spawn(rgPath, args, {
+                             cwd: isDirectory ? searchPath : undefined,
+                             stdio: ["ignore", "pipe", "pipe"],
++                            windowsHide: true,
+                         });
+                         const rl = createInterface({ input: child.stdout });
+                         let stderr = "";

@@ -897,7 +897,6 @@ function buildSteps(full) {
         npmBuildStep('build:app-bar'),
         npmBuildStep('build:ide-themes'),
         npmBuildStep('build:editor-app'),
-        npmBuildStep('build:browser'),
         npmBuildStep('build:markdown-editor'),
         npmBuildStep('build:agents'),
         npmBuildStep('build:agents-web'),

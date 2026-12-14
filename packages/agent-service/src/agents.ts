@@ -172,21 +172,12 @@ function assistantOutputStarted(update: AssistantMessageEvent): boolean {
   }
 }
 
-function isCompletedAssistantOutput(message: { role: string; content?: unknown; stopReason?: string }): boolean {
-  if (message.role !== "assistant" || message.stopReason === "pending") return false;
-  if (typeof message.content === "string") return Boolean(message.content.trim());
-  return Array.isArray(message.content) && message.content.some((block) => block && typeof block === "object" && "type" in block && block.type === "text" && "text" in block && typeof block.text === "string" && Boolean(block.text.trim()));
-}
-
-function rollbackTargetEntryId(branch: ReturnType<SessionManager["getBranch"]>, latestUserIndex: number): string | undefined {
-  let latestMessageId: string | undefined;
-  for (let index = branch.length - 1; index > latestUserIndex; index -= 1) {
+function latestUserMessageEntry(branch: ReturnType<SessionManager["getBranch"]>) {
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = branch[index];
-    if (entry.type !== "message") continue;
-    latestMessageId ||= entry.id;
-    if (isCompletedAssistantOutput(entry.message)) return entry.id;
+    if (entry.type === "message" && entry.message.role === "user") return entry;
   }
-  return latestMessageId;
+  return undefined;
 }
 
 function messageContentText(message: unknown): string {
@@ -584,24 +575,14 @@ export class AgentService {
     if (!handle.session.isIdle || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before rolling back"), { statusCode: 409 });
     const manager = handle.session.sessionManager;
     if (this.rollbackState(handle)) throw Object.assign(new Error("Restore the rolled back message or send a new message before another rollback"), { statusCode: 409 });
-    const branch = manager.getBranch();
-    let latestUserIndex = -1;
-    for (let index = branch.length - 1; index >= 0; index -= 1) { const entry = branch[index]; if (entry.type === "message" && entry.message.role === "user") { latestUserIndex = index; break; } }
-    const latestAssistantId = rollbackTargetEntryId(branch, latestUserIndex);
-    if (!latestAssistantId || (requestedEntryId && latestAssistantId !== requestedEntryId)) throw Object.assign(new Error("Only the latest conversation message can be rolled back"), { statusCode: 409 });
-    const latestUserEntry = branch[latestUserIndex];
-    if (latestUserEntry.type !== "message") throw Object.assign(new Error("Latest user message is unavailable"), { statusCode: 409 });
+    // Rollback removes the latest user message and the assistant output generated after it.
+    const latestUserEntry = latestUserMessageEntry(manager.getBranch());
+    if (!latestUserEntry) throw Object.assign(new Error("Latest user message is unavailable"), { statusCode: 409 });
+    if (requestedEntryId && requestedEntryId !== latestUserEntry.id) throw Object.assign(new Error("Only the latest user message can be rolled back"), { statusCode: 409 });
     const restoreEntryId = manager.getLeafId();
     if (!restoreEntryId) throw Object.assign(new Error("Rollback source is unavailable"), { statusCode: 409 });
-    if (latestUserEntry.parentId) {
-      const result = await handle.session.navigateTree(latestUserEntry.parentId, { summarize: false });
-      if (result.cancelled) throw Object.assign(new Error("Rollback was cancelled"), { statusCode: 409 });
-    } else {
-      manager.resetLeaf();
-      // navigateTree() refreshes the finalized context itself; resetLeaf() does not.
-      handle.session.refreshContext();
-    }
-    const data: RollbackMarkerData = { targetId: latestAssistantId, restoreEntryId, draft: userMessageText(latestUserEntry.message) };
+    await this.moveLeafTo(handle, latestUserEntry.parentId, "Rollback was cancelled");
+    const data: RollbackMarkerData = { targetId: latestUserEntry.id, restoreEntryId, draft: userMessageText(latestUserEntry.message) };
     const markerId = manager.appendCustomEntry("pi-ark.rollback", data satisfies RollbackMarkerData);
     this.invalidateDisplay(handle);
     const messages = this.snapshotMessages(handle);
@@ -618,8 +599,7 @@ export class AgentService {
       if (!handle.session.isIdle || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before restoring"), { statusCode: 409 });
       const rollback = this.rollbackState(handle);
       if (!rollback) throw Object.assign(new Error("Rolled back message is no longer available to restore"), { statusCode: 409 });
-      const result = await handle.session.navigateTree(rollback.restoreEntryId, { summarize: false });
-      if (result.cancelled) throw Object.assign(new Error("Restore was cancelled"), { statusCode: 409 });
+      await this.moveLeafTo(handle, rollback.restoreEntryId, "Restore was cancelled");
       handle.session.sessionManager.appendCustomEntry("pi-ark.rollback-restored", { rollbackId: rollback.id });
       this.invalidateDisplay(handle);
       const messages = this.snapshotMessages(handle);
@@ -1548,14 +1528,30 @@ export class AgentService {
     return leaf?.type === "custom" && leaf.customType === "pi-ark.rollback" && isRollbackMarkerData(leaf.data) ? { id: leaf.id, ...leaf.data } : undefined;
   }
 
+  /** Moves the session leaf exactly to an entry without rewriting user or custom message targets to their parent. */
+  private async moveLeafTo(handle: AgentHandle, entryId: string | null, cancelMessage: string): Promise<void> {
+    const manager = handle.session.sessionManager;
+    if (entryId === null) {
+      manager.resetLeaf();
+      // navigateTree() refreshes the finalized context itself; resetLeaf() does not.
+      handle.session.refreshContext();
+      return;
+    }
+    const target = manager.getEntry(entryId);
+    if (!target) throw Object.assign(new Error("Session entry is unavailable"), { statusCode: 409 });
+    // AgentSession.navigateTree() rewrites user and custom message targets to their parent.
+    if ((target.type === "message" && target.message.role === "user") || target.type === "custom_message") {
+      manager.branch(entryId);
+      handle.session.refreshContext();
+      return;
+    }
+    const result = await handle.session.navigateTree(entryId, { summarize: false });
+    if (result.cancelled) throw Object.assign(new Error(cancelMessage), { statusCode: 409 });
+  }
+
   private rollbackEntryId(handle: AgentHandle, state = this.rollbackState(handle)): string | undefined {
     if (state || !handle.session.isIdle || handle.session.pendingMessageCount > 0) return undefined;
-    const manager = handle.session.sessionManager;
-    const branch = manager.getBranch();
-    let latestUserIndex = -1;
-    for (let index = branch.length - 1; index >= 0; index -= 1) { const entry = branch[index]; if (entry.type === "message" && entry.message.role === "user") { latestUserIndex = index; break; } }
-    if (latestUserIndex < 0) return undefined;
-    return rollbackTargetEntryId(branch, latestUserIndex);
+    return latestUserMessageEntry(handle.session.sessionManager.getBranch())?.id;
   }
 
   private snapshotMessages(handle: AgentHandle) {

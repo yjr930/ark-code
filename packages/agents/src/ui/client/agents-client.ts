@@ -38,7 +38,6 @@ import type {
     MemorySnapshot,
     ModelPresetSettings,
     ModelPresetsResponse,
-    NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
     ProviderInstanceCreateResult,
@@ -209,7 +208,6 @@ export interface AgentsClientState {
     memory?: MemorySnapshot;
     memorySettings?: GlobalMemorySettingsResponse;
     workspaceMemorySettings?: WorkspaceMemorySettingsResponse;
-    notebook?: NotebookContent;
     components?: ComponentsResponse;
     /** Job the maintenance view follows; every `componentJob` frame replaces it. */
     componentJob?: ComponentJob;
@@ -1490,18 +1488,6 @@ export class AgentsClientStore {
     private async refreshMemory(): Promise<void> {
         const memory = await this.runGlobal(() => this.service.loadMemory());
         this.update({ memory });
-    }
-
-    // ----- Notebook -----------------------------------------------------
-
-    async loadNotebook(): Promise<void> {
-        const notebook = await this.runGlobal(() => this.service.getNotebook());
-        this.update({ notebook });
-    }
-
-    async saveNotebook(content: string): Promise<void> {
-        const notebook = await this.runGlobal(() => this.service.saveNotebook(content));
-        this.update({ notebook });
     }
 
     // ----- Components ---------------------------------------------------

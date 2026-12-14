@@ -24,12 +24,11 @@ import type { SessionInfo, Workspace } from "./types";
 import { workspaceRelativeDirectory } from "../../agents/src/common/file-link-rules";
 
 const Files = lazy(() => import("./components/Files").then((module) => ({ default: module.Files })));
-const Notebook = lazy(() => import("./components/Notebook").then((module) => ({ default: module.Notebook })));
 const Memory = lazy(() => import("./components/Memory").then((module) => ({ default: module.Memory })));
 const Terminal = lazy(() => import("./components/Terminal").then((module) => ({ default: module.Terminal })));
 const Settings = lazy(() => import("./components/Settings").then((module) => ({ default: module.Settings })));
 type Page = AppPage;
-type MemoryTarget = { workspaceId?: string; proposalId?: string; notebookText?: string };
+type MemoryTarget = { workspaceId?: string; proposalId?: string };
 type ServiceGate = { state: "ok" } | { state: "unknown" } | { state: "incompatible"; version: string; serviceApi: number };
 
 /** A workspace that fails this many status polls in a row is retried on a slower cadence and reported in the global error line. */
@@ -71,7 +70,6 @@ function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVers
 export default function App() {
   const initialPermalink = useRef(readPermalink());
   const pendingInternalTarget = useRef<InternalSessionTarget | undefined>(undefined);
-  const notebookMemoryDraft = useRef<{ id: string; text: string } | undefined>(undefined);
   const lastSessionByWorkspace = useRef<Record<string, string>>({});
   const pendingNewSessionByWorkspace = useRef<Record<string, string>>({});
   const openSessionIdsRef = useRef<Record<string, string[]>>({});
@@ -244,9 +242,7 @@ export default function App() {
       setRestorePosition(readAgentReturnPosition(window.history.state, target));
       setHistoryRevision((revision) => revision + 1);
       setPage(target.page); setSidebar(false); setError("");
-      const draft = notebookMemoryDraft.current;
-      const notebookText = draft && window.history.state?.piArkNotebookMemoryDraft === draft.id ? draft.text : undefined;
-      setMemoryTarget(target.page === "memory" ? { workspaceId: targetWorkspace, proposalId: target.workspaceId ? target.proposalId : undefined, notebookText } : undefined);
+      setMemoryTarget(target.page === "memory" ? { workspaceId: targetWorkspace, proposalId: target.workspaceId ? target.proposalId : undefined } : undefined);
       setTargetMessageId(target.messageId); setLeafEntryId(target.leafEntryId);
       if (target.page === "settings") { setSettingsVisited(true); setSettingsCategory(target.settingsCategory); }
       if (target.page === "files") setFileTarget((current) => ({ workspaceId: targetWorkspace, path: target.filePath || "", type: target.fileType || "directory", revision: current.revision + 1 }));
@@ -511,25 +507,12 @@ export default function App() {
     setSessionId(id); setTargetMessageId(undefined); setLeafEntryId(undefined); setPage("agent"); setSidebar(false); window.history.replaceState(null, "", sessionLocation(workspaceId, id));
   }
 
-  function openNotebook() {
-    if (page !== "memory") { selectPage("notebook"); return; }
-    setMemoryTarget(undefined); setPage("notebook"); setSidebar(false);
-    window.history.pushState(null, "", appLocation("notebook", workspaceId, sessionId));
-  }
-
-  function openMemory(proposalId?: string, notebookText?: string) {
+  function openMemory(proposalId?: string) {
     if (!workspaceId) return;
     const destination = memoryLocation(workspaceId, sessionId, proposalId, targetMessageId, leafEntryId);
-    // Keep the Notebook selection in memory so Back from Settings can restore the draft.
-    let state: { piArkNotebookMemoryDraft: string } | null = null;
-    if (notebookText !== undefined) {
-      const id = crypto.randomUUID();
-      notebookMemoryDraft.current = { id, text: notebookText };
-      state = { piArkNotebookMemoryDraft: id };
-    }
-    if (rememberAgentPosition() || state) window.history.pushState(state, "", destination);
+    if (rememberAgentPosition()) window.history.pushState(null, "", destination);
     else window.history.replaceState(null, "", destination);
-    setMemoryTarget({ workspaceId, proposalId, notebookText });
+    setMemoryTarget({ workspaceId, proposalId });
     setRestorePosition(undefined); setError(""); setPage("memory"); setSidebar(false);
   }
 
@@ -627,7 +610,7 @@ export default function App() {
       </nav>
       <section className="sidebar-section sessions-section">
         <div className="sidebar-section-header"><span>Sessions</span><div className="sidebar-header-actions"><button className={`icon-button ${showArchivedSessions ? "active" : ""}`} title={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-label={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-pressed={showArchivedSessions} onClick={() => setShowArchivedSessions((current) => !current)}><Archive size={14} /></button><button className="icon-button" title="Open Ark Code session link" aria-label="Open Ark Code session link" onClick={() => setSessionLinkOpen(true)}><Link2 size={14} /></button><button className="icon-button" title="New session group" aria-label="New session group" onClick={() => setCreateGroupOpen(true)}><FolderPlus size={14} /></button><button className="icon-button" title="New session" aria-label="New session" onClick={() => void createSession()}><Plus size={15} /></button></div></div>
-        {workspace && <SessionList workspaceId={workspace.id} sessions={workspaceSessions} statuses={sessionStatuses} activeSessionId={page === "agent" ? sessionId : ""} showArchived={showArchivedSessions} notebookActive={page === "notebook"} memoryActive={page === "memory"} createGroupOpen={createGroupOpen} onSelect={selectSession} onOpenNotebook={openNotebook} onOpenMemory={() => openMemory()} onCreateGroupClose={() => setCreateGroupOpen(false)} onChanged={refreshSessions} />}
+        {workspace && <SessionList workspaceId={workspace.id} sessions={workspaceSessions} statuses={sessionStatuses} activeSessionId={page === "agent" ? sessionId : ""} showArchived={showArchivedSessions} memoryActive={page === "memory"} createGroupOpen={createGroupOpen} onSelect={selectSession} onOpenMemory={() => openMemory()} onCreateGroupClose={() => setCreateGroupOpen(false)} onChanged={refreshSessions} />}
       </section>
     </aside>
     <div className="sidebar-resizer desktop-only" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" onPointerDown={beginSidebarResize}><button title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} onPointerDown={(event) => event.stopPropagation()} onClick={toggleSidebar}>{sidebarCollapsed ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}</button></div>
@@ -637,8 +620,7 @@ export default function App() {
       {!workspace && page !== "settings" && (workspacesLoading ? <div className="page-loading"><LoaderCircle size={20} />Loading workspaces</div> : <div className="no-session"><Box size={30} /><h2>No open workspace</h2><p>Add an existing server directory to start working.</p><button className="primary-button" onClick={() => setAddWorkspaceOpen(true)}><Plus size={16} />Add workspace</button></div>)}
       {workspace && page === "agent" && (selectedSession ? <Chat key={`${workspace.id}:${selectedSession.id}:${targetMessageId || "latest"}:${leafEntryId || "active"}:${historyRevision}`} restorePosition={restorePosition?.workspaceId === workspace.id && restorePosition.sessionId === selectedSession.id && restorePosition.messageId === targetMessageId && restorePosition.leafEntryId === leafEntryId ? restorePosition : undefined} workspace={workspace} session={selectedSession} sessions={workspaceSessions} sessionStatuses={sessionStatuses} targetMessageId={targetMessageId} leafEntryId={leafEntryId} hideReasoning={appearance.hideReasoning} onSessionChanged={refreshSessions} onOpenMemory={openMemory} onSessionForked={(createdSessionId) => void openCreatedSession(createdSessionId)} /> : loadingSessions ? <div className="page-loading"><LoaderCircle size={20} />Loading sessions</div> : <div className="no-session"><MessageSquare size={30} /><h2>Start a new session</h2><p>Each session stays inside {workspace.name}.</p><button className="primary-button" onClick={() => void createSession()}><Plus size={16} />New session</button></div>)}
       <Suspense fallback={<div className="page-loading"><LoaderCircle size={20} />Loading page</div>}>
-        {workspace && page === "notebook" && <Notebook key={workspace.id} workspace={workspace} onSaveToMemory={(text) => openMemory(undefined, text)} />}
-        {workspace && page === "memory" && <Memory key={workspace.id} workspace={workspace} proposalId={activeMemoryTarget?.proposalId} notebookText={activeMemoryTarget?.notebookText} onReview={openMemory} onOpenNotebook={openNotebook} onOpenSettings={openMemorySettings} />}
+        {workspace && page === "memory" && <Memory key={workspace.id} workspace={workspace} proposalId={activeMemoryTarget?.proposalId} onReview={openMemory} onOpenSettings={openMemorySettings} />}
         {workspace && page === "files" && <Files key={workspace.id} workspace={workspace} target={fileTarget.workspaceId === workspaceId ? fileTarget : undefined} onNavigate={openFileTarget} />}
       </Suspense>
       {workspaces.filter((item) => terminalWorkspaces.includes(item.id) || (page === "terminal" && workspaceId === item.id)).map((item) => <div className="terminal-page-host" key={item.id} hidden={page !== "terminal" || workspaceId !== item.id} data-terminal-workspace={item.id}><Suspense fallback={<div className="page-loading"><LoaderCircle size={20} />Loading terminal</div>}><Terminal workspace={item} active={page === "terminal" && workspaceId === item.id} /></Suspense></div>)}

@@ -110,13 +110,12 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 
 1. 全量构建 `npm run build` 成功，原生模块 rebuild 无错误。
 2. 启动后主窗口进入 ready 状态，插件同步数量与上一版本一致。
-3. 应用栏位于窗口左侧，菜单行位于窗口顶部，Agent、Editor、Terminal、Browser 四个应用都能切换。
+3. 应用栏位于窗口左侧，菜单行位于窗口顶部，Agent、Editor、Terminal 三个应用都能切换。
 4. 窗口控件与拖动区：三个窗口按钮（最小化、最大化、还原）在右上角可见可点；菜单行空白与全区域应用的标题条带可以拖动窗口，可点击元素（菜单项与应用栏按钮）保持响应。
 5. Editor：打开文件、编辑保存、Markdown 编辑器打开与关闭源码编辑。
 6. Agent：新建会话，输入框粘贴文字与图片。
 7. Terminal：默认 shell 启动；粘贴；复制选区（macOS `Cmd+C`，Windows `Ctrl+Shift+C`）；`Ctrl+C` 中断正在运行的命令。
-8. Browser：打开页面、新建标签、前进后退。
-9. 开发启动器：`build`、`start`、`restart`、`stop` 后没有残留进程。
+8. 开发启动器：`build`、`start`、`restart`、`stop` 后没有残留进程。
 
 ## 核心上游依赖管理
 

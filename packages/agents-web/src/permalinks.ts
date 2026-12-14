@@ -1,7 +1,7 @@
 import { validMessageTarget, validLeafEntryId } from "../../agent-service/src/internal-links";
 export { internalMessageLink, internalSessionLink, parseInternalSessionLink, type InternalSessionTarget } from "../../agent-service/src/internal-links";
 
-export type AppPage = "agent" | "notebook" | "memory" | "files" | "terminal" | "settings";
+export type AppPage = "agent" | "memory" | "files" | "terminal" | "settings";
 
 export interface PermalinkTarget {
   workspaceId?: string;
@@ -19,7 +19,7 @@ export function readPermalink(): PermalinkTarget {
   const params = new URLSearchParams(window.location.search);
   const messageId = validMessageTarget(params.get("message"));
   const rawPage = params.get("page");
-  const page: AppPage = rawPage === "notebook" || rawPage === "memory" || rawPage === "files" || rawPage === "terminal" || rawPage === "settings" ? rawPage : "agent";
+  const page: AppPage = rawPage === "memory" || rawPage === "files" || rawPage === "terminal" || rawPage === "settings" ? rawPage : "agent";
   return {
     workspaceId: params.get("workspace") || undefined,
     sessionId: params.get("session") || undefined,

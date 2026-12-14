@@ -14,11 +14,10 @@ interface Props {
   onChanged: (proposal: MemoryProposal) => Promise<void>;
   onRefreshEntries: () => void;
   onClose: () => void;
-  onOpenNotebook: () => void;
   failure?: ReturnType<typeof memoryError>;
 }
 
-export function MemoryProposalReview({ workspaceId, proposalId, enabled, entries, busy, run, onChanged, onRefreshEntries, onClose, onOpenNotebook, failure }: Props) {
+export function MemoryProposalReview({ workspaceId, proposalId, enabled, entries, busy, run, onChanged, onRefreshEntries, onClose, failure }: Props) {
   const [detail, setDetail] = useState<ProposalReview>();
   const [draft, setDraft] = useState<MemoryDraft>();
   const [target, setTarget] = useState<MemoryEntry | null>();
@@ -80,7 +79,7 @@ export function MemoryProposalReview({ workspaceId, proposalId, enabled, entries
     {loading && <p className="memory-message" role="status"><LoaderCircle size={15} className="memory-spinner" />Loading suggestion…</p>}
     {loadError && <p className="memory-message memory-warning" role="alert">{loadError} <button type="button" className="secondary-button" onClick={reloadDetails}>Retry</button></p>}
     {detail && <>
-      <div className="memory-source"><MemorySourceLink source={detail.proposal.source} unavailable={!detail.sourceAvailable} onOpenNotebook={onOpenNotebook} /></div>
+      <div className="memory-source"><MemorySourceLink source={detail.proposal.source} unavailable={!detail.sourceAvailable} /></div>
       {detail.proposal.status !== "pending" ? <p role="status" className="memory-message"><Check size={15} />{detail.proposal.status === "confirmed" ? "This suggestion has been saved to Memory." : "This suggestion has been dismissed."}</p> : draft && <form className="memory-form" onSubmit={confirm}>
         <p>Review the content before saving. Entries may be sent to the configured model.</p>
         {detail.historical && <p className="memory-message memory-warning"><TriangleAlert size={15} />This suggestion comes from a historical Session branch. Check the original message before using it.</p>}

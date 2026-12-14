@@ -5,7 +5,7 @@ import type { MemoryDraft, MemoryEntry, MemoryEntryPatch, MemoryProposal, Memory
 import { cleanMemoryDraft, draftFromMemoryEntry, emptyMemoryDraft, memoryError, MemoryDraftFields, MemorySourceLink, memoryStatuses, memoryTypes, reviewDateText } from "./MemoryDraftFields";
 import { MemoryProposalReview } from "./MemoryProposalReview";
 
-type EntryEditorState = { kind: "create"; notebookText?: string } | { kind: "edit"; entry: MemoryEntry };
+type EntryEditorState = { kind: "create" } | { kind: "edit"; entry: MemoryEntry };
 type Editor = EntryEditorState | { kind: "delete"; entry: MemoryEntry };
 type ErrorScope = "page" | "editor" | "proposal";
 
@@ -16,8 +16,7 @@ function EntryEditor({ editor, enabled, busy, failure, onSave, onClose, onReload
   onClose: () => void; onReload: () => void;
 }) {
   const entry = editor.kind === "edit" ? editor.entry : undefined;
-  const fromNotebook = editor.kind === "create" && editor.notebookText !== undefined;
-  const [draft, setDraft] = useState(() => entry ? draftFromMemoryEntry(entry) : emptyMemoryDraft(editor.kind === "create" ? editor.notebookText : undefined));
+  const [draft, setDraft] = useState(() => entry ? draftFromMemoryEntry(entry) : emptyMemoryDraft());
   const [status, setStatus] = useState(entry?.status ?? "active");
   const [reverify, setReverify] = useState(false);
   const [reason, setReason] = useState("");
@@ -27,11 +26,10 @@ function EntryEditor({ editor, enabled, busy, failure, onSave, onClose, onReload
     if (canSave) onSave({ ...draft, reviewAfter: entry && reviewDateText(draft.reviewAfter) === reviewDateText(entry.reviewAfter) ? undefined : draft.reviewAfter }, { status: status === entry?.status ? undefined : status, reverify: reverify || undefined, changeReason: reason.trim() || undefined });
   }
   return <form className="memory-panel memory-editor memory-form" onSubmit={submit}>
-    <h3>{entry ? "Edit memory" : fromNotebook ? "Save selection to Memory" : "New memory entry"}</h3>
-    {fromNotebook && <p>The draft contains the text you selected in Notebook. Review it and save when ready.</p>}
+    <h3>{entry ? "Edit memory" : "New memory entry"}</h3>
     {!enabled && !entry && <p>Open Memory settings to enable Memory before saving this draft.</p>}
     <fieldset disabled={busy}>
-      <MemoryDraftFields draft={draft} onChange={setDraft} showSourceUrl={!fromNotebook} source={entry?.source} />
+      <MemoryDraftFields draft={draft} onChange={setDraft} showSourceUrl source={entry?.source} />
       {entry && <>
         <label className="dialog-field"><span>Status</span><select value={status} onChange={(event) => setStatus(event.target.value as MemoryStatus)}>{Object.entries(memoryStatuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <label className="dialog-field"><span>Reason for this change (optional)</span><input value={reason} onChange={(event) => setReason(event.target.value)} /></label>
@@ -43,10 +41,10 @@ function EntryEditor({ editor, enabled, busy, failure, onSave, onClose, onReload
   </form>;
 }
 
-function EntryCard({ entry, busy, sourceAvailable, onEdit, onDelete, onCheck, onChangeStatus, onOpenNotebook }: {
+function EntryCard({ entry, busy, sourceAvailable, onEdit, onDelete, onCheck, onChangeStatus }: {
   entry: MemoryEntry; busy: boolean; sourceAvailable?: boolean;
   onEdit: () => void; onDelete: () => void; onCheck: () => void;
-  onChangeStatus: (status: MemoryStatus) => void; onOpenNotebook: () => void;
+  onChangeStatus: (status: MemoryStatus) => void;
 }) {
   return <article className="memory-panel memory-entry">
     <div className="memory-panel-heading"><h4>{entry.pinned && <Pin size={14} role="img" aria-label="Pinned" />}<span>{entry.title}</span></h4><span className={`memory-badge memory-status status-${entry.status}`}>{memoryStatuses[entry.status]}</span></div>
@@ -62,7 +60,7 @@ function EntryCard({ entry, busy, sourceAvailable, onEdit, onDelete, onCheck, on
       </div>
     </details>
     <div className="memory-entry-footer">
-      <div className="memory-source"><MemorySourceLink source={entry.source} unavailable={sourceAvailable === false} onOpenNotebook={onOpenNotebook} />{entry.source.kind === "message" && <button type="button" disabled={busy} onClick={onCheck}>Check source</button>}{entry.reviewAfter && <span>Review after <time dateTime={entry.reviewAfter}>{reviewDateText(entry.reviewAfter)}</time></span>}</div>
+      <div className="memory-source"><MemorySourceLink source={entry.source} unavailable={sourceAvailable === false} />{entry.source.kind === "message" && <button type="button" disabled={busy} onClick={onCheck}>Check source</button>}{entry.reviewAfter && <span>Review after <time dateTime={entry.reviewAfter}>{reviewDateText(entry.reviewAfter)}</time></span>}</div>
       <div className="memory-actions">
         <button type="button" className="secondary-button" disabled={busy} onClick={onEdit}><Pencil size={14} />Edit</button>
         {entry.status === "archived" ? <button type="button" className="secondary-button" disabled={busy} onClick={() => onChangeStatus("active")}><ArchiveRestore size={14} />Restore</button> : <button type="button" className="secondary-button" disabled={busy} onClick={() => onChangeStatus("archived")}><Archive size={14} />Archive</button>}
@@ -72,9 +70,9 @@ function EntryCard({ entry, busy, sourceAvailable, onEdit, onDelete, onCheck, on
   </article>;
 }
 
-export function Memory({ workspace, proposalId, notebookText, onReview, onOpenNotebook, onOpenSettings }: {
-  workspace: Workspace; proposalId?: string; notebookText?: string;
-  onReview: (proposalId?: string) => void; onOpenNotebook: () => void; onOpenSettings: () => void;
+export function Memory({ workspace, proposalId, onReview, onOpenSettings }: {
+  workspace: Workspace; proposalId?: string;
+  onReview: (proposalId?: string) => void; onOpenSettings: () => void;
 }) {
   const workspaceId = workspace.id;
   const [snapshot, setSnapshot] = useState<MemorySnapshot>();
@@ -82,7 +80,7 @@ export function Memory({ workspace, proposalId, notebookText, onReview, onOpenNo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<({ scope: ErrorScope } & ReturnType<typeof memoryError>)>();
   const [notice, setNotice] = useState("");
-  const [editor, setEditor] = useState<Editor | undefined>(() => notebookText !== undefined ? { kind: "create", notebookText } : undefined);
+  const [editor, setEditor] = useState<Editor | undefined>();
   const [query, setQuery] = useState("");
   const [type, setType] = useState<MemoryType | "">("");
   const [status, setStatus] = useState<MemoryStatus | "">("");
@@ -191,7 +189,7 @@ export function Memory({ workspace, proposalId, notebookText, onReview, onOpenNo
         {error?.scope === "page" && <div className="memory-message memory-warning" role="alert">{error.text}</div>}
         {notice && <p className="memory-message" role="status">{notice}</p>}
         <div className="memory-editor-slot" ref={editorRef}>
-          {proposalId ? <MemoryProposalReview key={proposalId} workspaceId={workspaceId} proposalId={proposalId} enabled={Boolean(snapshot?.enabled)} entries={snapshot?.entries ?? []} busy={busy || loading} run={(task) => { void run(task, "proposal"); }} onChanged={onProposalChanged} onRefreshEntries={() => { void run(async () => { await reloadSnapshot(); }); }} onClose={() => showProposal()} onOpenNotebook={onOpenNotebook} failure={error?.scope === "proposal" ? error : undefined} /> : editor && editor.kind !== "delete" && <EntryEditor key={editor.kind === "edit" ? `${editor.entry.id}:${editor.entry.revision}` : "create"} editor={editor} enabled={Boolean(snapshot?.enabled)} busy={busy || loading} failure={editorError} onSave={saveEntry} onClose={() => beginEdit()} onReload={() => {
+          {proposalId ? <MemoryProposalReview key={proposalId} workspaceId={workspaceId} proposalId={proposalId} enabled={Boolean(snapshot?.enabled)} entries={snapshot?.entries ?? []} busy={busy || loading} run={(task) => { void run(task, "proposal"); }} onChanged={onProposalChanged} onRefreshEntries={() => { void run(async () => { await reloadSnapshot(); }); }} onClose={() => showProposal()} failure={error?.scope === "proposal" ? error : undefined} /> : editor && editor.kind !== "delete" && <EntryEditor key={editor.kind === "edit" ? `${editor.entry.id}:${editor.entry.revision}` : "create"} editor={editor} enabled={Boolean(snapshot?.enabled)} busy={busy || loading} failure={editorError} onSave={saveEntry} onClose={() => beginEdit()} onReload={() => {
             if (editor.kind !== "edit") return;
             void run(async () => {
               const latest = (await reloadSnapshot()).entries.find((entry) => entry.id === editor.entry.id);
@@ -224,7 +222,7 @@ export function Memory({ workspace, proposalId, notebookText, onReview, onOpenNo
                 const updated = await api.updateMemoryEntry(workspaceId, entry.id, { ...draftFromMemoryEntry(entry), revision: entry.revision, status: nextStatus });
                 updateEntry(updated);
                 setNotice(updated.status === "archived" ? "Memory entry archived." : updated.status === "review" ? "Memory entry restored and needs review." : "Memory entry restored.");
-              })} onOpenNotebook={onOpenNotebook} />)}
+              })} />)}
             </div>}
           </section>
         </>}

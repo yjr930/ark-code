@@ -1,4 +1,4 @@
-import { ExternalLink, Link2, NotebookPen } from "lucide-react";
+import { ExternalLink, Link2 } from "lucide-react";
 import { useId, useState } from "react";
 import { ApiError } from "../api";
 import { parseInternalSessionLink, sessionPermalink } from "../permalinks";
@@ -7,8 +7,8 @@ import type { MemoryDraft, MemoryEntry, MemorySource, MemoryStatus, MemoryType }
 export const memoryTypes: Record<MemoryType, string> = { user: "Preference", feedback: "Feedback", project: "Project fact", reference: "Reference" };
 export const memoryStatuses: Record<MemoryStatus, string> = { active: "Active", review: "Needs review", archived: "Archived" };
 
-export function emptyMemoryDraft(notebookText?: string): MemoryDraft {
-  return { type: "project", title: "", summary: "", body: notebookText ?? "", tags: [], pinned: false, ...(notebookText !== undefined ? { fromNotebook: true } : {}) };
+export function emptyMemoryDraft(): MemoryDraft {
+  return { type: "project", title: "", summary: "", body: "", tags: [], pinned: false };
 }
 
 export function draftFromMemoryEntry(entry: MemoryEntry): MemoryDraft {
@@ -58,7 +58,7 @@ export function memoryError(reason: unknown, conflictHint: string): { text: stri
   return { text: conflict ? `Conflict: ${text} ${conflictHint}` : text, conflict };
 }
 
-export function MemorySourceLink({ source, unavailable, onOpenNotebook }: { source: MemorySource; unavailable?: boolean; onOpenNotebook: () => void }) {
+export function MemorySourceLink({ source, unavailable }: { source: MemorySource; unavailable?: boolean }) {
   if (unavailable) return <span className="memory-warning"><Link2 size={14} />Source unavailable</span>;
   if (source.kind === "message") {
     const target = parseInternalSessionLink(source.link);
@@ -68,7 +68,6 @@ export function MemorySourceLink({ source, unavailable, onOpenNotebook }: { sour
     const url = httpUrl(source.url);
     return url ? <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Open external source</a> : <span>Invalid external source</span>;
   }
-  if (source.kind === "notebook") return <button type="button" onClick={onOpenNotebook}><NotebookPen size={14} />Open source Notebook</button>;
   return <span>Manually entered</span>;
 }
 
@@ -86,7 +85,7 @@ export function MemoryDraftFields({ draft, onChange, showSourceUrl, source }: { 
     <label className="dialog-field"><span>Summary</span><input value={draft.summary} onChange={(event) => update({ summary: event.target.value })} required /></label>
     <label className="dialog-field"><span>Body (Markdown)</span><textarea rows={6} value={draft.body} onChange={(event) => update({ body: event.target.value })} required /></label>
     <label className="dialog-field"><span>Tags</span><input value={tags} placeholder="Separate tags with commas" onChange={(event) => { setTags(event.target.value); update({ tags: event.target.value.split(",").map((tag) => tag.trim()).filter(Boolean) }); }} /></label>
-    {showSourceUrl && <label className="dialog-field"><span>{source?.kind === "message" || source?.kind === "notebook" ? "Replace source with external URL (optional)" : "Source URL (optional)"}</span><input type="url" placeholder="https://…" value={draft.sourceUrl ?? ""} onChange={(event) => update({ sourceUrl: event.target.value || (source?.kind === "external" ? null : undefined) })} /></label>}
+    {showSourceUrl && <label className="dialog-field"><span>{source?.kind === "message" ? "Replace source with external URL (optional)" : "Source URL (optional)"}</span><input type="url" placeholder="https://…" value={draft.sourceUrl ?? ""} onChange={(event) => update({ sourceUrl: event.target.value || (source?.kind === "external" ? null : undefined) })} /></label>}
     <label className="memory-check"><input type="checkbox" checked={draft.pinned} onChange={(event) => update({ pinned: event.target.checked })} /><span>Pin entry</span></label>
   </div>;
 }

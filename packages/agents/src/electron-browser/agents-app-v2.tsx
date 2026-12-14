@@ -14,7 +14,6 @@ import type { AgentMessage, SessionInfo } from '../common/agents-types';
 import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
 import { pendingMemoryProposalId } from '../ui/conversation/tool-call';
 import { AgentsMemoryPage } from '../ui/pages/memory-page';
-import { AgentsNotebookPage } from '../ui/pages/notebook-page';
 import {
     AgentsClientStore,
     AgentsComposer,
@@ -40,7 +39,7 @@ import './agents-shell.css';
 export { AgentsService };
 
 /** Page the main column of the shell renders; the session pane keeps the state of the shell. */
-type AgentsShellPage = 'session' | 'settings' | 'memory' | 'notebook';
+type AgentsShellPage = 'session' | 'settings' | 'memory';
 
 function describeError(reason: unknown): string {
     if (reason instanceof Error && reason.message) {
@@ -227,8 +226,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const [settingsSection, setSettingsSection] = React.useState<AgentsSettingsSection>('providers');
     /** Proposal the Memory page reviews; set by a `memory_propose` result or by the page itself. */
     const [memoryProposalId, setMemoryProposalId] = React.useState<string>();
-    /** Notebook selection that becomes a Memory draft; the page clears it after the form adopts it. */
-    const [memoryDraftText, setMemoryDraftText] = React.useState<string>();
     const [sessionLinkOpen, setSessionLinkOpen] = React.useState(false);
     const [groupOpen, setGroupOpen] = React.useState(false);
     const [sidebarWidth, setSidebarWidth] = React.useState(() => {
@@ -446,11 +443,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         setPage('memory');
     }, []);
 
-    const openNotebookDraft = React.useCallback((selection: string): void => {
-        setMemoryProposalId(undefined);
-        setMemoryDraftText(selection);
-        setPage('memory');
-    }, []);
     const hasSessions = clientState.sessions.length > 0;
     const emptyTitle = !clientState.sessionsLoaded ? 'Loading sessions' : hasSessions ? 'Select a session' : 'No sessions yet';
     const emptyText = !clientState.sessionsLoaded
@@ -516,15 +508,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                     </button>
                     <button
                         type="button"
-                        className={`arkcode-agents-shell-page ${page === 'notebook' ? 'active' : ''}`}
-                        aria-current={page === 'notebook' ? 'page' : undefined}
-                        onClick={() => setPage('notebook')}
-                    >
-                        <AgentsIcon name="file" size={14} />
-                        <span>Notebook</span>
-                    </button>
-                    <button
-                        type="button"
                         className={`arkcode-agents-shell-page ${page === 'settings' ? 'active' : ''}`}
                         aria-current={page === 'settings' ? 'page' : undefined}
                         onClick={() => setPage(current => current === 'settings' ? 'session' : 'settings')}
@@ -555,30 +538,22 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         ? <AgentsMemoryPage
                             client={store}
                             proposalId={memoryProposalId}
-                            draftText={memoryDraftText}
                             onReviewProposal={setMemoryProposalId}
-                            onDraftTextUsed={() => setMemoryDraftText(undefined)}
-                            onOpenNotebook={() => setPage('notebook')}
                             onShowSession={() => setPage('session')}
                         />
-                        : page === 'notebook'
-                            ? <AgentsNotebookPage
+                        : activeSessionId
+                            ? <AgentsSessionPane
                                 client={store}
-                                onSaveToMemory={openNotebookDraft}
+                                sessionId={activeSessionId}
+                                session={activeSession}
+                                onReviewMemory={openMemoryProposal}
                             />
-                            : activeSessionId
-                                ? <AgentsSessionPane
-                                    client={store}
-                                    sessionId={activeSessionId}
-                                    session={activeSession}
-                                    onReviewMemory={openMemoryProposal}
-                                />
-                                : <div className="arkcode-agents-shell-empty">
-                                    <span className="arkcode-agents-shell-empty-mark"><AgentsIcon name="sparkles" size={20} /></span>
-                                    <h2>{emptyTitle}</h2>
-                                    <p>{emptyText}</p>
-                                    <button type="button" disabled={busy} onClick={createSession}><AgentsIcon name="plus" size={14} />New session</button>
-                                </div>}
+                            : <div className="arkcode-agents-shell-empty">
+                                <span className="arkcode-agents-shell-empty-mark"><AgentsIcon name="sparkles" size={20} /></span>
+                                <h2>{emptyTitle}</h2>
+                                <p>{emptyText}</p>
+                                <button type="button" disabled={busy} onClick={createSession}><AgentsIcon name="plus" size={14} />New session</button>
+                            </div>}
             </main>
             {sessionLinkOpen && <AgentsNameDialog
                 title="Open session link"

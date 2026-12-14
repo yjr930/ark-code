@@ -11,7 +11,7 @@ export type AppBarWidgetFactory = () => AppBarWidget;
 /**
  * Vector glyphs of the rail, keyed by the icon class of the app. A glyph is a list of path strings on the 24 grid of
  * the source icon set, so the rail draws a crisp edge at the small glyph size. The shapes: `messages-square` for the
- * Agents app, `files` for the Editor app, `square-terminal` for the Terminal app and `globe` for the Browser app.
+ * Agents app, `files` for the Editor app and `square-terminal` for the Terminal app.
  */
 const APP_BAR_ICON_PATHS: Record<string, string[]> = {
     'codicon codicon-comment-discussion': [
@@ -27,11 +27,6 @@ const APP_BAR_ICON_PATHS: Record<string, string[]> = {
         'm7 11 2-2-2-2',
         'M11 13h4',
         'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z'
-    ],
-    'codicon codicon-globe': [
-        'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0z',
-        'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20',
-        'M2 12h20'
     ]
 };
 

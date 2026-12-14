@@ -759,7 +759,7 @@ export type MemoryStatus = "active" | "review" | "archived";
 
 export type MemorySource =
   | { kind: "message"; link: string; entryId: string; sessionId: string }
-  | { kind: "manual" | "notebook" }
+  | { kind: "manual" }
   | { kind: "external"; url: string };
 
 export interface MemoryDraft {
@@ -771,7 +771,6 @@ export interface MemoryDraft {
   pinned: boolean;
   reviewAfter?: string | null;
   sourceUrl?: string | null;
-  fromNotebook?: boolean;
 }
 
 export interface MemoryEntry extends Pick<MemoryDraft, "type" | "title" | "summary" | "body" | "tags" | "pinned"> {
@@ -839,10 +838,6 @@ export interface MemoryConfirmation {
   target?: Pick<MemoryEntry, "id" | "revision">;
   reviewHistorical?: boolean;
   reason?: string;
-}
-
-export interface NotebookContent {
-  content: string;
 }
 
 /** Binary workspace file the IDE writes through its own save dialog. */

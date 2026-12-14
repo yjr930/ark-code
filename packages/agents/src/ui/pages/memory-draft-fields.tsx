@@ -54,16 +54,15 @@ function httpUrl(value: string): string | undefined {
     return undefined;
 }
 
-/** A new draft; a Notebook selection becomes the body and marks its origin. */
-export function emptyMemoryDraft(body?: string): MemoryDraft {
+/** A new draft with the default scope. */
+export function emptyMemoryDraft(): MemoryDraft {
     return {
         type: 'project',
         title: '',
         summary: '',
-        body: body ?? '',
+        body: '',
         tags: [],
-        pinned: false,
-        ...(body !== undefined ? { fromNotebook: true } : {})
+        pinned: false
     };
 }
 
@@ -133,8 +132,6 @@ export function memorySourceLabel(source: MemorySource): string {
             return 'Session message';
         case 'external':
             return source.url;
-        case 'notebook':
-            return 'Notebook selection';
         default:
             return 'Entered by hand';
     }
@@ -144,8 +141,6 @@ export interface MemorySourceNoteProps {
     source: MemorySource;
     /** Runs after the source session was opened, so the shell can show the session pane. */
     onShowSession?: () => void;
-    /** Shows the Notebook page for an entry whose source is a Notebook selection. */
-    onOpenNotebook?: () => void;
 }
 
 /** One line that names the origin of an entry or a proposal. */
@@ -167,15 +162,12 @@ export function MemorySourceNote(props: MemorySourceNoteProps): React.ReactEleme
             ).then(() => props.onShowSession?.());
         }}>Open source message</button>}
         {source.kind === 'external' && <button type="button" className="arkcode-agents-memory-source-action" onClick={() => void platform.copyText(source.url)}>Copy URL</button>}
-        {source.kind === 'notebook' && props.onOpenNotebook && <button type="button" className="arkcode-agents-memory-source-action" onClick={props.onOpenNotebook}>Open Notebook</button>}
     </div>;
 }
 
 export interface MemoryDraftFieldsProps {
     draft: MemoryDraft;
     onChange: (draft: MemoryDraft) => void;
-    /** A Notebook draft keeps its own source, so the URL field stays hidden. */
-    showSourceNote?: boolean;
     source?: MemorySource;
 }
 
@@ -223,12 +215,12 @@ export function MemoryDraftFields(props: MemoryDraftFieldsProps): React.ReactEle
                 update({ tags: event.target.value.split(',').map(tag => tag.trim()).filter(Boolean) });
             }} />
         </label>
-        {props.showSourceNote !== false && <label className="arkcode-agents-settings-field">
+        <label className="arkcode-agents-settings-field">
             <span>{props.source && props.source.kind !== 'external' ? 'Source note (replaces the current source, optional URL)' : 'Source note (optional URL)'}</span>
             <input type="url" placeholder="https://…" value={draft.sourceUrl ?? ''} onChange={event => update({
                 sourceUrl: event.target.value || (props.source?.kind === 'external' ? null : undefined)
             })} />
-        </label>}
+        </label>
         <label className="arkcode-agents-memory-check">
             <input type="checkbox" checked={draft.pinned} onChange={event => update({ pinned: event.target.checked })} />
             <span>Pin entry</span>

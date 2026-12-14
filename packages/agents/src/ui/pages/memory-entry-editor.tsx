@@ -5,8 +5,8 @@ import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { cleanMemoryDraft, draftFromMemoryEntry, emptyMemoryDraft, MemoryDraftFields, memoryStatusLabels, readMemoryFailure, type MemoryFailure } from './memory-draft-fields';
 
-/** Editor state of the Memory page: a blank draft, a Notebook draft or an existing entry. */
-export type MemoryEditorTarget = { kind: 'create'; body?: string } | { kind: 'edit'; entry: MemoryEntry };
+/** Editor state of the Memory page: a blank draft or an existing entry. */
+export type MemoryEditorTarget = { kind: 'create' } | { kind: 'edit'; entry: MemoryEntry };
 
 export interface MemoryEntryEditorProps {
     client: AgentsClientStore;
@@ -22,10 +22,9 @@ export interface MemoryEntryEditorProps {
 /** Create and edit form of a Memory entry; both use the draft fields of the Web form. */
 export function MemoryEntryEditor(props: MemoryEntryEditorProps): React.ReactElement {
     const entry = props.target.kind === 'edit' ? props.target.entry : undefined;
-    const fromNotebook = props.target.kind === 'create' && props.target.body !== undefined;
     const [draft, setDraft] = React.useState<MemoryDraft>(() => entry
         ? draftFromMemoryEntry(entry)
-        : emptyMemoryDraft(props.target.kind === 'create' ? props.target.body : undefined));
+        : emptyMemoryDraft());
     const [status, setStatus] = React.useState<MemoryStatus>(entry?.status ?? 'active');
     const [reverify, setReverify] = React.useState(false);
     const [reason, setReason] = React.useState('');
@@ -63,13 +62,12 @@ export function MemoryEntryEditor(props: MemoryEntryEditorProps): React.ReactEle
     return <form className="arkcode-agents-memory-panel arkcode-agents-memory-form" onSubmit={event => void submit(event)} aria-busy={saving}>
         <div className="arkcode-agents-memory-panel-head">
             <div>
-                <h3>{entry ? 'Edit memory entry' : fromNotebook ? 'Save selection to Memory' : 'New memory entry'}</h3>
-                {fromNotebook && <p>The draft contains the text you selected in Notebook. Review it and save when ready.</p>}
+                <h3>{entry ? 'Edit memory entry' : 'New memory entry'}</h3>
                 {!props.enabled && !entry && <p>Open the Memory settings below and enable Memory before saving this draft.</p>}
             </div>
         </div>
         <fieldset disabled={saving}>
-            <MemoryDraftFields draft={draft} onChange={setDraft} showSourceNote={!fromNotebook} source={entry?.source} />
+            <MemoryDraftFields draft={draft} onChange={setDraft} source={entry?.source} />
             {entry && <>
                 <div className="arkcode-agents-settings-field">
                     <span>Status</span>

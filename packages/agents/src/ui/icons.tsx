@@ -30,7 +30,6 @@ import {
     Menu,
     MessageCircleQuestion,
     MoreHorizontal,
-    NotebookPen,
     Package,
     PackageOpen,
     PanelRight,
@@ -102,7 +101,6 @@ export type AgentsIconName =
     | 'x'
     | 'panel-right'
     | 'book-open'
-    | 'notebook-pen'
     | 'package-open'
     | 'rotate-ccw'
     | 'external-link';
@@ -160,7 +158,6 @@ const icons: Record<AgentsIconName, LucideIcon> = {
     x: X,
     'panel-right': PanelRight,
     'book-open': BookOpen,
-    'notebook-pen': NotebookPen,
     'package-open': PackageOpen,
     'rotate-ccw': RotateCcw,
     'external-link': ExternalLink

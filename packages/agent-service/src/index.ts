@@ -28,7 +28,6 @@ import { WorkspaceService } from "./workspaces.js";
 import { startHeartbeat } from "./websocket-heartbeat.js";
 import { resolveFileLinks } from "./file-links.js";
 import { FileSearchIndex } from "./file-search.js";
-import { readWorkspaceNotebook, saveWorkspaceNotebook } from "./workspace-notebook.js";
 import { WorkspaceMemory } from "./workspace-memory.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
 import { loadProjectInstructionsSettings, projectInstructionsContent } from "./project-instructions.js";
@@ -595,9 +594,6 @@ app.delete<{ Params: { workspaceId: string; terminalId: string } }>("/api/worksp
   terminals.close(request.params.workspaceId, request.params.terminalId);
   return reply.code(204).send();
 });
-
-app.get<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/notebook", async (request) => readWorkspaceNotebook(workspaces.get(request.params.workspaceId)));
-app.put<{ Params: { workspaceId: string }; Body: { content?: unknown } }>("/api/workspaces/:workspaceId/notebook", async (request) => saveWorkspaceNotebook(workspaces.get(request.params.workspaceId), request.body?.content));
 
 app.get<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/sessions", async (request) => ({
   sessions: await agents.list(workspaces.get(request.params.workspaceId)),

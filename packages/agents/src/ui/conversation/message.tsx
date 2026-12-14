@@ -10,9 +10,9 @@ import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
 import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
 
-/** Branch operations offered on assistant messages that carry a session entry id. */
+/** Branch operations offered on messages that carry a session entry id. */
 export interface MessageBranchActions {
-    /** Entry id of the message that the service currently allows to roll back, if any. */
+    /** Entry id of the latest user message that the service currently allows to roll back, if any. */
     rollbackEntryId?: string;
     /** A rolled back message is waiting to be restored or replaced. */
     rollbackPending: boolean;
@@ -219,8 +219,22 @@ function UserMessageImage(props: { source: string; number?: number }): React.Rea
     </button>;
 }
 
-/** Fork and rollback buttons for one session entry; nothing renders without a branch handler. */
-export function BranchActions(props: { entryId?: string; allowFork?: boolean; branches?: MessageBranchActions }): React.ReactElement | null {
+/** Assistant fork button for one session entry; nothing renders without a branch handler. */
+export function ForkAction(props: { entryId?: string; branches?: MessageBranchActions }): React.ReactElement | null {
+    const { entryId, branches } = props;
+    if (!branches || !entryId) return null;
+    return <button
+        type="button"
+        className="arkcode-agents-branch-button"
+        title="Fork from here"
+        aria-label="Fork from here"
+        disabled={branches.busy}
+        onClick={() => branches.onFork(entryId)}
+    ><AgentsIcon name="fork" size={14} /></button>;
+}
+
+/** User rollback button for one session entry; nothing renders without a branch handler. */
+export function RollbackAction(props: { entryId?: string; branches?: MessageBranchActions }): React.ReactElement | null {
     const { entryId, branches } = props;
     if (!branches || !entryId) return null;
     const rollbackAllowed = !branches.rollbackPending && branches.rollbackEntryId === entryId;
@@ -228,25 +242,15 @@ export function BranchActions(props: { entryId?: string; allowFork?: boolean; br
         ? 'Restore the rolled back message before rolling back again'
         : branches.rollbackEntryId === undefined
             ? 'Wait for the session to finish before rolling back'
-            : rollbackAllowed ? 'Roll back to here' : 'Only the latest assistant message can be rolled back';
-    return <>
-        {props.allowFork !== false && <button
-            type="button"
-            className="arkcode-agents-branch-button"
-            title="Fork from here"
-            aria-label="Fork from here"
-            disabled={branches.busy}
-            onClick={() => branches.onFork(entryId)}
-        ><AgentsIcon name="fork" size={14} /></button>}
-        <button
-            type="button"
-            className="arkcode-agents-branch-button"
-            title={rollbackTitle}
-            aria-label="Roll back to here"
-            disabled={branches.busy || !rollbackAllowed}
-            onClick={() => branches.onRollback(entryId)}
-        ><AgentsIcon name="archive-restore" size={14} /></button>
-    </>;
+            : rollbackAllowed ? 'Roll back to here' : 'Only the latest user message can be rolled back';
+    return <button
+        type="button"
+        className="arkcode-agents-branch-button"
+        title={rollbackTitle}
+        aria-label="Roll back to here"
+        disabled={branches.busy || !rollbackAllowed}
+        onClick={() => branches.onRollback(entryId)}
+    ><AgentsIcon name="rotate-ccw" size={14} /></button>;
 }
 
 export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
@@ -442,10 +446,11 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     <div className="arkcode-agents-user-avatar"><AgentsIcon name="user" size={16} /></div>
                     <div className="arkcode-agents-user-label">{roles.user}</div>
                 </div>
-                {messageId && <div className="arkcode-agents-user-actions">
-                    <button type="button" title={`Copy link to message ${messageId}`} aria-label={`Copy link to message ${messageId}`} onClick={() => props.onCopyMessageLink(messageId)}>
+                {Boolean(messageId || (message.entryId && props.branches)) && <div className="arkcode-agents-user-actions">
+                    {messageId && <button type="button" title={`Copy link to message ${messageId}`} aria-label={`Copy link to message ${messageId}`} onClick={() => props.onCopyMessageLink(messageId)}>
                         <AgentsIcon name="link" size={12} />
-                    </button>
+                    </button>}
+                    <RollbackAction entryId={message.entryId} branches={props.branches} />
                 </div>}
             </div>
             <div className="arkcode-agents-message-content">
@@ -482,7 +487,9 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
         : block.type === 'image'
             ? Boolean(block.data)
             : block.type === 'thinking' ? !hideReasoning && Boolean(block.thinking) : false);
-    const branchActions = <BranchActions entryId={message.entryId} allowFork={message.role === 'assistant'} branches={props.branches} />;
+    const forkAction = message.role === 'assistant' && message.entryId && props.branches
+        ? <ForkAction entryId={message.entryId} branches={props.branches} />
+        : null;
     const body = <div className="arkcode-agents-message-content">
         {contentBlocksOfMessage.map(renderBlock)}
         {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={14} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
@@ -501,7 +508,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     {infoOpen && <FeedTextMeta message={message} messageId={messageId} assistantLabel={roles.assistant} onCopyMessageLink={props.onCopyMessageLink} />}
                     <div className="arkcode-agents-text-actions">
                         <MessageTime timestamp={message.timestamp} />
-                        {branchActions}
+                        {forkAction}
                         {message.entryId && <button type="button" title="Copy Markdown" aria-label="Copy Markdown" disabled={!markdown} onClick={() => props.onCopyMarkdown(markdown)}>
                             <AgentsIcon name="copy" size={14} />
                         </button>}

@@ -168,7 +168,7 @@
 
 /*
  * Page navigation at the bottom of the sidebar.
- * The three entries share one weight, so Memory, Notebook and Settings read as peer destinations;
+ * The two entries share one weight, so Memory and Settings read as peer destinations;
  * only the active entry carries the accent marker and the count badge of pending suggestions.
  * A 1 px hairline separates the navigation from the session list above. The top padding is larger
  * than the bottom one, because the last session row sits against the hairline while the last page

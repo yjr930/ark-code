@@ -1,5 +1,6 @@
 import { CommandContribution } from '@theia/core';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
+import { ColorContribution } from '@theia/core/lib/browser/color-application-contribution';
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { PreferenceContribution, PreferenceSchema } from '@theia/core/lib/common/preferences/preference-schema';
 import { PreferenceChange, PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
@@ -9,6 +10,7 @@ import { PALETTE_ROLES, kebabRole } from '@arkcode/palette';
 import { TitleBarMenuContribution } from '@arkcode/app-bar/lib/browser/title-bar-menu-contribution';
 import { CUSTOM_PALETTES_PREFERENCE, CustomPalette, CustomPaletteService } from './custom-palette';
 import { PALETTE_PREFERENCE, resolvePaletteId } from './palette-resolution';
+import { SelectionColorContribution } from './selection-colors';
 import { IDE_THEMES, buildThemeJson } from './themes';
 import { ThemeDesignerContribution } from './theme-designer-contribution';
 import '../../src/browser/style/theme-designer.css';
@@ -143,6 +145,9 @@ export class PaletteAttributeContribution implements FrontendApplicationContribu
 }
 
 export default new ContainerModule(bind => {
+    bind(SelectionColorContribution).toSelf().inSingletonScope();
+    bind(ColorContribution).toService(SelectionColorContribution);
+
     bind(IdeThemesContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(IdeThemesContribution);
 

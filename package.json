@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.12",
+  "version": "0.8.0-dev.13",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -12,13 +12,12 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:browser && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && theia build --mode development && node scripts/copy-electron-start.mjs",
+    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && theia build --mode development && node scripts/copy-electron-start.mjs",
     "build:palette": "npm run build --workspace @arkcode/palette && node scripts/generate-palette-css.mjs",
     "palette:check": "node scripts/generate-palette-css.mjs --check",
     "build:app-bar": "npm run build --workspace @arkcode/app-bar",
     "build:ide-themes": "npm run build --workspace @arkcode/ide-themes",
     "build:editor-app": "npm run build --workspace @arkcode/editor-app",
-    "build:browser": "npm run build --workspace @arkcode/browser",
     "build:markdown-editor": "npm run build --workspace @arkcode/markdown-editor",
     "build:agents": "npm run build --workspace @arkcode/agents",
     "rebuild": "theia rebuild:electron",
@@ -74,7 +73,6 @@
   "dependencies": {
     "@arkcode/app-bar": "0.0.0",
     "@arkcode/agents": "0.0.0",
-    "@arkcode/browser": "0.0.0",
     "@arkcode/editor-app": "0.0.0",
     "@arkcode/ide-themes": "0.0.0",
     "@arkcode/markdown-editor": "0.0.0",

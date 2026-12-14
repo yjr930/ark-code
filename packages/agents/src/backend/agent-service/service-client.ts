@@ -35,7 +35,6 @@ import type {
     ModelPreferences,
     ModelPresetSettings,
     ModelPresetsResponse,
-    NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
     ProviderInstanceCreateResult,
@@ -77,7 +76,6 @@ import type {
     ServiceMcpResponse,
     ServiceModelListResponse,
     ServiceModelRefreshResponse,
-    ServiceNotebookResponse,
     ServicePreferencesResponse,
     ServiceQueueResponse,
     ServiceRollbackView,
@@ -633,16 +631,6 @@ export class AgentServiceClient {
 
     saveWorkspaceMemorySettings(workspaceId: string, patch: MemoryOverridesPatch): Promise<WorkspaceMemorySettingsResponse> {
         return this.request<WorkspaceMemorySettingsResponse>('PATCH', `${this.memoryPath(workspaceId)}/settings`, patch);
-    }
-
-    // ----- Notebook ------------------------------------------------------
-
-    getNotebook(workspaceId: string): Promise<NotebookContent> {
-        return this.request<ServiceNotebookResponse>('GET', this.workspacePath(workspaceId, '/notebook'));
-    }
-
-    saveNotebook(workspaceId: string, content: string): Promise<NotebookContent> {
-        return this.request<ServiceNotebookResponse>('PUT', this.workspacePath(workspaceId, '/notebook'), { content });
     }
 
     // ----- Workspace files -----------------------------------------------

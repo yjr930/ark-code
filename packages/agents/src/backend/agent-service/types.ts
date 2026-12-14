@@ -321,7 +321,3 @@ export interface ServiceCreateSessionResponse {
 export interface ServiceQueueResponse extends QueueState {
     text?: string;
 }
-
-export interface ServiceNotebookResponse {
-    content: string;
-}
