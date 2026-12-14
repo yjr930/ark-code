@@ -453,10 +453,10 @@ async function prepareReleaseSource({ appRoot, spec, component, from, build, ver
     }
     const latest = index?.roles?.latest;
     if (typeof latest !== 'string' || latest.length === 0) {
-        throw new Error(`The IDE version index ${indexPath} has no latest role. Run finish to build a snapshot.`);
+        throw new Error(`The IDE version index ${indexPath} has no latest role. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component ide to build a snapshot.`);
     }
     if (latest !== version) {
-        throw new Error(`The latest IDE snapshot is ${latest}, and the coordinated version is ${version}. Run finish to build the ${version} snapshot.`);
+        throw new Error(`The latest IDE snapshot is ${latest}, and the coordinated version is ${version}. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component ide to build the ${version} snapshot.`);
     }
     const directory = join(versionsRoot, latest);
     requireDirectory(directory, 'IDE snapshot');

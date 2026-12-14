@@ -2,9 +2,64 @@
 
 ## 目录
 
+- [开发与发布流程](#开发与发布流程)
 - [开发测试环境](#开发测试环境)
 - [跨平台开发规则](#跨平台开发规则)
 - [核心上游依赖管理](#核心上游依赖管理)
+
+## 开发与发布流程
+
+本节是开发与发布流程的权威来源。其他文档描述流程时引用本节，本地细节留在各自的文档中。
+
+有两个可执行文件都叫 `arkcode`。桌面开发启动器是 `app/scripts/arkcode-dev/arkcode.mjs`，它构建 `versions/` 快照并启动桌面实例，本节把启动器命令写成 `node scripts/arkcode-dev/arkcode.mjs <命令>`。agent 服务 CLI 是 `app/bin/arkcode.mjs`，安装布局通过 `<prefix>/bin/arkcode` 提供，它负责服务的构建、启动、更新与回滚，本节把服务 CLI 命令写成 `arkcode <命令>`。
+
+流程分为四个阶段。改动代码后流程自动执行到阶段 1 为止。阶段 2 到阶段 4 由操作者主动发起。
+
+### 版本轴
+
+- IDE 版本写在 `app/package.json`，驱动 `versions/<label>` 快照与该快照所属的 `ide-<version>` 通道。
+- agent service 版本写在 `app/packages/agent-service/package.json`。
+- `app/packages/agents-web/package.json` 跟随 agent service 的版本号，文档与命令中不单独出现 agents-web 的版本号。
+- IDE 版本与服务版本各自递增。一次改动只涉及其中一个组件时，只递增该组件的版本号。
+
+### 阶段 1 开发
+
+- 发起方式：改动代码后自动执行到本阶段。
+- 修改代码，然后运行包级检查与构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。
+- 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `versions/<label>` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
+- 本阶段不执行 `git commit`，也不执行 `git push`。
+
+### 阶段 2 preview
+
+- 发起方式：操作者主动发起。
+- 执行 `node scripts/arkcode-dev/arkcode.mjs preview [workspace] [--label <name>]`。该命令把当前构建快照成 `<version>-preview`，并把它作为与正在运行的实例并行的实例启动，供操作者验证。
+- 执行 `node scripts/arkcode-dev/arkcode.mjs stop <label>` 结束该实例。
+- 本阶段不提交代码。
+
+### 阶段 3 prerelease
+
+- 发起方式：操作者主动发起。
+- 生成 dev 版本号之前，先读取本次要递增的组件的正式版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
+- 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
+- 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的交付物，然后提交并推送到 main。
+- IDE 的交付物是 `versions/<label>` 快照。构建该快照时同时完成 latest 与 backup 的角色轮换。
+- 服务的交付物是服务归档，以及本地 release feed `data/releases` 里合并后的 `index.json`。
+- 提交信息按 `--component` 的取值取对应形式。
+- `--component ide` 的提交信息是 `prerelease(ide): <IDE 版本>`。
+- `--component service` 的提交信息是 `prerelease(service): <服务版本>`。
+- `--component both` 的提交信息是 `prerelease(ide+service): <IDE 版本> / <服务版本>`。
+- 命令结束前打印本次要执行的替换命令。
+- 源码检出替换服务的命令是服务 CLI 的 `arkcode service restart`。
+- 安装布局替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，更新源指向本地 release feed。
+- IDE 的替换命令是 macOS 的 `start-arkcode-update.command` 与 Windows 的 `start-arkcode-update.cmd`。
+
+### 阶段 4 release
+
+- 发起方式：操作者主动发起。
+- 发布范围：操作者说明本次发布的是 agent service 还是 IDE。
+- agent service：执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。
+- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --label <version>` 构建快照，再创建 `ide-<version>` tag。IDE 归档当前没有 CI 作业，归档在本地构建。
+- 正式版本号只在本阶段修改。
 
 ## 开发测试环境
 

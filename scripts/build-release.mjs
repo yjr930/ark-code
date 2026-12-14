@@ -57,18 +57,25 @@ function readJson(path) {
 
 function parseArgs(argv) {
   const options = { output: join(root, "dist/release"), smoke: true };
+  // The defaults above must not count as explicit arguments, so a flag is rejected only when the
+  // same name appears twice on the command line.
+  const given = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index];
     if (name === "--help" || name === "-h") return { help: true };
     if (name === "--no-smoke") {
+      if (given.has("smoke")) throw new Error("Duplicate argument: --no-smoke");
+      given.add("smoke");
       options.smoke = false;
       continue;
     }
     if (!["--component", "--output"].includes(name)) throw new Error(`Unknown argument: ${name}`);
-    if (options[name.slice(2)]) throw new Error(`Duplicate argument: ${name}`);
+    const key = name.slice(2);
+    if (given.has(key)) throw new Error(`Duplicate argument: ${name}`);
+    given.add(key);
     const value = argv[index + 1];
     if (!value || value.startsWith("--")) throw new Error(`${name} requires a value`);
-    options[name.slice(2)] = value;
+    options[key] = value;
     index += 1;
   }
   if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");

@@ -130,7 +130,7 @@ IDE 服务与 agent 服务属于独立进程族。
 IDE 服务继续由 Theia backend 与 Electron 管理；同一个工作区建议只打开一个 IDE 或 Electron 实例，重复打开由启动器输出 warning 并继续启动。
 不同工作区可以并行运行多个 IDE 或 Electron 实例；一个 IDE 窗口绑定一个工作区，多个 IDE 窗口连接同一个 agent 服务。
 agent 服务由独立 CLI 启动，按机器单实例运行，不进入启动器的 `versions/running.json`。
-`AGENTS.md` 的 IDE 启动规则按工作区给出建议；agent 服务按机器单实例运行。
+IDE 实例按工作区启动，agent 服务按机器单实例运行。本地测试实例的启动方式见 `docs/standard/README.md` 的阶段 1。
 
 | 进程族 | 启动方 | 并行规则 | 数据位置 |
 |---|---|---|---|
@@ -493,7 +493,7 @@ M2 完成桌面切换后，服务使用 `~/.arkcode`；M3 删除旧运行时。
 - 范围与产物：服务发布（安装目录、`RELEASE.json`、启动器命令）；上游记录（`app/docs/UPSTREAM-pi-ark.md`、常量扫描脚本）；启动器按工作区记录 `versions/running.json`，并对重复工作区输出 warning。
 - 验收：同一工作区重复启动输出 warning 且继续启动；不同工作区并行启动时 `running.json` 分别记录。
 - 验收要求以下命令依次成功（`arkcode start`、`arkcode status`、`arkcode logs`、`arkcode stop`）。
-- 验收还要求 `finish --bump patch` 生成桌面快照，服务产物进入独立版本目录，`UPSTREAM-pi-ark.md` 记录基线提交与改动清单。
+- 验收还要求 IDE 快照由开发启动器生成，服务产物进入独立版本目录，`UPSTREAM-pi-ark.md` 记录基线提交与改动清单。开发与发布流程见 `docs/standard/README.md`。
 - 回滚：`current` 指回上一版本目录；启动器忽略服务安装目录。
 - 测试范围：构建受影响包，启动器生成目录一次，服务启动一次；不执行完整测试矩阵。
 

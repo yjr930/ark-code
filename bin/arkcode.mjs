@@ -6,6 +6,10 @@
  * <home>/run/arkcode.json, the service log lives in <home>/logs/arkcode.log, and the health check
  * targets https://127.0.0.1:<port>/api/health with the self-signed service certificate.
  *
+ * The lifecycle commands are start, stop, restart, service restart, status, logs and serve.
+ * `service restart` builds the Web UI and the service from the source checkout first, then runs the
+ * same stop and start path as `restart`, so its help text stays out of an installed release.
+ *
  * The stop command owns the configured TCP port. It stops the recorded pid, then stops every other
  * listener on that port (netstat on Windows, lsof elsewhere), waits up to 5 s for the port to become
  * free, and exits nonzero with the surviving pids when the port stays bound. The state file is
@@ -103,6 +107,7 @@ Commands:
   start                 Start the service in the background and wait for /api/health.
   stop                  Stop the recorded service process tree.
   restart               Stop the service, then start it again.
+  service restart       Build the Web UI and the service, then restart the service.
   status                Print service state as JSON. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
   serve                 Run the service in the foreground with inherited stdio.
@@ -998,6 +1003,12 @@ async function runBuild(context) {
         fail(`The service build did not write ${serviceEntry}.`);
     }
     process.stdout.write('arkcode build finished.\n');
+}
+
+/** Stops the recorded service, then starts it and waits for /api/health. */
+async function restartService() {
+    await stopService();
+    await startService(await loadContext());
 }
 
 async function runServe(context) {
@@ -2811,8 +2822,14 @@ switch (command) {
         if (forwardedArguments.length > 0) {
             fail('restart takes no arguments.');
         }
-        await stopService();
-        await startService(await loadContext());
+        await restartService();
+        break;
+    case 'service':
+        if (forwardedArguments.length !== 1 || forwardedArguments[0] !== 'restart') {
+            fail('service takes the restart subcommand. Usage: arkcode service restart');
+        }
+        await runBuild(await loadContext());
+        await restartService();
         break;
     case 'status':
         if (forwardedArguments.length > 0) {

@@ -288,6 +288,8 @@ arkcode rollback web
 
 本地 feed 使用 `<feed>/<component>/<version>/` 目录与 `<feed>/index.json` 索引。
 
+`arkcode prerelease --component service` 会把服务归档与合并后的 `index.json` 写入本地 release feed，安装布局执行 `arkcode update service --to <version> --allow-prerelease` 就从该 feed 更新。开发与发布流程见 [项目管理规范](../standard/README.md)。
+
 ## IDE
 
 `arkcode-ide` 是为后续 IDE 发行通道保留的命令。当前发行版安装这个命令的占位入口。执行 `arkcode-ide help` 或 `arkcode-ide version` 可以查看保留状态，其他子命令会提示 IDE 尚未打包。

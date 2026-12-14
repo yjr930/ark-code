@@ -8,21 +8,31 @@
  *                                Run the app build in the background, then snapshot app/lib as
  *                                versions/<name>. The fast path skips rebuild:electron and
  *                                download:plugins; --full runs the app's full npm run build.
- *   finish [--dev] [--bump <major|minor|patch>] [--label <name>] [--dry-run]
- *                                Build with the fast path, snapshot the next development version,
- *                                mark it good, rotate the latest and backup roles, archive the
- *                                previous backup, then commit and push the app repository. Without
- *                                --bump the label increases the current dev iteration, so
- *                                0.5.0-dev.1 becomes 0.5.0-dev.2, and a stable version becomes
- *                                <current>-dev.1. --bump moves the core version and writes
- *                                <new core>-dev.1. --label wins over both. --dev names the default
- *                                behavior. --dry-run prints { current, label, dev } and changes
- *                                nothing. Formal releases run through `npm run release:prepare`
- *                                and `npm run release:publish`. Running instances keep
- *                                running; the operator switches versions with
- *                                start-arkcode-update (.cmd on Windows, .command on macOS). A previous backup that is running stays
- *                                in place, and a failed rename does not abort the release; both
- *                                cases are reported in archiveSkipped.
+ *   prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]
+ *                                Development stage 3 of the four stages: stage 1 develops and builds
+ *                                a local test snapshot, stage 2 is the preview instance the operator
+ *                                starts, stage 3 is this command, and stage 4 is the formal release
+ *                                the operator runs through `npm run release:prepare` and
+ *                                `npm run release:publish`. --component is required. The IDE label
+ *                                starts from app/package.json and the service label starts from
+ *                                packages/agent-service/package.json, so the two version axes keep
+ *                                their own numbering. Without --bump the label increases that
+ *                                component dev iteration, so 0.8.0-dev.4 becomes 0.8.0-dev.5, and a
+ *                                stable label becomes <current>-dev.1. --bump moves the core version
+ *                                and writes <new core>-dev.1. --label wins over both. The ide work
+ *                                runs the fast build, snapshots versions/<ide label>, writes the IDE
+ *                                release manifest, marks the snapshot good, rotates latest and
+ *                                backup and archives the previous backup. The service work builds
+ *                                the Web UI and the service bundle and writes <feed>/agent-service/
+ *                                <service label>/ through `arkcode release service`. One commit with
+ *                                git add -A covers the whole run, and the command prints the
+ *                                replacement commands for the operator. --dry-run prints
+ *                                { current, label } per component and changes nothing. Running
+ *                                instances keep running; the operator switches versions with
+ *                                start-arkcode-update (.cmd on Windows, .command on macOS) and
+ *                                restarts the service with `arkcode service restart`. A previous
+ *                                backup that is running stays in place, and a failed rename does not
+ *                                abort the release; both cases are reported in archiveSkipped.
  *   restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]
  *                                Stop every live instance, wait (default 5 seconds, skipped when
  *                                nothing was stopped), archive the versions outside the latest and
@@ -542,7 +552,7 @@ function runPluginCommand(action, name, options) {
 
 const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-const booleanOptionNames = new Set(['from-lib', 'full', 'dev', 'dry-run', 'publish']);
+const booleanOptionNames = new Set(['from-lib', 'full', 'dry-run']);
 
 /** Turns an option name such as dry-run into the camelCase option key dryRun. */
 function optionKey(name) {
@@ -566,6 +576,20 @@ function appVersion() {
         fail(`app/package.json has no SemVer version: ${packageJson?.version}`);
     }
     return packageJson.version;
+}
+
+/** Reads the agent-service version. The agents-web package follows this label. */
+function serviceVersion() {
+    const packageJson = readJson(join(appRoot, 'packages', 'agent-service', 'package.json'), null);
+    if (!packageJson || !isSemver(packageJson.version)) {
+        fail(`packages/agent-service/package.json has no SemVer version: ${packageJson?.version}`);
+    }
+    return packageJson.version;
+}
+
+/** Returns the current label of one version axis. */
+function componentVersion(component) {
+    return component === 'ide' ? appVersion() : serviceVersion();
 }
 
 function nextSemver(version, bump = null) {
@@ -606,18 +630,27 @@ function devIteration(prerelease) {
     return match ? Number(match[1]) : 0;
 }
 
-/** Reports whether a label carries a dev.<n> prerelease. */
-function isDevLabel(label) {
-    return /-dev\.(0|[1-9]\d*)$/.test(label);
+function readPackageLock() {
+    const lockPath = join(appRoot, 'package-lock.json');
+    return { lockPath, lock: readJson(lockPath, null) };
 }
 
-function writeAppVersion(version) {
-    const packagePath = join(appRoot, 'package.json');
+function writePackageVersion(packagePath, version) {
     const packageJson = readJson(packagePath, null);
+    if (!packageJson) {
+        fail(`Cannot read ${packagePath} to write the ${version} version.`);
+    }
     packageJson.version = version;
     writeJson(packagePath, packageJson);
-    const lockPath = join(appRoot, 'package-lock.json');
-    const lock = readJson(lockPath, null);
+}
+
+/**
+ * Writes the IDE version. The IDE axis owns app/package.json alone; the root package-lock entry
+ * mirrors it, so the lock stays consistent with the package manifest.
+ */
+function writeIdeVersion(version) {
+    writePackageVersion(join(appRoot, 'package.json'), version);
+    const { lockPath, lock } = readPackageLock();
     if (!lock) {
         return;
     }
@@ -629,23 +662,16 @@ function writeAppVersion(version) {
 }
 
 /**
- * Aligns the agent-service and agents-web package versions with a coordinated finish label.
- * The root package and root lock entry are written by writeAppVersion; this helper updates the
- * two component packages and their workspace entries in package-lock.json.
+ * Writes the service version. packages/agent-service/package.json carries the service axis and
+ * packages/agents-web/package.json follows the same label; both workspace lock entries mirror them.
+ * The root package version stays untouched.
  */
-function writeComponentVersions(version) {
-    const lockPath = join(appRoot, 'package-lock.json');
-    const lock = readJson(lockPath, null);
+function writeServiceVersions(version) {
+    const { lockPath, lock } = readPackageLock();
     for (const directory of ['agent-service', 'agents-web']) {
-        const packagePath = join(appRoot, 'packages', directory, 'package.json');
-        const packageJson = readJson(packagePath, null);
-        if (!packageJson) {
-            fail(`Cannot read ${packagePath} to write the ${version} version.`);
-        }
-        packageJson.version = version;
-        writeJson(packagePath, packageJson);
+        writePackageVersion(join(appRoot, 'packages', directory, 'package.json'), version);
         const lockKey = `packages/${directory}`;
-        if (lock && lock.packages && lock.packages[lockKey]) {
+        if (lock?.packages?.[lockKey]) {
             lock.packages[lockKey].version = version;
         }
     }
@@ -849,26 +875,44 @@ async function createVersion(name) {
     process.stdout.write(`${JSON.stringify(metadata, null, 2)}\n`);
 }
 
+/** The Electron entry shim step that follows every build, with the echo text the scripts print. */
+const electronEntryStep = {
+    echo: 'copy the Electron entry shim',
+    shell: 'node scripts/copy-electron-start.mjs',
+    windows: 'node scripts\\copy-electron-start.mjs'
+};
+
+/** One npm script build step; the Windows script needs the call prefix and both echo the script. */
+function npmBuildStep(script) {
+    return { echo: `npm run ${script}`, shell: `npm run ${script}`, windows: `call npm run ${script}` };
+}
+
 /** Build steps shared by the Windows and POSIX build scripts. */
 function buildSteps(full) {
     if (full) {
-        return ['npm run build'];
+        return [npmBuildStep('build'), electronEntryStep];
     }
     return [
-        'npm run build:palette',
-        'npm run build:app-bar',
-        'npm run build:ide-themes',
-        'npm run build:editor-app',
-        'npm run build:browser',
-        'npm run build:markdown-editor',
-        'npm run build:agents',
-        'npm run build:agents-web',
-        'npm run build:agent-service',
-        'npx theia build --mode development'
+        npmBuildStep('build:palette'),
+        npmBuildStep('build:app-bar'),
+        npmBuildStep('build:ide-themes'),
+        npmBuildStep('build:editor-app'),
+        npmBuildStep('build:browser'),
+        npmBuildStep('build:markdown-editor'),
+        npmBuildStep('build:agents'),
+        npmBuildStep('build:agents-web'),
+        npmBuildStep('build:agent-service'),
+        { echo: 'npx theia build --mode development', shell: 'npx theia build --mode development', windows: 'call npx theia build --mode development' },
+        electronEntryStep
     ];
 }
 
-function buildShellScript(full) {
+/** The two bundle builds that the service prerelease shares with the fast build. */
+function serviceBuildSteps() {
+    return [npmBuildStep('build:agents-web'), npmBuildStep('build:agent-service')];
+}
+
+function buildShellScript(steps, mode) {
     const quote = value => `'${value.replace(/'/g, `'\\''`)}'`;
     const lines = [
         '#!/bin/sh',
@@ -876,70 +920,47 @@ function buildShellScript(full) {
         // npm and npx run on the Node.js that runs the launcher, which may differ from the first node on PATH.
         `export PATH=${quote(dirname(process.execPath))}:"$PATH"`,
         `cd ${quote(appRoot)}`,
-        `echo "[arkcode] ${full ? 'full' : 'fast'} build started"`
+        `echo "[arkcode] ${mode} build started"`
     ];
-    for (const step of buildSteps(full)) {
-        lines.push(`echo "[arkcode] ${step}"`);
-        lines.push(step);
+    for (const step of steps) {
+        lines.push(`echo "[arkcode] ${step.echo ?? step.shell}"`);
+        lines.push(step.shell);
     }
-    lines.push('echo "[arkcode] copy the Electron entry shim"');
-    lines.push('node scripts/copy-electron-start.mjs');
     lines.push('echo "[arkcode] build finished"');
     lines.push('');
     return lines.join('\n');
 }
 
-function buildCommandScript(full) {
+function buildCommandScript(steps, mode) {
     const lines = [
         '@echo off',
         'setlocal',
         `cd /d "${appRoot}"`,
-        `echo [arkcode] ${full ? 'full' : 'fast'} build started`
+        `echo [arkcode] ${mode} build started`
     ];
-    if (full) {
-        lines.push('call npm run build');
-        lines.push('if errorlevel 1 exit /b %errorlevel%');
-    } else {
-        const steps = [
-            'build:palette',
-            'build:app-bar',
-            'build:ide-themes',
-            'build:editor-app',
-            'build:browser',
-            'build:markdown-editor',
-            'build:agents',
-            'build:agents-web',
-            'build:agent-service'
-        ];
-        for (const step of steps) {
-            lines.push(`echo [arkcode] npm run ${step}`);
-            lines.push(`call npm run ${step}`);
-            lines.push('if errorlevel 1 exit /b %errorlevel%');
-        }
-        lines.push('echo [arkcode] npx theia build --mode development');
-        lines.push('call npx theia build --mode development');
+    for (const step of steps) {
+        lines.push(`echo [arkcode] ${step.echo ?? step.windows}`);
+        lines.push(step.windows);
         lines.push('if errorlevel 1 exit /b %errorlevel%');
     }
-    lines.push('echo [arkcode] copy the Electron entry shim');
-    lines.push('node scripts\\copy-electron-start.mjs');
-    lines.push('if errorlevel 1 exit /b %errorlevel%');
     lines.push('echo [arkcode] build finished');
     lines.push('exit /b 0');
     lines.push('');
     return lines.join('\r\n');
 }
 
-async function runBuild(options) {
-    const name = options.label ?? nextSemver(appVersion(), 'minor');
-    requireSemver(name, 'The build label');
-    const full = options.full === true;
+/**
+ * Writes the build script and its log under data/version-cycle, runs the script and fails on a
+ * nonzero exit. Returns the log path and the duration in seconds.
+ */
+async function runBuildScript({ steps, name, mode }) {
     mkdirSync(versionCycleRoot, { recursive: true });
     const logPath = join(versionCycleRoot, `build-${name}.log`);
     const scriptPath = join(versionCycleRoot, `build-${name}${isWindows ? '.cmd' : '.sh'}`);
     writeFileSync(logPath, '');
-    writeFileSync(scriptPath, isWindows ? buildCommandScript(full) : buildShellScript(full));
+    writeFileSync(scriptPath, isWindows ? buildCommandScript(steps, mode) : buildShellScript(steps, mode));
     const logHandle = openSync(logPath, 'a');
-    process.stdout.write(`Build ${name} (${full ? 'full' : 'fast'} path) started in ${appRoot}\n`);
+    process.stdout.write(`Build ${name} (${mode} path) started in ${appRoot}\n`);
     process.stdout.write(`Build log: ${logPath}\n`);
     const [shell, shellArguments] = isWindows
         ? [process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', scriptPath]]
@@ -979,6 +1000,15 @@ async function runBuild(options) {
         process.stderr.write(`Build failed. Last log lines:\n${tail}\n`);
         fail(`Build failed with ${code === null ? `signal ${exit.signal}` : `exit code ${code}`}. See ${logPath}.`);
     }
+    return { logPath, durationSeconds };
+}
+
+async function runBuild(options) {
+    const name = options.label ?? nextSemver(appVersion(), 'minor');
+    requireSemver(name, 'The build label');
+    const full = options.full === true;
+    const mode = full ? 'full' : 'fast';
+    const { logPath, durationSeconds } = await runBuildScript({ steps: buildSteps(full), name, mode });
     const entryPoint = join(appRoot, 'lib', 'backend', 'start.js');
     if (!existsSync(entryPoint)) {
         fail(`Build reported success but ${entryPoint} is missing. See ${logPath}.`);
@@ -986,36 +1016,80 @@ async function runBuild(options) {
     const metadata = await snapshotVersion(name, {
         status: 'new',
         buildLog: logPath,
-        buildMode: full ? 'full' : 'fast'
+        buildMode: mode
     });
-    process.stdout.write(`${JSON.stringify({ build: { name, exitCode: 0, log: logPath, mode: full ? 'full' : 'fast', durationSeconds }, version: metadata }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ build: { name, exitCode: 0, log: logPath, mode, durationSeconds }, version: metadata }, null, 2)}\n`);
 }
 
-async function finishVersion(options) {
-    if (options.publish) {
-        fail('finish does not publish any more. Run npm run release:prepare and then npm run release:publish for a formal agent release.');
+const prereleaseUsage = 'Usage: arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]';
+const prereleaseComponents = ['ide', 'service', 'both'];
+
+/** Validates the prerelease options and rejects every option this command does not take. */
+function parsePrereleaseOptions(options) {
+    if (options.component === undefined) {
+        fail(`prerelease needs --component <ide|service|both>. ${prereleaseUsage}`);
     }
-    const bump = options.bump ?? null;
-    if (bump !== null && !['major', 'minor', 'patch'].includes(bump)) {
-        fail('finish --bump takes major, minor or patch.');
+    if (!prereleaseComponents.includes(options.component)) {
+        fail(`prerelease --component takes ide, service or both, and got ${JSON.stringify(options.component)}. ${prereleaseUsage}`);
     }
-    const current = appVersion();
-    const label = options.label ? requireSemver(options.label, 'finish --label') : nextSemver(current, bump);
-    if (options.dryRun) {
-        process.stdout.write(`${JSON.stringify({ current, label, dev: isDevLabel(label) }, null, 2)}\n`);
-        return;
+    if (options.bump !== undefined && !['major', 'minor', 'patch'].includes(options.bump)) {
+        fail(`prerelease --bump takes major, minor or patch. ${prereleaseUsage}`);
     }
-    if (label === current) {
-        fail(`finish needs a version different from the current version ${current}.`);
+    const knownOptions = ['component', 'bump', 'label', 'dryRun'];
+    const unknownOptions = Object.keys(options).filter(key => !knownOptions.includes(key));
+    if (unknownOptions.length > 0) {
+        const printed = unknownOptions.map(key => `--${key}`);
+        fail(`prerelease does not take ${printed.join(', ')}. ${prereleaseUsage}`);
     }
-    if (aliveInstances().some(entry => entry.name === label)) {
-        fail(`Version ${label} is running. Stop it before finishing ${label}, because the snapshot replaces versions/${label}.`);
+    return {
+        component: options.component,
+        bump: options.bump ?? null,
+        label: options.label ?? null,
+        dryRun: options.dryRun === true
+    };
+}
+
+/**
+ * Computes the next development label of one version axis from that axis package.json. Without a
+ * bump the label increases the axis dev iteration, so 0.8.0-dev.4 becomes 0.8.0-dev.5, and a
+ * stable label becomes <current>-dev.1. A bump moves the core version and writes <new core>-dev.1.
+ * --label wins over both.
+ */
+function nextComponentLabel(component, { bump, label }) {
+    const current = componentVersion(component);
+    const next = label ? requireSemver(label, 'prerelease --label') : nextSemver(current, bump);
+    return { component, current, label: next };
+}
+
+/** The operator commands that replace one released component. */
+function prereleaseCommands({ ideLabel, serviceLabel, feed }) {
+    const commands = [];
+    if (serviceLabel) {
+        // A source checkout runs the service from app/packages/agent-service/dist, so a build and a
+        // restart replace it. An installed prefix takes the feed release instead.
+        commands.push({ component: 'service', scope: 'source', command: 'arkcode service restart' });
+        commands.push({
+            component: 'service',
+            scope: 'installed',
+            command: `arkcode update service --to ${serviceLabel} --allow-prerelease`,
+            environment: { ARKCODE_RELEASE_FEED: feed }
+        });
     }
+    if (ideLabel) {
+        commands.push({ component: 'ide', scope: 'installed', command: updateScriptName });
+    }
+    return commands;
+}
+
+/**
+ * IDE branch of a prerelease: fast build, versions/<label> snapshot, IDE release manifest, good
+ * status, latest and backup rotation, and the archive of the previous backup.
+ */
+async function prereleaseIde(label) {
     const before = readJson(indexPath, { versions: [], roles: {} });
     const oldLatest = before.roles?.latest ?? null;
     const oldBackup = before.roles?.backup ?? null;
-    writeAppVersion(label);
-    writeComponentVersions(label);
+    writeIdeVersion(label);
     await runBuild({ label, full: false });
     const versionDirectory = join(versionsRoot, label);
     for (const required of [join('lib', 'backend', 'electron-main.js'), 'package.json']) {
@@ -1078,11 +1152,200 @@ async function finishVersion(options) {
     index.versions = (index.versions ?? []).filter(candidate => candidate.name === label || candidate.name === backup);
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
-    const submission = submitVersion(label);
-    if (!submission.ok) {
-        fail(`The ${label} snapshot is finished, and the GitHub submission failed at ${submission.step}: ${submission.error}`);
+    return {
+        snapshot: versionDirectory,
+        manifest: join(versionDirectory, 'RELEASE.json'),
+        roles: index.roles,
+        archived,
+        archiveSkipped
+    };
+}
+
+/**
+ * Service branch of a prerelease: write the service and Web package versions, build the Web UI and
+ * the service bundle with the fast build steps for those two packages, stage a complete release
+ * payload, then let `arkcode release service --from <staged directory>` write
+ * <feed>/agent-service/<label>/ with the archive, SHA256SUMS and the merged feed index.
+ *
+ * The version write comes first, because both the release builder and `arkcode release service` name
+ * the staged directory and the release directory from packages/agent-service/package.json.
+ *
+ * The staging directory is <workspace>/data/release-stage, passed to the builder with --output so the
+ * staged payload and its archive land in the workspace data directory and the app build directory
+ * keeps no release staging. The builder stages the payload in a directory beside the archive with
+ * the same name minus the archive suffix, and this branch reads the staged directory from the
+ * printed archive path instead of guessing it.
+ *
+ * The builder runs with --no-smoke: the smoke check installs into a temporary prefix and starts a
+ * service, which belongs to verification and not to a prerelease run.
+ */
+async function prereleaseService(label) {
+    writeServiceVersions(label);
+    const { logPath } = await runBuildScript({ steps: serviceBuildSteps(), name: `service-${label}`, mode: 'service' });
+    const webEntry = join(appRoot, 'lib', 'agents-web', 'index.html');
+    if (!existsSync(webEntry)) {
+        fail(`The Web build did not write ${webEntry}. See ${logPath}.`);
     }
-    process.stdout.write(`${JSON.stringify({ finished: label, version: label, roles: index.roles, archived, archiveSkipped, restartScript: updateScriptName, submission }, null, 2)}\n`);
+    const serviceEntry = join(appRoot, 'packages', 'agent-service', 'dist', 'index.js');
+    if (!existsSync(serviceEntry)) {
+        fail(`The service build did not write ${serviceEntry}. See ${logPath}.`);
+    }
+    const feed = join(workspaceRoot, 'data', 'releases');
+    const stageRoot = join(workspaceRoot, 'data', 'release-stage');
+    const releaseBuilder = join(appRoot, 'scripts', 'build-release.mjs');
+    const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke'], {
+        cwd: appRoot,
+        encoding: 'utf8'
+    });
+    if (staging.stdout) {
+        process.stdout.write(staging.stdout);
+    }
+    if (staging.stderr) {
+        process.stderr.write(staging.stderr);
+    }
+    if (staging.error) {
+        fail(`node scripts/build-release.mjs --component service failed: ${staging.error.message}`);
+    }
+    if (staging.status !== 0) {
+        fail(`node scripts/build-release.mjs --component service failed with ${staging.status === null ? 'a signal' : `exit code ${staging.status}`}.`);
+    }
+    const printedArchive = (staging.stdout ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).pop() ?? '';
+    if (!printedArchive) {
+        fail('node scripts/build-release.mjs printed no archive path, so the staged release directory is unknown.');
+    }
+    const archivePath = isAbsolute(printedArchive) ? printedArchive : resolve(appRoot, printedArchive);
+    const stageDirectory = join(dirname(archivePath), basename(archivePath).replace(/\.(tar\.gz|zip)$/, ''));
+    if (!existsSync(join(stageDirectory, 'RELEASE.json'))) {
+        fail(`The staged release directory ${stageDirectory} has no RELEASE.json.`);
+    }
+    const serviceCli = join(appRoot, 'bin', 'arkcode.mjs');
+    // `arkcode release service` reads both component package versions, writes the archive and
+    // SHA256SUMS into <feed>/agent-service/<label>/ and merges the feed index. With --from it takes
+    // the payload and RELEASE.json from the staged directory.
+    const release = spawnSync(process.execPath, [serviceCli, 'release', 'service', '--from', stageDirectory, '--feed', feed], {
+        cwd: appRoot,
+        stdio: 'inherit'
+    });
+    if (release.error) {
+        fail(`arkcode release service failed: ${release.error.message}`);
+    }
+    if (release.status !== 0) {
+        fail(`arkcode release service failed with ${release.status === null ? 'a signal' : `exit code ${release.status}`}.`);
+    }
+    const releaseDirectory = join(feed, 'agent-service', label);
+    const sumsPath = join(releaseDirectory, 'SHA256SUMS');
+    if (!existsSync(sumsPath)) {
+        fail(`arkcode release service did not write ${sumsPath}.`);
+    }
+    const archiveName = readdirSync(releaseDirectory).find(name => /\.(tar\.gz|zip)$/.test(name)) ?? null;
+    if (!archiveName) {
+        fail(`arkcode release service wrote no archive into ${releaseDirectory}.`);
+    }
+    // `arkcode release service` keeps RELEASE.json inside this archive rather than beside it, so the
+    // check reads the SHA256SUMS entry and hashes the published archive instead. The manifest
+    // helper is unusable here: it lists a 53 MB service archive through a pipe and overruns the
+    // buffer of that command.
+    const sums = parseSha256Sums(readFileSync(sumsPath, 'utf8'), sumsPath);
+    const recordedHash = sums.get(archiveName) ?? null;
+    if (recordedHash === null) {
+        fail(`${sumsPath} lists no entry for ${archiveName}.`);
+    }
+    const actualHash = await sha256File(join(releaseDirectory, archiveName));
+    if (actualHash !== recordedHash) {
+        fail(`${archiveName} hashes to ${actualHash}, and ${sumsPath} records ${recordedHash}.`);
+    }
+    const feedIndexPath = join(feed, 'index.json');
+    const feedIndex = readJson(feedIndexPath, null);
+    if (!(feedIndex?.components?.['agent-service'] ?? []).includes(label)) {
+        fail(`The feed index ${feedIndexPath} does not list agent-service ${label}.`);
+    }
+    return {
+        feed,
+        stage: stageDirectory,
+        release: releaseDirectory,
+        archive: join(releaseDirectory, archiveName),
+        sha256Sums: join(releaseDirectory, 'SHA256SUMS'),
+        index: feedIndexPath,
+        buildLog: logPath
+    };
+}
+
+/**
+ * Development stage 3: create one development version per component, build that component
+ * deliverable, then commit and push the whole run as one commit.
+ */
+async function prereleaseCommand(rawOptions) {
+    const options = parsePrereleaseOptions(rawOptions);
+    const targets = [];
+    if (options.component !== 'service') {
+        targets.push(nextComponentLabel('ide', options));
+    }
+    if (options.component !== 'ide') {
+        targets.push(nextComponentLabel('service', options));
+    }
+    for (const target of targets) {
+        if (target.label === target.current) {
+            fail(`prerelease needs a label different from the current ${target.component} version ${target.current}.`);
+        }
+    }
+    const ideTarget = targets.find(target => target.component === 'ide') ?? null;
+    const serviceTarget = targets.find(target => target.component === 'service') ?? null;
+    const commitMessage = ideTarget && serviceTarget
+        ? `prerelease(ide+service): ${ideTarget.label} / ${serviceTarget.label}`
+        : ideTarget
+            ? `prerelease(ide): ${ideTarget.label}`
+            : `prerelease(service): ${serviceTarget.label}`;
+    const feed = join(workspaceRoot, 'data', 'releases');
+    const commands = prereleaseCommands({ ideLabel: ideTarget?.label, serviceLabel: serviceTarget?.label, feed });
+    let ideReport = ideTarget
+        ? { current: ideTarget.current, label: ideTarget.label, writes: ['app/package.json'], lockMirrors: ['app/package-lock.json'] }
+        : null;
+    let serviceReport = serviceTarget
+        ? {
+            current: serviceTarget.current,
+            label: serviceTarget.label,
+            writes: ['app/packages/agent-service/package.json', 'app/packages/agents-web/package.json'],
+            lockMirrors: ['app/package-lock.json']
+        }
+        : null;
+    if (options.dryRun) {
+        process.stdout.write(`${JSON.stringify({
+            prerelease: { component: options.component, commitMessage, dryRun: true },
+            ide: ideReport,
+            service: serviceReport,
+            roles: readJson(indexPath, { versions: [], roles: {} }).roles ?? {},
+            archived: [],
+            archiveSkipped: [],
+            feed,
+            commands,
+            submission: null
+        }, null, 2)}\n`);
+        return;
+    }
+    if (ideTarget && aliveInstances().some(entry => entry.name === ideTarget.label)) {
+        fail(`Version ${ideTarget.label} is running. Stop it before prereleasing ${ideTarget.label}, because the snapshot replaces versions/${ideTarget.label}.`);
+    }
+    if (ideTarget) {
+        ideReport = { ...ideReport, ...(await prereleaseIde(ideTarget.label)) };
+    }
+    if (serviceTarget) {
+        serviceReport = { ...serviceReport, ...(await prereleaseService(serviceTarget.label)) };
+    }
+    const submission = submitVersion(commitMessage);
+    if (!submission.ok) {
+        fail(`The prerelease of ${options.component} failed at the git ${submission.step} step: ${submission.error}`);
+    }
+    process.stdout.write(`${JSON.stringify({
+        prerelease: { component: options.component, commitMessage },
+        ide: ideReport,
+        service: serviceReport,
+        roles: readJson(indexPath, { versions: [], roles: {} }).roles ?? {},
+        archived: ideReport?.archived ?? [],
+        archiveSkipped: ideReport?.archiveSkipped ?? [],
+        feed,
+        commands,
+        submission
+    }, null, 2)}\n`);
 }
 
 function listState() {
@@ -1612,9 +1875,9 @@ function parseCdpPort(value) {
 
 /**
  * Move every version directory that holds neither the latest role, the backup role, nor the
- * version being started into versions/archive. `finish` leaves a version in place when the running
- * instance holds its directory, and this cleanup archives it after the instances are stopped.
- * Best effort: a failed rename prints a warning and the restart continues.
+ * version being started into versions/archive. `prerelease` leaves a version in place when the
+ * running instance holds its directory, and this cleanup archives it after the instances are
+ * stopped. Best effort: a failed rename prints a warning and the restart continues.
  */
 function archiveOrphanVersions(keepName) {
     const roles = readJson(indexPath, { versions: [], roles: {} }).roles ?? {};
@@ -3272,8 +3535,8 @@ if (command === 'update') {
         case 'build':
             await runBuild(options);
             break;
-        case 'finish':
-            await finishVersion(options);
+        case 'prerelease':
+            await prereleaseCommand(options);
             break;
         case 'restart':
             await restartVersion(options, positional);
@@ -3332,6 +3595,6 @@ if (command === 'update') {
             runPluginCommand(positional[0], positional[1], options);
             break;
         default:
-            fail('Usage: arkcode.mjs <create|build|finish|preview|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
+            fail('Usage: arkcode.mjs <create|build|prerelease|preview|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
     }
 }

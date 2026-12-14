@@ -179,7 +179,7 @@ async function assertSourceVersions(commit, version) {
     currentVersions.push({ file, current });
   }
   if (currentVersions[0].current !== currentVersions[1].current) {
-    throw new Error(`The agent packages at ${commit} do not share one development version: ${currentVersions.map((entry) => `${entry.file} ${entry.current}`).join(", ")}. Run finish to align them before preparing a release.`);
+    throw new Error(`The agent packages at ${commit} do not share one development version: ${currentVersions.map((entry) => `${entry.file} ${entry.current}`).join(", ")}. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component service to align them before preparing a release.`);
   }
 }
 

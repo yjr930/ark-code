@@ -14,12 +14,13 @@
 
 ### 1.1 目标
 
-- 把 Ark Code 的发布单位从单一 IDE 快照拆成 `agent-service`、`agent-web`、`ide` 三个组件，各组件拥有独立版本号与独立发布节奏。
+- 把 Ark Code 的发布单位从单一 IDE 快照拆成 `agent-service`、`agent-web` 与 `ide` 三个组件，各组件拥有独立的归档产物与独立的更新入口。
+- IDE 版本与服务版本各自独立递增，版本轴与阶段划分见 `docs/standard/README.md`。
 - 允许只更新其中一个组件，并在更新前后用 manifest 与 `serviceApi` 判断兼容性。
 - 为各组件建立自举更新入口，使被替换的负载不执行自身的文件系统切换。
 - 让更新过程可恢复：切换前记录待提交事务，启动失败时回到上一版本，失败版本与日志保留。
 - 为维护界面提供 agent service、agent web 与在线 IDE 客户端的版本与兼容性信息，并提供 agent service 与 agent web 的更新与回滚操作；IDE 的更新操作位于 IDE 内，由 IDE 菜单与桌面启动器执行。
-- 保持源码检出模式可用，现有启动脚本与 `finish` 流程在迁移后仍有明确职责。
+- 保持源码检出模式可用，现有启动脚本与开发启动器在迁移后仍有明确职责。
 
 ### 1.2 非目标
 
@@ -96,15 +97,15 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
 | 兼容功能 | MINOR 加 1 | 不变 | 服务 `0.5.1` → `0.6.0` |
 | 服务的 1.0.0 之前破坏性变更 | MINOR 加 1 | `serviceApi` 加 1 | 服务 `0.6.0`（api 1）→ `0.7.0`（api 2） |
 | 服务的 1.0.0 之后破坏性变更 | MAJOR 加 1 | `serviceApi` 加 1 | 服务 `1.4.2` → `2.0.0` |
-| Web 的破坏性变更（0.x） | MINOR 加 1 | 不适用 | Web `0.6.0` → `0.7.0` |
+| Web 的破坏性变更（0.x） | 服务版本 MINOR 加 1 | 不适用 | 服务版本 `0.6.0` → `0.7.0` |
 | IDE 的破坏性变更（0.x） | MINOR 加 1 | 不适用 | IDE `0.6.0` → `0.7.0` |
-| Web 或 IDE 的 1.0.0 之后破坏性变更 | MAJOR 加 1 | 不适用 | Web `1.4.2` → `2.0.0` |
+| Web 或 IDE 的 1.0.0 之后破坏性变更 | MAJOR 加 1 | 不适用 | 服务版本 `1.4.2` → `2.0.0` 与 IDE `1.4.2` → `2.0.0` |
 
 - `serviceApi` 只在服务接口发生破坏性变化时加 1，包括 HTTP 路由、请求与响应字段、WebSocket 帧类型与认证约定的不兼容变化。
 - 服务接口新增可选字段、新增路由或新增事件类型属于兼容变化，`serviceApi` 保持不变。
-- Web 与 IDE 的版本递增只描述自身产物，兼容范围由 manifest 的 `requires.serviceApi` 表达。
+- Web 的版本号跟随 agent service 的版本号；兼容范围由 manifest 的 `requires.serviceApi` 表达。
 - Web 与 IDE 的版本变化不改变服务的 `serviceApi`，只有服务接口的破坏性变化才调整该值。
-- 组件的版本号各自独立递增，不要求跨组件数字相等；`finish` 只在协调发布时把各组件版本对齐。
+- 组件的版本号各自独立递增，不要求跨组件数字相等。
 
 ### 3.3 `serviceApi` 规则
 
@@ -119,7 +120,7 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
 | 组件 | 权威字段 | 派生位置 | 备注 |
 |---|---|---|---|
 | `agent-service` | `app/packages/agent-service/package.json` 的 `version` | 服务的 `RELEASE.json`、`/api/health` 的 `version` | `SERVICE_API` 与版本号分离 |
-| `agent-web` | `app/packages/agents-web/package.json` 的 `version` | Web 的 `RELEASE.json`、构建期注入的前端常量 | 前端在加载时校验 `serviceApi` |
+| `agent-web` | `app/packages/agents-web/package.json` 的 `version` | Web 的 `RELEASE.json`、构建期注入的前端常量 | 版本号跟随 agent service，前端在加载时校验 `serviceApi` |
 | `ide` | `app/package.json` 的 `version` | `<ide-root>/versions/<version>/RELEASE.json` 与 `version.json` | 快照目录名与版本号一致 |
 
 ## 4. 发布清单与依赖
@@ -417,32 +418,28 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 | 命令 | 所在入口 | 行为 | 备注 |
 |---|---|---|---|
 | `arkcode install --prefix <path>` | 服务 CLI | 创建 prefix、复制 `app/bin/arkcode.mjs` 与 `app/bin/platform.mjs` 到 `<prefix>/bin/`、写入 `install.json` | `提案`，用于首次安装 |
-| `finish --bump patch\|minor\|major` | 桌面启动器 | 协调发布：把各组件版本对齐到同一新版本，构建 IDE 快照并提交 | 沿用现有命令名（`app/scripts/arkcode-dev/arkcode.mjs:861`） |
-| `finish --publish` | 桌面启动器 | 在协调发布后创建各组件的 tag 与 GitHub Release | 默认不带发布；显式传入才发布 |
-| `release <component> --bump patch\|minor\|major` | 桌面启动器 | 构建并发布一个组件；默认发布，`--no-publish` 只构建 | 组件名为 `service`、`web`、`ide` |
-| `release service --bump minor --api 2` | 桌面启动器 | 发布服务并把 `serviceApi` 设为 2 | `--api` 只允许与 MINOR 或 MAJOR 一起使用 |
+| `arkcode release <service\|web\|ide> [--from <releaseDir>] [--feed <dir>]` | 服务 CLI | 生成一个组件的本地归档并合并本地 release feed | 只写本地产物，不创建 tag 与 GitHub Release |
 | `arkcode build` | 服务 CLI | 构建 Web 与服务产物 | 现有行为（`app/bin/arkcode.mjs:421`） |
 | `arkcode update service\|web [--to <version>]` | 服务 CLI | 触发指定组件的更新 | 服务与 Web 使用同一套任务接口 |
 | `arkcode rollback service\|web [--to <version>]` | 服务 CLI | 回滚指定组件 | 目标缺省为 `previous` |
 | `arkcode.mjs update ide [--to <version>] [--check]` | 桌面启动器 | 更新 IDE 快照并重启 | `--check` 只报告可用版本 |
 | `arkcode.mjs update ide --rollback` | 桌面启动器 | 交换 `latest` 与 `backup` 并重启 | 等价于现有的 `rollback` 语义 |
 
-- `finish` 计算新版本时以各组件当前版本的最大值为基数，避免把独立发布过的组件降级。
-- `finish` 拒绝在新版本低于任一组件当前版本时继续。
-- `release` 默认构建并发布目标组件；`--no-publish` 只构建并保留本地产物，不创建 tag 与 GitHub Release。
-- `release` 只改动目标组件的版本字段与清单，不改动其他组件的版本。
-- `finish` 默认只提交与推送；只有 `--publish` 创建 tag 与 GitHub Release。
+- `arkcode release` 只写本地产物与本地 release feed，不创建 tag 与 GitHub Release。
+- `arkcode release` 一次只处理一个组件，只改动目标组件的版本字段与清单。
+- 正式发布的命令、发起人与产物见 `docs/standard/README.md`。
 
 ### 6.2 tag 与资产命名
 
 | 组件 | tag | Windows 资产 | 其他平台资产 |
 |---|---|---|---|
 | `agent-service` | `service-<version>` | `arkcode-service-<version>-win32-<arch>.zip` | `arkcode-service-<version>-<platform>-<arch>.tar.gz` |
-| `agent-web` | `web-<version>` | `arkcode-web-<version>.zip` | `arkcode-web-<version>.tar.gz` |
+| `agent-web` | 随 `service-<version>` 的 Release 发布 | `arkcode-web-<version>.zip` | `arkcode-web-<version>.tar.gz` |
 | `ide` | `ide-<version>` | `arkcode-ide-<version>-win32-<arch>.zip` | `arkcode-ide-<version>-<platform>-<arch>.tar.gz` |
 
-- 首个版本的 tag 分别为 `service-0.5.0`、`web-0.5.0` 与 `ide-0.5.0`。
-- 每个组件版本对应一个 GitHub Release，Release 标题使用组件名与版本号。
+- 首个版本的 tag 分别为 `service-0.5.0` 与 `ide-0.5.0`。
+- `agent-service` 与 `ide` 的每个版本对应一个 GitHub Release，Release 标题使用组件名与版本号。
+- agent web 的归档放在 `service-<version>` 的 Release 内，与服务归档同属一个版本号。
 - 每个 Release 附带该版本各平台的归档文件与一个 `SHA256SUMS` 文件。
 - `SHA256SUMS` 的内容为每个归档一行 `<sha256>  <归档文件名>`，哈希按归档文件的字节计算。
 - 归档根目录包含 `RELEASE.json`；Web 归档还包含入口文件与资源目录（`index.html`、`assets/`）；服务归档还包含运行所需内容（`dist/`、`node_modules/`、`package.json`）；IDE 归档是自包含的，包含运行所需内容（`lib/`、`package.json`、`plugins/`）与生产 `node_modules/`（含固定的 Electron 运行时），以及 `RELEASE.json`。
@@ -467,18 +464,17 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 - 本地与测试 feed 可以使用 HTTP 或本地目录；0.5.0 的 HTTPS 要求只作用于默认的 GitHub Release 通道。
 - 本地 feed 的目录结构为 `<feed>/<component>/<version>/`，其中放置归档与 `SHA256SUMS`，`<feed>/index.json` 按组件列出可用版本。
 - 稳定通道只接受不带 `-` 的版本号，带 prerelease 后缀的版本在稳定通道中被忽略。
-- 更新检查按组件解析，服务、Web 与 IDE 各自查询自己的 tag 前缀。
+- 更新检查按组件解析。服务与 Web 共用 `service-` tag 前缀，IDE 使用 `ide-` 前缀。
 - 更新器列出 Releases 并按 `tag_name` 前缀过滤，不使用跨组件的 `releases/latest`。
 
 ### 6.5 发布策略变更
 
-- `现状`：`AGENTS.md` 规定 `finish` 完成快照后提交并推送，不创建 tag，不创建 GitHub Release（`AGENTS.md:171`）。
-- 组件发布创建以组件前缀（`service-`、`web-`、`ide-`）加版本号命名的 tag 与 GitHub Release，并附带 `SHA256SUMS`。
-- `提案`：`finish` 默认只提交与推送，`--publish` 显式创建各组件发布；`release` 默认构建并发布目标组件，`--no-publish` 只构建。
+- 旧规范只要求推送提交，不创建 tag 与 GitHub Release；现行策略为每个正式版本创建一个 GitHub Release，并附带 `SHA256SUMS`。
+- `service-<version>` 与 `ide-<version>` 是现阶段实际使用的 tag；agent web 没有独立的 tag。
 - tag 不使用 `v` 前缀，tag 名称以组件名开头，避免与 IDE 的历史版本号混淆。
 - 发布顺序为以下步骤（提交并推送源码、创建并推送 tag、创建 GitHub Release）；任一步失败时保留已完成步骤并报告。
-- 发布 workflow 按 tag 前缀选择组件与平台矩阵，服务与 IDE 按平台构建，Web 只构建一次。
-- 该批准记录在本文；`AGENTS.md` 的修订随实现进行，列入迁移步骤 15。
+- 发布 workflow 按 tag 前缀选择组件与平台矩阵，服务与 Web 按平台构建，Web 只构建一次。
+- 各阶段的发起人与命令见 `docs/standard/README.md`。
 
 ## 7. 自举更新
 
@@ -685,20 +681,17 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 
 ### 8.2 桌面启动器
 
-- `app/scripts/arkcode-dev/arkcode.mjs` 的现有命令保留，新增 `update ide` 与 `--check`、`--to`、`--rollback` 选项。
-- `finish` 在协调发布中把 `app/package.json`、`app/package-lock.json`、服务包与 Web 包的版本写到同一新版本。
-- `finish` 生成的 IDE 快照增加 `RELEASE.json`，`version.json` 的现有字段保留（`app/scripts/arkcode-dev/arkcode.mjs:699`）。
+- `app/scripts/arkcode-dev/arkcode.mjs` 提供 `build`、`start`、`stop`、`preview` 与 `prerelease` 命令，`update ide` 与 `--check`、`--to`、`--rollback` 选项沿用。
+- `arkcode prerelease --component service` 同时写服务包与 Web 包的版本号，`app/package-lock.json` 的对应条目随之更新。
+- IDE 快照包含 `RELEASE.json`，`version.json` 的现有字段保留（`app/scripts/arkcode-dev/arkcode.mjs:699`）。
 - 启动器从版本目录的 `node_modules/electron` 解析 Electron；源码检出的目录联接快照沿用 `<ide-root>/app/node_modules/electron/cli.js`。
 - `versions/running.json` 的记录增加 `arguments` 与 `serviceUrl`，用于失败后按原参数重启（`app/scripts/arkcode-dev/arkcode.mjs:1324`）。
 
-### 8.3 `finish` 的职责
+### 8.3 开发与发布流程的衔接
 
-- `现状`：`finish` 读取 `app/package.json`，递增版本，构建 Theia 工作区，轮换角色，提交并推送（`app/scripts/arkcode-dev/arkcode.mjs:861`、`AGENTS.md:150`）。
-- `提案`：`finish` 以各组件当前版本的最大值为基数计算新版本，写入各包的版本字段，构建 IDE 快照，并在需要时构建服务与 Web 产物。
-- `提案`：`finish` 默认只提交与推送；带 `--publish` 时创建各组件的 tag 与 GitHub Release。
-- `提案`：`release` 默认构建并发布目标组件，`--no-publish` 只构建。
-- `提案`：`finish` 与 IDE 更新共用 `<ide-root>/versions/update.lock`，避免同时修改 `versions/index.json`。
-- `finish` 推送失败时仍以非零码退出，保留本地提交，与现有行为一致（`app/scripts/arkcode-dev/arkcode.mjs:552`）。
+- 四个阶段的发起人、命令与产物见 `docs/standard/README.md`。
+- 开发启动器与 IDE 更新共用 `<ide-root>/versions/update.lock`，避免同时修改 `versions/index.json`。
+- 启动器推送失败时以非零码退出并保留本地提交（`app/scripts/arkcode-dev/arkcode.mjs:552`）。
 
 ### 8.4 维护界面
 
@@ -757,8 +750,8 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 11. IDE 启动器：新增 `update ide` 命令、`RELEASE.json` 校验、Electron 解析回退、`running.json` 参数记录与 `versions/update.lock`。
 12. IDE 菜单：新增更新命令与进度通知，经 Theia backend 派生启动器。
 13. 维护界面：把维护页改为按组件显示信息行，接入组件接口与事件流，源码检出保持现有提示。
-14. 发布流程：修订 `finish` 的同号规则，新增 `release <component>`（默认发布，支持 `--no-publish`）与 `finish --publish`，新增按 tag 前缀触发的 GitHub workflow。
-15. 规范与文档：修订 `AGENTS.md` 中关于 tag 与 GitHub Release 的条目，补充组件版本规范、更新命令与最小测试范围等内容。
+14. 发布流程：新增 `arkcode prerelease --component <ide|service|both>` 与 `npm run release:prepare`、`npm run release:status`、`npm run release:publish`，新增按 tag 前缀触发的 GitHub workflow；阶段划分见 `docs/standard/README.md`。
+15. 规范与文档：在 `docs/standard/README.md` 中记录开发与发布流程，在本文补充组件版本规范、更新命令与最小测试范围等内容。
 16. 开发记录：按 `devlog/README.md` 记录拆分基线、策略变更、验证结果与遗留事项等内容。
 
 ## 10. 验收与最小测试
@@ -788,11 +781,11 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 |---|---|---|---|
 | Windows 默认 prefix 的写权限 | 使用机器级 prefix 时需要管理员权限 | 采用 `%LOCALAPPDATA%\ArkCode` 作为默认，更新器无需提升权限；`%PROGRAMDATA%\ArkCode` 只通过显式 `ARKCODE_INSTALL_PREFIX` 或后续安装器启用 | 已定 |
 | IDE 归档体积 | 自带 `node_modules`（含 Electron）与 `plugins` 会使归档达到数百 MB | 采用自包含归档；体积增加作为接受的代价，构建与下载耗时记入发布检查 | 已定 |
-| 组件发布的默认行为 | `release` 可能误发布，`finish` 可能漏发布 | `release` 默认构建并发布，`--no-publish` 只构建；`finish` 默认只提交与推送，`--publish` 显式发布 | 已定 |
+| 组件发布的默认行为 | 本地归档命令可能被当作正式发布 | `arkcode release` 只写本地产物，正式发布由 `npm run release:publish` 创建 tag 与 Release（见 `docs/standard/README.md`） | 已定 |
 | Windows 更新器的进程树 | 服务停止可能连带结束更新器 | 更新器以独立进程组分离启动并校验不在服务进程树内；服务停止保留 `taskkill /T`，更新器存活 | 已定 |
 | 管理令牌的安全边界 | 同一用户可读取 `<prefix>/run/control.token` | 使用权限 `0600` 的文件令牌，每次服务启动重新生成，只用于回环控制路由；命名管道推迟到后续版本 | 已定 |
-| GitHub 发布策略变更 | 现行规范禁止 tag 与 Release | 策略已批准：组件发布创建以组件前缀（`service-`、`web-`、`ide-`）加版本号命名的 tag 与 GitHub Release，并附带 `SHA256SUMS`；`AGENTS.md` 修订随实现进行，列入迁移步骤 15 | 已定 |
-| 协调发布与独立版本冲突 | 独立发布过的组件可能在 `finish` 时被降级 | `finish` 以最高版本为基数并拒绝降级 | 已定 |
+| GitHub 发布策略变更 | 旧规范只推送提交，不创建 tag 与 Release | 策略已批准：`service-<version>` 与 `ide-<version>` 各对应一个 GitHub Release，并附带 `SHA256SUMS`；流程见 `docs/standard/README.md` | 已定 |
+| 跨组件版本对齐 | 两个组件的版本号可能被写成同一个值 | 版本轴独立递增，一次改动只递增涉及的组件（见 `docs/standard/README.md`） | 已定 |
 | 服务启动恢复 | `pending` 指向不可用版本 | 启动时先按 `current` 启动并做 30 秒健康检查；失败时原子切换 `pending.rollbackPath`，记录 `pending.targetVersion` 到 `failed` 并清空 `pending`；两者都失败时保留 `pending` 与日志 | 已定 |
 | SSE 与代理缓冲 | 事件流经反向代理时可能被缓冲 | 响应头使用 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`；维护页在事件流失败或疑似被缓冲时每 5 秒轮询 `/api/components` | 已定 |
 | 回滚时的端口占用 | 旧进程未退出会导致新进程监听失败 | 健康检查前先确认端口空闲，超时后按 pid 结束 | 已定 |
@@ -831,4 +824,4 @@ Windows 的默认 prefix 为 `C:\Users\<user>\AppData\Local\ArkCode`，下表中
 | Web 位置 | Web 产物在服务发布目录内，随服务一起切换（`research/pi-ark-0.1.22-dev.5/scripts/build-release.mjs:44`） | Web 独立发布，服务 reload 切换目录 | Web 需要独立更新 |
 | 数据目录 | 发布目录与数据目录分离（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:1066`） | 同样的分离，数据目录保持 `ARKCODE_HOME` | 保持升级与回滚的数据安全 |
 | 平台分支 | 平台模块集中处理路径、解压与健康检查等逻辑（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs`） | 同一思路，注册表统一为 JSON | 减少平台差异 |
-| 开发版本 | `<next-version>-dev.<iteration>` 与稳定版共用流程（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:756`） | 组件版本独立，开发版使用 prerelease 后缀 | 与现有 `finish` 流程衔接 |
+| 开发版本 | `<next-version>-dev.<iteration>` 与稳定版共用流程（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:756`） | 组件版本独立递增，开发版使用 prerelease 后缀 | 对应 `docs/standard/README.md` 的阶段 3 |
