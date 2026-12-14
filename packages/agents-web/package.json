@@ -1,6 +1,6 @@
 {
   "name": "@arkcode/agents-web",
-  "version": "0.8.0-dev.7",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "scripts": {
