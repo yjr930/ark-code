@@ -14,8 +14,16 @@ const DEFAULT_AGENT_SERVICE_URL = 'https://127.0.0.1:8444';
 /** Username offered by the connect dialog when no username is stored. */
 const DEFAULT_AGENT_SERVICE_USERNAME = 'admin';
 
-/** Interval of the status probe that feeds the status bar and the Agent page. */
-const AGENT_SERVICE_POLL_INTERVAL_MS = 2000;
+/**
+ * Fallback refresh interval of the status bar entry.
+ *
+ * This contribution used to read the backend every two seconds, which doubled the probe schedule of
+ * the backend with one schedule per window. It now re-renders on `AgentServiceFrontendStatus.onDidChange`,
+ * and every probe of this window writes to that status. A phase that changes in another window
+ * reaches this copy only through a read, so the entry keeps one slow refresh and matches the idle
+ * fallback probe of the backend (`FALLBACK_PROBE_MS`).
+ */
+const AGENT_SERVICE_FALLBACK_REFRESH_MS = 30_000;
 
 /** Status bar entry of the agent service connection. */
 const AGENT_SERVICE_STATUS_BAR_ID = 'arkcode-agent-service-status';
@@ -56,11 +64,23 @@ const AGENT_SERVICE_STATUS_ACTIONS: Record<string, string | undefined> = {
 };
 
 /**
- * Frontend commands, status bar entry and status polling of the machine-level agent service.
+ * Frontend proxy of the connection service with the optional forced probe of the backend.
  *
- * The backend owns the connection. This contribution reads its state every two seconds, stores the
- * result in `AgentServiceFrontendStatus` and renders one status bar entry. The Agent page reads the
- * same state, so the status bar and the offline panel always show the same phase.
+ * `AgentServiceConnectionService.getStatus()` declares no parameter, so the proxy type hides the
+ * `force` argument of `AgentServiceConnection.getStatus(force)`. The RPC proxy forwards extra
+ * arguments unchanged, so a refresh that a user asked for can skip the cache of the backend.
+ */
+type AgentServiceStatusConnection = Omit<AgentServiceConnection, 'getStatus'> & {
+    getStatus(force?: boolean): Promise<AgentServiceStatus>;
+};
+
+/**
+ * Frontend commands, status bar entry and status refresh of the machine-level agent service.
+ *
+ * The backend owns the connection. This contribution reads its state on demand, on every change of
+ * `AgentServiceFrontendStatus` and on one slow fallback refresh, and renders one status bar entry.
+ * The Agent page reads the same state, so the status bar and the offline panel always show the same
+ * phase.
  *
  * Every command runs one dialog at a time: the `busy` flag rejects a second command while a
  * dialog or a lifecycle action is pending.
@@ -69,7 +89,7 @@ const AGENT_SERVICE_STATUS_ACTIONS: Record<string, string | undefined> = {
 export class AgentsServiceContribution implements CommandContribution, FrontendApplicationContribution {
 
     @inject(AgentServiceConnection)
-    protected readonly connection: AgentServiceConnection;
+    protected readonly connection: AgentServiceStatusConnection;
 
     @inject(AgentServiceFrontendStatus)
     protected readonly frontendStatus: AgentServiceFrontendStatus;
@@ -91,13 +111,13 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
 
     protected readonly toDispose = new DisposableCollection();
 
-    /** True while a status probe is running, so the poller does not start a second one. */
+    /** True while a status probe is running, so a refresh does not start a second one. */
     protected probing = false;
 
     /** True while a command dialog or a lifecycle action is pending, so dialogs do not stack. */
     protected busy = false;
 
-    protected pollTimer: number | undefined;
+    protected refreshTimer: number | undefined;
 
     registerCommands(commands: CommandRegistry): void {
         commands.registerCommand(AGENT_SERVICE_COMMANDS.start, {
@@ -123,15 +143,17 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         }));
         void this.updateStatusBar();
         void this.probe();
-        this.pollTimer = window.setInterval(() => {
+        // The fallback refresh covers a phase that changed without a probe of this window. A probe of
+        // this window renders through the `onDidChange` subscription above.
+        this.refreshTimer = window.setInterval(() => {
             void this.probe();
-        }, AGENT_SERVICE_POLL_INTERVAL_MS);
+        }, AGENT_SERVICE_FALLBACK_REFRESH_MS);
     }
 
     onStop(): void {
-        if (this.pollTimer !== undefined) {
-            window.clearInterval(this.pollTimer);
-            this.pollTimer = undefined;
+        if (this.refreshTimer !== undefined) {
+            window.clearInterval(this.refreshTimer);
+            this.refreshTimer = undefined;
         }
         this.toDispose.dispose();
         void this.statusBar.removeElement(AGENT_SERVICE_STATUS_BAR_ID);
@@ -139,14 +161,18 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
 
     // ----- status -------------------------------------------------------
 
-    /** Reads the backend state once and publishes it to the status bar and the Agent page. */
-    protected async probe(): Promise<void> {
+    /**
+     * Reads the backend state once and publishes it to the status bar and the Agent page.
+     * `force` asks the backend for a probe even while its cache is fresh; a refresh that a user
+     * asked for uses it, a refresh after an operation reads the status that the operation applied.
+     */
+    protected async probe(force = false): Promise<void> {
         if (this.probing) {
             return;
         }
         this.probing = true;
         try {
-            this.frontendStatus.setStatus(await this.connection.getStatus());
+            this.frontendStatus.setStatus(await this.connection.getStatus(force));
         } catch (reason) {
             // A failing RPC keeps the last phase, so a single missed probe does not unmount the page.
             const current = this.frontendStatus.current;
@@ -285,7 +311,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
      */
     protected async statusCommand(probeOnly: boolean): Promise<void> {
         if (probeOnly) {
-            await this.probe();
+            await this.probe(true);
             const status = this.frontendStatus.current;
             if (status.phase !== 'connected' && status.error) {
                 void this.messageService.warn(status.error);
@@ -298,6 +324,9 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         this.busy = true;
         let picked: QuickPickItem | undefined;
         try {
+            // Opening the menu is a user action, so it starts a probe that skips the backend cache.
+            // The menu renders the last known state at once and the probe result updates the entry.
+            void this.probe(true);
             picked = await this.quickPick.show<QuickPickItem>(this.statusItems(), {
                 title: 'Agent service status',
                 placeholder: 'Inspect the service state or run an action'
@@ -316,7 +345,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             return;
         }
         if (picked.id === 'refresh') {
-            await this.probe();
+            await this.probe(true);
         }
     }
 

@@ -1,6 +1,6 @@
 import { BookOpen, Check, CircleAlert, Cpu, Download, Eye, FileText, HardDrive, KeyRound, Layers, LoaderCircle, LogOut, MessageSquareText, PackageOpen, Palette, PanelLeft, Plug, Plus, Puzzle, RefreshCw, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Star, TerminalSquare, Timer, Trash2, Type, Unplug } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, componentEventsUrl } from "../api";
+import { api, openEvents } from "../api";
 import { clearSessionCache, flushSessionCache, formatCacheSize, getSessionCacheSummary } from "../session-cache";
 import { themes } from "../theme";
 import { FONT_LEVELS, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, levelPixels } from "../typography";
@@ -45,6 +45,9 @@ function closestThinkingLevel(levels: GlobalSettings["thinkingLevel"][], request
 }
 
 const componentJobTerminalStatuses = new Set(["succeeded", "failed", "rolled-back", "rolled_back", "cancelled", "canceled"]);
+
+/** Fallback resynchronisation of the maintenance view when the event stream misses an event; a hidden tab skips it. */
+const maintenanceFallbackIntervalMs = 30_000;
 
 function isComponentJobActive(job: ComponentJob): boolean {
   return !componentJobTerminalStatuses.has(job.status) && !componentJobTerminalStatuses.has(job.phase) && job.phase !== "committed";
@@ -143,6 +146,9 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const visibleComponentJob = componentJob && isComponentJobActive(componentJob) ? componentJob : components?.jobs[0] ?? componentJob;
   const visibleComponentJobId = visibleComponentJob?.jobId;
   const visibleComponentJobActive = visibleComponentJob ? isComponentJobActive(visibleComponentJob) : false;
+  /** Latest job id for the stream handler, so the stream does not reopen when a job starts. */
+  const visibleComponentJobIdRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => { visibleComponentJobIdRef.current = visibleComponentJobId; }, [visibleComponentJobId]);
   const serviceComponentJob = visibleComponentJob?.component === "agent-service" ? visibleComponentJob : null;
   const webComponentJob = visibleComponentJob && (visibleComponentJob.component === "agent-web" || visibleComponentJob.component === "agents-web") ? visibleComponentJob : null;
 
@@ -196,47 +202,52 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   useEffect(() => {
     if (!active || category !== "maintenance") return;
     let disposed = false;
+    let opened = false;
     let source: EventSource | null = null;
-    let pollTimer: number | null = null;
-    const reload = () => { void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined); };
-    const startPolling = () => { if (pollTimer === null) pollTimer = window.setInterval(reload, 5000); };
-    if (typeof EventSource === "undefined") startPolling();
-    else {
-      try {
-        const stream = new EventSource(componentEventsUrl());
-        source = stream;
-        stream.addEventListener("components-changed", reload);
-        stream.addEventListener("job-changed", reload);
-        stream.onerror = () => { stream.close(); if (source === stream) source = null; startPolling(); };
-      } catch { startPolling(); }
-    }
-    return () => { disposed = true; source?.close(); if (pollTimer !== null) window.clearInterval(pollTimer); };
+    const reloadComponents = () => { void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined); };
+    const reloadJob = () => {
+      const jobId = visibleComponentJobIdRef.current;
+      if (!jobId) return;
+      void api.componentJob(jobId).then((job) => { if (!disposed) setComponentJob(job); }).catch(() => undefined);
+    };
+    try {
+      const stream = openEvents();
+      source = stream;
+      stream.addEventListener("components-changed", reloadComponents);
+      stream.addEventListener("job-changed", () => { reloadJob(); reloadComponents(); });
+      // A reopened stream may have missed events while it was down, so read both resources once.
+      stream.onopen = () => { if (opened) { reloadComponents(); reloadJob(); } opened = true; };
+    } catch { source = null; }
+    // 30 s fallback resynchronisation when the stream misses an event; a hidden tab skips the reads.
+    const fallbackTimer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      reloadComponents();
+      reloadJob();
+      setCacheSummary(getSessionCacheSummary());
+    }, maintenanceFallbackIntervalMs);
+    return () => { disposed = true; source?.close(); window.clearInterval(fallbackTimer); };
   }, [active, category]);
 
   useEffect(() => {
     if (!active || category !== "maintenance" || !visibleComponentJobId || !visibleComponentJobActive) return;
     let disposed = false;
-    const timer = window.setInterval(() => {
+    let timer: number | null = null;
+    const readJob = () => {
       void api.componentJob(visibleComponentJobId).then((job) => {
         if (disposed) return;
         setComponentJob(job);
-        if (!isComponentJobActive(job)) void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined);
+        // A terminal job stops the 2 s progress poll and reads the settled component versions once.
+        if (!isComponentJobActive(job)) {
+          if (timer !== null) { window.clearInterval(timer); timer = null; }
+          void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined);
+        }
       }).catch(() => undefined);
-    }, 2000);
-    return () => { disposed = true; window.clearInterval(timer); };
+    };
+    // 2 s progress poll of the running job only; the first read happens on mount.
+    readJob();
+    timer = window.setInterval(readJob, 2000);
+    return () => { disposed = true; if (timer !== null) window.clearInterval(timer); };
   }, [active, category, visibleComponentJobId, visibleComponentJobActive]);
-
-  useEffect(() => {
-    if (!active || category !== "maintenance" || !visibleComponentJobActive) return;
-    const timer = window.setInterval(() => { void api.components().then(setComponents).catch(() => undefined); }, 5000);
-    return () => window.clearInterval(timer);
-  }, [active, category, visibleComponentJobActive]);
-
-  useEffect(() => {
-    if (!active || category !== "maintenance") return;
-    const timer = window.setInterval(() => setCacheSummary(getSessionCacheSummary()), 2000);
-    return () => window.clearInterval(timer);
-  }, [active, category]);
 
   async function refreshSettings() {
     if (category === "memory") { await memorySettingsRef.current?.refresh(); return; }

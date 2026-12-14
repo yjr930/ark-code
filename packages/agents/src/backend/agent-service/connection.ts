@@ -18,7 +18,26 @@ import {
 import { AgentServiceClient } from './service-client';
 import type { ServiceHealth, ServiceSessionAuth } from './types';
 
-const PROBE_INTERVAL_MS = 5_000;
+/**
+ * Age of the last applied status that `getStatus` answers from the cache.
+ *
+ * The Theia backend used to probe the service on a fixed five-second interval. `getStatus` now
+ * answers from the cache while the last probe is younger than this constant, so the burst of
+ * callers that read the status at the same moment (several windows and the status bar) produces
+ * one probe pair instead of one pair per caller.
+ */
+export const PROBE_FRESH_MS = 2_000;
+
+/**
+ * Interval of the idle fallback probe.
+ *
+ * A probe runs on construction, after every connect, disconnect, start and stop, after every
+ * failed session request, and when a caller asks for a status older than `PROBE_FRESH_MS`. The
+ * fallback covers the state that this set misses: a service that becomes unreachable while the
+ * IDE is idle. It bounds the detection delay of that state to this interval.
+ */
+export const FALLBACK_PROBE_MS = 30_000;
+
 const PROBE_TIMEOUT_MS = 5_000;
 const START_TIMEOUT_MS = 180_000;
 const STOP_TIMEOUT_MS = 30_000;
@@ -112,7 +131,7 @@ interface CliResult {
  *
  * One instance exists per Theia backend. It owns the service URL, the session cookie,
  * the login hints in `<ARKCODE_HOME>/ide-service.json`, the lifecycle commands and the
- * five-second health probe. Per-window facades read `http` and subscribe to `onDidChange`.
+ * on-demand health probe. Per-window facades read `http` and subscribe to `onDidChange`.
  */
 @injectable()
 export class AgentServiceConnection implements BackendApplicationContribution {
@@ -132,9 +151,12 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     /** Version of this IDE from `<appRoot>/package.json`. */
     protected readonly clientVersion: string;
     protected readonly initializeTask: Promise<void>;
-    protected probeTimer: NodeJS.Timeout | undefined;
+    /** Idle fallback probe; the only fixed schedule of this class. */
+    protected fallbackTimer: NodeJS.Timeout | undefined;
+    /** Time of the last status applied to `statusValue`, measured against `PROBE_FRESH_MS`. */
+    protected probedAt = 0;
     protected probing: Promise<AgentServiceStatus> | undefined;
-    /** Serializes connect, disconnect, start and stop against the periodic probe. */
+    /** Serializes connect, disconnect, start and stop against the on-demand probe. */
     protected operationQueue: Promise<void> = Promise.resolve();
     protected pendingOperations = 0;
     protected generation = 0;
@@ -175,9 +197,9 @@ export class AgentServiceConnection implements BackendApplicationContribution {
             return;
         }
         this.disposed = true;
-        if (this.probeTimer) {
-            clearInterval(this.probeTimer);
-            this.probeTimer = undefined;
+        if (this.fallbackTimer) {
+            clearInterval(this.fallbackTimer);
+            this.fallbackTimer = undefined;
         }
         this.changeEmitter.dispose();
     }
@@ -190,7 +212,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
      * Records the workspace binding of a window in the shared status.
      *
      * The connection is machine-level, so the value describes the most recent window that
-     * selected a workspace. The next status poll reports it to the status menu.
+     * selected a workspace. The next status read reports it to the status menu.
      */
     setWorkspace(workspace: AgentServiceStatus['workspace']): void {
         const current = this.statusValue.workspace;
@@ -206,6 +228,9 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     }
 
     requireHttp(): AgentServiceHttp {
+        // A facade request acts on the phase that the caller just read, so the cached status is no
+        // longer authoritative: the next `getStatus` probes again instead of repeating the cache.
+        this.probedAt = 0;
         const http = this.http;
         if (!http) {
             throw new Error('Not connected to the Ark Code agent service. Connect it from the service status menu.');
@@ -218,21 +243,48 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         if (this.disposed) {
             return;
         }
-        if (!this.probeTimer) {
-            this.probeTimer = setInterval(() => {
-                void this.probe().catch(error => {
-                    console.warn(`[agent-service] health probe failed: ${describeError(error)}`);
-                });
-            }, PROBE_INTERVAL_MS);
-            this.probeTimer.unref?.();
-            void this.probe().catch(error => {
-                console.warn(`[agent-service] initial health probe failed: ${describeError(error)}`);
-            });
-        }
+        this.startProbing();
     }
 
-    async getStatus(): Promise<AgentServiceStatus> {
+    /**
+     * Starts the probe on construction and the idle fallback probe.
+     *
+     * The previous implementation probed every five seconds for the whole lifetime of the IDE
+     * backend, which put about 1.2 probe pairs per second on the wire with two windows open and
+     * read the same two constant payloads. The probe now follows the events that can change the
+     * phase, and the fallback timer covers only the disappearance of the service while the IDE is
+     * idle. The timer does not keep the process alive.
+     */
+    protected startProbing(): void {
+        if (this.fallbackTimer || this.disposed) {
+            return;
+        }
+        this.fallbackTimer = setInterval(() => {
+            void this.probe().catch(error => {
+                console.warn(`[agent-service] fallback health probe failed: ${describeError(error)}`);
+            });
+        }, FALLBACK_PROBE_MS);
+        this.fallbackTimer.unref?.();
+        void this.probe().catch(error => {
+            console.warn(`[agent-service] initial health probe failed: ${describeError(error)}`);
+        });
+    }
+
+    /**
+     * Returns the connection status, answering from the cache while the last probe is fresh.
+     *
+     * The facade reads this method on demand, so the request frequency of the windows decides the
+     * probe frequency. `/api/health` and `/api/auth/session` return the same payload until the
+     * service restarts or the login changes, and `PROBE_FRESH_MS` keeps a burst of callers from
+     * repeating both requests. Concurrent callers that do need a probe share one in-flight probe
+     * through `inspectOnce`. `force` bypasses the cache for a refresh that a user asked for.
+     */
+    async getStatus(force = false): Promise<AgentServiceStatus> {
         await this.ready();
+        if (!force && this.pendingOperations === 0 && this.probedAt > 0
+            && Date.now() - this.probedAt < PROBE_FRESH_MS) {
+            return this.currentStatus;
+        }
         return this.probe();
     }
 
@@ -265,6 +317,12 @@ export class AgentServiceConnection implements BackendApplicationContribution {
             error: SESSION_REQUEST_FAILURE_MESSAGE,
             updatedAt: now
         }, 'probe');
+        // The failed request is the trigger for the next probe: the degradation stays in place
+        // until a probe or a session request succeeds, and the ten-second throttle above limits
+        // how often a failing stream starts a probe.
+        void this.probe().catch(error => {
+            console.warn(`[agent-service] probe after a failed session request failed: ${describeError(error)}`);
+        });
     }
 
     /** Reports a successful session request and clears a phase degraded by a failed one. */
@@ -445,18 +503,23 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         if (generation !== this.generation) {
             return this.currentStatus;
         }
+        // A probe that answers after a failure reports `connected` from the two requests of this
+        // run, so the recovery from `unreachable` needs no second probe.
         this.applyStatus(status, 'probe');
         return this.currentStatus;
     }
 
     /**
      * Runs one lifecycle operation at a time and invalidates probes that started before it.
-     * The frontend polls `getStatus` every two seconds, so a connect or start must not race
-     * with a health probe of the previous URL.
+     * The frontend reads `getStatus` on demand, so a connect or start must not race with a health
+     * probe of the previous URL, and the cached status must not survive the operation.
      */
     protected exclusive<T>(task: () => Promise<T>): Promise<T> {
         this.generation += 1;
         this.pendingOperations += 1;
+        // The operation changes the URL or the cookie, so the cached status describes a
+        // configuration that no longer exists. The operation applies its own result afterwards.
+        this.probedAt = 0;
         const result = this.operationQueue.catch(() => undefined).then(async () => {
             // Join a probe that already talks to the previous URL so the operation sees its own state.
             if (this.probing) {
@@ -584,7 +647,11 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         // degradation of a failed session request ends here.
         this.degradedByRequest = next.phase === 'connected' ? false : this.degradedByRequest;
         this.statusValue = { ...next, workspace: previous.workspace };
+        // Every applied status comes from a probe or from an operation that probed, so the cache
+        // measures its freshness from here, including the status that changed nothing.
+        this.probedAt = Date.now();
         const changed = previous.phase !== next.phase
+            || previous.error !== next.error
             || previous.url !== next.url
             || previous.version !== next.version
             || previous.serviceApi !== next.serviceApi;

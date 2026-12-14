@@ -1445,7 +1445,7 @@
     padding: 2px;
     border: 0;
     border-radius: var(--arkcode-agents-radius-pill);
-    background: var(--arkcode-agents-surface-3);
+    background: var(--arkcode-agents-switch-track);
 }
 
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle > span {
@@ -1453,9 +1453,15 @@
     left: 2px;
     width: 15px;
     height: 15px;
+    background: var(--arkcode-agents-switch-knob);
+}
+
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle.enabled {
+    background: var(--arkcode-agents-switch-track-on);
 }
 
 :is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle.enabled > span {
+    background: var(--arkcode-agents-switch-knob-on);
     transform: translateX(15px);
 }
 

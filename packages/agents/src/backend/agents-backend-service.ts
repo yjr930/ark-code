@@ -82,6 +82,7 @@ import type {
 import type { QuestionAnswer } from '../common/questions';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../common/agent-terminals';
 import type { AgentServiceConnection, AgentServiceConnectionChange } from './agent-service/connection';
+import { AgentServiceEvents, type AgentServiceEventsState } from './agent-service/events';
 import { AgentServiceHttpError, type AgentServiceHttp } from './agent-service/http';
 import { withConversation } from './agent-service/preferences';
 import { AgentServiceClient } from './agent-service/service-client';
@@ -90,7 +91,19 @@ import { TerminalStream } from './agent-service/terminal-stream';
 import { openExternalUrl } from './agent-service/external-links';
 import type { ServiceSessionMetadata } from './agent-service/types';
 
-const STATUS_POLL_INTERVAL_MS = 1_000;
+/**
+ * Fallback interval of the session status refresh.
+ *
+ * The service reports a status change over `GET /api/events`, so the status is read when it
+ * changed instead of once per second. This interval covers the states the stream cannot report: a
+ * stream that cannot be opened, a service that predates the route, and a change the service could
+ * not publish while its stream was down.
+ */
+const STATUS_FALLBACK_INTERVAL_MS = 30_000;
+
+/** Delay that folds a burst of status events into one read of the statuses route. */
+const STATUS_EVENT_DEBOUNCE_MS = 250;
+
 const AUTH_POLL_INTERVAL_MS = 1_000;
 /** At most one `warning` frame for a failing statuses poll within this interval. */
 const STATUS_POLL_WARNING_INTERVAL_MS = 30_000;
@@ -110,7 +123,14 @@ export class AgentsBackendService implements AgentsService {
     protected readonly authFlows = new Map<string, SubscriptionAuthFlow>();
     protected readonly authPollers = new Map<string, NodeJS.Timeout>();
     protected readonly authPolling = new Set<string>();
-    protected statusTimer: NodeJS.Timeout | undefined;
+    /** Event stream of the service, opened while this window is bound and connected. */
+    protected readonly statusEvents = new AgentServiceEvents();
+    /** Service URL and workspace the open stream belongs to, so a rebind reopens it. */
+    protected statusEventsKey: string | undefined;
+    /** True between `closed` and the next `open`, so the next open resynchronises the statuses. */
+    protected statusEventsReconnecting = false;
+    protected statusFallbackTimer: NodeJS.Timeout | undefined;
+    protected statusDebounceTimer: NodeJS.Timeout | undefined;
     protected statusPolling = false;
     /** Time of the last `warning` frame of a failing statuses poll, so the shell is not flooded. */
     protected statusWarningAt = 0;
@@ -140,7 +160,7 @@ export class AgentsBackendService implements AgentsService {
         this.disposed = true;
         this.reopenGeneration += 1;
         this.connectionListener.dispose();
-        this.stopStatusPolling();
+        this.stopStatusRefresh();
         this.stopComponentsWatch();
         for (const flowId of [...this.authPollers.keys()]) {
             this.stopAuthPolling(flowId);
@@ -837,21 +857,21 @@ export class AgentsBackendService implements AgentsService {
         this.wasConnected = connected;
         this.attachedUrl = status.url;
         if (connected) {
-            this.startStatusPolling();
+            this.startStatusRefresh();
             this.startComponentsWatch();
             this.resumeAuthPolling();
             if (!wasConnected || urlChanged) {
                 void this.reopenSessions();
             }
         } else {
-            this.stopStatusPolling();
+            this.stopStatusRefresh();
             this.stopComponentsWatch();
             this.stopAllAuthPolling();
         }
     }
 
     protected handleConnectionLoss(message: string, notify = true): void {
-        this.stopStatusPolling();
+        this.stopStatusRefresh();
         // The loss belongs to the connection, so it leaves the transcripts and reaches the shell
         // once as a connection-level warning frame.
         if (notify) {
@@ -893,23 +913,115 @@ export class AgentsBackendService implements AgentsService {
         }
     }
 
-    protected startStatusPolling(): void {
-        if (this.disposed || this.statusTimer) {
+    protected startStatusRefresh(): void {
+        if (this.disposed) {
             return;
         }
-        if (!this.workspaceValue || this.connection.currentStatus.phase !== 'connected') {
+        const http = this.connection.http;
+        const workspace = this.workspaceValue;
+        if (!http || !workspace || this.connection.currentStatus.phase !== 'connected') {
             return;
         }
-        this.statusTimer = setInterval(() => void this.pollStatuses(), STATUS_POLL_INTERVAL_MS);
-        this.statusTimer.unref?.();
-        void this.pollStatuses();
+        this.startStatusEvents(http, workspace.id);
+        if (!this.statusFallbackTimer) {
+            // The fallback stays a slow poll: it runs only while a workspace is bound, and the
+            // event stream answers every change in between.
+            this.statusFallbackTimer = setInterval(() => {
+                if (!this.workspaceValue || this.connection.currentStatus.phase !== 'connected') {
+                    return;
+                }
+                void this.refreshStatuses();
+            }, STATUS_FALLBACK_INTERVAL_MS);
+            this.statusFallbackTimer.unref?.();
+        }
+        void this.refreshStatuses();
     }
 
-    protected stopStatusPolling(): void {
-        if (this.statusTimer) {
-            clearInterval(this.statusTimer);
-            this.statusTimer = undefined;
+    protected stopStatusRefresh(): void {
+        if (this.statusFallbackTimer) {
+            clearInterval(this.statusFallbackTimer);
+            this.statusFallbackTimer = undefined;
         }
+        if (this.statusDebounceTimer) {
+            clearTimeout(this.statusDebounceTimer);
+            this.statusDebounceTimer = undefined;
+        }
+        this.stopStatusEvents();
+    }
+
+    /** Opens the event stream once per service URL and bound workspace. */
+    protected startStatusEvents(http: AgentServiceHttp, workspaceId: string): void {
+        const key = `${http.baseUrl}#${workspaceId}`;
+        if (this.statusEventsKey === key) {
+            return;
+        }
+        this.stopStatusEvents();
+        this.statusEventsKey = key;
+        this.statusEventsReconnecting = false;
+        void this.openStatusEvents(http, workspaceId, key);
+    }
+
+    protected async openStatusEvents(http: AgentServiceHttp, workspaceId: string, key: string): Promise<void> {
+        const headers = await statusEventHeaders(this.connection, http);
+        // A dispose or a workspace change during the await has taken the stream over already.
+        if (this.disposed || this.statusEventsKey !== key) {
+            return;
+        }
+        this.statusEvents.open(http.baseUrl, headers, {
+            onEvent: (name, data) => this.onStatusEvent(workspaceId, name, data),
+            onState: state => this.onStatusEventState(workspaceId, state)
+        });
+    }
+
+    protected stopStatusEvents(): void {
+        this.statusEventsKey = undefined;
+        this.statusEventsReconnecting = false;
+        this.statusEvents.close();
+    }
+
+    protected onStatusEvent(workspaceId: string, name: string, data: string): void {
+        if (this.disposed || name !== 'session-status-changed') {
+            return;
+        }
+        if (this.workspaceValue?.id !== workspaceId) {
+            return;
+        }
+        const reported = eventWorkspaceId(data);
+        if (reported !== undefined && reported !== workspaceId) {
+            return;
+        }
+        this.scheduleStatusRefresh();
+    }
+
+    protected onStatusEventState(workspaceId: string, state: AgentServiceEventsState): void {
+        if (this.disposed) {
+            return;
+        }
+        if (state === 'closed') {
+            this.statusEventsReconnecting = true;
+            return;
+        }
+        if (!this.statusEventsReconnecting) {
+            return;
+        }
+        // The service published nothing while the stream was down, so the opened stream starts
+        // with one read of the statuses route instead of waiting for the next change.
+        this.statusEventsReconnecting = false;
+        if (this.workspaceValue?.id === workspaceId) {
+            void this.refreshStatuses();
+        }
+    }
+
+    /** Folds a burst of status events into one read of the statuses route. */
+    protected scheduleStatusRefresh(): void {
+        if (this.statusDebounceTimer) {
+            clearTimeout(this.statusDebounceTimer);
+        }
+        this.statusDebounceTimer = setTimeout(() => {
+            this.statusDebounceTimer = undefined;
+            void this.refreshStatuses();
+        }, STATUS_EVENT_DEBOUNCE_MS);
+        this.statusDebounceTimer.unref?.();
     }
 
     /** Starts the component change pump; it only runs while the maintenance view asked for it. */
@@ -938,7 +1050,13 @@ export class AgentsBackendService implements AgentsService {
         unsubscribe?.();
     }
 
-    protected async pollStatuses(): Promise<void> {
+    /**
+     * Reads the session statuses of the bound workspace and pushes them to the window.
+     *
+     * The event stream calls this method after a debounce; the reconnect and the fallback interval
+     * call it directly. The read and the emitted frame are the same as those of the former poll.
+     */
+    protected async refreshStatuses(): Promise<void> {
         if (this.statusPolling || this.disposed) {
             return;
         }
@@ -1096,11 +1214,11 @@ export class AgentsBackendService implements AgentsService {
                 stream.close();
             }
             this.terminals.clear();
-            this.stopStatusPolling();
+            this.stopStatusRefresh();
         }
         this.workspaceValue = workspace;
         this.connection.setWorkspace?.(workspace);
-        this.startStatusPolling();
+        this.startStatusRefresh();
     }
 
     protected sessionStream(id: string): SessionStream {
@@ -1152,6 +1270,46 @@ export class AgentsBackendService implements AgentsService {
 
 function toServiceAttachment(attachment: PromptAttachment): { name: string; mimeType: string; data: string } {
     return { name: attachment.name, mimeType: attachment.mimeType, data: attachment.data };
+}
+
+/**
+ * Headers of the event stream request: the session cookie plus the client identity of the probes.
+ *
+ * The image of the desktop backend identifies itself to the service on every probe, so the service
+ * keeps the same client list for the event stream as for the health and session requests. The
+ * identity accessor is optional, so a connection without it still opens the stream with the cookie.
+ */
+async function statusEventHeaders(connection: AgentServiceConnection, http: AgentServiceHttp): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    const probe = (connection as unknown as { probeHeaders?: () => Promise<Record<string, string>> }).probeHeaders;
+    if (typeof probe === 'function') {
+        try {
+            Object.assign(headers, await probe.call(connection));
+        } catch (error) {
+            console.warn(`[agent-service] cannot read the client identity of the event stream: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    if (http.cookie) {
+        headers.Cookie = http.cookie;
+    }
+    return headers;
+}
+
+/** Workspace of a `session-status-changed` payload, or `undefined` when the payload does not name one. */
+function eventWorkspaceId(data: string): string | undefined {
+    if (!data) {
+        return undefined;
+    }
+    try {
+        const parsed = JSON.parse(data) as unknown;
+        if (parsed && typeof parsed === 'object' && 'workspaceId' in parsed) {
+            const value = (parsed as { workspaceId?: unknown }).workspaceId;
+            return typeof value === 'string' && value ? value : undefined;
+        }
+    } catch {
+        // A payload that is not JSON carries no workspace, so the event counts for the open stream.
+    }
+    return undefined;
 }
 
 function toMetadata(metadata: ServiceSessionMetadata): SessionMetadataView {

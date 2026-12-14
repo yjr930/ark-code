@@ -1,8 +1,12 @@
 /**
  * Decisions of the idle compaction sweep. The sweep reads a Session list entry, decides whether the
  * Session's last message activity was handled before, and checks the runtime state of the Session
- * before it compacts. All functions here are pure so the behaviour check can drive them directly.
+ * before it compacts. The decision functions here are pure so the behaviour check can drive them
+ * directly; the per-tick Workspace memo at the end is the stateful part that skips an unchanged
+ * Workspace.
  */
+
+import { readdir, stat } from "node:fs/promises";
 
 /** Interval of the idle compaction sweep. */
 export const IDLE_COMPACTION_SWEEP_MS = 60_000;
@@ -103,4 +107,94 @@ export function isIdleCompactionCandidate(candidate: IdleCompactionCandidate): b
 /** The outcome of an attempt that pi rejected, as far as the sweep cares about it. */
 export function idleCompactionErrorOutcome(message: string): "nothing" | "error" {
   return NOTHING_TO_COMPACT_MESSAGES.some((known) => message.includes(known)) ? "nothing" : "error";
+}
+
+/** Session directory state that one sweep tick observed. */
+interface IdleCompactionMemo {
+  /** `mtimeMs` of the Session directory. */
+  modifiedAt: number;
+  /** Number of `.jsonl` entries in the Session directory. */
+  files: number;
+  /** Time of the observation, which bounds how long the memo may suppress a read. */
+  observedAt: number;
+}
+
+/** Observed Session directory state per Workspace path. */
+const memos = new Map<string, IdleCompactionMemo>();
+/** How many Workspaces keep a memo; observing a Workspace that lost its memo costs one stat. */
+const MEMO_LIMIT = 64;
+
+/** Inputs of the per-tick Workspace check of the sweep. */
+export interface IdleCompactionScanInput {
+  /** Workspace path, the key of the memo. */
+  workspacePath: string;
+  /** Session directory of the Workspace, the directory that holds the `.jsonl` files. */
+  sessionDir: string;
+  /** Lower bound of the inactivity window, in minutes. */
+  minutes: number;
+  /** Upper bound of the inactivity window, in minutes. */
+  maxMinutes: number;
+  /** Current time in milliseconds. */
+  now?: number;
+}
+
+/**
+ * How long an observed Session directory state may suppress the read of a Workspace. pi appends to
+ * the Session files in place, so a message changes the file without changing the directory; the
+ * memo therefore only suppresses reads for the length of the inactivity window, which keeps one
+ * read inside the window that follows the last message activity. A window shorter than the sweep
+ * interval keeps every tick reading, which is the behaviour of a missing memo.
+ */
+export function idleCompactionMemoLifetime(minutes: number, maxMinutes: number): number {
+  return Math.max(IDLE_COMPACTION_SWEEP_MS, (maxMinutes - minutes) * 60_000);
+}
+
+/**
+ * Whether the sweep must read this Workspace now. One tick observes the Session directory (its
+ * `mtimeMs` and the number of `.jsonl` entries) and skips the Session list, the Session metadata and
+ * the subagent runs while that state and the memo lifetime allow it. The observation of a tick that
+ * reads anyway is stored as the new memo.
+ */
+export async function idleCompactionScanRequired(input: IdleCompactionScanInput): Promise<boolean> {
+  const now = input.now ?? Date.now();
+  const observed = await observeSessionDirectory(input.sessionDir);
+  const memo = memos.get(input.workspacePath);
+  if (memo && memo.modifiedAt === observed.modifiedAt && memo.files === observed.files
+    && now - memo.observedAt < idleCompactionMemoLifetime(input.minutes, input.maxMinutes)) {
+    return false;
+  }
+  rememberMemo(input.workspacePath, { ...observed, observedAt: now });
+  return true;
+}
+
+/**
+ * Forgets the memo of one Workspace after a compaction attempt, so the next tick reads the Session
+ * list, the Session metadata and the subagent runs again.
+ */
+export function forgetIdleCompactionScan(workspacePath: string): void {
+  memos.delete(workspacePath);
+}
+
+/** Reads the directory stamp; a missing Session directory is the state of a Workspace without Sessions. */
+async function observeSessionDirectory(directory: string): Promise<{ modifiedAt: number; files: number }> {
+  try {
+    const modifiedAt = (await stat(directory)).mtimeMs;
+    // The entry count detects an added or removed Session file even when the file system mtime is coarse.
+    let files = 0;
+    for (const name of await readdir(directory)) if (name.endsWith(".jsonl")) files += 1;
+    return { modifiedAt, files };
+  } catch {
+    return { modifiedAt: -1, files: 0 };
+  }
+}
+
+/** Stores the memo of one Workspace and evicts the workspace that was observed longest ago. */
+function rememberMemo(workspacePath: string, memo: IdleCompactionMemo): void {
+  memos.delete(workspacePath);
+  memos.set(workspacePath, memo);
+  while (memos.size > MEMO_LIMIT) {
+    const oldest = memos.keys().next();
+    if (oldest.done) return;
+    memos.delete(oldest.value);
+  }
 }

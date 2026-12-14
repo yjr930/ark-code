@@ -3,10 +3,30 @@ import { join } from "node:path";
 import type { WorkspaceDefinition } from "./config.js";
 import { isSubagentActive, type SubagentRun, type SubagentSessionState } from "./subagent-types.js";
 
+/** How many serialized run documents the store keeps in memory to skip unchanged writes. */
+const SERIALIZED_LIMIT = 64;
+
+/**
+ * The serialized run that the write decision compares, without the write counter and without the
+ * `updatedAt` of the tasks. The revision only grows on a write and a progress event of `subagents.ts`
+ * bumps `updatedAt` while tool output streams, so a comparison that includes them would never match
+ * and no write would ever be skipped. Every other field selects what the document reports; the last
+ * `updatedAt` is persisted by the next write that a real change causes.
+ */
+function comparableContent(run: SubagentRun): string {
+  return JSON.stringify({ ...run, revision: 0, tasks: run.tasks.map((task) => ({ ...task, updatedAt: undefined })) }, null, 2);
+}
+
 export class SubagentStore {
   private readonly loaded = new Map<string, Promise<Map<string, SubagentRun>>>();
   private readonly records = new Map<string, Map<string, SubagentRun>>();
   private readonly writes = new Map<string, Promise<void>>();
+  /**
+   * Comparison payload of the last write per run, oldest write first, keyed by workspace path and run
+   * id. A run document is 5–24 KB while one progress event changes a few hundred bytes, so this
+   * payload is the base for skipping an unchanged write.
+   */
+  private readonly written = new Map<string, string>();
 
   async load(workspace: WorkspaceDefinition): Promise<Map<string, SubagentRun>> {
     let loading = this.loaded.get(workspace.path);
@@ -19,13 +39,17 @@ export class SubagentStore {
   }
 
   private async loadWorkspace(workspace: WorkspaceDefinition): Promise<Map<string, SubagentRun>> {
+    // A retried load reads the records again, so the remembered content of this workspace is stale.
+    this.forgetWorkspace(workspace.path);
     const directory = join(workspace.path, ".arkcode", "agents", "subagent-runs");
     await mkdir(directory, { recursive: true });
     const records = new Map<string, SubagentRun>();
     this.records.set(workspace.path, records);
     for (const name of await readdir(directory)) {
       if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
-      const run = JSON.parse(await readFile(join(directory, name), "utf8")) as SubagentRun;
+      const path = join(directory, name);
+      const content = await readFile(path, "utf8");
+      const run = JSON.parse(content) as SubagentRun;
       if (run.version !== 1 || `${run.id}.json` !== name || !Array.isArray(run.tasks)) throw new Error(`Invalid subagent record: ${name}`);
       records.set(run.id, run);
       let changed = false;
@@ -38,15 +62,32 @@ export class SubagentStore {
         changed = true;
       }
       if (changed) await this.save(workspace, run);
+      // The stored file is the serialization of the run, so an unchanged run is not written after a restart.
+      else this.rememberWritten(`${workspace.path}\u0000${run.id}`, comparableContent(run));
     }
     return records;
   }
 
+  /**
+   * Persists one run. Progress events arrive several times per second while tool output streams, and
+   * most of them repeat the state that is already on disk, so a run whose comparison payload equals
+   * the last write is skipped. The revision counter only grows on a write, which keeps the in-memory
+   * run equal to the persisted document. A written document serializes twice: once for the comparison
+   * and once with the new revision. The write path is unchanged and still writes a temp file plus a
+   * rename, so a reader never sees a partial document.
+   */
   async save(workspace: WorkspaceDefinition, run: SubagentRun): Promise<void> {
     this.records.get(workspace.path)!.set(run.id, run);
-    run.revision += 1;
     const target = join(workspace.path, ".arkcode", "agents", "subagent-runs", `${run.id}.json`);
+    const key = `${workspace.path}\u0000${run.id}`;
+    const comparable = comparableContent(run);
+    if (this.written.get(key) === comparable) {
+      this.rememberWritten(key, comparable);
+      return;
+    }
+    run.revision += 1;
     const content = JSON.stringify(run, null, 2) + "\n";
+    this.rememberWritten(key, comparable);
     const previous = this.writes.get(target) || Promise.resolve();
     const operation = previous.catch(() => undefined).then(async () => {
       const temporary = `${target}.${process.pid}.tmp`;
@@ -56,6 +97,31 @@ export class SubagentStore {
     this.writes.set(target, operation);
     try { await operation; }
     finally { if (this.writes.get(target) === operation) this.writes.delete(target); }
+  }
+
+  /**
+   * Drops the remembered content of one run, so the next save writes the document even when it equals
+   * the last one. A caller that removes a run record calls this to keep the memory bounded.
+   */
+  forget(workspace: WorkspaceDefinition, runId: string): void {
+    this.written.delete(`${workspace.path}\u0000${runId}`);
+  }
+
+  /** Remembers the content of the last write and evicts the least recently written entry over the cap. */
+  private rememberWritten(key: string, content: string): void {
+    this.written.delete(key);
+    this.written.set(key, content);
+    while (this.written.size > SERIALIZED_LIMIT) {
+      const oldest = this.written.keys().next();
+      if (oldest.done) return;
+      this.written.delete(oldest.value);
+    }
+  }
+
+  /** Drops remembered content of every run of one workspace, used when the records are loaded again. */
+  private forgetWorkspace(workspacePath: string): void {
+    const prefix = `${workspacePath}\u0000`;
+    for (const key of [...this.written.keys()]) if (key.startsWith(prefix)) this.written.delete(key);
   }
 
   state(workspace: WorkspaceDefinition, sessionId: string): SubagentSessionState {

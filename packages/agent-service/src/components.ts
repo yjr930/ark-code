@@ -10,6 +10,8 @@ export const SERVICE_API = 1;
 const SCHEMA_VERSION = 1;
 const CLIENT_MAX_AGE_MS = 60_000;
 const CLIENTS_WRITE_INTERVAL_MS = 2_000;
+/** Interval of the heartbeat field of clients.json; only this field moves while a client polls. */
+const CLIENTS_HEARTBEAT_INTERVAL_MS = 60_000;
 const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
@@ -141,6 +143,16 @@ function isLoopbackAddress(address: string | undefined): boolean {
   if (!address) return false;
   const value = address.toLowerCase();
   return value === "::1" || value === "::ffff:127.0.0.1" || value === "127.0.0.1" || value.startsWith("127.");
+}
+
+/**
+ * The client list without `lastSeen`, the heartbeat field that moves on every request. The written
+ * list is ordered by `lastSeen`, so the comparison orders by client id instead.
+ */
+function clientsContent(clients: ClientRecord[]): string {
+  return JSON.stringify(clients
+    .map((client) => ({ id: client.id, version: client.version, requiresServiceApi: client.requiresServiceApi }))
+    .sort((left, right) => left.id.localeCompare(right.id)));
 }
 
 function tokensMatch(provided: string, expected: string): boolean {
@@ -333,8 +345,14 @@ export class ComponentService {
   private webInfo: WebRootInfo = { version: "unknown", requiresServiceApi: [SERVICE_API] };
   private manifestWebVersion: string | null = null;
   private lastClientsWriteAt = 0;
+  /** Time of the last write that also refreshed `lastSeen` of every client. */
+  private lastClientsHeartbeatAt = 0;
   private clientsDirty = false;
   private clientsTimer?: NodeJS.Timeout;
+  /** Deadline of the pending clients write, so an earlier deadline replaces a later one. */
+  private clientsTimerDeadline = 0;
+  /** Client list without the heartbeat field as written last time; undefined until a write succeeded. */
+  private lastClientsContent?: string;
   private lastRegistryStamp?: string;
 
   static async create(): Promise<ComponentService> {
@@ -545,29 +563,61 @@ export class ComponentService {
     return [...this.clients.values()].sort((left, right) => right.lastSeen.localeCompare(left.lastSeen));
   }
 
+  /**
+   * Arms the clients write after every `/api/` request. A changed client list is written within the
+   * write interval; a request that only moved `lastSeen` waits for the heartbeat interval, so a
+   * polling client no longer rewrites the whole file every two seconds.
+   */
   private scheduleClientsWrite(): void {
     if (!this.installed || !this.prefix) return;
     this.clientsDirty = true;
-    if (this.clientsTimer) return;
-    const wait = Math.max(0, CLIENTS_WRITE_INTERVAL_MS - (Date.now() - this.lastClientsWriteAt));
+    const now = Date.now();
+    const contentWait = Math.max(0, CLIENTS_WRITE_INTERVAL_MS - (now - this.lastClientsWriteAt));
+    const heartbeatWait = Math.max(0, CLIENTS_HEARTBEAT_INTERVAL_MS - (now - this.lastClientsHeartbeatAt));
+    const changed = clientsContent(this.listClients()) !== this.lastClientsContent;
+    this.armClientsTimer(now + (changed ? contentWait : heartbeatWait));
+  }
+
+  /** Moves the single pending clients write to a deadline; an earlier pending deadline stays. */
+  private armClientsTimer(deadline: number): void {
+    if (this.clientsTimer && this.clientsTimerDeadline <= deadline) return;
+    if (this.clientsTimer) clearTimeout(this.clientsTimer);
+    this.clientsTimerDeadline = deadline;
     this.clientsTimer = setTimeout(() => {
       this.clientsTimer = undefined;
+      this.clientsTimerDeadline = 0;
       void this.flushClients();
-    }, wait);
+    }, Math.max(0, deadline - Date.now()));
     this.clientsTimer.unref();
   }
 
+  /**
+   * Writes clients.json when the client list without `lastSeen` changed, or when the heartbeat field
+   * is due. The file is a state document of the management view, so a repeat of the last content is
+   * not written again. A failed write leaves the payload memo unset, so the next request retries.
+   */
   async flushClients(): Promise<void> {
     if (!this.installed || !this.prefix || !this.clientsDirty) return;
+    const now = Date.now();
+    const clients = this.listClients();
+    const content = clientsContent(clients);
+    // `lastSeen` moves on every request; only the client list itself or a due heartbeat needs a write.
+    if (content === this.lastClientsContent && now - this.lastClientsHeartbeatAt < CLIENTS_HEARTBEAT_INTERVAL_MS) {
+      this.armClientsTimer(this.lastClientsHeartbeatAt + CLIENTS_HEARTBEAT_INTERVAL_MS);
+      return;
+    }
     this.clientsDirty = false;
-    this.lastClientsWriteAt = Date.now();
+    this.lastClientsWriteAt = now;
     try {
       await atomicJson(join(this.prefix, "run", "clients.json"), {
         schemaVersion: SCHEMA_VERSION,
         updatedAt: new Date().toISOString(),
-        clients: this.listClients(),
+        clients,
       });
+      this.lastClientsContent = content;
+      this.lastClientsHeartbeatAt = now;
     } catch (error) {
+      this.lastClientsContent = undefined;
       console.warn(`component service: cannot write clients.json: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

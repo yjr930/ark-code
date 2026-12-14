@@ -6,7 +6,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import cookie from "@fastify/cookie";
 import websocket from "@fastify/websocket";
-import Fastify from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { AgentService } from "./agents.js";
 import { AuthFlowService } from "./auth-flows.js";
 import { ComponentService, SERVICE_API, isSemVerVersion, type ComponentAction, type ComponentName } from "./components.js";
@@ -33,6 +33,8 @@ import { WorkspaceMemory } from "./workspace-memory.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
 import { loadProjectInstructionsSettings, projectInstructionsContent } from "./project-instructions.js";
 import { installSseEventNameNormalization } from "./sse-event-names.js";
+import { FaultChannelLimiter, accessLogPayload, requestSerializer, responseSerializer, shouldSkipAccessLog, stripQuery } from "./access-log.js";
+import { startLogRotation, type LogRotationHandle } from "./log-rotation.js";
 
 // The Right Code relay closes failed streams with frames that carry no `event:` line, which the Anthropic SSE reader drops.
 installSseEventNameNormalization();
@@ -56,12 +58,23 @@ await ensureProviderPluginState();
 process.env.PI_CODING_AGENT_DIR = piArkAgentDir;
 const config = await loadConfig();
 const [key, cert] = await Promise.all([readFile(config.tls.keyPath), readFile(config.tls.certPath)]);
-const app = Fastify({ logger: true, https: { key, cert }, bodyLimit: 1024 * 1024 });
+// One access record per request instead of the two records of the Fastify default: the request line
+// is written by the onResponse hook below, and the serializers drop host and socket data.
+const app = Fastify({
+    disableRequestLogging: true,
+    https: { key, cert },
+    bodyLimit: 1024 * 1024,
+    logger: { level: "info", serializers: { req: requestSerializer, res: responseSerializer } },
+});
+let logRotation: LogRotationHandle | undefined;
 const auth = new AuthService(config.auth.username, config.auth.passwordHash, join(arkHome, "auth-sessions.json"));
 await auth.initialize();
 const workspaces = new WorkspaceService(config.workspaces);
 const terminals = new TerminalService(workspaces, (message) => app.log.warn(message));
-app.addHook("onClose", async () => terminals.dispose());
+app.addHook("onClose", async () => {
+    logRotation?.stop();
+    terminals.dispose();
+});
 const settings = await SettingsService.create(config.workspaces[0]?.path || process.cwd());
 const piCore = new PiCoreService(componentService);
 const authFlows = new AuthFlowService((providerId, interaction) => settings.loginSubscription(providerId, interaction));
@@ -84,7 +97,9 @@ function ensureMemoryStore(workspace: WorkspaceDefinition): Promise<string> {
 }
 
 const memory = new WorkspaceMemory(join(arkHome, "memory"), undefined, loadMemoryDefaults);
-const agents = new AgentService(settings, workspaces, memory, ensureMemoryStore);
+// The statuses endpoint answers from in-memory handle state, so the service reports the workspaces
+// whose status changed and a client fetches the statuses once per change instead of once per second.
+const agents = new AgentService(settings, workspaces, memory, ensureMemoryStore, (workspaceId) => broadcast("session-status-changed", { workspaceId }));
 const skills = new SkillService(workspaces, () => agents.reloadIdleSessions());
 const mcp = new McpService(() => agents.reloadIdleSessions());
 const extensions = new ExtensionService(workspaces, async (workspace) => {
@@ -137,9 +152,20 @@ app.addHook("onRequest", async (request, reply) => {
   if (!auth.authenticated(request, reply)) await reply.code(401).send({ error: "Authentication required" });
 });
 
-app.setErrorHandler((error, _request, reply) => {
-  app.log.error(error);
+app.addHook("onResponse", async (request, reply) => {
+  if (shouldSkipAccessLog(request.method, request.url, reply.statusCode)) return;
+  request.log.info(accessLogPayload(request, reply), "request completed");
+});
+
+/** Writes the aggregated failures of one key once, after the aggregation window of that key closed. */
+const faultLog = new FaultChannelLimiter((record) => app.log.error(record, "request failed repeatedly"));
+app.addHook("onClose", async () => faultLog.stop());
+
+app.setErrorHandler((error, request, reply) => {
   const appError = error instanceof Error ? error : new Error("Unknown server error");
+  // The route pattern keeps the key stable when the url carries a workspace, session or job id.
+  const route = request.routeOptions.url ?? stripQuery(request.url);
+  if (faultLog.note(appError.message, route)) app.log.error(error);
   const statusCode = "statusCode" in appError && typeof appError.statusCode === "number" ? appError.statusCode : 500;
   reply.code(statusCode).send({ error: statusCode === 500 ? "Internal server error" : appError.message });
 });
@@ -281,7 +307,12 @@ app.get<{ Params: { jobId: string } }>("/api/components/jobs/:jobId", async (req
   if (!job) return reply.code(404).send({ error: "Job not found" });
   return job;
 });
-app.get("/api/components/events", async (request, reply) => {
+/**
+ * Attaches one response to the server sent event channel: the stream headers, a connected comment so
+ * the client opens the stream, and the heartbeat that keeps an idle proxy or load balancer from
+ * closing the connection. Every frame comes from `broadcast`, so both event endpoints share it.
+ */
+function attachEventStream(request: FastifyRequest, reply: FastifyReply): void {
   reply.hijack();
   const response = reply.raw;
   response.writeHead(200, {
@@ -303,7 +334,14 @@ app.get("/api/components/events", async (request, reply) => {
   request.raw.once("close", cleanup);
   response.once("close", cleanup);
   response.once("error", cleanup);
-});
+}
+
+app.get("/api/components/events", async (request, reply) => attachEventStream(request, reply));
+// The status change channel. Each frame carries one workspace id and no status payload, because the
+// client fetches `/api/workspaces/:workspaceId/session-statuses` once per frame. The path is listed in
+// `SKIPPED_PATHS` of `access-log.ts`, so the stream request writes no access log record and the frames
+// that travel over it are raw response writes rather than requests.
+app.get("/api/events", async (request, reply) => attachEventStream(request, reply));
 app.post<{ Body: { version?: unknown; allowPrerelease?: unknown } }>("/api/components/agent-service/update", async (request, reply) => {
   const job = await startComponentJob("agent-service", "update", request.body ?? {});
   return reply.code(202).send(job);
@@ -639,9 +677,29 @@ async function serveWebAsset(pathname: string, reply: import("fastify").FastifyR
 app.get("/", async (_request, reply) => serveWebAsset("", reply));
 app.get<{ Params: { "*": string } }>("/*", async (request, reply) => serveWebAsset(request.params["*"], reply));
 
+const COMPONENT_WATCH_INTERVAL_MS = 10_000;
+const INSTALLED_STATE_TTL_MS = 10 * 60_000;
+
+let installedState: { value: boolean; readAt: number } | undefined;
+
+/**
+ * Reads the install state of the component service, refreshed at most once per
+ * `INSTALLED_STATE_TTL_MS`. A watch tick asks this question on every run, and the answer of an
+ * uninstalled service is `false`, which lets the tick return before any filesystem call.
+ */
+function installedNow(): boolean {
+  const now = Date.now();
+  if (!installedState || now - installedState.readAt >= INSTALLED_STATE_TTL_MS) {
+    installedState = { value: componentService.installed, readAt: now };
+  }
+  return installedState.value;
+}
+
 let lastJobStamps = await componentService.jobStamps();
 const componentWatcher = setInterval(() => {
   void (async () => {
+    // An install prefix without components.json holds neither a registry nor jobs to watch.
+    if (!installedNow()) return;
     const registryChanged = await componentService.refreshRegistry();
     if (registryChanged) broadcast("components-changed", { webVersion: componentService.webVersion() });
     const stamps = await componentService.jobStamps();
@@ -652,7 +710,7 @@ const componentWatcher = setInterval(() => {
     }
     lastJobStamps = stamps;
   })().catch((error) => app.log.warn(error));
-}, 2000);
+}, COMPONENT_WATCH_INTERVAL_MS);
 componentWatcher.unref();
 
 const SHUTDOWN_TIMEOUT_MS = 15_000;
@@ -711,3 +769,6 @@ try {
   app.log.error(line);
   process.exit(1);
 }
+
+// The service log is the append file of descriptors 1 and 2, so rotation has to run inside this process.
+logRotation = startLogRotation({ logPath: join(arkHome, "logs", "arkcode.log"), log: { warn: (obj, msg) => app.log.warn(obj, msg) } });

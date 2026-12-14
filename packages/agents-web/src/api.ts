@@ -198,6 +198,17 @@ export const api = {
   fileDownloadUrl: (workspaceId: string, path: string) => withBasePath(`/api/workspaces/${encodeURIComponent(workspaceId)}/download?path=${encodeURIComponent(path)}`),
 };
 
+/** The one event stream the web client subscribes to; the same-origin session cookie authenticates it like other `/api` routes. */
+export function eventsUrl(): string {
+  return withBasePath("/api/events");
+}
+
+/** Opens the shared event stream. Every caller closes it when its effect ends. */
+export function openEvents(): EventSource {
+  return new EventSource(eventsUrl());
+}
+
+/** The component-only stream the service keeps next to the shared stream. */
 export function componentEventsUrl(): string {
   return withBasePath("/api/components/events");
 }

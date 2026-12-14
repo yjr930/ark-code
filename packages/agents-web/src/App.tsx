@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, Link2, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, TerminalSquare } from "lucide-react";
-import { api } from "./api";
+import { api, openEvents } from "./api";
 import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import { Chat } from "./components/Chat";
 import { Login } from "./components/Login";
@@ -36,6 +36,20 @@ type ServiceGate = { state: "ok" } | { state: "unknown" } | { state: "incompatib
 const statusPollFailureLimit = 3;
 const statusPollRetryIntervalMs = 10_000;
 const statusPollErrorMessage = "Cannot reach the Ark Code service. Session status updates are retrying in the background.";
+/** A status event refreshes one workspace after this debounce window, so a burst of events costs one read. */
+const statusEventDebounceMs = 250;
+/** Fallback status resynchronisation in case the event stream misses an event; a hidden tab skips it. */
+const statusFallbackIntervalMs = 30_000;
+
+/** The stream sends the workspace id as JSON; a malformed payload leaves the fallback poll to resynchronise. */
+function parseWorkspaceIdEvent(data: string): string | undefined {
+  try {
+    const payload = JSON.parse(data) as { workspaceId?: unknown };
+    return typeof payload.workspaceId === "string" ? payload.workspaceId : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVersion: string; serviceApi: number }) {
   return <main className="service-incompatible">
@@ -61,8 +75,10 @@ export default function App() {
   const lastSessionByWorkspace = useRef<Record<string, string>>({});
   const pendingNewSessionByWorkspace = useRef<Record<string, string>>({});
   const openSessionIdsRef = useRef<Record<string, string[]>>({});
-  /** Consecutive status poll failures per workspace; it outlives the polling effect so the count survives effect restarts. */
+  /** Consecutive status read failures per workspace; it outlives the event stream effect so the count survives effect restarts. */
   const statusPollFailures = useRef<Map<string, { failures: number; retryAt: number }>>(new Map());
+  /** Selection the status refresh reads; a ref keeps the event stream open across page and Session changes. */
+  const statusView = useRef<{ page: Page; sessionId: string }>({ page: "agent", sessionId: "" });
   const prefetcherRef = useRef<SessionPrefetcher | undefined>(undefined);
   const selectionRevision = useRef(0);
   const internalLinkRequest = useRef(0);
@@ -210,7 +226,10 @@ export default function App() {
     prefetcher.update(targets, page === "agent" && sessionId ? sessionCacheKey(workspaceId, sessionId) : undefined);
   }, [page, sessionId, statusesByWorkspace, workspaceId, workspaces]);
 
-  useLayoutEffect(() => { currentWorkspaceId.current = workspaceId; }, [workspaceId]);
+  useLayoutEffect(() => {
+    currentWorkspaceId.current = workspaceId;
+    statusView.current = { page, sessionId };
+  }, [page, sessionId, workspaceId]);
 
   useEffect(() => {
     if (auth !== "in") return;
@@ -259,35 +278,86 @@ export default function App() {
     if (auth !== "in" || !viewedScope || workspaces.length === 0) return;
     let current = true;
     const inFlight = new Set<string>();
-    const refresh = () => {
-      const now = Date.now();
-      for (const item of workspaces) {
-        if (inFlight.has(item.id)) continue;
-        const polled = statusPollFailures.current.get(item.id);
-        if (polled && polled.failures >= statusPollFailureLimit && now < polled.retryAt) continue;
-        inFlight.add(item.id);
-        void api.sessionStatuses(item.id).then((result) => {
-          if (!current) return;
-          statusPollFailures.current.delete(item.id);
-          setError((message) => message === statusPollErrorMessage ? "" : message);
-          const viewed = item.id === currentWorkspaceId.current && page === "agent" && document.visibilityState === "visible" ? sessionId : undefined;
-          const saved = readViewedRevisions(viewedScope, item.id);
-          setStatusesByWorkspace((statuses) => ({ ...statuses, [item.id]: mergeSessionStatuses(statuses[item.id] || {}, result.statuses, viewed, saved) }));
-          if (item.id !== currentWorkspaceId.current) return;
-          const openIds = result.statuses.map((status) => status.id);
-          openSessionIdsRef.current = { ...openSessionIdsRef.current, [item.id]: openIds };
-          setOpenSessionIds((ids) => ({ ...ids, [item.id]: openIds }));
-        }).catch(() => {
-          const failures = (statusPollFailures.current.get(item.id)?.failures || 0) + 1;
-          statusPollFailures.current.set(item.id, { failures, retryAt: Date.now() + statusPollRetryIntervalMs });
-          if (current && failures >= statusPollFailureLimit) setError(statusPollErrorMessage);
-        }).finally(() => inFlight.delete(item.id));
-      }
+    /** Workspaces whose read has to repeat once the read in flight finishes. */
+    const repeat = new Set<string>();
+    /** Workspaces collected inside the current debounce window. */
+    const debounced = new Set<string>();
+    let debounceTimer: number | undefined;
+
+    /** Reads one workspace's statuses. A failing workspace backs off and reports through the global error line. */
+    const refreshWorkspace = (targetWorkspaceId: string) => {
+      if (!workspaces.some((item) => item.id === targetWorkspaceId)) return;
+      if (inFlight.has(targetWorkspaceId)) { repeat.add(targetWorkspaceId); return; }
+      const polled = statusPollFailures.current.get(targetWorkspaceId);
+      if (polled && polled.failures >= statusPollFailureLimit && Date.now() < polled.retryAt) return;
+      inFlight.add(targetWorkspaceId);
+      void api.sessionStatuses(targetWorkspaceId).then((result) => {
+        if (!current) return;
+        statusPollFailures.current.delete(targetWorkspaceId);
+        setError((message) => message === statusPollErrorMessage ? "" : message);
+        const view = statusView.current;
+        const viewed = targetWorkspaceId === currentWorkspaceId.current && view.page === "agent" && document.visibilityState === "visible" ? view.sessionId : undefined;
+        const saved = readViewedRevisions(viewedScope, targetWorkspaceId);
+        setStatusesByWorkspace((statuses) => ({ ...statuses, [targetWorkspaceId]: mergeSessionStatuses(statuses[targetWorkspaceId] || {}, result.statuses, viewed, saved) }));
+        if (targetWorkspaceId !== currentWorkspaceId.current) return;
+        const openIds = result.statuses.map((status) => status.id);
+        openSessionIdsRef.current = { ...openSessionIdsRef.current, [targetWorkspaceId]: openIds };
+        setOpenSessionIds((ids) => ({ ...ids, [targetWorkspaceId]: openIds }));
+      }).catch(() => {
+        const failures = (statusPollFailures.current.get(targetWorkspaceId)?.failures || 0) + 1;
+        statusPollFailures.current.set(targetWorkspaceId, { failures, retryAt: Date.now() + statusPollRetryIntervalMs });
+        if (current && failures >= statusPollFailureLimit) setError(statusPollErrorMessage);
+      }).finally(() => {
+        inFlight.delete(targetWorkspaceId);
+        if (current && repeat.delete(targetWorkspaceId)) refreshWorkspace(targetWorkspaceId);
+      });
     };
-    refresh();
-    const timer = window.setInterval(refresh, 1000);
-    return () => { current = false; window.clearInterval(timer); };
-  }, [auth, page, sessionId, viewedScope, workspaceId, workspaces]);
+    const refreshAll = () => { for (const item of workspaces) refreshWorkspace(item.id); };
+
+    /** One debounce window coalesces a burst of status events into one read per workspace. */
+    const scheduleRefresh = (targetWorkspaceId: string) => {
+      debounced.add(targetWorkspaceId);
+      if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = undefined;
+        const ids = [...debounced];
+        debounced.clear();
+        for (const id of ids) refreshWorkspace(id);
+      }, statusEventDebounceMs);
+    };
+
+    let source: EventSource | null = null;
+    let opened = false;
+    try {
+      const stream = openEvents();
+      source = stream;
+      stream.addEventListener("session-status-changed", (event) => {
+        const eventWorkspaceId = parseWorkspaceIdEvent((event as MessageEvent<string>).data);
+        if (eventWorkspaceId) scheduleRefresh(eventWorkspaceId);
+      });
+      // A reopened stream may have missed events while it was down, so resynchronise every workspace.
+      stream.onopen = () => {
+        if (opened) refreshAll();
+        opened = true;
+      };
+    } catch { source = null; }
+
+    // 30 s fallback resynchronisation when the stream misses an event; a hidden tab skips the read.
+    const fallbackTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshAll();
+    }, statusFallbackIntervalMs);
+    const refreshWhenVisible = () => { if (document.visibilityState === "visible") refreshAll(); };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    // The first render needs statuses before the first event arrives.
+    refreshAll();
+    return () => {
+      current = false;
+      source?.close();
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.clearInterval(fallbackTimer);
+      if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
+    };
+  }, [auth, viewedScope, workspaces]);
 
   useEffect(() => {
     if (page === "agent" && sessionId && document.visibilityState === "visible") setStatusesByWorkspace((workspaces) => ({ ...workspaces, [workspaceId]: acknowledgeSessionStatus(workspaces[workspaceId] || {}, sessionId) }));

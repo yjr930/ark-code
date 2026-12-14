@@ -809,7 +809,7 @@
     padding: 2px;
     border: 0;
     border-radius: 10px;
-    background: var(--arkcode-agents-surface-3);
+    background: var(--arkcode-agents-switch-track);
 }
 
 .arkcode-agents-memory-settings .arkcode-agents-settings-toggle > span {
@@ -817,14 +817,15 @@
     left: 2px;
     width: 15px;
     height: 15px;
+    background: var(--arkcode-agents-switch-knob);
 }
 
 .arkcode-agents-memory-settings .arkcode-agents-settings-toggle.enabled {
-    background: var(--arkcode-agents-accent);
+    background: var(--arkcode-agents-switch-track-on);
 }
 
 .arkcode-agents-memory-settings .arkcode-agents-settings-toggle.enabled > span {
-    background: var(--arkcode-agents-accent-ink);
+    background: var(--arkcode-agents-switch-knob-on);
     transform: translateX(15px);
 }
 

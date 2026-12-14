@@ -205,6 +205,11 @@ function isRollbackMarkerData(data: unknown): data is RollbackMarkerData {
 const DISPLAY_PAGE_SIZE = 100;
 /** Minimum spacing between live model speed updates sent while a response streams. */
 const MODEL_SPEED_BROADCAST_MS = 250;
+/**
+ * Debounce of the status change notification. One turn boundary and one event handler each touch
+ * several status fields, so the transitions of one moment must cost one notification.
+ */
+const STATUS_NOTIFICATION_DEBOUNCE_MS = 200;
 
 /** How long a Session runtime stays loaded after its last use. */
 export const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 10 * 60_000;
@@ -307,11 +312,13 @@ export class AgentService {
   private idleCompactingHandle?: AgentHandle;
   /** Time of the last failed idle compaction per Session, used for an in-process backoff. */
   private readonly idleCompactionFailures = new Map<string, number>();
+  /** Pending status change notifications, one debounce timer per workspace. */
+  private readonly statusNotificationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private disposed = false;
 
   private readonly sessionReader: SessionReader;
 
-  constructor(private readonly settings: SettingsService, private readonly workspaces: Pick<WorkspaceService, "get" | "list"> & Partial<Pick<WorkspaceService, "currentRegistration">>, private readonly memory?: WorkspaceMemory, private readonly ensureMemoryStore?: (workspace: WorkspaceDefinition) => Promise<string>) {
+  constructor(private readonly settings: SettingsService, private readonly workspaces: Pick<WorkspaceService, "get" | "list"> & Partial<Pick<WorkspaceService, "currentRegistration">>, private readonly memory?: WorkspaceMemory, private readonly ensureMemoryStore?: (workspace: WorkspaceDefinition) => Promise<string>, private readonly onStatusesChanged?: (workspaceId: string) => void) {
     this.sessionReader = new SessionReader(workspaces, (workspace, sessionId) => this.handles.get(this.key(workspace, sessionId))?.session.sessionManager);
     this.subagents = new SubagentService(this.sessionReader, async (workspace, manager, configuration) => (await this.instantiate(workspace, manager, configuration)).session, (workspace, run) => {
       const runs = this.subagents.store.state(workspace, run.parentSessionId).runs;
@@ -319,6 +326,8 @@ export class AgentService {
         const handle = this.handles.get(this.key(workspace, sessionId));
         if (handle) this.broadcast(handle, { type: "subagent-state", subagents: this.subagents.store.state(workspace, sessionId) });
       }
+      // Delegated work keeps a ready own turn reported as running, so a subagent state change reaches the statuses payload.
+      this.noteStatusChange(workspace.id);
     }, async (workspace, sessionId) => {
       const handle = await this.getOrOpen(workspace, sessionId);
       await handle.resourceReload?.catch(() => undefined);
@@ -390,6 +399,36 @@ export class AgentService {
       updateRevision: handle.updateRevision,
       ...(handle.errorMessage ? { errorMessage: handle.errorMessage } : {}),
     }));
+  }
+
+  /**
+   * Stages one status change notification for a workspace.
+   *
+   * The statuses endpoint answers from in-memory handle state, so a client that polls it on a timer
+   * spends one request per second per workspace on a payload that changes a few times per turn. This
+   * notification lets a client fetch the statuses once per change instead. The 200 ms debounce folds
+   * the transitions of one event handler into one notification.
+   */
+  private noteStatusChange(workspaceId: string): void {
+    const notify = this.onStatusesChanged;
+    if (this.disposed || !notify) return;
+    if (this.statusNotificationTimers.has(workspaceId)) return;
+    const timer = setTimeout(() => {
+      this.statusNotificationTimers.delete(workspaceId);
+      if (this.disposed) return;
+      notify(workspaceId);
+    }, STATUS_NOTIFICATION_DEBOUNCE_MS);
+    // A pending notification must not keep the process alive during shutdown.
+    timer.unref();
+    this.statusNotificationTimers.set(workspaceId, timer);
+  }
+
+  /** Drops the pending notification of a workspace that closes, so no timer outlives its handles. */
+  private clearStatusNotification(workspaceId: string): void {
+    const timer = this.statusNotificationTimers.get(workspaceId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.statusNotificationTimers.delete(workspaceId);
   }
 
   async updateSession(workspace: WorkspaceDefinition, sessionId: string, patch: { name?: string; pinned?: boolean; archived?: boolean; groups?: string[] }) {
@@ -725,6 +764,7 @@ export class AgentService {
         if (handle.runtimeState !== "error") {
           this.setRuntimeStatus(handle, "error", error instanceof Error ? error.message : "Agent prompt failed");
           handle.updateRevision += 1;
+          this.noteStatusChange(handle.workspace.id);
         }
         throw error;
       }
@@ -809,6 +849,7 @@ export class AgentService {
     if (!handle.closing && !handle.pendingQuestions.has(pending.toolCallId)) handle.pendingQuestions.set(pending.toolCallId, pending);
     this.setRuntimeStatus(handle, "error", error instanceof Error ? error.message : "Agent prompt failed");
     handle.updateRevision += 1;
+    this.noteStatusChange(handle.workspace.id);
     this.scheduleSnapshot(handle);
   }
 
@@ -824,6 +865,8 @@ export class AgentService {
     return await new Promise<QuestionOutcome>((resolve) => {
       const pending: PendingQuestion = { toolCallId, mode: "blocking", questions: normalized, resolve };
       handle.pendingQuestions.set(toolCallId, pending);
+      // `waitingForAnswer` turns on with the first blocking question of the handle.
+      this.noteStatusChange(handle.workspace.id);
       if (!signal) return;
       const abort = () => this.finishQuestion(handle, pending, unansweredOutcome("aborted"));
       if (signal.aborted) { abort(); return; }
@@ -848,6 +891,8 @@ export class AgentService {
   private finishQuestion(handle: AgentHandle, pending: PendingQuestion, outcome: QuestionOutcome): void {
     if (handle.pendingQuestions.get(pending.toolCallId) !== pending) return;
     handle.pendingQuestions.delete(pending.toolCallId);
+    // A background question is not part of the statuses payload, only a blocking one keeps `waitingForAnswer`.
+    if (pending.mode === "blocking") this.noteStatusChange(handle.workspace.id);
     pending.cleanup?.();
     pending.resolve?.(outcome);
   }
@@ -873,6 +918,8 @@ export class AgentService {
   private finishApproval(pending: PendingApproval, decision: ToolApprovalDecision): void {
     if (pending.owner.pendingApprovals.get(pending.request.approvalId) !== pending) return;
     pending.owner.pendingApprovals.delete(pending.request.approvalId);
+    // `waitingForApproval` turns off with the last pending approval of the handle.
+    this.noteStatusChange(pending.owner.workspace.id);
     pending.cleanup?.();
     pending.resolve(decision);
     this.scheduleSnapshot(pending.owner);
@@ -910,6 +957,8 @@ export class AgentService {
     return await new Promise<ToolApprovalDecision>((resolve) => {
       const pending: PendingApproval = { request, owner, resolve };
       owner.pendingApprovals.set(approvalId, pending);
+      // `waitingForApproval` turns on with the first pending approval of the handle.
+      this.noteStatusChange(owner.workspace.id);
       const abort = () => this.finishApproval(pending, { approved: false, reason: formatApprovalDenialReason(input.command, "aborted") });
       if (input.signal) {
         if (input.signal.aborted) { abort(); return; }
@@ -1010,6 +1059,8 @@ export class AgentService {
     try {
       const result = await handle.session.compact(instructions);
       handle.updateRevision += 1;
+      // `statuses()` reports `updateRevision`, so this increment is visible to a status reader.
+      this.noteStatusChange(handle.workspace.id);
       return result;
     } catch (error) {
       this.finishActivity(handle, "compact", "error", error instanceof Error ? error.message : "Compaction failed");
@@ -1273,6 +1324,8 @@ export class AgentService {
     };
     handle.unsubscribe = session.subscribe((event) => this.onEvent(handle, event));
     this.handles.set(this.key(workspace, session.sessionId), handle);
+    // The new handle adds one entry to the statuses payload of the workspace.
+    this.noteStatusChange(workspace.id);
     this.restoreBackgroundQuestions(handle);
     if (modelFallbackMessage) this.broadcast(handle, { type: "notice", message: modelFallbackMessage });
     return handle;
@@ -1319,7 +1372,10 @@ export class AgentService {
       handle.pendingError = event.finalError || "Agent retry failed";
     } else if (event.type === "agent_settled") {
       const errorMessage = event.aborted ? undefined : handle.pendingError;
-      if (!event.aborted) handle.updateRevision += 1;
+      if (!event.aborted) {
+        handle.updateRevision += 1;
+        this.noteStatusChange(handle.workspace.id);
+      }
       this.setRuntimeStatus(handle, errorMessage ? "error" : "ready", errorMessage);
       handle.pendingError = undefined;
     }
@@ -1344,6 +1400,7 @@ export class AgentService {
     handle.runtimeState = state;
     handle.errorMessage = errorMessage;
     handle.statusRevision += 1;
+    this.noteStatusChange(handle.workspace.id);
   }
 
   /** Keeps the Session's model speed window and pushes throttled values while a response streams. */
@@ -1888,6 +1945,8 @@ export class AgentService {
     await Promise.allSettled([...this.handles].filter(([key]) => key.startsWith(prefix)).map(async ([, handle]) => {
       await this.teardownHandle(handle, { closeReason: "Workspace closed", beforeAbort: (target) => this.subagents.stop(target.workspace, target.session.sessionId) });
     }));
+    // The teardowns above stage notifications of a workspace that no longer exists, so drop them.
+    this.clearStatusNotification(workspace.id);
   }
 
   async reloadIdleSessions(workspaceId?: string): Promise<number> {
@@ -1941,7 +2000,11 @@ export class AgentService {
       handle.clients.clear();
       // A concurrent open can replace the map entry, so only the handle that is still registered is removed.
       removed = this.handles.get(key) === handle;
-      if (removed) this.handles.delete(key);
+      if (removed) {
+        this.handles.delete(key);
+        // The removed handle drops one entry from the statuses payload of the workspace.
+        this.noteStatusChange(handle.workspace.id);
+      }
       // These maps are keyed by Session ID and would keep the ID after the runtime is released. The
       // Session metadata restores the preset and the cache retention when the Session opens again.
       this.sessionPresets.delete(sessionId);
@@ -1952,6 +2015,7 @@ export class AgentService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    for (const workspaceId of [...this.statusNotificationTimers.keys()]) this.clearStatusNotification(workspaceId);
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;
     if (this.idleCompactSweep) clearInterval(this.idleCompactSweep);

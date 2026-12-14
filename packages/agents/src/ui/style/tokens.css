@@ -101,6 +101,15 @@
     --arkcode-agents-stop-surface: #4c171e;
     --arkcode-agents-stop-ink: #ffffff;
     --arkcode-agents-markdown-code-surface: var(--arkcode-agents-surface-sunken);
+    /*
+     * Switch states: the off track is the surface-2 step, the on track takes the accent. The knob is a
+     * text mix, so it stays darker than the groove in the light palettes and lighter than the groove in
+     * the dark palettes; the on knob takes the accent ink.
+     */
+    --arkcode-agents-switch-track: color-mix(in srgb, var(--arkcode-agents-text) 16%, var(--arkcode-agents-surface-2));
+    --arkcode-agents-switch-track-on: var(--arkcode-agents-accent);
+    --arkcode-agents-switch-knob: color-mix(in srgb, var(--arkcode-agents-text) 65%, var(--arkcode-agents-surface-2));
+    --arkcode-agents-switch-knob-on: var(--arkcode-agents-accent-ink);
 
     /*
      * Text roles: primary text is the palette's text role (#222838 in snow), so the heading, body and

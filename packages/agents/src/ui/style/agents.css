@@ -1475,14 +1475,14 @@
 .arkcode-agents-session-section.drop-target > .arkcode-agents-session-section-label { color: var(--arkcode-agents-text-strong); }
 .arkcode-agents-session-section-label { min-height: var(--arkcode-agents-row-section); padding: 0 var(--arkcode-agents-space-xs); display: flex; align-items: center; justify-content: space-between; gap: var(--arkcode-agents-space-md); color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-caption); text-transform: uppercase; letter-spacing: .05em; }
 .arkcode-agents-session-section-label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.arkcode-agents-session-section-label small { flex: none; padding: var(--arkcode-agents-space-xs); color: var(--arkcode-agents-text-muted); border-radius: var(--arkcode-agents-radius-small); background: var(--arkcode-agents-surface-sunken); font-size: var(--arkcode-agents-font-caption); }
+.arkcode-agents-session-section-label small { flex: none; color: var(--arkcode-agents-text-muted); font-size: var(--arkcode-agents-font-caption); }
 .arkcode-agents-session-section-label.grouped { min-height: var(--arkcode-agents-row-section); padding: 0; gap: var(--arkcode-agents-space-xs); text-transform: none; letter-spacing: 0; }
 .arkcode-agents-session-section-toggle { min-width: 0; height: var(--arkcode-agents-row-section); padding: 0 var(--arkcode-agents-space-xs); display: flex; flex: 1; align-items: center; gap: var(--arkcode-agents-space-xs); color: var(--arkcode-agents-text-faint); border: 0; border-radius: var(--arkcode-agents-radius-small); background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .arkcode-agents-session-section-toggle:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
 .arkcode-agents-session-section-toggle > svg:first-child { flex: none; transform: rotate(-90deg); transition: transform var(--arkcode-agents-transition-fast); }
 .arkcode-agents-session-section-toggle > svg:first-child.open { transform: none; }
 .arkcode-agents-session-section-toggle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--arkcode-agents-font-body); font-weight: 650; }
-.arkcode-agents-session-section-toggle > small { margin-left: auto; flex: none; padding: var(--arkcode-agents-space-xs); color: var(--arkcode-agents-text-faint); border-radius: var(--arkcode-agents-radius-small); background: var(--arkcode-agents-surface-sunken); font-size: var(--arkcode-agents-font-caption); letter-spacing: 0; }
+.arkcode-agents-session-section-toggle > small { margin-left: auto; flex: none; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-caption); letter-spacing: 0; }
 .arkcode-agents-session-group-menu { margin-right: 4px; }
 .arkcode-agents-session-group-menu > .arkcode-agents-row-actions { top: 30px; }
 .arkcode-agents-session-group-menu-placeholder { width: var(--arkcode-agents-control-rail-action); height: var(--arkcode-agents-control-rail-action); flex: none; margin-right: var(--arkcode-agents-space-xs); }
@@ -1554,7 +1554,7 @@
 .arkcode-agents-archived-label:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
 .arkcode-agents-archived-label svg { transition: transform var(--arkcode-agents-transition-fast); transform: rotate(-90deg); }
 .arkcode-agents-archived-label.open svg { transform: rotate(0); }
-.arkcode-agents-archived-label small { padding: var(--arkcode-agents-space-xs); color: var(--arkcode-agents-text-muted); border-radius: var(--arkcode-agents-radius-small); background: var(--arkcode-agents-surface-sunken); font-size: var(--arkcode-agents-font-caption); }
+.arkcode-agents-archived-label small { color: var(--arkcode-agents-text-muted); font-size: var(--arkcode-agents-font-caption); }
 
 /* ----- settings skeleton ------------------------------------------------ */
 
@@ -1658,10 +1658,10 @@
 .arkcode-agents-settings-toggle-row > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .arkcode-agents-settings-toggle-row strong { color: var(--arkcode-agents-text); font-size: var(--arkcode-agents-font-ui); font-weight: 560; }
 .arkcode-agents-settings-toggle-row span { color: var(--arkcode-agents-text-muted); font-size: var(--arkcode-agents-font-caption); line-height: 1.5; }
-.arkcode-agents-settings-toggle { position: relative; width: 32px; height: 18px; flex: none; padding: 0; border: 1px solid var(--arkcode-agents-line); border-radius: 8px; background: var(--arkcode-agents-surface-2); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
-.arkcode-agents-settings-toggle > span { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--arkcode-agents-muted); transition: transform .15s ease, background .15s ease; }
-.arkcode-agents-settings-toggle.enabled { border-color: var(--arkcode-agents-accent); background: var(--arkcode-agents-accent); }
-.arkcode-agents-settings-toggle.enabled > span { background: var(--arkcode-agents-accent-ink); transform: translateX(14px); }
+.arkcode-agents-settings-toggle { position: relative; width: 32px; height: 18px; flex: none; padding: 0; border: 1px solid var(--arkcode-agents-line); border-radius: 8px; background: var(--arkcode-agents-switch-track); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.arkcode-agents-settings-toggle > span { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--arkcode-agents-switch-knob); transition: transform .15s ease, background .15s ease; }
+.arkcode-agents-settings-toggle.enabled { border-color: var(--arkcode-agents-switch-track-on); background: var(--arkcode-agents-switch-track-on); }
+.arkcode-agents-settings-toggle.enabled > span { background: var(--arkcode-agents-switch-knob-on); transform: translateX(14px); }
 .arkcode-agents-settings-toggle:disabled { opacity: .5; cursor: default; }
 .arkcode-agents-settings-page .arkcode-agents-settings-actions { justify-content: flex-end; }
 .arkcode-agents-settings-page:focus,
