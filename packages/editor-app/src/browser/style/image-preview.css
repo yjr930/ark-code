@@ -1,0 +1,125 @@
+.arkcode-image-preview {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--theia-editor-background);
+    color: var(--theia-editor-foreground);
+    overflow: hidden;
+}
+
+.arkcode-image-preview-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    background: color-mix(in srgb, var(--theia-editor-background) 96%, var(--theia-sideBar-background));
+}
+
+.arkcode-image-preview-viewport[data-mode='fit'] {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.arkcode-image-preview-viewport[data-mode='manual'] {
+    display: block;
+    overflow: auto;
+}
+
+.arkcode-image-preview-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.arkcode-image-preview-viewport[data-mode='fit'] .arkcode-image-preview-stage {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.arkcode-image-preview-image {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+.arkcode-image-preview-viewport[data-mode='manual'] .arkcode-image-preview-image {
+    max-width: none;
+    max-height: none;
+    flex: none;
+}
+
+.arkcode-image-preview-message {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    padding: 6px 12px;
+    border: 1px solid var(--theia-editorWidget-border);
+    border-radius: 6px;
+    color: var(--theia-descriptionForeground);
+    background: var(--theia-editorWidget-background);
+    font-size: 12px;
+    pointer-events: none;
+}
+
+.arkcode-image-preview-message[hidden] {
+    display: none;
+}
+
+.arkcode-image-preview-statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 26px;
+    padding: 0 10px;
+    border-top: 1px solid var(--theia-editorWidget-border);
+    background: color-mix(in srgb, var(--theia-editor-background) 94%, var(--theia-sideBar-background));
+    box-sizing: border-box;
+    gap: 12px;
+}
+
+.arkcode-image-preview-status {
+    overflow: hidden;
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-image-preview-controls {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 4px;
+}
+
+.arkcode-image-preview-button {
+    min-width: 24px;
+    height: 20px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 4px;
+    color: var(--theia-descriptionForeground);
+    background: transparent;
+    font-size: 11px;
+    line-height: 20px;
+    cursor: pointer;
+}
+
+.arkcode-image-preview-button:hover {
+    color: var(--theia-foreground);
+    background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-image-preview-button:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}

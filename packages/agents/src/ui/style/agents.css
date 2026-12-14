@@ -363,6 +363,8 @@
     padding: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    /* The view pins itself while following; browser scroll anchoring would fight the pin. */
+    overflow-anchor: none;
     /* Both edges reserve the scrollbar width, so the content column stays centred. */
     scrollbar-gutter: stable both-edges;
     scrollbar-color: var(--arkcode-agents-line) transparent;

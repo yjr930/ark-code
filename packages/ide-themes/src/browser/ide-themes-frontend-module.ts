@@ -1,11 +1,17 @@
+import { CommandContribution } from '@theia/core';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { PreferenceContribution, PreferenceSchema } from '@theia/core/lib/common/preferences/preference-schema';
 import { PreferenceChange, PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import { ContainerModule, inject, injectable } from '@theia/core/shared/inversify';
 import { MonacoThemingService } from '@theia/monaco/lib/browser/monaco-theming-service';
+import { PALETTE_ROLES, kebabRole } from '@arkcode/palette';
+import { TitleBarMenuContribution } from '@arkcode/app-bar/lib/browser/title-bar-menu-contribution';
+import { CUSTOM_PALETTES_PREFERENCE, CustomPalette, CustomPaletteService } from './custom-palette';
 import { PALETTE_PREFERENCE, resolvePaletteId } from './palette-resolution';
 import { IDE_THEMES, buildThemeJson } from './themes';
+import { ThemeDesignerContribution } from './theme-designer-contribution';
+import '../../src/browser/style/theme-designer.css';
 
 /**
  * Registers the Ark Code color themes with the workbench theme service and with Monaco.
@@ -40,10 +46,12 @@ export class IdeThemesContribution implements FrontendApplicationContribution {
 }
 
 /**
- * Declares `arkcode.theme.palettes`, the preference that maps a color theme to a palette.
+ * Declares `arkcode.theme.palettes` and `arkcode.theme.customPalettes`.
  *
- * The description names every palette id and shows one entry, because a user or an AI assistant
+ * The map description names every palette id and shows one entry, because a user or an AI assistant
  * edits this value in `settings.json` and the settings editor shows the description as help text.
+ * The custom palettes belong to the Theme Designer: each entry stores its own id, display name,
+ * base palette id and one hex color for every UI element role, and registers one workbench theme.
  */
 export const palettePreferenceSchema: PreferenceSchema = {
     properties: {
@@ -55,6 +63,14 @@ export const palettePreferenceSchema: PreferenceSchema = {
                 + 'The palette ids are ark-dark, graphite, midnight, paper and snow. '
                 + 'Example: { "Dark Modern": "midnight" }.',
         },
+        [CUSTOM_PALETTES_PREFERENCE]: {
+            type: 'array',
+            default: [],
+            description:
+                'Custom palettes created by Ark > Theme Designer. Each entry stores an id, a display name, the base palette id '
+                + 'under "base" and one hex color under "colors" for every UI element role. Each palette registers its own color '
+                + 'theme and applies live.',
+        },
     },
 };
 
@@ -64,7 +80,9 @@ export const palettePreferenceSchema: PreferenceSchema = {
  * and `agents-shell.css` reads it for the app rail.
  *
  * The attribute is written on start, on every theme change and on every change of the palette
- * preference, so editing `settings.json` repaints without a reload.
+ * preference, so editing `settings.json` repaints without a reload. While a custom palette theme is
+ * active, its colors are also written as inline `--arkcode-agents-*` variables, because the
+ * generated stylesheet only carries the five built-in palettes.
  */
 @injectable()
 export class PaletteAttributeContribution implements FrontendApplicationContribution {
@@ -75,6 +93,9 @@ export class PaletteAttributeContribution implements FrontendApplicationContribu
     @inject(PreferenceService)
     protected readonly preferenceService: PreferenceService;
 
+    @inject(CustomPaletteService)
+    protected readonly customPaletteService: CustomPaletteService;
+
     onStart(): void {
         this.apply();
         this.themeService.onDidColorThemeChange(() => this.apply());
@@ -83,17 +104,41 @@ export class PaletteAttributeContribution implements FrontendApplicationContribu
                 this.apply();
             }
         });
+        this.customPaletteService.onDidChange(() => this.apply());
     }
 
-    /** Resolves the palette of the current theme and writes the attribute. */
+    /** Resolves the palette of the current theme and writes the attribute and custom overrides. */
     protected apply(): void {
         const theme = this.themeService.getCurrentTheme();
+        const custom = theme ? this.customPaletteService.paletteForTheme(theme.id) : undefined;
+        if (custom) {
+            document.documentElement.dataset.arkcodePalette = custom.base;
+            this.applyCustomPalette(custom);
+            return;
+        }
+        this.clearCustomPalette();
         const map = this.preferenceService.get<Record<string, unknown>>(PALETTE_PREFERENCE, {});
         const paletteId = resolvePaletteId(
             theme ? { id: theme.id, label: theme.label, type: theme.type } : { id: '', type: 'dark' },
             map
         );
         document.documentElement.dataset.arkcodePalette = paletteId;
+    }
+
+    /** Overrides every Agents palette role with the custom palette colors. */
+    protected applyCustomPalette(palette: CustomPalette): void {
+        const style = document.documentElement.style;
+        for (const role of PALETTE_ROLES) {
+            style.setProperty(`--arkcode-agents-${kebabRole(role)}`, palette.colors[role]);
+        }
+    }
+
+    /** Removes the inline custom overrides, so the generated palette rules apply again. */
+    protected clearCustomPalette(): void {
+        const style = document.documentElement.style;
+        for (const role of PALETTE_ROLES) {
+            style.removeProperty(`--arkcode-agents-${kebabRole(role)}`);
+        }
     }
 }
 
@@ -102,6 +147,13 @@ export default new ContainerModule(bind => {
     bind(FrontendApplicationContribution).toService(IdeThemesContribution);
 
     bind(PreferenceContribution).toConstantValue({ schema: palettePreferenceSchema });
+
+    bind(CustomPaletteService).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(CustomPaletteService);
+
+    bind(ThemeDesignerContribution).toSelf().inSingletonScope();
+    bind(CommandContribution).toService(ThemeDesignerContribution);
+    bind(TitleBarMenuContribution).toService(ThemeDesignerContribution);
 
     bind(PaletteAttributeContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(PaletteAttributeContribution);

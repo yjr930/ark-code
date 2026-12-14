@@ -7,6 +7,9 @@
   "theiaExtensions": [
     {
       "frontend": "lib/browser/editor-app-frontend-module"
+    },
+    {
+      "backend": "lib/node/editor-app-backend-module"
     }
   ],
   "scripts": {
@@ -16,7 +19,8 @@
   },
   "dependencies": {
     "@arkcode/app-bar": "0.0.0",
-    "@theia/core": "1.74.0"
+    "@theia/core": "1.74.0",
+    "@theia/filesystem": "1.74.0"
   },
   "devDependencies": {
     "@types/node": "24",
