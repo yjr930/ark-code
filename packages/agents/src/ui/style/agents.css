@@ -1466,7 +1466,10 @@
 
 /* ----- session list ----------------------------------------------------- */
 
-.arkcode-agents-session-list { height: 100%; min-height: 0; padding: 6px 0 12px; overflow-y: auto; overflow-x: hidden; background: transparent; }
+/* The border-box reset below covers the descendants of this root only, so the root itself keeps the
+   default content-box and its 18 px of block padding would push the scrollport past the row that
+   holds the list, over the page navigation. */
+.arkcode-agents-session-list { height: 100%; box-sizing: border-box; min-height: 0; padding: 6px 0 12px; overflow-y: auto; overflow-x: hidden; background: transparent; }
 .arkcode-agents-session-items { padding: 0 var(--arkcode-agents-row-padx); display: flex; flex-direction: column; gap: 2px; }
 .arkcode-agents-session-items.archived { padding: var(--arkcode-agents-space-xs) 0 0; }
 .arkcode-agents-session-section { display: flex; flex-direction: column; gap: var(--arkcode-agents-space-2xs); border-radius: var(--arkcode-agents-radius-medium); transition: background var(--arkcode-agents-transition-fast), box-shadow var(--arkcode-agents-transition-fast); }
