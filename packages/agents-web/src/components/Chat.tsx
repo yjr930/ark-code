@@ -627,7 +627,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
 
   useEffect(() => { sessionListedRef.current = sessions.some((item) => item.id === session.id); }, [session.id, sessions]);
 
-  useEffect(() => { void api.sessionModels().then((result) => setModels(result.models)).catch(() => setModels([])); }, [workspace.id]);
+  useEffect(() => { void api.sessionModels(workspace.id).then((result) => setModels(result.models)).catch(() => setModels([])); }, [workspace.id]);
   useEffect(() => { if (snapshot) cacheSessionSnapshot(cacheKey, snapshot); }, [cacheKey, snapshot]);
   useEffect(() => { cacheSessionUiState(cacheKey, { draft, attachments, disclosures }); }, [attachments, cacheKey, disclosures, draft]);
   useLayoutEffect(() => {
@@ -945,13 +945,13 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   useEffect(() => {
     if (!infoOpen || isSubagent) return;
     let cancelled = false;
-    void api.globalPreferences().then((preferences) => { if (!cancelled) setPresetCatalog(preferences.modelPresets); }).catch(() => undefined);
+    void api.modelPresets(workspace.id).then((presets) => { if (!cancelled) setPresetCatalog(presets); }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [infoOpen, isSubagent]);
+  }, [infoOpen, isSubagent, workspace.id]);
   const presetOptions = useMemo(() => {
     const enabled = presetCatalog?.presets || [];
     const fallback = enabled.find((preset) => preset.id === presetCatalog?.defaultPresetId) || enabled[0];
-    return [{ value: "", label: fallback ? `Global default · ${fallback.name}` : "Global default" }, ...enabled.map((preset) => ({ value: preset.id, label: preset.name, status: preset.id === presetCatalog?.defaultPresetId ? "default" : undefined }))];
+    return [{ value: "", label: fallback ? `Default preset · ${fallback.name}` : "Default preset" }, ...enabled.map((preset) => ({ value: preset.id, label: preset.name, status: preset.id === presetCatalog?.defaultPresetId ? "default" : undefined }))];
   }, [presetCatalog]);
   const sessionPresetId = snapshot?.modelPresetId || "";
   const presetValue = presetOptions.some((option) => option.value === sessionPresetId) ? sessionPresetId : "";

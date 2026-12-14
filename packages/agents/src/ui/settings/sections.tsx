@@ -1,9 +1,11 @@
 import * as React from 'react';
-import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, ModelOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
+import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowserStatus, McpServerView, ModelOption, ModelPreferenceOption, ModelPreferences, ProviderOption, SkillSelection, SkillsResponse, SkillView, SubscriptionAuthFlow } from '../../common/agents-types';
 import { useAgentsClientState } from '../client/agents-client';
 import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon, type AgentsIconName } from '../icons';
+import { ModelPresetsBlock } from './model-presets-section';
+import { ProviderPluginsBlock } from './provider-plugins-section';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -44,6 +46,31 @@ export function SectionShell(props: { title: string; description?: string; icon?
         </div>
         {props.children}
     </section>;
+}
+
+/**
+ * Heading of one scope block of a settings page. A page that covers two scopes renders one block per
+ * scope, so every control inside a block writes to the same place.
+ */
+export function SettingsBlock(props: { title: string; description: string; children?: React.ReactNode }): React.ReactElement {
+    return <section className="arkcode-agents-settings-block">
+        <header className="arkcode-agents-settings-block-head">
+            <h3>{props.title}</h3>
+            <p>{props.description}</p>
+        </header>
+        <div className="arkcode-agents-settings-block-body">{props.children}</div>
+    </section>;
+}
+
+/** Heading of a named group inside a block, for the controls that share one subject. */
+export function SettingsBlockGroup(props: { title: string; description: string; action?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
+    return <div className="arkcode-agents-settings-group">
+        <div className="arkcode-agents-settings-group-head">
+            <div><strong>{props.title}</strong><span>{props.description}</span></div>
+            {props.action && <div className="arkcode-agents-settings-group-action">{props.action}</div>}
+        </div>
+        {props.children}
+    </div>;
 }
 
 function describeError(reason: unknown): string {
@@ -618,13 +645,12 @@ function AuthFlowView(props: { flow: SubscriptionAuthFlow; service: AgentsSettin
 }
 
 export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
+    const clientState = useAgentsClientState(props.client);
+    const workspace = clientState.workspace;
+    const workspaceId = workspace?.id;
     const [settings, setSettings] = React.useState<GlobalSettings>();
-    const [models, setModels] = React.useState<ModelOption[]>([]);
     const [preferences, setPreferences] = React.useState<ModelPreferences>();
-    const [provider, setProvider] = React.useState('');
     const [manageProvider, setManageProvider] = React.useState('');
-    const [model, setModel] = React.useState('');
-    const [thinkingLevel, setThinkingLevel] = React.useState<GlobalSettings['thinkingLevel']>('medium');
     const [subscriptionMode, setSubscriptionMode] = React.useState(false);
     const [apiKey, setApiKey] = React.useState('');
     const [modelSearch, setModelSearch] = React.useState('');
@@ -634,112 +660,74 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
     const [initialLoaded, setInitialLoaded] = React.useState(false);
     const [notice, setNotice] = React.useState<string>();
     const [error, setError] = React.useState<string>();
-    const modelRequest = React.useRef(0);
     const stateRequest = React.useRef(0);
     const activeRefreshed = React.useRef(false);
-    const clientState = useAgentsClientState(props.client);
 
-    const applySettings = React.useCallback((value: GlobalSettings) => {
-        setSettings(value);
-        setProvider(value.provider);
-        setModel(value.model);
-        setThinkingLevel(value.thinkingLevel);
-        setManageProvider(current => value.providers.some(item => item.id === current) ? current : (value.provider || value.providers[0]?.id || ''));
-    }, []);
-
+    // The Global block reads the installation settings; the Workspace block reads the model
+    // preferences of the bound workspace, so one refresh keeps both blocks on the current state.
     const refresh = React.useCallback(async (): Promise<void> => {
         const request = ++stateRequest.current;
         try {
             const [state, nextPreferences] = await Promise.all([
                 props.service.getState(),
-                props.service.getModelPreferences()
+                props.service.getModelPreferences(workspaceId)
             ]);
-            if (request === stateRequest.current) {
-                applySettings(state.settings);
-                setPreferences(nextPreferences);
-                setError(undefined);
+            if (request !== stateRequest.current) {
+                return;
             }
+            setSettings(state.settings);
+            setManageProvider(current => state.settings.providers.some(item => item.id === current)
+                ? current
+                : (nextPreferences.defaultProvider || state.settings.providers[0]?.id || ''));
+            setPreferences(nextPreferences);
+            setError(undefined);
         } catch (reason) {
             if (request === stateRequest.current) {
                 setError(errorText(reason));
             }
         }
-    }, [applySettings, props.service]);
+    }, [props.service, workspaceId]);
 
     React.useEffect(() => {
         void refresh().finally(() => setInitialLoaded(true));
     }, [refresh]);
 
-    const loadModels = React.useCallback(async (providerId: string): Promise<void> => {
-        const request = ++modelRequest.current;
-        if (!providerId) {
-            setModels([]);
-            return;
-        }
-        try {
-            const result = await props.service.listModels(providerId);
-            if (request === modelRequest.current) {
-                setModels(result.models);
-            }
-        } catch (reason) {
-            if (request === modelRequest.current) {
-                setError(errorText(reason));
-            }
-        }
-    }, [props.service]);
-
-    React.useEffect(() => {
-        void loadModels(manageProvider);
-    }, [loadModels, manageProvider]);
-
-    const refreshCatalog = React.useCallback(async (providerId: string, force: boolean): Promise<void> => {
-        if (!providerId) {
-            return;
-        }
-        const request = ++stateRequest.current;
+    const refreshCatalog = React.useCallback(async (force: boolean): Promise<void> => {
         setRefreshing(true);
         setError(undefined);
         try {
-            const result = await props.service.refreshModels({ providerId, force, allowNetwork: true });
+            const result = await props.service.refreshModels({ workspaceId, force, allowNetwork: true });
             const [state, nextPreferences] = await Promise.all([
                 props.service.getState(),
-                props.service.getModelPreferences()
+                props.service.getModelPreferences(workspaceId)
             ]);
-            if (request !== stateRequest.current) {
-                return;
-            }
-            applySettings(state.settings);
+            setSettings(state.settings);
             setPreferences(nextPreferences);
-            const nextProvider = state.settings.providers.some(item => item.id === providerId)
-                ? providerId
-                : (state.settings.provider || state.settings.providers[0]?.id || '');
-            await loadModels(nextProvider);
-            const failure = result.errors.find(entry => entry.providerId === providerId) ?? result.errors[0];
+            const failure = result.errors[0];
             if (failure) {
                 setError(`Model catalog refresh failed for ${failure.providerId}: ${failure.message}`);
             } else if (force) {
                 setNotice('Model catalog refreshed.');
             }
         } catch (reason) {
-            if (request === stateRequest.current) {
-                setError(errorText(reason));
-            }
+            setError(errorText(reason));
         } finally {
             setRefreshing(false);
         }
-    }, [applySettings, loadModels, props.service]);
+    }, [props.service, workspaceId]);
 
+    // Opening the page refreshes the catalog once, so a Provider added elsewhere shows its models.
     React.useEffect(() => {
         if (!props.active) {
             activeRefreshed.current = false;
             return;
         }
-        if (!initialLoaded || activeRefreshed.current || !manageProvider) {
+        if (!initialLoaded || activeRefreshed.current) {
             return;
         }
         activeRefreshed.current = true;
-        void refreshCatalog(manageProvider, false);
-    }, [initialLoaded, manageProvider, props.active, refreshCatalog]);
+        void refreshCatalog(false);
+    }, [initialLoaded, props.active, refreshCatalog]);
 
     const credentialProvider = settings?.providers.find(item => item.id === manageProvider) ?? settings?.providers[0];
 
@@ -764,22 +752,21 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
         }
         setManageProvider(nextProvider);
         setApiKey('');
-        setModelSearch('');
         setNotice(undefined);
         setError(undefined);
     };
 
-    const modelEnabled = (modelId: string): boolean => {
-        const reference = `${manageProvider}/${modelId}`;
-        return preferences?.models.find(model => `${model.provider}/${model.id}` === reference)?.enabled ?? true;
-    };
-
-    const persistModelPreferences = (next: ModelPreferences, success: string): void => {
+    /** The workspace file holds every model preference of the bound workspace; the installation keeps its own copy. */
+    const persistPreferences = (next: ModelPreferences, success: string): void => {
+        if (!workspaceId) {
+            return;
+        }
         setPreferences(next);
         setPreferencesBusy(true);
         setError(undefined);
         setNotice(undefined);
         void props.service.saveModelPreferences({
+            workspaceId,
             enabledModels: next.models.filter(model => model.enabled).map(model => `${model.provider}/${model.id}`),
             defaultProvider: next.defaultProvider,
             defaultModel: next.defaultModel,
@@ -790,30 +777,25 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
             return refresh();
         }, reason => {
             setError(errorText(reason));
-            return props.service.getModelPreferences().then(setPreferences, () => undefined);
+            return props.service.getModelPreferences(workspaceId).then(setPreferences, () => undefined);
         }).finally(() => setPreferencesBusy(false));
     };
 
-    const toggleModelVisibility = (item: ModelOption): void => {
-        if (!preferences || !manageProvider) {
+    const toggleModelVisibility = (item: ModelPreferenceOption): void => {
+        if (!preferences) {
             return;
         }
-        const reference = `${manageProvider}/${item.id}`;
-        const selected = preferences.models.find(model => `${model.provider}/${model.id}` === reference);
-        if (!selected) {
-            setError('Connect this Provider before choosing models.');
-            return;
-        }
-        const enabled = !selected.enabled;
-        const models = preferences.models.map(model => `${model.provider}/${model.id}` === reference ? { ...model, enabled } : model);
+        const models = preferences.models.map(model => model.provider === item.provider && model.id === item.id
+            ? { ...model, enabled: !model.enabled }
+            : model);
         const remaining = models.filter(model => model.enabled);
         if (remaining.length === 0) {
             setError('Select at least one model.');
             return;
         }
-        const wasDefault = preferences.defaultProvider === manageProvider && preferences.defaultModel === item.id;
-        const replacement = wasDefault && !enabled ? remaining[0] : undefined;
-        const next: ModelPreferences = {
+        const wasDefault = preferences.defaultProvider === item.provider && preferences.defaultModel === item.id;
+        const replacement = wasDefault && item.enabled ? remaining[0] : undefined;
+        persistPreferences({
             ...preferences,
             models,
             ...(replacement ? {
@@ -821,50 +803,20 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                 defaultModel: replacement.id,
                 thinkingLevel: closestThinkingLevel(replacement.thinkingLevels, preferences.thinkingLevel)
             } : {})
-        };
-        persistModelPreferences(next, 'Model visibility saved.');
+        }, 'Model visibility saved.');
     };
 
-    const saveModelDefaults = (nextProvider: string, nextModel: string, nextThinking: GlobalSettings['thinkingLevel'], success: string): void => {
-        if (!settings || !nextProvider || !nextModel) {
+    const selectDefaultModel = (item: ModelPreferenceOption): void => {
+        if (!preferences || (preferences.defaultProvider === item.provider && preferences.defaultModel === item.id && item.enabled)) {
             return;
         }
-        const { providers: _providers, ...input } = settings;
-        setBusy(true);
-        setError(undefined);
-        setNotice(undefined);
-        void props.service.saveSettings({ ...input, provider: nextProvider, model: nextModel, thinkingLevel: nextThinking })
-            .then(saved => {
-                setSettings(saved);
-                setProvider(saved.provider);
-                setModel(saved.model);
-                setThinkingLevel(saved.thinkingLevel);
-                setNotice(success);
-            }, reason => setError(errorText(reason)))
-            .finally(() => setBusy(false));
-    };
-
-    const selectDefaultModel = (item: ModelOption): void => {
-        if (!manageProvider || (provider === manageProvider && model === item.id)) {
-            return;
-        }
-        const preference = preferences?.models.find(model => model.provider === manageProvider && model.id === item.id);
-        if (preference) {
-            const nextThinking = closestThinkingLevel(preference.thinkingLevels, thinkingLevel);
-            persistModelPreferences({
-                ...preferences!,
-                models: preferences!.models.map(model => model === preference ? { ...model, enabled: true } : model),
-                defaultProvider: manageProvider,
-                defaultModel: item.id,
-                thinkingLevel: nextThinking
-            }, 'Default model saved.');
-            return;
-        }
-        const nextThinking = item.thinkingLevels?.includes(thinkingLevel) ? thinkingLevel : (item.thinkingLevels?.[0] ?? 'off');
-        setProvider(manageProvider);
-        setModel(item.id);
-        setThinkingLevel(nextThinking);
-        saveModelDefaults(manageProvider, item.id, nextThinking, 'Default model saved.');
+        persistPreferences({
+            ...preferences,
+            models: preferences.models.map(model => model.provider === item.provider && model.id === item.id ? { ...model, enabled: true } : model),
+            defaultProvider: item.provider,
+            defaultModel: item.id,
+            thinkingLevel: closestThinkingLevel(item.thinkingLevels, preferences.thinkingLevel)
+        }, 'Default model saved.');
     };
 
     const saveApiKey = (): void => {
@@ -921,79 +873,93 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
         }
     };
 
-    const selectedDefaultModel = provider === manageProvider ? models.find(item => item.id === model) : undefined;
-    const thinkingLevels = selectedDefaultModel?.thinkingLevels?.length ? selectedDefaultModel.thinkingLevels : THINKING_LEVELS;
-    const matches = models.filter(item => {
-        const term = modelSearch.trim().toLowerCase();
-        return !term || item.name.toLowerCase().includes(term) || item.id.toLowerCase().includes(term);
-    });
+    const defaultModel = preferences?.models.find(model => model.provider === preferences.defaultProvider && model.id === preferences.defaultModel);
+    const thinkingLevels = defaultModel?.thinkingLevels?.length ? defaultModel.thinkingLevels : THINKING_LEVELS;
+    const defaultModelLabel = defaultModel ? `${defaultModel.name || defaultModel.id} · ${defaultModel.providerName}` : 'No model selected';
+    const providersById = new Map((settings?.providers ?? []).map(provider => [provider.id, provider]));
+    const term = modelSearch.trim().toLowerCase();
+    const matches = (preferences?.models ?? []).filter(model => !term
+        || model.name.toLowerCase().includes(term)
+        || model.id.toLowerCase().includes(term)
+        || model.providerName.toLowerCase().includes(term));
+    // Every Provider with a catalog appears, so the list reads the same for configured and new Providers.
+    const modelGroups: Array<{ id: string; name: string; configured: boolean; models: ModelPreferenceOption[] }> = [];
+    for (const model of matches) {
+        const group = modelGroups.find(item => item.id === model.provider);
+        if (group) {
+            group.models.push(model);
+            continue;
+        }
+        modelGroups.push({
+            id: model.provider,
+            name: model.providerName || model.provider,
+            configured: Boolean(providersById.get(model.provider)?.configured),
+            models: [model]
+        });
+    }
+    for (const group of modelGroups) {
+        group.models.sort((left, right) => (left.name || left.id).localeCompare(right.name || right.id));
+    }
+    modelGroups.sort((left, right) => Number(right.configured) - Number(left.configured) || left.name.localeCompare(right.name));
     const activeFlow = clientState.authFlow?.providerId === credentialProvider?.id ? clientState.authFlow : undefined;
     const showSubscription = Boolean(credentialProvider?.supportsSubscription && subscriptionMode);
 
-    return <SectionShell
-        icon="cpu"
-        title="Provider and model"
-        description="Manage Provider credentials and set the default model for new sessions."
-    >
-        {settings && <>
-            <div className="arkcode-agents-settings-row">
-                <Field label="Manage Provider" plain>
-                    <SettingsProviderSelect providers={settings.providers} value={manageProvider} onChange={selectManageProvider} />
-                </Field>
-                <Field label="Default thinking level">
-                    <PopoverSelect
-                        ariaLabel="Default thinking level"
-                        value={thinkingLevel}
-                        options={thinkingLevels.map(level => ({ value: level, label: thinkingLevelLabel(level) }))}
-                        disabled={busy || !provider || !model || !models.some(item => item.id === model)}
-                        onChange={value => {
-                            const next = value as GlobalSettings['thinkingLevel'];
-                            setThinkingLevel(next);
-                            saveModelDefaults(provider, model, next, 'Default thinking level saved.');
-                        }}
-                    />
-                </Field>
-            </div>
-            {credentialProvider && <div className="arkcode-agents-provider-status-row">
-                <div className={`arkcode-agents-provider-status-inline ${credentialProvider.configured ? 'configured' : 'missing'}`}>
-                    <i />
-                    <span>{credentialProvider.configured
-                        ? `Authenticated${credentialProvider.authLabel ? ` · ${credentialProvider.authLabel}` : credentialProvider.authSource ? ` · ${credentialProvider.authSource}` : ''}`
-                        : 'Authentication required'}</span>
+    return <>
+        <SettingsBlock title="Global" description="Provider credentials, subscription logins, Provider plugins and custom Provider instances shared by the installation.">
+            {settings && <SettingsBlockGroup title="Provider credentials" description="The credential each Provider uses for every workspace of this installation.">
+                <div className="arkcode-agents-settings-row">
+                    <Field label="Provider" plain>
+                        <SettingsProviderSelect providers={settings.providers} value={manageProvider} onChange={selectManageProvider} />
+                    </Field>
                 </div>
-                {credentialProvider.canDisconnect && <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={disconnect}>Disconnect</button>}
-            </div>}
-            {credentialProvider?.supportsSubscription && <div className="arkcode-agents-subscription-row">
-                <div>
-                    <strong>Use subscription account</strong>
-                    <span>{credentialProvider.subscriptionName}</span>
-                </div>
-                <SettingsToggle checked={subscriptionMode} disabled={busy} label="Use subscription account" onChange={toggleSubscription} />
-            </div>}
-            {showSubscription && activeFlow && activeFlow.status !== 'success' && <AuthFlowView flow={activeFlow} service={props.service} onDone={() => void refresh()} />}
-            {showSubscription && activeFlow?.status === 'success' && <p className="arkcode-agents-settings-muted">Subscription connected.</p>}
-            {showSubscription && !activeFlow && credentialProvider?.usingSubscription && <p className="arkcode-agents-settings-muted">This provider is authenticated with a subscription.</p>}
-            {!showSubscription && credentialProvider && <div className="arkcode-agents-settings-confirm-field">
-                <Field label="API key" hint="Write-only. Stored by the runtime in its global credential store and never returned to the client.">
-                    <input type="password" autoComplete="off" value={apiKey} placeholder={credentialProvider.configured ? 'Leave empty to keep the current credential' : 'Enter an API key'} onChange={event => setApiKey(event.target.value)} onKeyDown={event => {
-                        if (event.key === 'Enter' && apiKey.trim()) {
-                            event.preventDefault();
-                            saveApiKey();
-                        }
-                    }} />
-                </Field>
-                {(apiKey || !credentialProvider.configured) && <div className="arkcode-agents-settings-actions">
-                    <button type="button" disabled={busy} onClick={() => setApiKey('')}>Cancel</button>
-                    <button type="button" className="primary" disabled={busy || !apiKey.trim()} onClick={saveApiKey}>Save API key</button>
-                </div>}
-            </div>}
-            <div className="arkcode-agents-model-preferences">
-                <div className="arkcode-agents-model-preferences-heading">
-                    <div>
-                        <strong>Models shown in Ark Code</strong>
-                        <span>Checked models appear in new and existing session model menus. The starred model is the default for new sessions.</span>
+                {credentialProvider && <div className="arkcode-agents-provider-status-row">
+                    <div className={`arkcode-agents-provider-status-inline ${credentialProvider.configured ? 'configured' : 'missing'}`}>
+                        <i />
+                        <span>{credentialProvider.configured
+                            ? `Authenticated${credentialProvider.authLabel ? ` · ${credentialProvider.authLabel}` : credentialProvider.authSource ? ` · ${credentialProvider.authSource}` : ''}`
+                            : 'Authentication required'}</span>
                     </div>
-                    <div className="arkcode-agents-model-preferences-actions">
+                    {credentialProvider.canDisconnect && <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={disconnect}>Disconnect</button>}
+                </div>}
+                {credentialProvider?.supportsSubscription && <div className="arkcode-agents-subscription-row">
+                    <div>
+                        <strong>Use subscription account</strong>
+                        <span>{credentialProvider.subscriptionName}</span>
+                    </div>
+                    <SettingsToggle checked={subscriptionMode} disabled={busy} label="Use subscription account" onChange={toggleSubscription} />
+                </div>}
+                {showSubscription && activeFlow && activeFlow.status !== 'success' && <AuthFlowView flow={activeFlow} service={props.service} onDone={() => void refresh()} />}
+                {showSubscription && activeFlow?.status === 'success' && <p className="arkcode-agents-settings-muted">Subscription connected.</p>}
+                {showSubscription && !activeFlow && credentialProvider?.usingSubscription && <p className="arkcode-agents-settings-muted">This provider is authenticated with a subscription.</p>}
+                {!showSubscription && credentialProvider && <div className="arkcode-agents-settings-confirm-field">
+                    <Field label="API key" hint="Write-only. Stored by the runtime in its global credential store and never returned to the client.">
+                        <input type="password" autoComplete="off" value={apiKey} placeholder={credentialProvider.configured ? 'Leave empty to keep the current credential' : 'Enter an API key'} onChange={event => setApiKey(event.target.value)} onKeyDown={event => {
+                            if (event.key === 'Enter' && apiKey.trim()) {
+                                event.preventDefault();
+                                saveApiKey();
+                            }
+                        }} />
+                    </Field>
+                    {(apiKey || !credentialProvider.configured) && <div className="arkcode-agents-settings-actions">
+                        <button type="button" disabled={busy} onClick={() => setApiKey('')}>Cancel</button>
+                        <button type="button" className="primary" disabled={busy || !apiKey.trim()} onClick={saveApiKey}>Save API key</button>
+                    </div>}
+                </div>}
+            </SettingsBlockGroup>}
+            {!settings && !error && <div className="arkcode-agents-settings-loading">Loading providers…</div>}
+            <ProviderPluginsBlock {...props} />
+        </SettingsBlock>
+        <SettingsBlock title="Workspace" description="Available models, the default model and thinking level for new sessions, and the model presets of the bound workspace.">
+            {!workspaceId && <p className="arkcode-agents-settings-muted">Open a workspace to choose its models and model presets. The Global block above carries the installation defaults.</p>}
+            {workspaceId && workspace && <>
+                <div className="arkcode-agents-settings-block-identity">
+                    <strong>{workspace.name || 'Current workspace'}</strong>
+                    <code>{workspace.path}</code>
+                </div>
+                <SettingsBlockGroup
+                    title="Models shown in Ark Code"
+                    description="Checked models appear in new and existing session model menus of this workspace. The starred model is the default for new sessions."
+                    action={<>
                         <label className="arkcode-agents-model-search">
                             <AgentsIcon name="search" size={12} />
                             <input type="search" value={modelSearch} placeholder="Search models" aria-label="Search models" onChange={event => setModelSearch(event.target.value)} />
@@ -1002,59 +968,86 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                             type="button"
                             className="arkcode-agents-settings-secondary arkcode-agents-model-refresh"
                             aria-label="Refresh models"
-                            title="Refresh the model catalog"
-                            disabled={busy || refreshing || !manageProvider}
-                            onClick={() => void refreshCatalog(manageProvider, true)}
+                            title="Refresh the model catalog of this workspace"
+                            disabled={busy || refreshing}
+                            onClick={() => void refreshCatalog(true)}
                         >
                             <AgentsIcon name="refresh" size={14} className={refreshing ? 'arkcode-agents-auth-spinner' : undefined} />
                             {refreshing ? 'Refreshing…' : 'Refresh models'}
                         </button>
-                    </div>
-                </div>
-                <div className="arkcode-agents-model-preferences-list">
-                    {matches.length > 0 ? <div className="arkcode-agents-model-provider-group">
-                        <div className="arkcode-agents-model-provider-heading">
-                            <strong>{credentialProvider?.name || 'Models'}</strong>
-                            <span>{matches.filter(item => modelEnabled(item.id)).length} selected</span>
-                        </div>
-                        {matches.map(item => {
-                            const isDefault = provider === manageProvider && model === item.id;
-                            const enabled = modelEnabled(item.id);
-                            const selectable = Boolean(preferences?.models.some(model => model.provider === manageProvider && model.id === item.id));
-                            return <div className={`arkcode-agents-model-preference-row ${isDefault ? 'default' : ''} ${enabled ? 'enabled' : ''}`} key={item.id}>
-                                <label className="arkcode-agents-model-visibility" title={selectable ? undefined : 'Connect this Provider before choosing models.'}>
-                                    <input
-                                        type="checkbox"
-                                        checked={enabled}
-                                        disabled={!selectable || busy || preferencesBusy}
-                                        aria-label={`${enabled ? 'Hide' : 'Show'} ${item.name || item.id} in model menus`}
-                                        onChange={() => toggleModelVisibility(item)}
-                                    />
-                                </label>
-                                <div>
-                                    <strong>{item.name || item.id}</strong>
-                                    <small>{manageProvider}/{item.id} · {Math.round(item.contextWindow / 1000)}k context{item.reasoning ? ' · reasoning' : ''}</small>
-                                </div>
-                                <button
-                                    type="button"
-                                    className={`arkcode-agents-model-default ${isDefault ? 'selected' : ''}`}
-                                    aria-label={isDefault ? `${item.name || item.id} is the default model` : `Use ${item.name || item.id} as default`}
-                                    aria-pressed={isDefault}
-                                    disabled={busy || preferencesBusy}
-                                    onClick={() => selectDefaultModel(item)}
-                                ><AgentsIcon name="star" size={14} /></button>
-                            </div>;
-                        })}
-                    </div> : <div className="arkcode-agents-model-preferences-empty">
-                        {models.length ? 'No models match this search.' : 'Configure this Provider to load its models.'}
+                    </>}
+                >
+                    {preferences?.source === 'global' && <p className="arkcode-agents-settings-inherited">This workspace inherits the installation model list. The first change stores the list in the workspace.</p>}
+                    {preferences && <div className="arkcode-agents-model-preferences-list">
+                        {modelGroups.length > 0 ? modelGroups.map(group => <div className="arkcode-agents-model-provider-group" key={group.id}>
+                            <div className="arkcode-agents-model-provider-heading">
+                                <strong>{group.name}</strong>
+                                <span>{group.configured
+                                    ? `${group.models.filter(model => model.enabled).length} selected`
+                                    : 'Credential required'}</span>
+                            </div>
+                            {group.models.map(item => {
+                                const isDefault = preferences.defaultProvider === item.provider && preferences.defaultModel === item.id;
+                                return <div className={`arkcode-agents-model-preference-row ${isDefault ? 'default' : ''} ${item.enabled ? 'enabled' : ''}`} key={`${item.provider}/${item.id}`}>
+                                    <label className="arkcode-agents-model-visibility">
+                                        <input
+                                            type="checkbox"
+                                            checked={item.enabled}
+                                            disabled={busy || preferencesBusy}
+                                            aria-label={`${item.enabled ? 'Hide' : 'Show'} ${item.name || item.id} in model menus`}
+                                            onChange={() => toggleModelVisibility(item)}
+                                        />
+                                    </label>
+                                    <div>
+                                        <strong>{item.name || item.id}</strong>
+                                        <small>{item.provider}/{item.id} · {Math.round(item.contextWindow / 1000)}k context{item.reasoning ? ' · reasoning' : ''}</small>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className={`arkcode-agents-model-default ${isDefault ? 'selected' : ''}`}
+                                        aria-label={isDefault ? `${item.name || item.id} is the default model` : `Use ${item.name || item.id} as default`}
+                                        aria-pressed={isDefault}
+                                        disabled={busy || preferencesBusy}
+                                        onClick={() => selectDefaultModel(item)}
+                                    ><AgentsIcon name="star" size={14} /></button>
+                                </div>;
+                            })}
+                        </div>) : <div className="arkcode-agents-model-preferences-empty">
+                            {preferences.models.length ? 'No model matches this search.' : 'No model is available. Configure a Provider in the Global block, then refresh the model catalog.'}
+                        </div>}
                     </div>}
-                </div>
-            </div>
-        </>}
-        {!settings && !error && <div className="arkcode-agents-settings-loading">Loading providers…</div>}
+                </SettingsBlockGroup>
+                <SettingsBlockGroup title="Default for new sessions" description="The model and thinking level a new session of this workspace starts with.">
+                    {preferences?.source === 'global' && <p className="arkcode-agents-settings-inherited">The default model and thinking level come from the installation defaults.</p>}
+                    <div className="arkcode-agents-settings-row">
+                        <Field label="Default model" plain hint="Use the star in the model list to change the default.">
+                            <div className="arkcode-agents-settings-static">
+                                <strong>{defaultModelLabel}</strong>
+                            </div>
+                        </Field>
+                        <Field label="Default thinking level">
+                            <PopoverSelect
+                                ariaLabel="Default thinking level"
+                                value={preferences?.thinkingLevel ?? ''}
+                                options={thinkingLevels.map(level => ({ value: level, label: thinkingLevelLabel(level) }))}
+                                disabled={busy || preferencesBusy || !preferences || !defaultModel}
+                                onChange={value => {
+                                    if (!preferences) {
+                                        return;
+                                    }
+                                    persistPreferences({ ...preferences, thinkingLevel: value as GlobalSettings['thinkingLevel'] }, 'Default thinking level saved.');
+                                }}
+                            />
+                        </Field>
+                    </div>
+                </SettingsBlockGroup>
+                <ModelPresetsBlock {...props} workspaceId={workspaceId} preferences={preferences} />
+            </>}
+            {workspaceId && !preferences && !error && <div className="arkcode-agents-settings-loading">Loading the workspace model configuration…</div>}
+        </SettingsBlock>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
-    </SectionShell>;
+    </>;
 }
 
 export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {

@@ -21,7 +21,7 @@
 - 远程服务端：桌面端通过 Theia Remote 的 SSH 连接整体使用远端 backend，编辑器、终端、文件与 Agents 共用远端工作区；浏览器连接 host 内的网关。
 - 界面共享：桌面端与 Web 端使用 `src/ui` 的同一套 React 组件与样式变量，平台能力通过注入提供。
 - 权限：首版不开发权限确认，工具调用直接执行，`tool_call` 扩展点留给后续阶段。
-- 设置：provider、model、thinking、systemPrompt 保存在 `ARKCODE_HOME`（默认 `~/.arkcode`）；远程模式下该目录在服务器。
+- 设置：Provider 凭据与系统提示保存在 `ARKCODE_HOME`（默认 `~/.arkcode`），模型范围与模型预设按工作区保存在 `<workspace>/.arkcode/agents/settings.json`；远程模式下 `ARKCODE_HOME` 在服务器。
 - 决策：已确认的决策与远程方案记录在第 11 节。
 
 ## 1. 目标与范围
@@ -260,12 +260,13 @@ MCP 配置沿用 pi 的文件格式：全局 `<ARKCODE_HOME>/pi-agent/mcp.json`�
 <workspace>/.arkcode/agents/
 ├── sessions/<sessionId>.jsonl       pi SessionManager 写入的会话树
 ├── sessions-meta.json               置顶、归档、分组、更新时间（pi-ark version 2 格式）
+├── settings.json                    工作区设置（approvals、models、modelPresets）
 ├── attachments/<sessionId>/         用户附件
 ├── subagent-runs/<runId>.json       子会话委派记录
 └── skills/                          工作区 skill
 
 <ARKCODE_HOME>/                       运行时 home（本地与服务器同一布局，默认 ~/.arkcode）
-├── settings.json                     provider、model、thinking、systemPrompt（version 3）
+├── settings.json                     provider、model、thinking 的安装默认值，systemPrompt（version 3）
 ├── credentials.json                  provider 凭据（权限 0600）
 ├── device-id                         OAuth 设备标识
 ├── server.json                       仅独立服务端：监听、TLS、工作区、认证
@@ -273,7 +274,7 @@ MCP 配置沿用 pi 的文件格式：全局 `<ARKCODE_HOME>/pi-agent/mcp.json`�
 │   ├── auth-sessions.json           Web 登录会话
 │   └── tls/                         自签证书或用户证书
 └── pi-agent/                        pi agent 目录（PI_CODING_AGENT_DIR）
-    ├── settings.json                pi 行为默认值（compaction、retry、enabledModels）
+    ├── settings.json                pi 行为默认值（compaction、retry、enabledModels 等安装默认值）
     ├── mcp.json                     MCP server 定义
     ├── skills/                      全局 skill
     ├── extensions/                  用户扩展
@@ -300,13 +301,24 @@ MCP 配置沿用 pi 的文件格式：全局 `<ARKCODE_HOME>/pi-agent/mcp.json`�
 
 ### 4.3 设置与凭据
 
-provider、model、thinking、systemPrompt 属于运行时所在机器的全局设置，存放于 `ARKCODE_HOME/settings.json`（version 3）。切换工作区不改变这些设置。
+Provider 凭据与系统提示属于运行时所在机器的安装级设置，整个安装共用一份。
+模型范围（可用模型、默认 Provider、默认模型、思考等级）与模型预设属于每个工作区，保存在该工作区的 `<workspace>/.arkcode/agents/settings.json` 的 `models` 与 `modelPresets` 字段。
+`models` 字段包含 `enabledModels`、`defaultProvider`、`defaultModel` 与 `thinkingLevel`；`modelPresets` 字段包含 `defaultPresetId` 与 `presets`。
+缺少字段时，该工作区继承安装默认值；删除字段后，该工作区回到继承状态。
+模型范围的安装默认值保存在 pi 设置文件 `ARKCODE_HOME/pi-agent/settings.json`（`enabledModels`、默认 Provider 与默认模型、思考等级）；模型预设的安装默认值保存在 `ARKCODE_HOME/config.json` 的 `preferences.modelPresets`。
 远程模式下 `ARKCODE_HOME` 位于服务器，桌面端读取服务端设置。
 
 设置文件分为两处职责：
 
-- `ARKCODE_HOME/settings.json` 保存 Ark Code 用户可见的全局设置，是这些字段的权威来源。
-- `ARKCODE_HOME/pi-agent/settings.json` 保存 pi 行为默认值，由 `SettingsManager` 读写。
+- `ARKCODE_HOME/settings.json` 保存 Ark Code 用户可见的安装级设置，包括系统提示（version 3）。
+- `ARKCODE_HOME/pi-agent/settings.json` 保存 pi 行为默认值，由 `SettingsManager` 读写；模型范围的安装默认值从这里读取。
+
+工作区设置：
+
+- `<workspace>/.arkcode/agents/settings.json` 保存该工作区的审批与模型字段（`approvals`、`models`、`modelPresets`），文件缺失时全部使用安装默认值。
+- 设置接口接受可选的 `workspaceId`（GET 为查询参数，PUT 为请求体），响应用 `source` 字段说明取值来自 `workspace` 还是 `global`。
+- Provider 被移除或断开时，引用该 Provider 的工作区键随之删除，这些工作区回到安装默认值。
+- Provider 凭据、订阅登录、API key、Provider 插件与自定义 Provider 实例属于整个安装，存放在 `ARKCODE_HOME`。
 
 凭据存储：
 
@@ -353,12 +365,13 @@ RPC 服务路径继续使用 `/services/arkcode-agents`，服务注册在 Theia 
 
 `prompt` 的返回值是接受结果（文本、附件数、是否入队），会话内容由下行帧推送。
 
-`saveSettings` 与登录相关方法作用于当前连接运行时的全局设置：本地模式为本机，远程模式为服务器；与工作区无关。
+`saveSettings` 与模型设置相关方法接受可选的 `workspaceId`：带该参数时读写该工作区的设置，不带时读写安装级设置。
+登录相关方法作用于当前连接运行时的安装级设置。本地模式为本机，远程模式为服务器。
 远程模式下工作区列表由服务端配置决定，`createWorkspace` 只在本地模式可用。
 
 `refreshModels` 先以 `allowNetwork: false` 重新读取 `models.json` 并重建全部 provider，再按需对选中 provider 刷新远端目录。带 `providerId` 的过滤刷新只重组该 provider，不会加入或移除 `models.json` 中新增、删除的其他 provider；因此重新读取本地目录放在过滤刷新之前。设置页在首次进入 Models & providers 时异步执行一次刷新，手动按钮使用 `force: true`。
 
-模型显示选择由 `getModelPreferences` 读取、`saveModelPreferences` 保存；勾选结果写入 pi 的 `enabledModels`，新会话与现有会话的模型菜单都只列出勾选的模型。默认模型必须保持勾选。
+模型显示选择由 `getModelPreferences` 读取、`saveModelPreferences` 保存；带 `workspaceId` 时勾选结果写入该工作区设置文件中 `models` 的 `enabledModels`，不带时写入 pi 设置的安装默认值，新会话与现有会话的模型菜单都只列出勾选的模型。默认模型必须保持勾选。
 
 订阅登录成功时，设置页只保留 `Subscription connected.` 状态行，授权链接、复制链接与取消按钮随登录过程结束而消失。设备 ID 使用 pi `SettingsManager.getOrCreateDeviceId()` 生成的标准 UUID，满足 ChatGPT 登录对 `ext_agent_host_id` 的要求。
 
@@ -500,7 +513,8 @@ src/web/platform.ts                  浏览器平台服务
 | MCP | server 列表、启用开关、连接状态、来源与传输信息、高级能力、工具与诊断、刷新 | `McpSettings.tsx`（306 行） |
 | Extensions | 扩展列表、注册工具与命令、安装目录、诊断、刷新 | `ExtensionsSettings.tsx`（118 行） |
 
-设置页作用于当前连接运行时的全局设置：本地模式为本机，远程模式为服务器；切换工作区不改变页面内容。
+设置页同时展示当前连接运行时的安装级设置与当前工作区的设置：本地模式为本机，远程模式为服务器。
+Models & providers 页面分为 `Global` 与 `Workspace` 两个区块；`Global` 区块含 Provider 凭据、Provider 插件与自定义 Provider 实例，`Workspace` 区块含可用模型、默认模型与思考等级、模型预设。
 设置页组件位于 `src/ui/settings`，桌面端与 Web 端共用；设置内容来自当前连接的服务器，本地模式读取本机设置。
 
 ### 6.5 终端页

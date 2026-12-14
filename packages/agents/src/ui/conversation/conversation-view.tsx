@@ -335,9 +335,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     };
 
     React.useEffect(() => {
+        // Presets belong to the bound workspace; the rail selector offers the list of that workspace.
         if (!railOpen || clientState.modelPresets) return;
-        void client.loadModelPresets().catch(failure => setActionError(errorText(failure, 'Cannot load the model presets.')));
-    }, [client, clientState.modelPresets, railOpen]);
+        void client.loadModelPresets(clientState.workspace?.id).catch(failure => setActionError(errorText(failure, 'Cannot load the model presets.')));
+    }, [client, clientState.modelPresets, clientState.workspace?.id, railOpen]);
 
     const snapshot = view.snapshot;
     const messages = React.useMemo(() => snapshot?.messages.filter(message => message.role !== 'system') ?? [], [snapshot?.messages]);

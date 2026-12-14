@@ -352,11 +352,20 @@ export interface ModelPreferenceOption extends SessionModelOption {
   enabled: boolean;
 }
 
+/** Which settings file supplied a model configuration: the workspace file, or the installation default the workspace inherits. */
+export type ModelScopeSource = "workspace" | "global";
+
 export interface ModelPreferences {
   models: ModelPreferenceOption[];
   defaultProvider: string;
   defaultModel: string;
   thinkingLevel: GlobalSettings["thinkingLevel"];
+  source: ModelScopeSource;
+}
+
+/** The model preset list of one scope together with the file that supplied it. */
+export interface ModelPresetsResponse extends ModelPresetSettings {
+  source: ModelScopeSource;
 }
 
 export interface ModelRefreshResult {

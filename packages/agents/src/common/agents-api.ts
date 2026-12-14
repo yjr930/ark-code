@@ -30,6 +30,7 @@ import type {
     ModelOption,
     ModelPreferences,
     ModelPresetSettings,
+    ModelPresetsResponse,
     ModelSpeed,
     NotebookContent,
     ProjectInstructionsResponse,
@@ -262,6 +263,8 @@ export interface AuthLoginInput {
 }
 
 export interface ModelRefreshInput {
+    /** Target workspace of the refresh; omitted refreshes the installation wide catalog. */
+    workspaceId?: string;
     providerId?: string;
     force?: boolean;
     allowNetwork?: boolean;
@@ -272,6 +275,8 @@ export interface ModelRefreshResult {
 }
 
 export interface ModelPreferencesInput {
+    /** Target workspace of the save; omitted saves the installation default. */
+    workspaceId?: string;
     enabledModels: string[];
     defaultProvider: string;
     defaultModel: string;
@@ -353,7 +358,8 @@ export interface AgentsService {
     setThinkingLevel(id: string, level: string): Promise<AgentSnapshot>;
     listModels(providerId?: string): Promise<{ models: ModelOption[]; sessionModels: SessionModelOption[] }>;
     refreshModels(input?: ModelRefreshInput): Promise<ModelRefreshResult>;
-    getModelPreferences(): Promise<ModelPreferences>;
+    /** Reads the preferences of one workspace, or the installation default when no workspace is named. */
+    getModelPreferences(workspaceId?: string): Promise<ModelPreferences>;
     saveModelPreferences(input: ModelPreferencesInput): Promise<ModelPreferences>;
 
     saveSettings(input: GlobalSettingsInput): Promise<GlobalSettings>;
@@ -407,8 +413,9 @@ export interface AgentsService {
     saveProjectInstructions(input: ProjectInstructionsSettings): Promise<ProjectInstructionsResponse>;
     getSessionAutomation(): Promise<SessionAutomationResponse>;
     saveSessionAutomation(settings: SessionAutomationSettings): Promise<SessionAutomationResponse>;
-    getModelPresets(): Promise<ModelPresetSettings>;
-    saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings>;
+    /** Reads the presets of one workspace, or the installation default when no workspace is named. */
+    getModelPresets(workspaceId?: string): Promise<ModelPresetsResponse>;
+    saveModelPresets(settings: ModelPresetSettings, workspaceId?: string): Promise<ModelPresetsResponse>;
     getApprovalSettings(): Promise<DeleteCommandApprovalSettings>;
     saveApprovalSettings(input: ApprovalSettingsInput): Promise<DeleteCommandApprovalSettings>;
     /** Approval settings of the bound workspace together with the inherited global values. */

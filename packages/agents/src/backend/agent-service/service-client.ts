@@ -31,6 +31,7 @@ import type {
     ModelOption,
     ModelPreferences,
     ModelPresetSettings,
+    ModelPresetsResponse,
     NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
@@ -59,6 +60,7 @@ import type {
 } from '../../common/agents-types';
 import type { TerminalDimensions } from '../../common/agent-terminals';
 import type { QuestionAnswer } from '../../common/questions';
+import type { ModelPreferencesInput } from '../../common/agents-api';
 import type { AgentServiceHttp, AgentServiceRequestOptions } from './http';
 import type {
     ServiceCreateSessionResponse,
@@ -250,8 +252,8 @@ export class AgentServiceClient {
         return this.request<void>('POST', this.workspacePath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(toolCallId)}/dismiss`));
     }
 
-    getGlobalSettings(): Promise<ServiceGlobalSettings> {
-        return this.request<ServiceGlobalSettings>('GET', '/api/settings/global');
+    getGlobalSettings(workspaceId?: string): Promise<ServiceGlobalSettings> {
+        return this.request<ServiceGlobalSettings>('GET', withWorkspaceQuery('/api/settings/global', workspaceId));
     }
 
     saveGlobalSettings(input: ServiceGlobalSettingsInput): Promise<ServiceGlobalSettings> {
@@ -271,14 +273,26 @@ export class AgentServiceClient {
         return Array.isArray(response.models) ? response.models : [];
     }
 
-    /** Model presets have their own save route but no read route; the preferences carry the saved list. */
-    async getModelPresets(): Promise<ModelPresetSettings> {
-        const preferences = await this.getPreferences();
-        return preferences.modelPresets ?? emptyModelPresets();
+    /** Model presets live in their own settings file; the route answers with the stored or the inherited list. */
+    async getModelPresets(workspaceId?: string): Promise<ModelPresetsResponse> {
+        const response = await this.request<Partial<ModelPresetsResponse>>('GET', withWorkspaceQuery('/api/settings/model-presets', workspaceId));
+        const source = response?.source === 'workspace' ? 'workspace' : 'global';
+        if (!response || !Array.isArray(response.presets)) {
+            return { ...emptyModelPresets(), source };
+        }
+        return { defaultPresetId: response.defaultPresetId ?? 'inherit', presets: response.presets, source };
     }
 
-    saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings> {
-        return this.request<ModelPresetSettings>('PUT', '/api/settings/model-presets', settings);
+    async saveModelPresets(settings: ModelPresetSettings, workspaceId?: string): Promise<ModelPresetsResponse> {
+        const response = await this.request<Partial<ModelPresetsResponse>>('PUT', '/api/settings/model-presets', {
+            ...(workspaceId ? { workspaceId } : {}),
+            ...settings
+        });
+        const source = response?.source ?? (workspaceId ? 'workspace' : 'global');
+        if (!response || !Array.isArray(response.presets)) {
+            return { ...settings, source };
+        }
+        return { defaultPresetId: response.defaultPresetId ?? settings.defaultPresetId, presets: response.presets, source };
     }
 
     async getProjectInstructions(): Promise<ProjectInstructionsResponse> {
@@ -323,24 +337,24 @@ export class AgentServiceClient {
         return this.request<{ cacheRetention: CacheRetentionValue }>('PUT', '/api/settings/cache-retention', { value });
     }
 
-    async getPreferences(): Promise<ServicePreferencesResponse> {
-        return this.request<ServicePreferencesResponse>('GET', '/api/settings/preferences');
+    async getPreferences(workspaceId?: string): Promise<ServicePreferencesResponse> {
+        return this.request<ServicePreferencesResponse>('GET', withWorkspaceQuery('/api/settings/preferences', workspaceId));
     }
 
-    async getSessionModels(): Promise<SessionModelOption[]> {
-        const response = await this.request<ServiceSessionModelListResponse>('GET', '/api/settings/session-models');
+    async getSessionModels(workspaceId?: string): Promise<SessionModelOption[]> {
+        const response = await this.request<ServiceSessionModelListResponse>('GET', withWorkspaceQuery('/api/settings/session-models', workspaceId));
         return Array.isArray(response.models) ? response.models : [];
     }
 
-    refreshModels(): Promise<ServiceModelRefreshResponse> {
-        return this.request<ServiceModelRefreshResponse>('POST', '/api/settings/models/refresh');
+    refreshModels(workspaceId?: string): Promise<ServiceModelRefreshResponse> {
+        return this.request<ServiceModelRefreshResponse>('POST', withWorkspaceQuery('/api/settings/models/refresh', workspaceId));
     }
 
-    getModelPreferences(): Promise<ModelPreferences> {
-        return this.request<ModelPreferences>('GET', '/api/settings/model-preferences');
+    getModelPreferences(workspaceId?: string): Promise<ModelPreferences> {
+        return this.request<ModelPreferences>('GET', withWorkspaceQuery('/api/settings/model-preferences', workspaceId));
     }
 
-    saveModelPreferences(input: { enabledModels: string[]; defaultProvider: string; defaultModel: string; thinkingLevel: GlobalSettings['thinkingLevel'] }): Promise<ModelPreferences> {
+    saveModelPreferences(input: ModelPreferencesInput): Promise<ModelPreferences> {
         return this.request<ModelPreferences>('PUT', '/api/settings/model-preferences', input);
     }
 
@@ -666,6 +680,11 @@ export class AgentServiceClient {
 
 export function emptySkillSelection(): SkillSelection {
     return { disabledBuiltin: [], disabledGlobal: [], disabledWorkspace: {} };
+}
+
+/** Appends the optional workspace selector to a settings route. */
+function withWorkspaceQuery(path: string, workspaceId?: string): string {
+    return workspaceId ? `${path}?workspaceId=${encodeURIComponent(workspaceId)}` : path;
 }
 
 /** Preset list used when the service did not store one yet. */

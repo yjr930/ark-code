@@ -76,6 +76,19 @@ function memoryProposalPath(workspaceId: string, proposalId: string): string {
   return `${memoryPath(workspaceId)}/proposals/${encodeURIComponent(proposalId)}`;
 }
 
+/**
+ * Query parameter of the workspace-scoped model settings endpoints. Without an id the call reads or writes the
+ * installation default, which is what a workspace without its own model configuration inherits.
+ */
+function workspaceParam(workspaceId?: string): string {
+  return workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+}
+
+/** A PUT body names the edited workspace as a field, so the service stores the value in that workspace settings file. */
+function withWorkspaceId<T extends object>(body: T, workspaceId?: string): T & { workspaceId?: string } {
+  return workspaceId ? { ...body, workspaceId } : body;
+}
+
 export const api = {
   session: () => request<{ authenticated: boolean; username: string }>("/api/auth/session"),
   login: (username: string, password: string) => request<{ authenticated: boolean }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
@@ -87,11 +100,11 @@ export const api = {
   moveWorkspace: (workspaceId: string, direction: "up" | "down") => request<{ workspaces: import("./types").Workspace[] }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
   resolveFileLinks: (workspaceId: string, paths: string[], basePath = "") => request<{ links: Array<{ input: string; path: string; type: "file" | "directory" }> }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/file-links/resolve`, { method: "POST", body: JSON.stringify({ paths, basePath }) }),
   directories: (path: string) => request<{ basePath: string; directories: Array<{ name: string; path: string }> }>(`/api/directories?path=${encodeURIComponent(path)}`),
-  globalSettings: () => request<import("./types").GlobalSettings>("/api/settings/global"),
+  globalSettings: (workspaceId?: string) => request<import("./types").GlobalSettings>(`/api/settings/global${workspaceParam(workspaceId)}`),
   providerPlugins: () => request<import("./types").ProviderPluginsResponse>("/api/settings/provider-plugins"),
-  reloadProviderPlugins: () => request<import("./types").ProviderPluginsReloadResult>("/api/settings/provider-plugins/reload", { method: "POST" }),
-  createProviderInstance: (input: { pluginId: string; name: string; apiKey: string }) => request<import("./types").ProviderInstanceCreateResult>("/api/settings/provider-instances", { method: "POST", body: JSON.stringify(input) }),
-  deleteProviderInstance: (providerId: string) => request<import("./types").ProviderInstanceResult>(`/api/settings/provider-instances/${encodeURIComponent(providerId)}`, { method: "DELETE" }),
+  reloadProviderPlugins: (workspaceId?: string) => request<import("./types").ProviderPluginsReloadResult>(`/api/settings/provider-plugins/reload${workspaceParam(workspaceId)}`, { method: "POST" }),
+  createProviderInstance: (input: { pluginId: string; name: string; apiKey: string }, workspaceId?: string) => request<import("./types").ProviderInstanceCreateResult>(`/api/settings/provider-instances${workspaceParam(workspaceId)}`, { method: "POST", body: JSON.stringify(input) }),
+  deleteProviderInstance: (providerId: string, workspaceId?: string) => request<import("./types").ProviderInstanceResult>(`/api/settings/provider-instances/${encodeURIComponent(providerId)}${workspaceParam(workspaceId)}`, { method: "DELETE" }),
   releaseInfo: (checkLatest = false) => request<import("./types").ReleaseInfo>(`/api/settings/release${checkLatest ? "?latest=true" : ""}`),
   updateRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/update", { method: "POST", timeoutMs: longRequestTimeoutMs }),
   restartRelease: () => request<{ restartScheduled: boolean }>("/api/settings/release/restart", { method: "POST" }),
@@ -103,12 +116,12 @@ export const api = {
   saveGlobalSettings: (settings: Omit<import("./types").GlobalSettings, "providers"> & { apiKey?: string }) => request<import("./types").GlobalSettings>("/api/settings/global", { method: "PUT", body: JSON.stringify(settings) }),
   saveGlobalAgentDefaults: (settings: Pick<import("./types").GlobalSettings, "steeringMode" | "followUpMode" | "compactionEnabled" | "retryEnabled">) => request<typeof settings>("/api/settings/agent-defaults", { method: "PUT", body: JSON.stringify(settings) }),
   providerModels: (provider: string) => request<{ models: import("./types").ModelOption[] }>(`/api/settings/models?provider=${encodeURIComponent(provider)}`),
-  modelPreferences: () => request<import("./types").ModelPreferences>("/api/settings/model-preferences"),
-  refreshModels: () => request<import("./types").ModelRefreshResult>("/api/settings/models/refresh", { method: "POST" }),
-  saveModelPreferences: (preferences: Omit<import("./types").ModelPreferences, "models"> & { enabledModels: string[] }) => request<import("./types").ModelPreferences>("/api/settings/model-preferences", { method: "PUT", body: JSON.stringify(preferences) }),
+  modelPreferences: (workspaceId?: string) => request<import("./types").ModelPreferences>(`/api/settings/model-preferences${workspaceParam(workspaceId)}`),
+  refreshModels: (workspaceId?: string) => request<import("./types").ModelRefreshResult>(`/api/settings/models/refresh${workspaceParam(workspaceId)}`, { method: "POST" }),
+  saveModelPreferences: (preferences: Omit<import("./types").ModelPreferences, "models" | "source"> & { enabledModels: string[] }, workspaceId?: string) => request<import("./types").ModelPreferences>("/api/settings/model-preferences", { method: "PUT", body: JSON.stringify(withWorkspaceId(preferences, workspaceId)) }),
   saveProviderApiKey: (providerId: string, apiKey: string) => request<import("./types").GlobalSettings>(`/api/settings/providers/${encodeURIComponent(providerId)}/api-key`, { method: "POST", body: JSON.stringify({ apiKey }) }),
   disconnectProvider: (providerId: string) => request<import("./types").GlobalSettings>(`/api/settings/providers/${encodeURIComponent(providerId)}/credential`, { method: "DELETE" }),
-  sessionModels: () => request<{ models: import("./types").SessionModelOption[] }>("/api/settings/session-models"),
+  sessionModels: (workspaceId?: string) => request<{ models: import("./types").SessionModelOption[] }>(`/api/settings/session-models${workspaceParam(workspaceId)}`),
   startSubscriptionLogin: (providerId: string) => request<import("./types").SubscriptionAuthFlow>("/api/settings/subscription-logins", { method: "POST", body: JSON.stringify({ providerId }) }),
   subscriptionLogin: (flowId: string) => request<import("./types").SubscriptionAuthFlow>(`/api/settings/subscription-logins/${encodeURIComponent(flowId)}`),
   answerSubscriptionLogin: (flowId: string, promptId: string, value: string) => request<import("./types").SubscriptionAuthFlow>(`/api/settings/subscription-logins/${encodeURIComponent(flowId)}/answer`, { method: "POST", body: JSON.stringify({ promptId, value }) }),
@@ -123,7 +136,8 @@ export const api = {
   saveCacheRetention: (value: import("./types").CacheRetentionValue) => request<{ cacheRetention: import("./types").CacheRetentionValue }>("/api/settings/cache-retention", { method: "PUT", body: JSON.stringify({ value }) }),
   sessionAutomation: () => request<import("./types").SessionAutomationResponse>("/api/settings/session-automation"),
   saveSessionAutomation: (settings: import("./types").SessionAutomationSettings) => request<import("./types").SessionAutomationResponse>("/api/settings/session-automation", { method: "PUT", body: JSON.stringify(settings) }),
-  saveModelPresets: (presets: import("./types").ModelPresetSettings) => request<import("./types").ModelPresetSettings>("/api/settings/model-presets", { method: "PUT", body: JSON.stringify(presets) }),
+  modelPresets: (workspaceId?: string) => request<import("./types").ModelPresetsResponse>(`/api/settings/model-presets${workspaceParam(workspaceId)}`),
+  saveModelPresets: (presets: import("./types").ModelPresetSettings, workspaceId?: string) => request<import("./types").ModelPresetSettings>("/api/settings/model-presets", { method: "PUT", body: JSON.stringify(withWorkspaceId(presets, workspaceId)) }),
   saveApprovalSettings: (settings: import("./types").DeleteCommandApprovalSettings) => request<import("./types").DeleteCommandApprovalSettings>("/api/settings/approvals", { method: "PUT", body: JSON.stringify(settings) }),
   workspaceApprovals: (workspaceId: string) => request<import("./types").ApprovalSettingsView>(`/api/workspaces/${encodeURIComponent(workspaceId)}/approvals`),
   saveWorkspaceApprovals: (workspaceId: string, settings: { useGlobal: boolean; deleteCommands?: import("./types").DeleteCommandApprovalMode; deleteCommandsDenyMessage?: string }) => request<import("./types").ApprovalSettingsView>(`/api/workspaces/${encodeURIComponent(workspaceId)}/approvals`, { method: "PUT", body: JSON.stringify(settings) }),

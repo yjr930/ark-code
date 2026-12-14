@@ -102,6 +102,15 @@ function workspaceFromQuery(workspaceId?: string) {
   return workspaces.get(workspaceId);
 }
 
+/** Resolves the optional workspace id of a model settings request; an unknown id answers 404. */
+function optionalWorkspaceFromQuery(workspaceId?: string) {
+  return workspaceId ? workspaces.get(workspaceId) : undefined;
+}
+
+function modelWorkspaceId(workspaceId?: string): string | undefined {
+  return optionalWorkspaceFromQuery(workspaceId)?.id;
+}
+
 function contentDispositionFilename(name: string): string {
   const fallback = name.replace(/[^\x20-\x7e]|["\\]/g, "_") || "download";
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -201,7 +210,7 @@ registerMemoryRoutes(app, {
   memory, workspaces, ensureStore: ensureMemoryStore, loadDefaults: loadMemoryDefaults, saveDefaults: saveMemoryDefaults,
   sourceStatus: (workspace, source) => agents.memorySourceStatus(workspace, source),
 });
-app.get("/api/settings/global", async () => settings.getGlobal());
+app.get<{ Querystring: { workspaceId?: string } }>("/api/settings/global", async (request) => settings.getGlobal(modelWorkspaceId(request.query.workspaceId)));
 app.get("/api/settings/session-automation", async () => ({ settings: (await loadGlobalPreferences()).sessionAutomation, defaultPrompt: DEFAULT_AUTO_NAME_PROMPT }));
 app.put<{ Body: unknown }>("/api/settings/session-automation", async (request) => ({ settings: await settings.saveSessionAutomation(request.body), defaultPrompt: DEFAULT_AUTO_NAME_PROMPT }));
 app.get<{ Querystring: { latest?: string } }>("/api/settings/release", async (request) => piCore.info(request.query.latest === "true"));
@@ -329,25 +338,35 @@ app.post("/api/components/agent-service/shutdown", async (request, reply) => {
 });
 app.get<{ Querystring: { provider: string } }>("/api/settings/models", async (request) => ({ models: settings.getModels(request.query.provider) }));
 app.get("/api/settings/provider-plugins", async () => settings.getProviderPlugins());
-app.post("/api/settings/provider-plugins/reload", async () => {
+app.post<{ Querystring: { workspaceId?: string } }>("/api/settings/provider-plugins/reload", async (request) => {
+  const workspaceId = modelWorkspaceId(request.query.workspaceId);
   await settings.reloadProviderPlugins();
   await agents.reloadIdleSessions();
-  return { plugins: await settings.getProviderPlugins(), global: await settings.getGlobal(), preferences: await settings.getModelPreferences() };
+  return { plugins: await settings.getProviderPlugins(), global: await settings.getGlobal(workspaceId), preferences: await settings.getModelPreferences(workspaceId) };
 });
-app.post<{ Body: { pluginId?: unknown; name?: unknown; apiKey?: unknown } }>("/api/settings/provider-instances", async (request) => {
+app.post<{ Querystring: { workspaceId?: string }; Body: { pluginId?: unknown; name?: unknown; apiKey?: unknown } }>("/api/settings/provider-instances", async (request) => {
+  const workspaceId = modelWorkspaceId(request.query.workspaceId);
   const result = await settings.createProviderInstance(request.body ?? {});
   await agents.reloadIdleSessions();
-  return result;
+  return { ...result, global: await settings.getGlobal(workspaceId), preferences: await settings.getModelPreferences(workspaceId) };
 });
-app.delete<{ Params: { providerId: string } }>("/api/settings/provider-instances/:providerId", async (request) => {
+app.delete<{ Params: { providerId: string }; Querystring: { workspaceId?: string } }>("/api/settings/provider-instances/:providerId", async (request) => {
+  const workspaceId = modelWorkspaceId(request.query.workspaceId);
   const result = await settings.deleteProviderInstance(request.params.providerId);
   await agents.reloadIdleSessions();
-  return result;
+  return { ...result, global: await settings.getGlobal(workspaceId), preferences: await settings.getModelPreferences(workspaceId) };
 });
-app.get("/api/settings/model-preferences", async () => settings.getModelPreferences());
-app.put<{ Body: ModelPreferencesInput }>("/api/settings/model-preferences", async (request) => settings.saveModelPreferences(request.body));
-app.post("/api/settings/models/refresh", async () => settings.refreshModels());
-app.get("/api/settings/session-models", async () => ({ models: await settings.getSessionModels() }));
+app.get<{ Querystring: { workspaceId?: string } }>("/api/settings/model-preferences", async (request) => settings.getModelPreferences(modelWorkspaceId(request.query.workspaceId)));
+app.put<{ Body: ModelPreferencesInput }>("/api/settings/model-preferences", async (request) => {
+  const body = request.body;
+  const workspaceId = modelWorkspaceId(body?.workspaceId);
+  const saved = await settings.saveModelPreferences({ ...body, workspaceId });
+  // Open idle Sessions of the workspace reload their runtime so they start with the new model scope.
+  if (workspaceId) await agents.reloadIdleSessions(workspaceId);
+  return saved;
+});
+app.post<{ Querystring: { workspaceId?: string } }>("/api/settings/models/refresh", async (request) => settings.refreshModels(modelWorkspaceId(request.query.workspaceId)));
+app.get<{ Querystring: { workspaceId?: string } }>("/api/settings/session-models", async (request) => ({ models: await settings.getSessionModels(modelWorkspaceId(request.query.workspaceId)) }));
 app.post<{ Params: { providerId: string }; Body: { apiKey: string } }>("/api/settings/providers/:providerId/api-key", async (request) => settings.loginApiKey(request.params.providerId, request.body?.apiKey));
 app.delete<{ Params: { providerId: string } }>("/api/settings/providers/:providerId/credential", async (request) => settings.disconnectProvider(request.params.providerId));
 app.post<{ Body: { providerId: string } }>("/api/settings/subscription-logins", async (request, reply) => reply.code(201).send(authFlows.start(request.body?.providerId)));
@@ -372,11 +391,14 @@ app.get("/api/settings/terminal", async () => terminalSettingsResponse((await lo
 app.put<{ Body: TerminalSettings }>("/api/settings/terminal", async (request) => terminalSettingsResponse(await saveTerminalSettings(request.body)));
 app.get("/api/settings/preferences", async () => loadGlobalPreferences());
 app.put<{ Body: { value?: unknown } }>("/api/settings/cache-retention", async (request) => ({ cacheRetention: await saveCacheRetentionPreference(request.body?.value) }));
-app.put<{ Body: unknown }>("/api/settings/model-presets", async (request) => {
-  const saved = await settings.saveModelPresets(request.body);
-  agents.broadcastModelPresets(saved);
-  await agents.reloadIdleSessions();
-  return saved;
+app.get<{ Querystring: { workspaceId?: string } }>("/api/settings/model-presets", async (request) => settings.getModelPresets(modelWorkspaceId(request.query.workspaceId)));
+app.put<{ Body: { workspaceId?: unknown } }>("/api/settings/model-presets", async (request) => {
+  const body = request.body ?? {};
+  const workspaceId = modelWorkspaceId(typeof body.workspaceId === "string" ? body.workspaceId : undefined);
+  const saved = await settings.saveModelPresets(body, workspaceId);
+  agents.broadcastModelPresets(workspaceId, saved);
+  await agents.reloadIdleSessions(workspaceId);
+  return { ...saved, source: workspaceId ? "workspace" as const : "global" as const };
 });
 app.put<{ Body: { files: GlobalPreferences["files"] } }>("/api/settings/preferences", async (request) => saveGlobalPreferences(request.body));
 app.put<{ Body: { deleteCommands?: unknown; deleteCommandsDenyMessage?: unknown } }>("/api/settings/approvals", async (request) => saveApprovalSettings(request.body));

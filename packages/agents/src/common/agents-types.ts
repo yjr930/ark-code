@@ -219,6 +219,8 @@ export interface ModelPreferences {
   defaultProvider: string;
   defaultModel: string;
   thinkingLevel: GlobalSettings["thinkingLevel"];
+  /** "workspace" when the workspace file holds the value, "global" when the installation default applies. */
+  source: "workspace" | "global";
 }
 
 export interface ReleaseInfo {
@@ -530,6 +532,11 @@ export interface ModelPreset {
 export interface ModelPresetSettings {
   defaultPresetId: string;
   presets: ModelPreset[];
+}
+
+export interface ModelPresetsResponse extends ModelPresetSettings {
+  /** "workspace" when the workspace file holds the presets, "global" when the installation default applies. */
+  source: "workspace" | "global";
 }
 
 export interface SessionAutomationModelReference {

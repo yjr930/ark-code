@@ -33,6 +33,7 @@ import type {
     MemorySettings,
     MemorySnapshot,
     ModelPresetSettings,
+    ModelPresetsResponse,
     NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
@@ -874,6 +875,8 @@ export class AgentsClientStore {
             workspace,
             settings: state.settings,
             sessionsLoaded: true,
+            // Model presets and MCP servers belong to one workspace, so another workspace reads them again.
+            modelPresets: workspaceChanged ? undefined : this.state.modelPresets,
             mcpServers: workspaceChanged ? undefined : this.state.mcpServers
         };
         // The cached snapshots of the workspace are read before the shell reopens a Session, so the
@@ -1539,14 +1542,18 @@ export class AgentsClientStore {
         this.update({ sessionAutomation });
     }
 
-    async loadModelPresets(): Promise<void> {
-        const modelPresets = await this.runGlobal(() => this.service.getModelPresets());
+    /** Loads the presets of the bound workspace; without a workspace id the installation default is read. */
+    async loadModelPresets(workspaceId?: string): Promise<ModelPresetsResponse> {
+        const modelPresets = await this.runGlobal(() => this.service.getModelPresets(workspaceId));
         this.update({ modelPresets });
+        return modelPresets;
     }
 
-    async saveModelPresets(settings: ModelPresetSettings): Promise<void> {
-        const modelPresets = await this.runGlobal(() => this.service.saveModelPresets(settings));
+    /** Stores the presets of the bound workspace; the response names the file that holds them. */
+    async saveModelPresets(settings: ModelPresetSettings, workspaceId?: string): Promise<ModelPresetsResponse> {
+        const modelPresets = await this.runGlobal(() => this.service.saveModelPresets(settings, workspaceId));
         this.update({ modelPresets });
+        return modelPresets;
     }
 
     async loadApprovalSettings(): Promise<void> {

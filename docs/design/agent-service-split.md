@@ -257,7 +257,7 @@ TLS 材料位于 `<home>/tls/server.key` 与 `<home>/tls/server.crt`，服务启
 |---|---|
 | 会话 | `<workspace>/.arkcode/agents/sessions/*.jsonl` |
 | 会话元数据 | `<workspace>/.arkcode/agents/sessions-meta.json` |
-| 删除审批覆盖 | `<workspace>/.arkcode/agents/settings.json` |
+| 删除审批覆盖、模型范围与模型预设 | `<workspace>/.arkcode/agents/settings.json` |
 | 附件 | `<workspace>/.arkcode/agents/attachments/<sessionId>` |
 | 子会话记录 | `<workspace>/.arkcode/agents/subagent-runs/<runId>.json` |
 | Notebook | `<workspace>/.arkcode/agents/notebook.md` |
@@ -341,6 +341,7 @@ API 路径保持 `/api` 与 `/ws` 前缀，服务同源托管，不需要 CORS�
 agent 服务按机器单实例运行。
 服务使用一个 `ARKCODE_HOME`（默认 `~/.arkcode`）、一个端口（默认 8444）与一个工作区列表。
 服务内的会话与终端绑定工作区；多个工作区共享同一组 Provider 凭据、模型目录、Provider 插件、Skills 与 MCP 定义。
+可用模型、默认模型与模型预设按工作区保存在 `<workspace>/.arkcode/agents/settings.json` 的 `models` 与 `modelPresets` 字段，字段缺失时继承安装默认值。
 服务不提供实例登记、实例端口池、实例级 Provider 隔离或跨实例工作区所有权锁。
 `--home` 与 `--port` 只作为部署配置，不用于并行运行多个服务。
 

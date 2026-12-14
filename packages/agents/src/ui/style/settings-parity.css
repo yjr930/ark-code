@@ -225,6 +225,140 @@
     line-height: var(--arkcode-agents-line-caption);
 }
 
+/* ----- scope blocks ------------------------------------------------------ */
+
+/*
+ * One settings page may cover two scopes. A block names its scope once and holds the groups that
+ * write to it; the page renders the blocks in the order Global, Workspace.
+ */
+.arkcode-agents-settings-block {
+    max-width: 880px;
+    margin-bottom: var(--arkcode-agents-space-2xl);
+    padding: 20px;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline-strong);
+    border-radius: var(--arkcode-agents-radius-card);
+    background: var(--arkcode-agents-surface-raised);
+}
+
+.arkcode-agents-settings-block-head {
+    margin: 0 0 var(--arkcode-agents-space-xl);
+    padding: 0 0 var(--arkcode-agents-space-md);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+}
+
+.arkcode-agents-settings-block-head h3 {
+    margin: 0;
+    color: var(--arkcode-agents-text-accent);
+    font-size: var(--arkcode-agents-font-title);
+    line-height: var(--arkcode-agents-line-title);
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-block-head p {
+    margin: var(--arkcode-agents-space-xs) 0 0;
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
+}
+
+.arkcode-agents-settings-block-identity {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+}
+
+.arkcode-agents-settings-block-identity strong {
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-settings-block-identity code {
+    color: var(--arkcode-agents-text-faint);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-block-body > .arkcode-agents-settings-group:first-child {
+    margin-top: 0;
+}
+
+.arkcode-agents-settings-group {
+    margin-top: var(--arkcode-agents-space-2xl);
+}
+
+.arkcode-agents-settings-group-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--arkcode-agents-space-md) var(--arkcode-agents-space-xl);
+    margin-bottom: var(--arkcode-agents-space-md);
+}
+
+.arkcode-agents-settings-group-head > div:first-child {
+    min-width: 0;
+    flex: 1 1 240px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-2xs);
+}
+
+.arkcode-agents-settings-group-head strong {
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-body);
+    line-height: var(--arkcode-agents-line-body);
+    font-weight: 650;
+}
+
+.arkcode-agents-settings-group-head span {
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
+}
+
+.arkcode-agents-settings-group-action {
+    min-width: 0;
+    flex: 0 1 400px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--arkcode-agents-space-md);
+}
+
+/* A value group that still follows the installation default names that state before its controls. */
+.arkcode-agents-settings-inherited {
+    margin: 0 0 var(--arkcode-agents-space-md);
+    padding: var(--arkcode-agents-space-sm) var(--arkcode-agents-space-md);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: var(--arkcode-agents-line-dense);
+}
+
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-block {
+    padding: 20px;
+    border-color: var(--arkcode-agents-settings-line);
+    background: var(--arkcode-agents-settings-card-surface);
+}
+
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-block-head, .arkcode-agents-settings-inherited) {
+    border-color: var(--arkcode-agents-settings-line);
+}
+
+:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-inherited {
+    border-color: var(--arkcode-agents-settings-control-border);
+    background: var(--arkcode-agents-surface-sunken);
+}
+
 /* ----- form rows --------------------------------------------------------- */
 
 .arkcode-agents-settings-form,

@@ -352,13 +352,13 @@ export class AgentService {
     const presetId = this.sessionPresets.get(parent.sessionId);
     const parentThinkingLevel = parent.thinkingLevel;
     return Promise.all(tierNames.map(async (tierName) => {
-      const resolved = await this.settings.resolveModelTier({ presetId, tierName, parentModel, parentThinkingLevel });
+      const resolved = await this.settings.resolveModelTier({ workspaceId: workspace.id, presetId, tierName, parentModel, parentThinkingLevel });
       return { model: resolved.model, thinkingLevel: resolved.thinkingLevel, tier: { presetId: resolved.preset.id, presetName: resolved.preset.name, tierName: resolved.tier.name } };
     }));
   }
 
   private async presetForSession(workspace: WorkspaceDefinition, sessionId: string) {
-    const presets = await this.settings.getModelPresets();
+    const presets = await this.settings.getModelPresets(workspace.id);
     return resolveModelPreset(presets, this.sessionPresets.get(sessionId));
   }
 
@@ -460,7 +460,7 @@ export class AgentService {
   async setModel(workspace: WorkspaceDefinition, sessionId: string, provider: string, modelId: string): Promise<void> {
     const handle = await this.getOrOpen(workspace, sessionId);
     this.assertInteractive(workspace, sessionId);
-    const model = await this.settings.resolveModel(provider, modelId);
+    const model = await this.settings.resolveModel(provider, modelId, workspace.id);
     await this.withRuntimeOperation(handle, () => handle.session.setModel(model));
     this.sendSnapshot(handle);
   }
@@ -490,7 +490,7 @@ export class AgentService {
     const handle = await this.getOrOpen(workspace, sessionId);
     if (this.subagents.store.state(workspace, sessionId).origin) throw Object.assign(new Error("Model presets are chosen in the parent Session"), { statusCode: 409 });
     if (typeof presetId !== "string") throw Object.assign(new Error("Invalid model preset"), { statusCode: 400 });
-    const presets = await this.settings.getModelPresets();
+    const presets = await this.settings.getModelPresets(workspace.id);
     if (presetId && !presets.presets.some((preset) => preset.id === presetId)) throw Object.assign(new Error("Unknown model preset"), { statusCode: 400 });
     await setSessionMetadata(workspace, sessionId, { modelPreset: presetId || undefined });
     if (presetId) this.sessionPresets.set(sessionId, presetId);
@@ -499,9 +499,12 @@ export class AgentService {
     this.sendSnapshot(handle);
   }
 
-  /** Shares a saved preset list with every open Session so its preset selector and delegation menu stay current. */
-  broadcastModelPresets(modelPresets: ModelPresetSettings): void {
-    for (const handle of this.handles.values()) this.broadcast(handle, { type: "model-presets", modelPresets });
+  /** Shares a saved preset list with the open Sessions of one workspace, or with every Session when no workspace is named. */
+  broadcastModelPresets(workspaceId: string | undefined, modelPresets: ModelPresetSettings): void {
+    for (const handle of this.handles.values()) {
+      if (workspaceId !== undefined && handle.workspace.id !== workspaceId) continue;
+      this.broadcast(handle, { type: "model-presets", modelPresets });
+    }
   }
 
   async fork(workspace: WorkspaceDefinition, sessionId: string, entryId: string): Promise<{ id: string }> {
@@ -1111,7 +1114,7 @@ export class AgentService {
       manager.appendCustomEntry("pi-ark.subagent-origin", { runId: source.run.id, parentSessionId: source.run.parentSessionId });
       manager.appendSessionInfo(source.task.title);
       const saved = source.task.configuration ?? source.run;
-      return this.instantiateSession(workspace, manager, { model: await this.settings.resolveModel(saved.model.provider, saved.model.id), thinkingLevel: saved.thinkingLevel as ThinkingLevel, tools: saved.tools, systemPromptAppend: saved.systemPromptAppend });
+      return this.instantiateSession(workspace, manager, { model: await this.settings.resolveModel(saved.model.provider, saved.model.id, workspace.id), thinkingLevel: saved.thinkingLevel as ThinkingLevel, tools: saved.tools, systemPromptAppend: saved.systemPromptAppend });
     });
   }
 
@@ -1202,7 +1205,7 @@ export class AgentService {
         throw Object.assign(new Error(`Could not load extension: ${errors[0].error}`.slice(0, 1000)), { statusCode: 422 });
       }
     } else this.healDanglingQuestions(manager);
-    const modelConfiguration = await this.settings.getSessionModelConfiguration();
+    const modelConfiguration = await this.settings.getSessionModelConfiguration(workspace.id);
     const hasExistingSession = manager.buildSessionContext().messages.length > 0;
     const projectInstructions = preferences.agent.projectInstructions;
     if (projectInstructions.mode === "message" && (previous !== undefined || !hasExistingSession)) {
@@ -1230,7 +1233,7 @@ export class AgentService {
     const { session, modelFallbackMessage } = await createAgentSession({
       cwd: workspace.path, modelRuntime: this.settings.modelRuntime, sessionManager: manager, settingsManager, tools, customTools, resourceLoader,
       model: previous?.model ?? configuration?.model ?? (hasExistingSession ? undefined : modelConfiguration.model),
-      thinkingLevel: previous?.thinkingLevel ?? configuration?.thinkingLevel, scopedModels: modelConfiguration.scopedModels,
+      thinkingLevel: previous?.thinkingLevel ?? configuration?.thinkingLevel ?? (hasExistingSession ? undefined : modelConfiguration.thinkingLevel), scopedModels: modelConfiguration.scopedModels,
       ...(previous ? { sessionStartEvent: { type: "session_start", reason: "reload" } } : {}),
     });
     session.setActiveToolsByName(activeTools);
@@ -1887,8 +1890,8 @@ export class AgentService {
     }));
   }
 
-  async reloadIdleSessions(): Promise<number> {
-    const idle = [...this.handles.values()].filter((handle) => this.canReloadResources(handle));
+  async reloadIdleSessions(workspaceId?: string): Promise<number> {
+    const idle = [...this.handles.values()].filter((handle) => (workspaceId === undefined || handle.workspace.id === workspaceId) && this.canReloadResources(handle));
     const results = await Promise.allSettled(idle.map(async (handle) => {
       try { await this.reloadRuntime(handle); }
       catch (reason) {

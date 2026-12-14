@@ -11,9 +11,7 @@ export type AgentsSettingsSection =
     | 'extensions'
     | 'project-instructions'
     | 'session-automation'
-    | 'model-presets'
     | 'approvals'
-    | 'provider-plugins'
     | 'maintenance';
 
 export interface AgentsSettingsSectionProps {
@@ -30,16 +28,14 @@ export interface AgentsSettingsSectionInfo {
 }
 
 export const agentsSettingsSections: AgentsSettingsSectionInfo[] = [
-    { id: 'providers', label: 'Models & providers', description: 'Credentials, available models, and defaults for new sessions' },
+    { id: 'providers', label: 'Models & providers', description: 'Provider credentials in Global, available models, default model and model presets in each workspace' },
     { id: 'general', label: 'Agent behavior', description: 'Shared instructions and conversation defaults' },
     { id: 'skills', label: 'Skills', description: 'Agent skills available globally and in each workspace' },
     { id: 'mcp', label: 'MCP', description: 'Agent tool servers, connection state, and diagnostics' },
     { id: 'extensions', label: 'Extensions', description: 'User-installed extensions and the tools they register' },
     { id: 'project-instructions', label: 'Project instructions', description: 'Instruction files sent to each session, through the system prompt or a hidden message' },
     { id: 'session-automation', label: 'Session automation', description: 'Generated titles, session grouping, idle compaction, and the utility model' },
-    { id: 'model-presets', label: 'Model presets', description: 'Named model tiers a session and its subagents can use' },
     { id: 'approvals', label: 'Command approval', description: 'Delete command approval mode, auto-deny message, and the workspace override' },
-    { id: 'provider-plugins', label: 'Provider plugins', description: 'Installed provider plugins and the custom Provider instances they define' },
     { id: 'maintenance', label: 'Maintenance', description: 'Agent service and agent web versions, component jobs, updates, and rollbacks' }
 ];
 

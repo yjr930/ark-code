@@ -1,10 +1,9 @@
 import * as React from 'react';
-import type { ModelPreferences, ModelPreset, ModelPresetSettings, ModelPresetTier, PresetThinkingLevel } from '../../common/agents-types';
-import { useAgentsClientState } from '../client/agents-client';
+import type { ModelPreferences, ModelPreset, ModelPresetSettings, ModelPresetTier, ModelPresetsResponse, PresetThinkingLevel } from '../../common/agents-types';
 import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
-import { Field, SectionShell, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
+import { Field, SettingsBlockGroup, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
 import { enabledModelOptions, modelReferenceValue, parseModelReference, type AgentsSettingsSectionProps } from './settings-types';
 
 function newId(): string {
@@ -46,12 +45,17 @@ function presetProblems(settings: ModelPresetSettings, levelsByModel: Map<string
     return problems;
 }
 
-/** Model presets: a list selects one preset, the editor below edits it and every tier it holds. */
-export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
-    const clientState = useAgentsClientState(props.client);
-    const stored = clientState.modelPresets;
+export interface ModelPresetsBlockProps extends AgentsSettingsSectionProps {
+    /** Bound workspace whose preset file the editor reads and writes. */
+    workspaceId: string;
+    /** Model preferences of the same workspace; the tiers offer the models this workspace enables. */
+    preferences?: ModelPreferences;
+}
+
+/** Model presets of the bound workspace: a list selects one preset, the editor below edits it and every tier it holds. */
+export function ModelPresetsBlock(props: ModelPresetsBlockProps): React.ReactElement {
+    const [stored, setStored] = React.useState<ModelPresetsResponse>();
     const [draft, setDraft] = React.useState<ModelPresetSettings>();
-    const [preferences, setPreferences] = React.useState<ModelPreferences>();
     const [selectedId, setSelectedId] = React.useState('');
     const [dirty, setDirty] = React.useState(false);
     const [loading, setLoading] = React.useState(false);
@@ -63,17 +67,13 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
         setLoading(true);
         setError(undefined);
         try {
-            const [, modelPreferences] = await Promise.all([
-                props.client.loadModelPresets(),
-                props.service.getModelPreferences()
-            ]);
-            setPreferences(modelPreferences);
+            setStored(await props.client.loadModelPresets(props.workspaceId));
         } catch (reason) {
             setError(errorText(reason));
         } finally {
             setLoading(false);
         }
-    }, [props.client, props.service]);
+    }, [props.client, props.workspaceId]);
 
     React.useEffect(() => {
         void load();
@@ -83,11 +83,13 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
         if (!stored) {
             return;
         }
-        setDraft(stored);
+        setDraft({ defaultPresetId: stored.defaultPresetId, presets: stored.presets });
         setDirty(false);
         setSelectedId(current => stored.presets.some(preset => preset.id === current) ? current : stored.presets[0]?.id ?? '');
     }, [stored]);
 
+    // The parent block loads the workspace preferences; the preset tiers offer the models this workspace enables.
+    const preferences = props.preferences;
     const busy = loading || saving;
     const selected = draft?.presets.find(preset => preset.id === selectedId) ?? draft?.presets[0];
     const defaultPreset = draft?.presets.find(preset => preset.id === draft.defaultPresetId);
@@ -165,7 +167,7 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
         setSaving(true);
         setError(undefined);
         setNotice(undefined);
-        void props.client.saveModelPresets(draft).then(
+        void props.client.saveModelPresets(draft, props.workspaceId).then(
             () => {
                 setDirty(false);
                 setNotice('Model presets saved. Open sessions reload their delegation tier menu.');
@@ -174,14 +176,14 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
         ).finally(() => setSaving(false));
     };
 
-    return <SectionShell
-        icon="tag"
+    return <SettingsBlockGroup
         title="Model presets"
         description="Named sets of model tiers. A session picks a preset, and the Agent picks a tier for every subagent task; the tier sets the child session model and thinking level."
         action={<button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={() => void load()}>
             <AgentsIcon name="refresh" size={14} />{loading ? 'Loading…' : 'Reload'}
         </button>}
     >
+        {stored?.source === 'global' && <p className="arkcode-agents-settings-inherited">These presets come from the installation default. Saving writes the list to this workspace.</p>}
         {!draft && !error && <div className="arkcode-agents-settings-loading">Loading model presets…</div>}
         {draft && <div className="arkcode-agents-settings-form">
             <div className="arkcode-agents-parity-preset-bar">
@@ -297,7 +299,7 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
             <div className="arkcode-agents-settings-actions">
                 <button type="button" disabled={busy || !dirty} onClick={() => {
                     if (stored) {
-                        setDraft(stored);
+                        setDraft({ defaultPresetId: stored.defaultPresetId, presets: stored.presets });
                         setSelectedId(current => stored.presets.some(preset => preset.id === current) ? current : stored.presets[0]?.id ?? '');
                     }
                     setDirty(false);
@@ -309,5 +311,5 @@ export function ModelPresetsSettingsSection(props: AgentsSettingsSectionProps): 
             </div>
         </div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
-    </SectionShell>;
+    </SettingsBlockGroup>;
 }

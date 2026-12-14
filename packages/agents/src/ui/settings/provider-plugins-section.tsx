@@ -4,7 +4,7 @@ import { useAgentsClientState } from '../client/agents-client';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
-import { Field, SectionShell, errorText } from './sections';
+import { Field, SettingsBlockGroup, errorText } from './sections';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 /** The service reports the plugin of a custom Provider with the Provider row; the shared type omits the fields. */
@@ -15,8 +15,8 @@ type ProviderWithPlugin = ProviderOption & {
     pluginAvailable?: boolean;
 };
 
-/** Provider plugins and the custom Provider instances created from them. */
-export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
+/** Provider plugins and the custom Provider instances created from them, embedded in the Global block. */
+export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.ReactElement {
     const clientState = useAgentsClientState(props.client);
     const plugins = clientState.providerPlugins;
     const providers = (clientState.settings?.providers ?? []) as ProviderWithPlugin[];
@@ -124,10 +124,9 @@ export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps
         : [{ value: '', label: 'No provider plugins installed', disabled: true }];
 
     return <>
-        <SectionShell
-            icon="cpu"
+        <SettingsBlockGroup
             title="Provider plugins"
-            description="Provider plugins in the runtime plugin directory. A plugin declares the base URL and the model catalog of a custom Provider."
+            description="Plugins in the runtime plugin directory. A plugin declares the base URL and the model catalog of a custom Provider."
             action={<button type="button" className="arkcode-agents-settings-secondary" disabled={reloading} onClick={reload}>
                 <AgentsIcon name="refresh" size={14} />{reloading ? 'Reloading…' : 'Reload plugins'}
             </button>}
@@ -157,9 +156,8 @@ export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps
                     {plugins.errors.map((diagnostic, index) => <p key={`${diagnostic.path}:${index}`}><code>{diagnostic.path}</code> {diagnostic.message}</p>)}
                 </div>}
             </div>}
-        </SectionShell>
-        <SectionShell
-            icon="package"
+        </SettingsBlockGroup>
+        <SettingsBlockGroup
             title="Provider instances"
             description="Custom Providers created from an installed plugin. Each instance keeps its own name, credential and model selections."
             action={<button type="button" className="arkcode-agents-settings-secondary" disabled={!plugins?.plugins.length} onClick={openCreate}>
@@ -184,7 +182,7 @@ export function ProviderPluginsSettingsSection(props: AgentsSettingsSectionProps
                     </div>
                 </div>)}</div>
                 : <p className="arkcode-agents-settings-muted">No custom Provider instances exist. Add an instance to use a provider plugin in this runtime.</p>}
-        </SectionShell>
+        </SettingsBlockGroup>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
         {createOpen && <AgentsDialog

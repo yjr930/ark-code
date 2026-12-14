@@ -5,7 +5,7 @@ import { clearSessionCache, flushSessionCache, formatCacheSize, getSessionCacheS
 import { themes } from "../theme";
 import { FONT_LEVELS, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, levelPixels } from "../typography";
 import type { AppearanceSettings } from "../appearance";
-import type { GlobalSettings, ModelPreferences, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentJob, ComponentsResponse } from "../types";
+import type { GlobalSettings, ModelPreferences, ModelPresetsResponse, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentJob, ComponentsResponse } from "../types";
 import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "../version";
 import { Select } from "./Select";
 import { ModelPresetEditor } from "./ModelPresetSettings";
@@ -22,7 +22,7 @@ import type { TerminalSettingsHandle } from "./TerminalSettings";
 
 const categories = [
   { id: "appearance", label: "Appearance", description: "Theme, text size, and conversation display, saved in this browser.", icon: Palette },
-  { id: "models", label: "Models & providers", description: "Credentials, available models, model presets, and defaults for new Sessions.", icon: Cpu },
+  { id: "models", label: "Models & providers", description: "Provider credentials in Global, available models, default model and model presets in each workspace.", icon: Cpu },
   { id: "agent", label: "Agent behavior", description: "Shared instructions and conversation defaults.", icon: SlidersHorizontal },
   { id: "memory", label: "Memory", description: "Changes save automatically and take effect on the next turn in the main Session.", icon: BookOpen },
   { id: "skills", label: "Skills", description: "Agent skills available globally and in each workspace.", icon: Sparkles },
@@ -96,6 +96,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const [providerBusy, setProviderBusy] = useState(false);
   const [deleteProviderOpen, setDeleteProviderOpen] = useState(false);
   const [modelPreferences, setModelPreferences] = useState<ModelPreferences | null>(null);
+  const [modelPresets, setModelPresets] = useState<ModelPresetsResponse | null>(null);
   const [modelSearch, setModelSearch] = useState("");
   const [modelProviderFilter, setModelProviderFilter] = useState("");
   const [modelsRefreshing, setModelsRefreshing] = useState(false);
@@ -127,6 +128,8 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const [cacheSummary, setCacheSummary] = useState(() => getSessionCacheSummary());
   const [cacheClearOpen, setCacheClearOpen] = useState(false);
   const [cacheClearing, setCacheClearing] = useState(false);
+  const settingsWorkspaceId = workspaceId || undefined;
+  const settingsWorkspace = useMemo(() => workspaces.find((item) => item.id === workspaceId), [workspaces, workspaceId]);
   const globalSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const modelSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const preferencesSaveQueue = useRef<Promise<void>>(Promise.resolve());
@@ -164,15 +167,16 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
 
   useEffect(() => {
     let current = true;
-    void api.globalSettings().then((result) => {
+    void api.globalSettings(settingsWorkspaceId).then((result) => {
       if (!current) return;
       setGlobal(result); setProviderId(result.provider); setPromptDraft(result.agent.systemPrompt.append);
       setSubscriptionMode(Boolean(result.providers.find((provider) => provider.id === result.provider)?.usingSubscription));
     }).catch((reason) => { if (current) setNotice({ kind: "error", text: reason.message }); }).finally(() => { if (current) setLoading(false); });
-    void api.modelPreferences().then((result) => { if (current) setModelPreferences(result); }).catch((reason) => { if (current) setNotice({ kind: "error", text: reason.message }); });
+    void api.modelPreferences(settingsWorkspaceId).then((result) => { if (current) setModelPreferences(result); }).catch((reason) => { if (current) setNotice({ kind: "error", text: reason.message }); });
+    void api.modelPresets(settingsWorkspaceId).then((result) => { if (current) setModelPresets(result); }).catch((reason) => { if (current) setNotice({ kind: "error", text: reason.message }); });
     void api.projectInstructions().then((result) => { if (current) setProjectInstructions(result); }).catch((reason) => { if (current) setNotice({ kind: "error", text: reason.message }); });
     return () => { current = false; };
-  }, []);
+  }, [settingsWorkspaceId]);
 
   useEffect(() => {
     if (!active) { setApiKey(""); setDisconnectOpen(false); setCacheClearOpen(false); }
@@ -240,8 +244,8 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     setSaving(true); setNotice(null);
     try {
       if (category === "agent") await approvalSettingsRef.current?.refresh();
-      const [result, models, instructions] = await Promise.all([api.globalSettings(), api.modelPreferences(), category === "agent" ? api.projectInstructions() : Promise.resolve(null)]);
-      setGlobal(result); setModelPreferences(models); setPromptDraft(result.agent.systemPrompt.append);
+      const [result, models, presets, instructions] = await Promise.all([api.globalSettings(settingsWorkspaceId), api.modelPreferences(settingsWorkspaceId), api.modelPresets(settingsWorkspaceId), category === "agent" ? api.projectInstructions() : Promise.resolve(null)]);
+      setGlobal(result); setModelPreferences(models); setModelPresets(presets); setPromptDraft(result.agent.systemPrompt.append);
       if (instructions) setProjectInstructions(instructions);
       if (category === "maintenance") { setRelease(await api.releaseInfo()); await api.components().then(setComponents).catch(() => undefined); }
     } catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot refresh settings" }); }
@@ -285,7 +289,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     }).catch(async (reason) => {
       if (revision === globalSaveRevision.current) {
         setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot save agent default" });
-        const restored = await api.globalSettings().catch(() => null);
+        const restored = await api.globalSettings(settingsWorkspaceId).catch(() => null);
         if (restored) setGlobal((current) => current ? { ...current, steeringMode: restored.steeringMode, followUpMode: restored.followUpMode, compactionEnabled: restored.compactionEnabled, retryEnabled: restored.retryEnabled } : restored);
       }
     }).finally(() => { if (revision === globalSaveRevision.current) setSaving(false); });
@@ -326,7 +330,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     if (!providerPluginId || !name) return;
     setProviderBusy(true); setNotice(null);
     try {
-      const result = await api.createProviderInstance({ pluginId: providerPluginId, name, apiKey: providerApiKey.trim() });
+      const result = await api.createProviderInstance({ pluginId: providerPluginId, name, apiKey: providerApiKey.trim() }, settingsWorkspaceId);
       setGlobal(result.global);
       setModelPreferences(result.preferences);
       setProviderId(result.providerId);
@@ -341,7 +345,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   async function reloadProviderPlugins() {
     setProviderBusy(true); setNotice(null);
     try {
-      const result = await api.reloadProviderPlugins();
+      const result = await api.reloadProviderPlugins(settingsWorkspaceId);
       setProviderPlugins(result.plugins);
       setGlobal(result.global);
       setModelPreferences(result.preferences);
@@ -357,7 +361,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     const provider = selectedProvider;
     setProviderBusy(true); setNotice(null);
     try {
-      const result = await api.deleteProviderInstance(provider.id);
+      const result = await api.deleteProviderInstance(provider.id, settingsWorkspaceId);
       setGlobal(result.global);
       setModelPreferences(result.preferences);
       setProviderId(result.global.providers.some((provider) => provider.id === result.global.provider) ? result.global.provider : result.global.providers[0]?.id || "");
@@ -371,9 +375,9 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   async function refreshModelCatalog() {
     setModelsRefreshing(true); setNotice(null);
     try {
-      const result = await api.refreshModels();
+      const result = await api.refreshModels(settingsWorkspaceId);
       setModelPreferences(result.preferences);
-      const refreshed = await api.globalSettings().catch(() => null);
+      const refreshed = await api.globalSettings(settingsWorkspaceId).catch(() => null);
       if (refreshed) setGlobal(refreshed);
       if (result.errors.length) setNotice({ kind: "error", text: `Model catalog refreshed with errors: ${result.errors.map((error) => error.provider).join(", ")}` });
       else setNotice({ kind: "success", text: result.added.length ? `Model catalog refreshed. ${result.added.length} new models available.` : "Model catalog refreshed. No new models." });
@@ -382,7 +386,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   }
 
   async function refreshProviderAndModels(success: string) {
-    const [refreshed, preferences] = await Promise.all([api.globalSettings(), api.modelPreferences()]);
+    const [refreshed, preferences] = await Promise.all([api.globalSettings(settingsWorkspaceId), api.modelPreferences(settingsWorkspaceId)]);
     setGlobal(refreshed); setModelPreferences(preferences); setSubscriptionBusy(false); setNotice({ kind: "success", text: success });
   }
 
@@ -399,8 +403,9 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   async function saveModelPresets(next: ModelPresetSettings) {
     setSaving(true); setNotice(null);
     try {
-      const saved = await api.saveModelPresets(next);
-      setGlobal((current) => current ? { ...current, modelPresets: saved } : current);
+      const saved = await api.saveModelPresets(next, settingsWorkspaceId);
+      setModelPresets({ ...saved, source: settingsWorkspaceId ? "workspace" : "global" });
+      setGlobal((current) => current ? { ...current, modelPresets: { defaultPresetId: saved.defaultPresetId, presets: saved.presets } } : current);
       setNotice({ kind: "success", text: "Model presets saved. Open Sessions reload their delegation tier menu." });
     } catch (reason) { setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot save model presets" }); throw reason; }
     finally { setSaving(false); }
@@ -441,7 +446,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     const revision = ++modelSaveRevision.current;
     setModelPreferences(next); setSaving(true); setNotice(null);
     const task = modelSaveQueue.current.catch(() => undefined).then(async () => {
-      const saved = await api.saveModelPreferences({ enabledModels: next.models.filter((model) => model.enabled).map((model) => `${model.provider}/${model.id}`), defaultProvider: next.defaultProvider, defaultModel: next.defaultModel, thinkingLevel: next.thinkingLevel });
+      const saved = await api.saveModelPreferences({ enabledModels: next.models.filter((model) => model.enabled).map((model) => `${model.provider}/${model.id}`), defaultProvider: next.defaultProvider, defaultModel: next.defaultModel, thinkingLevel: next.thinkingLevel }, settingsWorkspaceId);
       if (revision === modelSaveRevision.current) {
         setModelPreferences(saved);
         setGlobal((current) => current ? { ...current, provider: saved.defaultProvider, model: saved.defaultModel, thinkingLevel: saved.thinkingLevel } : current);
@@ -450,7 +455,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     }).catch(async (reason) => {
       if (revision === modelSaveRevision.current) {
         setNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot save model preferences" });
-        const restored = await api.modelPreferences().catch(() => null);
+        const restored = await api.modelPreferences(settingsWorkspaceId).catch(() => null);
         if (restored) setModelPreferences(restored);
       }
     }).finally(() => { if (revision === modelSaveRevision.current) setSaving(false); });
@@ -614,7 +619,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
         {categories.map((item) => <button type="button" key={item.id} className={category === item.id ? "active" : ""} aria-current={category === item.id ? "page" : undefined} onClick={() => selectCategory(item.id)}><item.icon size={16} /><span>{item.label}</span></button>)}
       </nav>
       <main className="settings-content" ref={contentRef} onScroll={(event) => { if (active) scrollPositions.current[category] = event.currentTarget.scrollTop; }}>
-        <div className="settings-content-heading"><span>{category === "memory" ? "Global and Workspace settings" : category === "terminal" ? "Server and browser settings" : category === "appearance" || category === "account" ? "Browser settings" : category === "skills" || category === "mcp" || category === "extensions" ? "Agent resources" : "Global settings"}</span><h2>{currentCategory.label}</h2><p>{currentCategory.description}</p></div>
+        <div className="settings-content-heading"><span>{category === "memory" || category === "models" ? "Global and Workspace settings" : category === "terminal" ? "Server and browser settings" : category === "appearance" || category === "account" ? "Browser settings" : category === "skills" || category === "mcp" || category === "extensions" ? "Agent resources" : "Global settings"}</span><h2>{currentCategory.label}</h2><p>{currentCategory.description}</p></div>
         {loadingCategory && <div className="settings-inline-loading" role="status"><LoaderCircle size={16} aria-hidden="true" />Loading settings…</div>}
         {notice && category !== "memory" && <div role="status" className={`settings-notice ${notice.kind}`}>{notice.kind === "success" ? <Check size={15} /> : <CircleAlert size={15} />}{notice.text}</div>}
         <div className="settings-category" hidden={category !== "memory"}>
@@ -657,31 +662,45 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
           </section>
           </div>
           <div className="settings-category" hidden={category !== "models"}>
+          <section className="settings-block">
+          <div className="settings-block-heading"><KeyRound size={18} /><div><h3>Global</h3><p>Provider credentials, subscription sign-in, API keys, Provider plugins, and custom Provider instances shared by this installation.</p></div></div>
           <section className="settings-section">
-            <div className="settings-section-title"><Cpu size={17} /><div><h3>Provider and model</h3><p>Manage Provider credentials, choose the models shown in model menus, and set the default for new sessions.</p></div></div>
+            <div className="settings-section-title"><Cpu size={17} /><div><h3>Provider and credentials</h3><p>Manage the Provider this installation signs in with. Every workspace uses these credentials.</p></div></div>
             <div className="settings-grid">
               <label className="settings-field"><span>Manage Provider</span><Select ariaLabel="Provider" searchable searchPlaceholder="Search providers" value={providerId} onChange={(value) => void selectProvider(value)} options={global.providers.map(providerSelectOption)} /></label>
-              <label className="settings-field"><span>Default thinking level</span><Select ariaLabel="Default model thinking level" value={modelPreferences?.thinkingLevel || "off"} disabled={!selectedDefaultModel} onChange={(value) => { if (modelPreferences) void persistModelPreferences({ ...modelPreferences, thinkingLevel: value as GlobalSettings["thinkingLevel"] }, "Thinking default saved."); }} options={(selectedDefaultModel?.thinkingLevels || ["off"]).map((level) => ({ value: level, label: level }))} /></label>
             </div>
             <div className="provider-status-row"><div className="provider-status"><i className={selectedProvider?.configured ? "configured" : ""} /><span>{selectedProvider?.configured ? `Authenticated${selectedProvider.authLabel ? ` · ${selectedProvider.authLabel}` : selectedProvider.authSource ? ` · ${selectedProvider.authSource}` : ""}` : "Authentication required"}</span></div><div className="provider-status-actions">{selectedProvider?.custom && <span className="provider-plugin-label">{selectedProvider.pluginName || selectedProvider.plugin}</span>}{selectedProvider?.canDisconnect && <button type="button" className="secondary-button provider-disconnect" disabled={saving} onClick={() => setDisconnectOpen(true)}><Unplug size={13} />Disconnect</button>}{selectedProvider?.custom && <button type="button" className="secondary-button provider-delete" disabled={saving || providerBusy} onClick={() => setDeleteProviderOpen(true)}><Trash2 size={13} />Delete provider</button>}</div></div>
             <div className="provider-custom-actions"><button type="button" className="secondary-button" disabled={saving || providerBusy} onClick={() => void openAddProvider()}><Plus size={13} />Add custom provider</button><button type="button" className="secondary-button" disabled={saving || providerBusy} onClick={() => void reloadProviderPlugins()}>{providerBusy ? <LoaderCircle size={13} className="model-refresh-spin" /> : <RefreshCw size={13} />}Reload provider plugins</button></div>
             {selectedProvider?.supportsSubscription && <div className="subscription-mode"><div><strong>Use subscription account</strong><span>{selectedProvider.subscriptionName}</span></div><Toggle checked={subscriptionMode} onChange={(checked) => void toggleSubscription(checked)} /></div>}
             {selectedProvider?.supportsSubscription && subscriptionMode && <SubscriptionLogin provider={selectedProvider} flow={subscriptionFlow} busy={subscriptionBusy} onStart={() => void startSubscriptionLogin()} onAnswer={answerSubscriptionLogin} onCancel={() => void cancelSubscriptionLogin()} />}
             {!subscriptionMode && <div className="settings-confirm-field"><label className="settings-field settings-api-key"><span>API key</span><input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && apiKey.trim()) void saveApiKey(); }} placeholder={selectedProvider?.configured ? "Leave empty to keep the current credential" : "Enter an API key"} /><small>Write-only. Saved by pi in its global credential store and never returned to the browser.</small></label>{(apiKey || !selectedProvider?.configured) && <div className="inline-setting-actions"><button type="button" className="secondary-button" disabled={saving} onClick={cancelApiKeyEdit}>Cancel</button><button type="button" className="primary-button" disabled={saving || !apiKey.trim()} onClick={() => void saveApiKey()}>{saving ? <LoaderCircle size={14} /> : <Save size={14} />}Save API key</button></div>}</div>}
-            <div className="model-preferences">
-              <div className="model-preferences-heading"><div className="model-preferences-title"><strong>Models shown in Ark Code</strong><span>Checked models appear in new and existing Session model menus. The starred model is the default for new Sessions.</span></div><div className="model-provider-filter"><Select ariaLabel="Filter models by Provider" value={activeModelProvider} onChange={setModelProviderFilter} options={modelProviderOptions} disabled={modelProviderOptions.length === 0} placeholder={global.providers.some((provider) => provider.configured) ? "Refresh to load models" : "No connected provider"} /></div><button type="button" className="secondary-button model-refresh" disabled={loading || saving || modelsRefreshing} onClick={() => void refreshModelCatalog()}>{modelsRefreshing ? <LoaderCircle size={13} className="model-refresh-spin" /> : <RefreshCw size={13} />}{modelsRefreshing ? "Refreshing" : "Refresh models"}</button><label><Search size={13} /><input aria-label="Search models" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search models" /></label></div>
-              <div className="model-preferences-list">{groupedModels.map(([providerName, providerModels]) => <div className="model-provider-group" key={providerName}><div className="model-provider-heading"><strong>{providerName}</strong><span>{providerModels.filter((model) => model.enabled).length} selected</span></div>{providerModels.map((model) => { const isDefault = model.provider === modelPreferences?.defaultProvider && model.id === modelPreferences.defaultModel; return <div className={`model-preference-row ${model.enabled ? "enabled" : ""}`} key={`${model.provider}/${model.id}`}><button type="button" className="model-visibility" role="checkbox" aria-checked={model.enabled} aria-label={`${model.enabled ? "Hide" : "Show"} ${model.name || model.id} in model menus`} disabled={saving || modelsRefreshing} onClick={() => toggleModel(model.provider, model.id)} /><div><strong>{model.name || model.id}</strong><small>{model.provider}/{model.id} · {model.contextWindow.toLocaleString()} context{model.reasoning ? " · reasoning" : ""}</small></div><button type="button" className={`model-default ${isDefault ? "selected" : ""}`} aria-label={isDefault ? `${model.name || model.id} is the default model` : `Use ${model.name || model.id} as default`} aria-pressed={isDefault} disabled={saving || modelsRefreshing} onClick={() => selectDefaultModel(model.provider, model.id)}><Star size={14} fill={isDefault ? "currentColor" : "none"} /></button></div>; })}</div>)}{groupedModels.length === 0 && <div className="model-preferences-empty">{modelPreferences?.models.length ? "No models match this search." : global.providers.some((provider) => provider.configured) ? "Click Refresh models to load models." : "Connect a Provider to choose models."}</div>}</div>
-            </div>
-          </section>
-          <section className="settings-section">
-            <div className="settings-section-title"><Layers size={17} /><div><h3>Model presets</h3><p>Named sets of model tiers. A Session picks a preset, and the Agent picks a tier for every subagent task; the tier sets the child Session model and thinking level.</p></div></div>
-            <ModelPresetEditor presets={global.modelPresets} models={modelPreferences?.models || []} disabled={saving || modelsRefreshing} onSave={saveModelPresets} />
           </section>
           <section className="settings-section">
             <div className="settings-section-title"><Timer size={17} /><div><h3>Prompt cache retention</h3><p>How long a provider keeps the prompt cache entry that each model request writes.</p></div></div>
             <div className="settings-grid">
               <label className="settings-field"><span>Default retention</span><Select ariaLabel="Prompt cache retention" value={global.cacheRetention} disabled={saving} onChange={(value) => void saveCacheRetention(value as GlobalSettings["cacheRetention"])} options={cacheRetentionOptions} /><small>Sent with every model request. A Session that needs another value changes it in Session information.</small></label>
             </div>
+          </section>
+          </section>
+          <section className="settings-block">
+          <div className="settings-block-heading"><Layers size={18} /><div><h3>Workspace</h3><p>Available models, the default model and thinking level for new Sessions, and the model presets of one workspace.</p></div></div>
+          <div className="settings-scope"><span>Workspace</span><strong>{settingsWorkspace?.name || "No workspace selected"}</strong>{settingsWorkspace && <code>{settingsWorkspace.path}</code>}<small>Model values save to <code>.arkcode/agents/settings.json</code> of this workspace.</small></div>
+          <section className="settings-section">
+            <div className="settings-section-title"><Star size={17} /><div><h3>Available models</h3><p>Checked models appear in this workspace's Session model menus. The starred model is the default for new Sessions.</p></div></div>
+            <div className="settings-grid">
+              <label className="settings-field"><span>Default thinking level</span><Select ariaLabel="Default model thinking level" value={modelPreferences?.thinkingLevel || "off"} disabled={!selectedDefaultModel} onChange={(value) => { if (modelPreferences) void persistModelPreferences({ ...modelPreferences, thinkingLevel: value as GlobalSettings["thinkingLevel"] }, "Thinking default saved."); }} options={(selectedDefaultModel?.thinkingLevels || ["off"]).map((level) => ({ value: level, label: level }))} /></label>
+            </div>
+            {modelPreferences?.source === "global" && <p className="settings-block-inherited">This workspace inherits the model list, the default model, and the thinking level from the installation default. The first change saves them in this workspace.</p>}
+            <div className="model-preferences">
+              <div className="model-preferences-heading"><div className="model-preferences-title"><strong>Models shown in Ark Code</strong><span>Models the service currently knows for the selected Provider.</span></div><div className="model-provider-filter"><Select ariaLabel="Filter models by Provider" value={activeModelProvider} onChange={setModelProviderFilter} options={modelProviderOptions} disabled={modelProviderOptions.length === 0} placeholder={global.providers.some((provider) => provider.configured) ? "Refresh to load models" : "No connected provider"} /></div><button type="button" className="secondary-button model-refresh" disabled={loading || saving || modelsRefreshing} onClick={() => void refreshModelCatalog()}>{modelsRefreshing ? <LoaderCircle size={13} className="model-refresh-spin" /> : <RefreshCw size={13} />}{modelsRefreshing ? "Refreshing" : "Refresh models"}</button><label><Search size={13} /><input aria-label="Search models" value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Search models" /></label></div>
+              <div className="model-preferences-list">{groupedModels.map(([providerName, providerModels]) => <div className="model-provider-group" key={providerName}><div className="model-provider-heading"><strong>{providerName}</strong><span>{providerModels.filter((model) => model.enabled).length} selected</span></div>{providerModels.map((model) => { const isDefault = model.provider === modelPreferences?.defaultProvider && model.id === modelPreferences.defaultModel; return <div className={`model-preference-row ${model.enabled ? "enabled" : ""}`} key={`${model.provider}/${model.id}`}><button type="button" className="model-visibility" role="checkbox" aria-checked={model.enabled} aria-label={`${model.enabled ? "Hide" : "Show"} ${model.name || model.id} in model menus`} disabled={saving || modelsRefreshing} onClick={() => toggleModel(model.provider, model.id)} /><div><strong>{model.name || model.id}</strong><small>{model.provider}/{model.id} · {model.contextWindow.toLocaleString()} context{model.reasoning ? " · reasoning" : ""}</small></div><button type="button" className={`model-default ${isDefault ? "selected" : ""}`} aria-label={isDefault ? `${model.name || model.id} is the default model` : `Use ${model.name || model.id} as default`} aria-pressed={isDefault} disabled={saving || modelsRefreshing} onClick={() => selectDefaultModel(model.provider, model.id)}><Star size={14} fill={isDefault ? "currentColor" : "none"} /></button></div>; })}</div>)}{groupedModels.length === 0 && <div className="model-preferences-empty">{modelPreferences?.models.length ? "No models match this search." : global.providers.some((provider) => provider.configured) ? "Click Refresh models to load models." : "Connect a Provider to choose models."}</div>}</div>
+            </div>
+          </section>
+          <section className="settings-section">
+            <div className="settings-section-title"><Layers size={17} /><div><h3>Model presets</h3><p>Named sets of model tiers. A Session picks a preset, and the Agent picks a tier for every subagent task; the tier sets the child Session model and thinking level.</p></div></div>
+            {modelPresets?.source === "global" && <p className="settings-block-inherited">This workspace inherits the preset list from the installation default. The first save stores the list in this workspace.</p>}
+            <ModelPresetEditor presets={modelPresets || global.modelPresets} models={modelPreferences?.models || []} disabled={saving || modelsRefreshing} onSave={saveModelPresets} />
+          </section>
           </section>
           </div>
           <div className="settings-category" hidden={category !== "maintenance"}>

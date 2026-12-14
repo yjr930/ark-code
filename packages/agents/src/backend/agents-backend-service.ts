@@ -52,6 +52,7 @@ import type {
     ModelOption,
     ModelPreferences,
     ModelPresetSettings,
+    ModelPresetsResponse,
     NotebookContent,
     ProjectInstructionsResponse,
     ProjectInstructionsSettings,
@@ -394,23 +395,25 @@ export class AgentsBackendService implements AgentsService {
 
     async listModels(providerId?: string): Promise<{ models: ModelOption[]; sessionModels: SessionModelOption[] }> {
         const api = this.api();
-        const provider = providerId || (await api.getGlobalSettings()).provider;
+        const workspaceId = this.workspaceValue?.id;
+        // The default Provider comes from the bound workspace, so its model scope answers this call.
+        const provider = providerId || (await api.getGlobalSettings(workspaceId)).provider;
         const [models, sessionModels] = await Promise.all([
             provider ? api.getModels(provider) : Promise.resolve([] as ModelOption[]),
-            api.getSessionModels()
+            api.getSessionModels(workspaceId)
         ]);
         return { models, sessionModels };
     }
 
-    async refreshModels(_input?: ModelRefreshInput): Promise<ModelRefreshResult> {
-        const response = await this.api().refreshModels();
+    async refreshModels(input?: ModelRefreshInput): Promise<ModelRefreshResult> {
+        const response = await this.api().refreshModels(input?.workspaceId);
         return {
             errors: (response.errors ?? []).map(error => ({ providerId: error.provider, message: error.message }))
         };
     }
 
-    getModelPreferences(): Promise<ModelPreferences> {
-        return this.api().getModelPreferences();
+    getModelPreferences(workspaceId?: string): Promise<ModelPreferences> {
+        return this.api().getModelPreferences(workspaceId);
     }
 
     saveModelPreferences(input: ModelPreferencesInput): Promise<ModelPreferences> {
@@ -661,12 +664,12 @@ export class AgentsBackendService implements AgentsService {
         return this.api().saveSessionAutomation(settings);
     }
 
-    getModelPresets(): Promise<ModelPresetSettings> {
-        return this.api().getModelPresets();
+    getModelPresets(workspaceId?: string): Promise<ModelPresetsResponse> {
+        return this.api().getModelPresets(workspaceId);
     }
 
-    saveModelPresets(settings: ModelPresetSettings): Promise<ModelPresetSettings> {
-        return this.api().saveModelPresets(settings);
+    saveModelPresets(settings: ModelPresetSettings, workspaceId?: string): Promise<ModelPresetsResponse> {
+        return this.api().saveModelPresets(settings, workspaceId);
     }
 
     getApprovalSettings(): Promise<DeleteCommandApprovalSettings> {

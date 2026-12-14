@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import { ModelRuntime, SettingsManager, resolveModelScopeWithDiagnostics, type AgentSession, type ScopedModel } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { loadConfig, loadGlobalPreferences, piArkAgentDir, saveModelPresetSettings, saveSessionAutomationSettings } from "./config.js";
+import { loadConfig, loadGlobalPreferences, piArkAgentDir, saveModelPresetSettings, saveSessionAutomationSettings, type WorkspaceDefinition } from "./config.js";
 import { validateSessionAutomationSettings, type SessionAutomationSettings } from "./session-automation-settings.js";
-import { resolveModelPreset, resolveModelPresetTier, validateModelPresetSettings, type ModelPreset, type ModelPresetSettings, type ModelPresetTier, type PresetThinkingLevel } from "./model-presets.js";
+import { resolveModelPreset, resolveModelPresetTier, type ModelPreset, type ModelPresetSettings, type ModelPresetTier, type PresetThinkingLevel } from "./model-presets.js";
+import { loadWorkspaceModelPresetSettings, loadWorkspaceModelSettings, pruneWorkspaceModelProviderReferences, referenceTargetsProvider, saveWorkspaceModelPresetSettings, saveWorkspaceModelSettings, validateWorkspaceModelPresetSettings } from "./workspace-model-settings.js";
 import { applyCacheRetention, cacheRetention } from "./cache-retention.js";
 import type { AuthFlowInteraction } from "./auth-flows.js";
 import { createProviderPluginConfig, forgetProviderInstanceModelCache, loadProviderInstances, loadProviderModelCache, loadProviderPlugins, persistProviderModelCaches, providerInstanceModelCache, providerInstanceStatePath, providerPluginDir, saveProviderInstances, uniqueProviderInstanceId, type ProviderInstance, type ProviderModelCache, type ProviderPlugin, type ProviderPluginsResponse } from "./provider-plugins.js";
@@ -27,6 +28,36 @@ export interface ModelPreferencesInput {
   defaultProvider: string;
   defaultModel: string;
   thinkingLevel: ModelThinkingLevel;
+  /** When set, the preferences belong to that workspace instead of the installation. */
+  workspaceId?: string;
+}
+
+/** Which settings file supplied the model scope a caller resolves against. */
+export type ModelScopeSource = "workspace" | "global";
+
+type AvailableModel = ReturnType<ModelRuntime["getAvailableSnapshot"]>[number];
+
+export interface ModelScopeResolution {
+  available: readonly AvailableModel[];
+  enabled: readonly AvailableModel[];
+  scopedModels: ScopedModel[];
+  source: ModelScopeSource;
+  /** Default provider of the resolved scope, before the enabled list is applied. */
+  defaultProvider: string;
+  defaultModel: string;
+  thinkingLevel: ModelThinkingLevel;
+}
+
+export interface ModelPreferencesResponse {
+  models: Array<{ provider: string; providerName: string; id: string; name: string; reasoning: boolean; contextWindow: number; thinkingLevels: ModelThinkingLevel[]; enabled: boolean }>;
+  defaultProvider: string;
+  defaultModel: string;
+  thinkingLevel: ModelThinkingLevel;
+  source: ModelScopeSource;
+}
+
+export interface ModelPresetsResponse extends ModelPresetSettings {
+  source: ModelScopeSource;
 }
 
 const MODEL_REFRESH_TIMEOUT_MS = 30_000;
@@ -167,12 +198,13 @@ export class SettingsService {
     if (!instance) throw Object.assign(new Error("Provider instance not found"), { statusCode: 404 });
     const preferences = await this.getModelPreferences();
     const enabledReferences = new Set(preferences.models.filter((model) => model.enabled).map((model) => `${model.provider}/${model.id}`));
-    const keptPatterns = (this.manager.getEnabledModels() ?? []).filter((pattern) => !patternTargetsProvider(pattern, providerId));
+    const keptPatterns = (this.manager.getEnabledModels() ?? []).filter((pattern) => !referenceTargetsProvider(pattern, providerId));
     await this.models.logout(providerId).catch(() => undefined);
     this.models.unregisterProvider(providerId);
     this.providerInstanceIds.delete(providerId);
     forgetProviderInstanceModelCache(providerId);
     this.providerInstances = this.providerInstances.filter((candidate) => candidate.id !== providerId);
+    await pruneWorkspaceModelProviderReferences(providerId);
     await saveProviderInstances({ version: 1, instances: this.providerInstances });
     persistProviderModelCaches();
     const remaining = this.models.getAvailableSnapshot();
@@ -191,30 +223,73 @@ export class SettingsService {
     return { global: await this.getGlobal(), preferences: await this.getModelPreferences() };
   }
 
-  private async getModelScope(): Promise<{ available: ReturnType<ModelRuntime["getAvailableSnapshot"]>; enabled: ReturnType<ModelRuntime["getAvailableSnapshot"]>; scopedModels: ScopedModel[] }> {
+  /** Resolves the workspace settings file of an id; `undefined` means the installation scope. */
+  private async workspaceForModelSettings(workspaceId?: string): Promise<WorkspaceDefinition | undefined> {
+    if (!workspaceId) return undefined;
+    const workspace = (await loadConfig()).workspaces.find((candidate) => candidate.id === workspaceId);
+    if (!workspace) throw Object.assign(new Error("Unknown workspace"), { statusCode: 404 });
+    return workspace;
+  }
+
+  /**
+   * Resolves the model scope a Session runs with. The workspace `models` key wins when the file has one;
+   * a reference whose model is no longer available is dropped, and a workspace scope that resolves to
+   * nothing falls back to the installation scope.
+   */
+  async getModelScope(workspaceId?: string): Promise<ModelScopeResolution> {
     await this.manager.reload();
+    const workspace = await this.workspaceForModelSettings(workspaceId);
+    const workspaceModels = workspace ? await loadWorkspaceModelSettings(workspace) : undefined;
+    if (workspaceModels) {
+      const resolved = await resolveModelScopeWithDiagnostics(workspaceModels.enabledModels, this.models, { signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+      const available = this.models.getAvailableSnapshot();
+      const availableReferences = new Set(available.map((model) => `${model.provider}/${model.id}`));
+      const seen = new Set<string>();
+      // A model stays in the scope once, even when two patterns name it with different thinking levels.
+      const scopedModels = (resolved?.scopedModels ?? []).filter(({ model }) => {
+        const reference = `${model.provider}/${model.id}`;
+        if (!availableReferences.has(reference) || seen.has(reference)) return false;
+        seen.add(reference);
+        return true;
+      });
+      if (scopedModels.length > 0) return {
+        available,
+        enabled: scopedModels.map(({ model }) => model),
+        scopedModels: scopedModels.length === available.length ? [] : scopedModels,
+        source: "workspace",
+        defaultProvider: workspaceModels.defaultProvider,
+        defaultModel: workspaceModels.defaultModel,
+        thinkingLevel: workspaceModels.thinkingLevel,
+      };
+    }
     const patterns = this.manager.getEnabledModels();
+    const globalScope = {
+      source: "global" as const,
+      defaultProvider: this.manager.getDefaultProvider() ?? "",
+      defaultModel: this.manager.getDefaultModel() ?? "",
+      thinkingLevel: (this.manager.getDefaultThinkingLevel() ?? "medium") as ModelThinkingLevel,
+    };
     if (!patterns?.length) {
       const available = this.models.getAvailableSnapshot();
-      return { available, enabled: available, scopedModels: [] };
+      return { available, enabled: available, scopedModels: [], ...globalScope };
     }
     const resolved = await resolveModelScopeWithDiagnostics(patterns, this.models, { signal: AbortSignal.timeout(15_000) });
     const available = this.models.getAvailableSnapshot();
-    if (resolved.scopedModels.length === 0 || resolved.scopedModels.length === available.length) return { available, enabled: available, scopedModels: [] };
-    return { available, enabled: resolved.scopedModels.map(({ model }) => model), scopedModels: resolved.scopedModels };
+    if (resolved.scopedModels.length === 0 || resolved.scopedModels.length === available.length) return { available, enabled: available, scopedModels: [], ...globalScope };
+    return { available, enabled: resolved.scopedModels.map(({ model }) => model), scopedModels: resolved.scopedModels, ...globalScope };
   }
 
-  async getGlobal() {
-    const scope = await this.getModelScope();
+  async getGlobal(workspaceId?: string) {
+    const scope = await this.getModelScope(workspaceId);
     const arkConfig = await loadConfig();
-    const configuredProvider = this.manager.getDefaultProvider();
-    const configuredModel = this.manager.getDefaultModel();
+    const configuredProvider = scope.defaultProvider;
+    const configuredModel = scope.defaultModel;
     const configured = scope.enabled.find((model) => model.provider === configuredProvider && model.id === configuredModel);
     const fallback = configured || scope.enabled[0];
     const provider = fallback?.provider || configuredProvider || "";
     const modelId = fallback?.id || configuredModel || "";
     const model = fallback || this.models.getModel(provider, modelId);
-    const configuredThinking = this.manager.getDefaultThinkingLevel() || "medium";
+    const configuredThinking = scope.thinkingLevel;
     const instances = new Map(this.providerInstances.map((instance) => [instance.id, instance]));
     const plugins = new Map(this.providerPlugins.map((plugin) => [plugin.id, plugin]));
     return {
@@ -248,10 +323,11 @@ export class SettingsService {
     }));
   }
 
-  /** Validates tier models against the enabled model list, then stores the preset list. */
-  async saveModelPresets(input: unknown): Promise<ModelPresetSettings> {
-    const presets = validateModelPresetSettings(input);
-    const scope = await this.getModelScope();
+  /** Validates tier models against the enabled model list, then stores the preset list for one workspace or the installation. */
+  async saveModelPresets(input: unknown, workspaceId?: string): Promise<ModelPresetSettings> {
+    const presets = validateWorkspaceModelPresetSettings(input);
+    const workspace = await this.workspaceForModelSettings(workspaceId);
+    const scope = await this.getModelScope(workspaceId);
     const enabled = new Map(scope.enabled.map((model) => [`${model.provider}/${model.id}`, model]));
     for (const preset of presets.presets) for (const tier of preset.tiers) {
       if (!tier.model) continue;
@@ -259,79 +335,82 @@ export class SettingsService {
       if (!model) throw Object.assign(new Error(`Tier "${tier.name}" in model preset "${preset.name}" uses a model that is not enabled`), { statusCode: 400 });
       if (!tier.thinkingLevel || !getSupportedThinkingLevels(model).includes(tier.thinkingLevel)) throw Object.assign(new Error(`Tier "${tier.name}" in model preset "${preset.name}" uses a thinking level that the model does not support`), { statusCode: 400 });
     }
-    return saveModelPresetSettings(presets);
+    return workspace ? saveWorkspaceModelPresetSettings(workspace, presets) : saveModelPresetSettings(presets);
   }
 
-  /** Reads the global preset list, used for the Session selector and for delegation menus. */
-  async getModelPresets(): Promise<ModelPresetSettings> {
-    return (await loadGlobalPreferences()).modelPresets;
+  /** Reads the preset list of a workspace, or the installation preset list when the workspace has no `modelPresets` key. */
+  async getModelPresets(workspaceId?: string): Promise<ModelPresetsResponse> {
+    const workspace = await this.workspaceForModelSettings(workspaceId);
+    const workspacePresets = workspace ? await loadWorkspaceModelPresetSettings(workspace) : undefined;
+    if (workspacePresets) return { ...workspacePresets, source: "workspace" };
+    return { ...(await loadGlobalPreferences()).modelPresets, source: "global" };
   }
 
   /** Resolves a delegation tier to the model and thinking level a child Session runs with. */
-  async resolveModelTier(input: { presetId?: string; tierName?: string; parentModel: NonNullable<AgentSession["model"]>; parentThinkingLevel: ModelThinkingLevel }): Promise<{ preset: ModelPreset; tier: ModelPresetTier; model: NonNullable<AgentSession["model"]>; thinkingLevel: PresetThinkingLevel }> {
-    const presets = await this.getModelPresets();
+  async resolveModelTier(input: { workspaceId?: string; presetId?: string; tierName?: string; parentModel: NonNullable<AgentSession["model"]>; parentThinkingLevel: ModelThinkingLevel }): Promise<{ preset: ModelPreset; tier: ModelPresetTier; model: NonNullable<AgentSession["model"]>; thinkingLevel: PresetThinkingLevel }> {
+    const presets = await this.getModelPresets(input.workspaceId);
     const preset = resolveModelPreset(presets, input.presetId);
     const tier = resolveModelPresetTier(preset, input.tierName);
-    const model = tier.model ? await this.resolveModel(tier.model.provider, tier.model.id) : input.parentModel;
+    const model = tier.model ? await this.resolveModel(tier.model.provider, tier.model.id, input.workspaceId) : input.parentModel;
     const thinkingLevel = clampThinkingLevel(model, tier.thinkingLevel ?? input.parentThinkingLevel) as PresetThinkingLevel;
     return { preset, tier, model, thinkingLevel };
   }
 
-  /** Validates the utility model against the enabled models, then stores the automation settings. */
+  /** Validates the utility model against all available models, then stores the automation settings. */
   async saveSessionAutomation(input: unknown): Promise<SessionAutomationSettings> {
     const automation = validateSessionAutomationSettings(input);
     if (automation.utilityModel) {
-      const scope = await this.getModelScope();
       const { provider, id } = automation.utilityModel;
-      if (!scope.enabled.some((model) => model.provider === provider && model.id === id)) throw Object.assign(new Error("Utility model must be an enabled model"), { statusCode: 400 });
+      if (!this.models.getAvailableSnapshot().some((model) => model.provider === provider && model.id === id)) throw Object.assign(new Error("Utility model must be an available model"), { statusCode: 400 });
     }
     return saveSessionAutomationSettings(automation);
   }
 
-  async getModelPreferences() {
-    const scope = await this.getModelScope();
+  async getModelPreferences(workspaceId?: string): Promise<ModelPreferencesResponse> {
+    const scope = await this.getModelScope(workspaceId);
     const enabledReferences = new Set(scope.enabled.map((model) => `${model.provider}/${model.id}`));
-    const configuredProvider = this.manager.getDefaultProvider();
-    const configuredModel = this.manager.getDefaultModel();
-    const defaultModel = scope.enabled.find((model) => model.provider === configuredProvider && model.id === configuredModel) || scope.enabled[0];
+    const defaultModel = scope.enabled.find((model) => model.provider === scope.defaultProvider && model.id === scope.defaultModel) || scope.enabled[0];
     const providerNames = new Map(this.models.getProviders().map((provider) => [provider.id, provider.name]));
     return {
       models: scope.available.map((model) => ({ provider: model.provider, providerName: providerNames.get(model.provider) || model.provider, id: model.id, name: model.name, reasoning: model.reasoning, contextWindow: model.contextWindow, thinkingLevels: getSupportedThinkingLevels(model), enabled: enabledReferences.has(`${model.provider}/${model.id}`) })),
       defaultProvider: defaultModel?.provider || "",
       defaultModel: defaultModel?.id || "",
-      thinkingLevel: defaultModel ? clampThinkingLevel(defaultModel, this.manager.getDefaultThinkingLevel() || "medium") : "off",
+      thinkingLevel: defaultModel ? clampThinkingLevel(defaultModel, scope.thinkingLevel) : "off",
+      source: scope.source,
     };
   }
 
   /** Reloads `models.json` and fetches provider catalogs so new models appear without a service restart. */
-  async refreshModels() {
+  async refreshModels(workspaceId?: string) {
     const previous = new Set(this.models.getAvailableSnapshot().map((model) => `${model.provider}/${model.id}`));
     const allowNetwork = process.env.PI_OFFLINE === undefined;
     const result = await this.models.refresh({ allowNetwork, force: true, signal: AbortSignal.timeout(MODEL_REFRESH_TIMEOUT_MS) });
     const added = this.models.getAvailableSnapshot().map((model) => `${model.provider}/${model.id}`).filter((reference) => !previous.has(reference));
     return {
-      preferences: await this.getModelPreferences(),
+      preferences: await this.getModelPreferences(workspaceId),
       added,
       errors: [...result.errors].map(([provider, error]) => ({ provider, message: error instanceof Error ? error.message : String(error) })),
     };
   }
 
-  async getSessionModels() {
-    const scope = await this.getModelScope();
+  async getSessionModels(workspaceId?: string) {
+    const scope = await this.getModelScope(workspaceId);
     const providerNames = new Map(this.models.getProviders().map((provider) => [provider.id, provider.name]));
     return scope.enabled.map((model) => ({ provider: model.provider, providerName: providerNames.get(model.provider) || model.provider, id: model.id, name: model.name, reasoning: model.reasoning, contextWindow: model.contextWindow, thinkingLevels: getSupportedThinkingLevels(model) }));
   }
 
-  async getSessionModelConfiguration(): Promise<{ model: ReturnType<ModelRuntime["getModel"]>; scopedModels: ScopedModel[] }> {
-    const scope = await this.getModelScope();
-    const configuredProvider = this.manager.getDefaultProvider();
-    const configuredModel = this.manager.getDefaultModel();
-    const model = scope.enabled.find((candidate) => candidate.provider === configuredProvider && candidate.id === configuredModel) || scope.enabled[0];
-    return { model, scopedModels: scope.scopedModels };
+  /**
+   * Resolves the model a Session starts with. `thinkingLevel` is set only when the workspace file names
+   * one, so the installation path keeps the pi settings default and its per-model override.
+   */
+  async getSessionModelConfiguration(workspaceId?: string): Promise<{ model: ReturnType<ModelRuntime["getModel"]>; scopedModels: ScopedModel[]; thinkingLevel?: ModelThinkingLevel }> {
+    const scope = await this.getModelScope(workspaceId);
+    const model = scope.enabled.find((candidate) => candidate.provider === scope.defaultProvider && candidate.id === scope.defaultModel) || scope.enabled[0];
+    return { model, scopedModels: scope.scopedModels, thinkingLevel: scope.source === "workspace" && model ? clampThinkingLevel(model, scope.thinkingLevel) : undefined };
   }
 
-  async resolveModel(providerId: string, modelId: string) {
-    const scope = await this.getModelScope();
+  async resolveModel(providerId: string, modelId: string, workspaceId?: string) {
+    const scope = await this.getModelScope(workspaceId);
     const model = scope.enabled.find((candidate) => candidate.provider === providerId && candidate.id === modelId);
     if (!model) throw Object.assign(new Error("Model is not enabled or available"), { statusCode: 400 });
     return model;
@@ -367,8 +446,9 @@ export class SettingsService {
     if (this.models.getProviderAuthStatus(providerId).source !== "stored") throw Object.assign(new Error("This provider does not use a saved credential"), { statusCode: 400 });
     const preferences = await this.getModelPreferences();
     const enabledReferences = new Set(preferences.models.filter((model) => model.enabled).map((model) => `${model.provider}/${model.id}`));
-    const keptPatterns = (this.manager.getEnabledModels() ?? []).filter((pattern) => !patternTargetsProvider(pattern, providerId));
+    const keptPatterns = (this.manager.getEnabledModels() ?? []).filter((pattern) => !referenceTargetsProvider(pattern, providerId));
     await this.models.logout(providerId);
+    await pruneWorkspaceModelProviderReferences(providerId);
     const remaining = this.models.getAvailableSnapshot();
     const enabled = remaining.filter((model) => enabledReferences.has(`${model.provider}/${model.id}`));
     const selected = enabled.length > 0 ? enabled : remaining.slice(0, 1);
@@ -385,8 +465,13 @@ export class SettingsService {
     return this.getGlobal();
   }
 
+  /**
+   * Stores the model scope of a workspace when `workspaceId` is present, so a Session of that workspace
+   * resolves its models from the workspace file. Without it the installation defaults keep changing.
+   */
   async saveModelPreferences(input: ModelPreferencesInput) {
     if (!Array.isArray(input.enabledModels) || input.enabledModels.some((reference) => typeof reference !== "string" || !reference.trim())) throw Object.assign(new Error("Invalid enabled model list"), { statusCode: 400 });
+    const workspace = await this.workspaceForModelSettings(input.workspaceId);
     const available = this.models.getAvailableSnapshot();
     const availableByReference = new Map(available.map((model) => [`${model.provider}/${model.id}`, model]));
     const enabledReferences = [...new Set(input.enabledModels)];
@@ -396,6 +481,10 @@ export class SettingsService {
     const defaultModel = availableByReference.get(defaultReference);
     if (!defaultModel || !enabledReferences.includes(defaultReference)) throw Object.assign(new Error("Default model must be enabled"), { statusCode: 400 });
     if (!getSupportedThinkingLevels(defaultModel).includes(input.thinkingLevel)) throw Object.assign(new Error("Thinking level is not supported by the default model"), { statusCode: 400 });
+    if (workspace) {
+      await saveWorkspaceModelSettings(workspace, { enabledModels: enabledReferences, defaultProvider: input.defaultProvider, defaultModel: input.defaultModel, thinkingLevel: input.thinkingLevel });
+      return this.getModelPreferences(workspace.id);
+    }
     this.manager.setEnabledModels(enabledReferences.length === available.length ? undefined : enabledReferences);
     this.manager.setDefaultModelAndProvider(input.defaultProvider, input.defaultModel);
     this.manager.setDefaultThinkingLevel(input.thinkingLevel);
@@ -447,8 +536,3 @@ export class SettingsService {
   }
 }
 
-/** True when a saved model reference can only match models of the given provider. */
-function patternTargetsProvider(pattern: string, providerId: string): boolean {
-  const reference = pattern.split(":")[0];
-  return reference === providerId || reference.startsWith(`${providerId}/`);
-}

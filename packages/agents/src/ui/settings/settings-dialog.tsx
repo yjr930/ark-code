@@ -12,9 +12,7 @@ import {
 } from './sections';
 import { ApprovalSettingsSection } from './approval-section';
 import { MaintenanceSettingsSection } from './maintenance-section';
-import { ModelPresetsSettingsSection } from './model-presets-section';
 import { ProjectInstructionsSettingsSection } from './project-instructions-section';
-import { ProviderPluginsSettingsSection } from './provider-plugins-section';
 import { SessionAutomationSettingsSection } from './session-automation-section';
 import { agentsSettingsSections, type AgentsSettingsSection } from './settings-types';
 
@@ -37,9 +35,7 @@ const sectionIcons: Record<AgentsSettingsSection, React.ComponentProps<typeof Ag
     extensions: 'puzzle',
     'project-instructions': 'file',
     'session-automation': 'clock',
-    'model-presets': 'tag',
     approvals: 'warning',
-    'provider-plugins': 'cpu',
     maintenance: 'package'
 };
 
@@ -71,7 +67,9 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
     const currentSection = agentsSettingsSections.find(section => section.id === props.section) ?? agentsSettingsSections[0];
     const sectionEyebrow = props.section === 'skills' || props.section === 'mcp' || props.section === 'extensions'
         ? 'Agent resources'
-        : 'Global settings';
+        : props.section === 'providers'
+            ? 'Global and Workspace settings'
+            : 'Global settings';
     const content = <>
         <header className={props.mode === 'page' ? 'arkcode-agents-settings-page-header' : 'arkcode-agents-settings-header'}>
             <div>
@@ -115,9 +113,7 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
                 {visited.has('extensions') && sectionPanel('extensions', <ExtensionsSettingsSection {...sectionProps} />)}
                 {visited.has('project-instructions') && sectionPanel('project-instructions', <ProjectInstructionsSettingsSection {...sectionProps} />)}
                 {visited.has('session-automation') && sectionPanel('session-automation', <SessionAutomationSettingsSection {...sectionProps} />)}
-                {visited.has('model-presets') && sectionPanel('model-presets', <ModelPresetsSettingsSection {...sectionProps} />)}
                 {visited.has('approvals') && sectionPanel('approvals', <ApprovalSettingsSection {...sectionProps} />)}
-                {visited.has('provider-plugins') && sectionPanel('provider-plugins', <ProviderPluginsSettingsSection {...sectionProps} />)}
                 {visited.has('maintenance') && sectionPanel('maintenance', <MaintenanceSettingsSection {...sectionProps} active={props.section === 'maintenance'} />)}
             </div>
         </div>
