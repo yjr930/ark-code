@@ -486,7 +486,8 @@ async function checkService(archive) {
       if (label.endsWith(".json")) await assertFile(join(extracted, path), label);
       else await assertDirectory(join(extracted, path), label);
     }
-    if (archivePlatform !== "win32") {
+    // node-pty uses spawn-helper only on macOS; Linux uses forkpty instead.
+    if (archivePlatform === "darwin") {
       await assertExecutable(join(extracted, "node_modules", "node-pty", "prebuilds", `${archivePlatform}-${archiveArchitecture}`, "spawn-helper"), "node-pty spawn-helper");
     }
 

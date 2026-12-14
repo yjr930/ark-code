@@ -1,3 +1,5 @@
 * text=auto
 *.sh eol=lf
 *.md text
+packages/agents/src/ui/style/palette.generated.css eol=lf
+packages/agents-web/src/palette.generated.css eol=lf
