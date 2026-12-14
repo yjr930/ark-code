@@ -127,10 +127,11 @@ export async function archiveDirectory(sourceDir, targetFile) {
     let result;
     if (process.platform === 'win32') {
         const literal = value => `'${String(value).replaceAll("'", "''")}'`;
-        const script = `$ErrorActionPreference = 'Stop'; Compress-Archive -Path ${literal(join(source, '*'))} -DestinationPath ${literal(target)} -Force`;
+        const script = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Compress-Archive -Path ${literal(join(source, '*'))} -DestinationPath ${literal(target)} -Force`;
         result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
             encoding: 'utf8',
-            timeout: 120000,
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 600000,
             windowsHide: true
         });
     } else {

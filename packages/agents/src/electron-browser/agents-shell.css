@@ -153,25 +153,35 @@
     cursor: default;
 }
 
+/*
+ * The session list keeps `height: 100%` with `box-sizing: border-box`, so its block padding stays
+ * inside its box. Clipping here keeps the scrolling list inside this container, clear of the page
+ * navigation below.
+ */
 .arkcode-agents-shell-sessions {
     flex: 1;
     min-height: 0;
     display: grid;
     grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
 }
 
 /*
  * Page navigation at the bottom of the sidebar.
  * The three entries share one weight, so Memory, Notebook and Settings read as peer destinations;
  * only the active entry carries the accent marker and the count badge of pending suggestions.
- * A 1 px hairline separates the navigation from the session list above, and the larger top padding
- * keeps the first page row clear of that line. The Web sidebar footer uses the same hairline.
+ * A 1 px hairline separates the navigation from the session list above. The top padding is larger
+ * than the bottom one, because the last session row sits against the hairline while the last page
+ * row needs the same breathing room as the sidebar edge. The navigation paints the sidebar colour
+ * over its own box, so a scrolled session row can never show through the padding or hide the
+ * hairline. The Web sidebar footer uses the same hairline.
  */
 
 .arkcode-agents-shell-pages {
     flex: none;
-    padding: var(--arkcode-agents-space-lg) var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    padding: var(--arkcode-agents-space-xl) var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
     border-top: 1px solid var(--arkcode-agents-line-soft);
+    background: var(--arkcode-agents-shell-side);
     display: flex;
     flex-direction: column;
     gap: var(--arkcode-agents-space-2xs);

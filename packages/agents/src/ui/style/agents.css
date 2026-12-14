@@ -705,12 +705,18 @@
 .arkcode-agents-thinking > summary:hover { color: var(--arkcode-agents-text-strong); }
 .arkcode-agents-thinking .arkcode-agents-thinking-markdown { margin-top: var(--arkcode-agents-space-sm); padding-left: var(--arkcode-agents-card-padx); font-size: var(--arkcode-agents-font-body); line-height: 1.6; }
 
+/* The transcript body follows the Web reader: the assistant body takes the softer text role, and
+   the 1.7 line pitch keeps a wrapped line, a single line break and a paragraph break at three
+   different gaps. The softer colour applies to the assistant body only, so the user message keeps
+   the body text role. */
 .arkcode-agents-markdown {
     color: var(--arkcode-agents-text-body);
     font-size: var(--arkcode-agents-font-reading);
-    line-height: var(--arkcode-agents-line-reading);
+    line-height: 1.7;
     overflow-wrap: anywhere;
 }
+
+.arkcode-agents-ai-message .arkcode-agents-markdown { color: var(--arkcode-agents-text-soft); }
 
 .arkcode-agents-markdown > :first-child { margin-top: 0; }
 .arkcode-agents-markdown > :last-child { margin-bottom: 0; }
@@ -721,9 +727,9 @@
 .arkcode-agents-markdown h1 { margin: 24px 0 12px; font-size: 1.6em; }
 .arkcode-agents-markdown h2 { margin: 20px 0 8px; padding-bottom: 6px; border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); font-size: 1.25em; }
 .arkcode-agents-markdown h3 { margin: 16px 0 8px; font-size: 1.1em; }
-.arkcode-agents-markdown p { margin: 0 0 10px; }
+.arkcode-agents-markdown p { margin: 0 0 12px; }
 .arkcode-agents-markdown ul,
-.arkcode-agents-markdown ol { margin: 8px 0 10px; padding-left: 20px; }
+.arkcode-agents-markdown ol { margin: 8px 0 12px; padding-left: 22px; }
 .arkcode-agents-markdown li + li { margin-top: 2px; }
 .arkcode-agents-markdown a { color: var(--arkcode-agents-text-accent); text-decoration: none; }
 .arkcode-agents-markdown .arkcode-agents-markdown-link { cursor: pointer; }
