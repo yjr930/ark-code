@@ -98,6 +98,7 @@ jobs:
             if ($process.ExitCode -notin @(0, 3010)) { throw "Visual Studio prerequisite installation failed: $($process.ExitCode)" }
           }
       - run: npm ci
+      - run: npm run build:palette
       - run: npm run build:agents-web
       - run: npm run build:agent-service
       - name: Build and smoke the service archive
@@ -138,6 +139,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libx11-dev libxkbfile-dev libsecret-1-dev libudev-dev
       - run: npm ci
+      - run: npm run build:palette
       - run: npm run build:agents-web
       - name: Build and smoke the web archive
         run: npm run release:build -- --component web
