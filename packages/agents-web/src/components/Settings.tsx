@@ -1,11 +1,11 @@
 import { BookOpen, Check, CircleAlert, Cpu, Download, Eye, FileText, HardDrive, KeyRound, Layers, LoaderCircle, LogOut, MessageSquareText, PackageOpen, Palette, PanelLeft, Plug, Plus, Puzzle, RefreshCw, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Star, TerminalSquare, Timer, Trash2, Type, Unplug } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, openEvents } from "../api";
+import { api, ApiError, openEvents } from "../api";
 import { clearSessionCache, flushSessionCache, formatCacheSize, getSessionCacheSummary } from "../session-cache";
 import { themes } from "../theme";
 import { FONT_LEVELS, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, levelPixels } from "../typography";
 import type { AppearanceSettings } from "../appearance";
-import type { GlobalSettings, ModelPreferences, ModelPresetsResponse, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentJob, ComponentsResponse } from "../types";
+import type { GlobalSettings, ModelPreferences, ModelPresetsResponse, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentCandidateResponse, ComponentJob, ComponentsResponse } from "../types";
 import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "../version";
 import { Select } from "./Select";
 import { ModelPresetEditor } from "./ModelPresetSettings";
@@ -44,13 +44,25 @@ function closestThinkingLevel(levels: GlobalSettings["thinkingLevel"][], request
   return thinkingOrder.slice(requestedIndex).find((level) => levels.includes(level)) || [...thinkingOrder.slice(0, requestedIndex)].reverse().find((level) => levels.includes(level)) || levels[0] || "off";
 }
 
-const componentJobTerminalStatuses = new Set(["succeeded", "failed", "rolled-back", "rolled_back", "cancelled", "canceled"]);
+const componentJobTerminalStatuses = new Set<ComponentJob["status"]>(["succeeded", "rolled-back", "failed", "cancelled"]);
 
 /** Fallback resynchronisation of the maintenance view when the event stream misses an event; a hidden tab skips it. */
 const maintenanceFallbackIntervalMs = 30_000;
+/** Progress poll of the running job; the service also pushes `job-changed` on the shared event stream. */
+const componentJobPollIntervalMs = 1_000;
+const restartCountdownSeconds = 5;
+const restartHealthPollIntervalMs = 1_000;
+const restartHealthTimeoutMs = 90_000;
+const megabyte = 1024 * 1024;
 
+/** A queued or running job is in flight. A `ready` job is installed and waits for the confirmed restart. */
 function isComponentJobActive(job: ComponentJob): boolean {
-  return !componentJobTerminalStatuses.has(job.status) && !componentJobTerminalStatuses.has(job.phase) && job.phase !== "committed";
+  return !componentJobTerminalStatuses.has(job.status) && job.status !== "ready";
+}
+
+/** Every action waits while a job is queued, running or ready. */
+function isComponentJobBlocking(job: ComponentJob | null): boolean {
+  return Boolean(job && (job.status === "queued" || job.status === "running" || job.status === "ready"));
 }
 
 function formatComponentTimestamp(value: string): string {
@@ -58,17 +70,96 @@ function formatComponentTimestamp(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function ComponentJobStatus({ job }: { job: ComponentJob }) {
-  const failed = job.status === "failed" || Boolean(job.error);
-  return <div className={`components-job ${failed ? "error" : job.status === "succeeded" ? "success" : ""}`}>
-    <strong>{job.action === "rollback" ? "Rollback" : "Update"} · {job.component} · {job.status}</strong>
-    <span>Phase {job.phase}{job.targetVersion ? ` · target ${job.targetVersion}` : ""}</span>
-    {job.message && <span>{job.message}</span>}
-    {job.error && <span className="components-job-error">{job.error}</span>}
-    {job.logPath && <span>Log <code>{job.logPath}</code></span>}
-    <span>{`Started ${formatComponentTimestamp(job.startedAt)}${job.finishedAt ? ` · finished ${formatComponentTimestamp(job.finishedAt)}` : ""}`}</span>
-  </div>;
+function formatComponentClock(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString();
 }
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / megabyte).toFixed(1)} MB`;
+}
+
+/** The command prefix shared by every entry of `release.commands`, such as `<node> <prefix>/bin/arkcode.mjs`. */
+function cliCommandPrefix(commands: Record<string, string> | undefined): string {
+  const sample = commands?.status || commands?.start;
+  if (!sample) return "";
+  const words = sample.trim().split(/\s+/);
+  words.pop();
+  return words.join(" ");
+}
+
+type MaintenanceStepState = "pending" | "active" | "done" | "failed";
+
+interface MaintenanceStepView {
+  id: string;
+  label: string;
+  state: MaintenanceStepState;
+  startedAt?: string;
+  finishedAt?: string;
+  message?: string;
+}
+
+/** The five rows of the maintenance step table and the updater phases each row covers. */
+const maintenanceStepDefinitions = [
+  { id: "resolving", label: "Check for updates", phases: ["resolving"] },
+  { id: "downloading", label: "Download", phases: ["downloading"] },
+  { id: "verifying", label: "Verify", phases: ["verifying", "validating"] },
+  { id: "staging", label: "Install", phases: ["staging"] },
+  { id: "switching", label: "Restart", phases: ["switching", "health-check"] },
+] as const;
+
+/** The phases in the order the CLI records them; a job without steps falls back to this order. */
+const componentPhaseOrder: ComponentJob["phase"][] = ["resolving", "downloading", "verifying", "staging", "validating", "switching", "health-check", "committed", "ready"];
+
+function maintenanceStepState(job: ComponentJob, phases: ReadonlyArray<ComponentJob["phase"]>, entries: NonNullable<ComponentJob["steps"]>): MaintenanceStepState {
+  const failedJob = job.status === "failed" || job.status === "rolled-back";
+  const failingRow = phases.includes(job.phase);
+  if (entries.length > 0) {
+    if (failedJob && failingRow && entries.some((entry) => !entry.finishedAt)) return "failed";
+    return entries.every((entry) => entry.finishedAt) ? "done" : "active";
+  }
+  const phaseIndex = componentPhaseOrder.indexOf(job.phase);
+  const firstIndex = componentPhaseOrder.indexOf(phases[0]);
+  const lastIndex = componentPhaseOrder.indexOf(phases[phases.length - 1]);
+  if (phaseIndex < 0 || firstIndex < 0 || lastIndex < 0) return "pending";
+  if (failedJob && failingRow) return "failed";
+  if (phaseIndex > lastIndex) return "done";
+  if (phaseIndex < firstIndex) return "pending";
+  if (job.status === "succeeded" || job.status === "ready") return "done";
+  return job.status === "cancelled" ? "pending" : "active";
+}
+
+/** Rows come from `job.steps` when the updater recorded per-phase times, and from `job.phase` otherwise. */
+function maintenanceSteps(job: ComponentJob): MaintenanceStepView[] {
+  const recorded = job.steps ?? [];
+  return maintenanceStepDefinitions.map((definition) => {
+    const entries = recorded.filter((entry) => (definition.phases as readonly ComponentJob["phase"][]).includes(entry.phase));
+    const startedAt = entries.map((entry) => entry.startedAt).filter(Boolean).sort()[0];
+    const finishedAll = entries.length > 0 && entries.every((entry) => entry.finishedAt);
+    const finishedAt = finishedAll ? entries.map((entry) => entry.finishedAt as string).sort()[entries.length - 1] : undefined;
+    const message = entries.map((entry) => entry.message).filter(Boolean).join(" · ") || undefined;
+    return {
+      id: definition.id,
+      label: definition.label,
+      state: maintenanceStepState(job, definition.phases, entries),
+      startedAt,
+      finishedAt,
+      message,
+    };
+  });
+}
+
+/** Name of the row the updater stopped in, used by the failure panel. */
+function failedComponentStepLabel(job: ComponentJob): string {
+  const definition = maintenanceStepDefinitions.find((item) => (item.phases as readonly ComponentJob["phase"][]).includes(job.phase));
+  if (definition) return definition.label;
+  const recorded = job.steps ?? [];
+  const lastStarted = [...recorded].reverse().find((entry) => !entry.finishedAt) ?? [...recorded].reverse()[0];
+  const stepDefinition = lastStarted ? maintenanceStepDefinitions.find((item) => (item.phases as readonly ComponentJob["phase"][]).includes(lastStarted.phase)) : undefined;
+  return stepDefinition?.label || "Unknown step";
+}
+
+const maintenanceStepStateLabels: Record<MaintenanceStepState, string> = { pending: "Pending", active: "Running", done: "Done", failed: "Failed" };
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label?: string }) {
   return <button type="button" role="switch" aria-label={label} aria-checked={checked} className={`settings-toggle ${checked ? "enabled" : ""}`} onClick={() => onChange(!checked)}><span /></button>;
@@ -109,8 +200,15 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const [components, setComponents] = useState<ComponentsResponse | null>(null);
   const [componentsLoading, setComponentsLoading] = useState(false);
   const [componentsNotice, setComponentsNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
-  const [componentBusy, setComponentBusy] = useState("");
+  const [componentBusy, setComponentBusy] = useState<"" | "check" | "update" | "rollback" | "cancel">("");
   const [componentJob, setComponentJob] = useState<ComponentJob | null>(null);
+  const [componentCandidate, setComponentCandidate] = useState<ComponentCandidateResponse | null>(null);
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [restartPhase, setRestartPhase] = useState<"idle" | "counting" | "restarting" | "failed">("idle");
+  const [restartCountdown, setRestartCountdown] = useState(0);
+  const [restartError, setRestartError] = useState("");
+  const [restartAcknowledged, setRestartAcknowledged] = useState(false);
+  const [readyDismissed, setReadyDismissed] = useState(false);
   const [globalSystemPrompt, setGlobalSystemPrompt] = useState({ content: "", systemPromptPath: "", appendSystemPromptPath: "" });
   const [projectInstructions, setProjectInstructions] = useState<ProjectInstructionsResponse | null>(null);
   const [promptRefreshing, setPromptRefreshing] = useState(false);
@@ -143,14 +241,20 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
   const contentRef = useRef<HTMLElement>(null);
   const tabsRef = useRef<HTMLElement>(null);
   const scrollPositions = useRef<Partial<Record<SettingsCategory, number>>>({});
-  const visibleComponentJob = componentJob && isComponentJobActive(componentJob) ? componentJob : components?.jobs[0] ?? componentJob;
+  const visibleComponentJob = componentJob && (isComponentJobActive(componentJob) || componentJob.status === "ready") ? componentJob : components?.jobs[0] ?? componentJob;
   const visibleComponentJobId = visibleComponentJob?.jobId;
   const visibleComponentJobActive = visibleComponentJob ? isComponentJobActive(visibleComponentJob) : false;
   /** Latest job id for the stream handler, so the stream does not reopen when a job starts. */
   const visibleComponentJobIdRef = useRef<string | undefined>(undefined);
   useLayoutEffect(() => { visibleComponentJobIdRef.current = visibleComponentJobId; }, [visibleComponentJobId]);
-  const serviceComponentJob = visibleComponentJob?.component === "agent-service" ? visibleComponentJob : null;
-  const webComponentJob = visibleComponentJob && (visibleComponentJob.component === "agent-web" || visibleComponentJob.component === "agents-web") ? visibleComponentJob : null;
+  /** Guards the single restart request the countdown submits. */
+  const restartSubmitted = useRef(false);
+  const maintenanceStepsView = visibleComponentJob ? maintenanceSteps(visibleComponentJob) : [];
+  const maintenanceJobBlocking = isComponentJobBlocking(visibleComponentJob);
+  const commandPrefix = cliCommandPrefix(release?.commands);
+  const ideClients = components?.clients ?? [];
+  const ideClientsIncompatible = components ? ideClients.filter((client) => !client.requiresServiceApi.includes(components.service.serviceApi)) : [];
+  const failedStepJob = visibleComponentJob && (visibleComponentJob.status === "failed" || visibleComponentJob.status === "rolled-back") ? visibleComponentJob : null;
 
   useLayoutEffect(() => { if (active && contentRef.current) contentRef.current.scrollTop = scrollPositions.current[category] || 0; }, [active, category, loading]);
   useLayoutEffect(() => {
@@ -232,22 +336,93 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     if (!active || category !== "maintenance" || !visibleComponentJobId || !visibleComponentJobActive) return;
     let disposed = false;
     let timer: number | null = null;
+    const stopPolling = () => { if (timer !== null) { window.clearInterval(timer); timer = null; } };
     const readJob = () => {
       void api.componentJob(visibleComponentJobId).then((job) => {
         if (disposed) return;
         setComponentJob(job);
-        // A terminal job stops the 2 s progress poll and reads the settled component versions once.
+        // `ready` and every terminal status stop the poll; the settled component versions are read once.
         if (!isComponentJobActive(job)) {
-          if (timer !== null) { window.clearInterval(timer); timer = null; }
+          stopPolling();
           void api.components().then((result) => { if (!disposed) setComponents(result); }).catch(() => undefined);
         }
       }).catch(() => undefined);
     };
-    // 2 s progress poll of the running job only; the first read happens on mount.
+    // First read on mount, then one read per second while the job runs; `job-changed` stays the fast path.
     readJob();
-    timer = window.setInterval(readJob, 2000);
-    return () => { disposed = true; if (timer !== null) window.clearInterval(timer); };
+    timer = window.setInterval(readJob, componentJobPollIntervalMs);
+    return () => { disposed = true; stopPolling(); };
   }, [active, category, visibleComponentJobId, visibleComponentJobActive]);
+
+  // The ready block belongs to one job, so the acknowledgement, the dismissed prompt and the restart state reset when the job changes.
+  useEffect(() => {
+    setRestartPhase("idle");
+    setRestartCountdown(0);
+    setRestartError("");
+    setRestartAcknowledged(false);
+    setReadyDismissed(false);
+    restartSubmitted.current = false;
+  }, [visibleComponentJobId]);
+
+  // The countdown runs in the browser, so closing the page cancels the restart instead of running it without the user.
+  useEffect(() => {
+    if (restartPhase !== "counting") return;
+    if (restartCountdown > 0) {
+      const timer = window.setTimeout(() => setRestartCountdown((current) => current - 1), 1_000);
+      return () => window.clearTimeout(timer);
+    }
+    if (restartSubmitted.current) return;
+    restartSubmitted.current = true;
+    const jobId = visibleComponentJobId;
+    setRestartPhase("restarting");
+    if (!jobId) {
+      restartSubmitted.current = false;
+      setRestartPhase("failed");
+      setRestartError("The maintenance job has no id, so the restart was not submitted.");
+      return;
+    }
+    void api.componentRestart(jobId).catch((reason) => {
+      // An HTTP status means the service declined the restart. A dropped connection can also mean the service ended before it answered, so that case keeps polling the health endpoint.
+      if (reason instanceof ApiError && reason.status > 0) {
+        restartSubmitted.current = false;
+        setRestartPhase("failed");
+        setRestartError(reason.message);
+      }
+    });
+  }, [restartPhase, restartCountdown, visibleComponentJobId]);
+
+  // After the restart request the page polls the health endpoint until the new version answers, then reloads the bundle.
+  useEffect(() => {
+    if (restartPhase !== "restarting") return;
+    const targetVersion = visibleComponentJob?.targetVersion;
+    const deadline = Date.now() + restartHealthTimeoutMs;
+    let disposed = false;
+    let matched = false;
+    let timer: number | null = null;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        void api.health().then((health) => {
+          if (disposed) return;
+          if (health.status === "ok" && (!targetVersion || health.version === targetVersion)) {
+            matched = true;
+            window.location.reload();
+          }
+        }).catch(() => {
+          // The service is between processes; the next poll reads it again.
+        }).finally(() => {
+          if (disposed || matched) return;
+          if (Date.now() >= deadline) {
+            setRestartPhase("failed");
+            setRestartError(`The service did not report version ${targetVersion || "the target version"} within ${restartHealthTimeoutMs / 1000} seconds.`);
+            return;
+          }
+          schedule();
+        });
+      }, restartHealthPollIntervalMs);
+    };
+    schedule();
+    return () => { disposed = true; if (timer !== null) window.clearTimeout(timer); };
+  }, [restartPhase, visibleComponentJob?.targetVersion]);
 
   async function refreshSettings() {
     if (category === "memory") { await memorySettingsRef.current?.refresh(); return; }
@@ -526,29 +701,59 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
     finally { setReleaseChecking(false); }
   }
 
-  async function checkComponentUpdates() {
-    setComponentBusy("check"); setComponentsNotice(null); setComponentsLoading(true);
+  async function checkServiceCandidate() {
+    setComponentBusy("check"); setComponentsNotice(null); setCandidateLoading(true);
     try {
-      const result = await api.components();
-      setComponents(result);
-      const source = result.feed.configured ? result.feed.source : "";
-      setComponentsNotice({ kind: "success", text: source ? `Checked for component updates from the ${source} feed. Agent service ${result.service.version}, agent web ${result.web.version || "not installed"}.` : "No release feed is configured. The installed component versions are current." });
-    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot read component versions" }); }
-    finally { setComponentBusy(""); setComponentsLoading(false); }
+      setComponentCandidate(await api.componentCandidate(true));
+    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot read the release candidate" }); }
+    finally { setComponentBusy(""); setCandidateLoading(false); }
   }
 
-  async function runComponentAction(component: "agent-service" | "agents-web", action: "update" | "rollback") {
-    const key = `${component}:${action}`;
-    const label = component === "agent-service" ? "Agent service" : "Agent web";
-    setComponentBusy(key); setComponentsNotice(null);
+  function resetRestartState() {
+    restartSubmitted.current = false;
+    setRestartPhase("idle");
+    setRestartCountdown(0);
+    setRestartError("");
+    setRestartAcknowledged(false);
+    setReadyDismissed(false);
+  }
+
+  async function runComponentAction(action: "update" | "rollback") {
+    setComponentBusy(action); setComponentsNotice(null); setComponentCandidate(null);
+    resetRestartState();
     try {
-      const started = await api.updateComponent(component, action);
-      setComponentJob({ jobId: started.jobId, component: started.component, action: started.action, status: "running", phase: "queued", message: `${action === "update" ? "Update" : "Rollback"} started.`, logPath: started.logPath, startedAt: new Date().toISOString() });
-      const reloadHint = component === "agents-web" ? " Reload this page after the job finishes to load the new bundle." : "";
-      setComponentsNotice({ kind: "success", text: `${label} ${action === "update" ? "update" : "rollback"} started. Log: ${started.logPath}.${reloadHint}` });
+      const started = await api.componentAction(action);
+      const label = action === "update" ? "Update" : "Roll back";
+      setComponentJob({ jobId: started.jobId, component: started.component, action: started.action, status: "queued", phase: "resolving", message: `${label} queued.`, logPath: started.logPath, startedAt: new Date().toISOString() });
+      setComponentsNotice({ kind: "success", text: `${label} started. Log: ${started.logPath}` });
       void api.components().then(setComponents).catch(() => undefined);
-    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : `Cannot start the ${label.toLowerCase()} ${action}` }); }
+    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : `Cannot start the agent service ${action}` }); }
     finally { setComponentBusy(""); }
+  }
+
+  async function cancelComponentJob(job: ComponentJob) {
+    setComponentBusy("cancel"); setComponentsNotice(null);
+    try {
+      await api.componentCancel(job.jobId);
+      setComponentJob({ ...job, status: "cancelled", message: "Update cancelled.", finishedAt: new Date().toISOString() });
+      resetRestartState();
+      setComponentsNotice({ kind: "success", text: "Update cancelled. The installed version stays in service." });
+      void api.components().then(setComponents).catch(() => undefined);
+    } catch (reason) { setComponentsNotice({ kind: "error", text: reason instanceof Error ? reason.message : "Cannot cancel the update" }); }
+    finally { setComponentBusy(""); }
+  }
+
+  function startRestartCountdown() {
+    restartSubmitted.current = false;
+    setRestartError("");
+    setRestartCountdown(restartCountdownSeconds);
+    setRestartPhase("counting");
+  }
+
+  function cancelRestartCountdown() {
+    restartSubmitted.current = false;
+    setRestartCountdown(0);
+    setRestartPhase("idle");
   }
 
   async function refreshGlobalPrompt() {
@@ -716,51 +921,110 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
           </div>
           <div className="settings-category" hidden={category !== "maintenance"}>
           <section className="settings-section components-section">
-            <div className="settings-section-title"><Layers size={17} /><div><h3>Ark Code components</h3><p>The agent service, this agent web bundle, and connected IDE clients have independent versions. One component updates at a time.</p></div></div>
+            <div className="settings-section-title"><Layers size={17} /><div><h3>Agent service</h3><p>The agent service and the web bundle it serves ship as one release. An update installs while the service keeps running, and the restart waits for your confirmation.</p></div></div>
             {componentsNotice && <div role="status" className={`settings-notice ${componentsNotice.kind}`}>{componentsNotice.kind === "success" ? <Check size={15} /> : <CircleAlert size={15} />}{componentsNotice.text}</div>}
-            {!components && <div className="settings-inline-loading">{componentsLoading ? <><LoaderCircle size={16} />Loading component versions</> : <button type="button" className="secondary-button" onClick={() => void checkComponentUpdates()}>Load component versions</button>}</div>}
+            {!components && <div className="settings-inline-loading">{componentsLoading ? <><LoaderCircle size={16} />Loading component versions</> : <button type="button" className="secondary-button" onClick={() => { setComponentsLoading(true); void api.components().then(setComponents).catch(() => undefined).finally(() => setComponentsLoading(false)); }}>Load component versions</button>}</div>}
             {components && <>
-              <p className="components-hint">This web bundle is version {WEB_VERSION} and supports serviceApi {formatServiceApiRange(WEB_SERVICE_API)}.{!components.installed ? " Versions come from the working tree, and component updates require an installed release." : ""}</p>
+              <p className="components-hint">This page is served by the agent service and uses serviceApi {formatServiceApiRange(WEB_SERVICE_API)}.{components.installed ? "" : " Component updates require an installed release; this instance runs from a source checkout."}</p>
               <div className="settings-rows components-rows">
                 <div className="settings-row components-row">
                   <div>
                     <strong>Agent service</strong>
                     <span>{components.service.version} · serviceApi {components.service.serviceApi} · <span className={`components-badge ${supportsServiceApi(components.service.serviceApi) ? "compatible" : "incompatible"}`}>{supportsServiceApi(components.service.serviceApi) ? "Compatible" : "Incompatible"}</span></span>
-                    <div className="components-meta"><span>Current <code>{components.service.current || "Source checkout"}</code></span>{components.service.previous && <span>Previous <code>{components.service.previous}</code></span>}<span>Channel <code>{components.service.channel}</code></span></div>
+                    <div className="components-meta">
+                      <span>Channel <code>{components.service.channel}</code></span>
+                      <span>Current <code>{components.service.current || "Source checkout"}</code></span>
+                      {components.service.previous && <span>Previous <code>{components.service.previous}</code></span>}
+                      <span>Web bundle <code>{components.web.version || WEB_VERSION}</code> · ships with the service release</span>
+                      {commandPrefix && <span>CLI <code>{commandPrefix}</code></span>}
+                    </div>
+                    <div className="components-meta">
+                      <span>IDE clients {ideClients.length === 0 ? "No online IDE client reported in the last 60 seconds." : <><span className={`components-badge ${ideClientsIncompatible.length === 0 ? "compatible" : "incompatible"}`}>{ideClientsIncompatible.length === 0 ? "Compatible" : "Incompatible"}</span>{ideClientsIncompatible.length > 0 && <span className="components-note">{` ${ideClientsIncompatible.map((client) => `${client.id} (${client.version})`).join(", ")}`}</span>}</>}</span>
+                    </div>
                   </div>
-                  {components.installed && <div className="components-actions">
-                    <button type="button" className="secondary-button" disabled={componentBusy !== ""} onClick={() => void checkComponentUpdates()}>{componentBusy === "check" ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}Check for updates</button>
-                    <button type="button" className="primary-button" disabled={componentBusy !== ""} onClick={() => void runComponentAction("agent-service", "update")}>{componentBusy === "agent-service:update" ? <LoaderCircle size={13} /> : <Download size={13} />}Update</button>
-                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || !components.service.previous} onClick={() => void runComponentAction("agent-service", "rollback")}>{componentBusy === "agent-service:rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Roll back</button>
+                  <div className="components-actions">
+                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || maintenanceJobBlocking} onClick={() => void checkServiceCandidate()}>{componentBusy === "check" ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}Check for updates</button>
+                    <button type="button" className="primary-button" disabled={componentBusy !== "" || maintenanceJobBlocking || !components.installed} onClick={() => void runComponentAction("update")}>{componentBusy === "update" ? <LoaderCircle size={13} /> : <Download size={13} />}Update</button>
+                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || maintenanceJobBlocking || !components.installed || !components.service.previous} onClick={() => void runComponentAction("rollback")}>{componentBusy === "rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Roll back</button>
+                  </div>
+                  {candidateLoading && <div className="components-candidate"><LoaderCircle size={14} />Checking the release feed</div>}
+                  {!candidateLoading && componentCandidate && <div className="components-candidate">
+                    {componentCandidate.candidate ? <>
+                      <span className="components-candidate-result">{`Available: ${componentCandidate.candidate.version}`}</span>
+                      <span>{`${componentCandidate.candidate.size === null ? "unknown size" : formatMegabytes(componentCandidate.candidate.size)} · ${componentCandidate.candidate.source}`}</span>
+                      <code>{componentCandidate.candidate.archive}</code>
+                      {!componentCandidate.candidate.compatible && <span className="components-badge incompatible">Incompatible</span>}
+                    </> : !componentCandidate.reason ? <span className="components-candidate-result">{`Up to date: ${componentCandidate.current || components.service.version}`}</span> : null}
+                    {componentCandidate.reason && <span className="components-note">{componentCandidate.reason}</span>}
+                    <span className="components-note">{`Checked ${formatComponentTimestamp(componentCandidate.checkedAt)}`}</span>
                   </div>}
-                  {serviceComponentJob && <ComponentJobStatus job={serviceComponentJob} />}
-                </div>
-                <div className="settings-row components-row">
-                  <div>
-                    <strong>Agent web</strong>
-                    <span>{components.web.version || "Not installed"} · requires serviceApi {formatServiceApiRange(components.web.requiresServiceApi)} · <span className={`components-badge ${components.web.compatible ? "compatible" : "incompatible"}`}>{components.web.compatible ? "Compatible" : "Incompatible"}</span></span>
-                    <div className="components-meta"><span>Current <code>{components.web.current || "Source checkout"}</code></span>{components.web.previous && <span>Previous <code>{components.web.previous}</code></span>}</div>
-                  </div>
-                  {components.installed && <div className="components-actions">
-                    <button type="button" className="secondary-button" disabled={componentBusy !== ""} onClick={() => void checkComponentUpdates()}>{componentBusy === "check" ? <LoaderCircle size={13} /> : <RefreshCw size={13} />}Check for updates</button>
-                    <button type="button" className="primary-button" disabled={componentBusy !== ""} onClick={() => void runComponentAction("agents-web", "update")}>{componentBusy === "agents-web:update" ? <LoaderCircle size={13} /> : <Download size={13} />}Update</button>
-                    <button type="button" className="secondary-button" disabled={componentBusy !== "" || !components.web.previous} onClick={() => void runComponentAction("agents-web", "rollback")}>{componentBusy === "agents-web:rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Roll back</button>
+                  {visibleComponentJob && visibleComponentJob.status !== "cancelled" && <div className="components-steps">
+                    <div className="components-steps-head">
+                      <strong>{`${visibleComponentJob.action === "rollback" ? "Roll back" : "Update"} · ${visibleComponentJob.status}`}</strong>
+                      {visibleComponentJob.targetVersion && <span>{`Target ${visibleComponentJob.targetVersion}`}</span>}
+                      {visibleComponentJob.message && <span>{visibleComponentJob.message}</span>}
+                    </div>
+                    {maintenanceStepsView.map((row) => {
+                      const progress = visibleComponentJob.progress;
+                      const showProgress = row.id === "downloading" && row.state !== "pending" && Boolean(progress) && ((progress?.receivedBytes || 0) > 0 || (progress?.totalBytes || 0) > 0);
+                      const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.receivedBytes / progress.totalBytes) * 100)) : null;
+                      return <div className={`components-step ${row.state}`} key={row.id}>
+                        <div className="components-step-line">
+                          <span className="components-step-name">{row.label}</span>
+                          <span className={`components-step-state ${row.state}`}>{maintenanceStepStateLabels[row.state]}</span>
+                          <span className="components-step-times">{row.startedAt ? `Started ${formatComponentClock(row.startedAt)}` : "Not started"}{row.finishedAt ? ` · Finished ${formatComponentClock(row.finishedAt)}` : ""}</span>
+                        </div>
+                        {row.message && <span className="components-step-message">{row.message}</span>}
+                        {showProgress && <div className={`components-progress ${percent === null ? "indeterminate" : ""}`}>
+                          <div className="components-progress-track">
+                            <span className="components-progress-fill" style={percent === null ? undefined : { width: `${percent}%` }} />
+                          </div>
+                          <span className="components-progress-text">{`${formatMegabytes(progress?.receivedBytes || 0)} / ${progress && progress.totalBytes > 0 ? formatMegabytes(progress.totalBytes) : "unknown"}${percent === null ? "" : ` · ${percent}%`}`}</span>
+                        </div>}
+                      </div>;
+                    })}
                   </div>}
-                  {webComponentJob && <ComponentJobStatus job={webComponentJob} />}
-                </div>
-                <div className="settings-row components-row">
-                  <div>
-                    <strong>Online IDE clients</strong>
-                    {components.clients.length === 0 ? <span>No online Ark Code IDE client reported to this service in the last 60 seconds.</span> : <div className="components-clients">{components.clients.map((client) => <div className="components-client" key={client.id}><span><code>{client.id}</code> · {client.version}</span><span>requires {formatServiceApiRange(client.requiresServiceApi)}</span><span className={`components-badge ${client.requiresServiceApi.includes(components.service.serviceApi) ? "compatible" : "incompatible"}`}>{client.requiresServiceApi.includes(components.service.serviceApi) ? "Compatible" : "Incompatible"}</span><span>Last seen {formatComponentTimestamp(client.lastSeen)}</span></div>)}</div>}
-                    <span className="components-note">IDE updates start from the IDE menu.</span>
-                  </div>
+                  {visibleComponentJob?.status === "ready" && (readyDismissed ? <div className="components-job components-ready-summary">
+                    <strong>{`Version ${visibleComponentJob.targetVersion || "the new release"} is installed and waits for a restart.`}</strong>
+                    <span>The running service still serves the previous version.</span>
+                    <button type="button" className="secondary-button" onClick={() => setReadyDismissed(false)}>Review restart</button>
+                  </div> : <div className="components-ready">
+                    <strong>{`Ready to restart${visibleComponentJob.targetVersion ? `: ${visibleComponentJob.targetVersion}` : ""}`}</strong>
+                    <p className="components-ready-warning">Restarting the agent service ends every running session and terminal served by it.</p>
+                    <label className="components-ready-ack"><input type="checkbox" checked={restartAcknowledged} onChange={(event) => setRestartAcknowledged(event.target.checked)} /><span>I understand the restart ends running sessions and terminals.</span></label>
+                    {restartPhase === "failed" && <div className="components-failure">
+                      <strong>Restart did not complete</strong>
+                      <span className="components-job-error">{restartError}</span>
+                      {visibleComponentJob.logPath && <span>Log <code>{visibleComponentJob.logPath}</code></span>}
+                      <span className="components-note">{`Run ${commandPrefix ? `${commandPrefix} status` : "arkcode status"} to inspect the service, or reload this page after the service answers.`}</span>
+                    </div>}
+                    <div className="components-ready-actions">
+                      {restartPhase === "counting" ? <>
+                        <button type="button" className="primary-button components-countdown" disabled>{`Restarting in ${restartCountdown} s`}</button>
+                        <button type="button" className="secondary-button" onClick={cancelRestartCountdown}>Cancel countdown</button>
+                      </> : restartPhase === "restarting" ? <span className="components-ready-restart"><LoaderCircle size={14} />{`Waiting for version ${visibleComponentJob.targetVersion || "the new release"} on /api/health`}</span> : <>
+                        <button type="button" className="secondary-button" onClick={() => setReadyDismissed(true)}>Later</button>
+                        <button type="button" className="primary-button" disabled={!restartAcknowledged || componentBusy !== ""} onClick={startRestartCountdown}>Restart now</button>
+                        <button type="button" className="secondary-button" disabled={componentBusy !== ""} onClick={() => void cancelComponentJob(visibleComponentJob)}>{componentBusy === "cancel" ? <LoaderCircle size={13} /> : null}Cancel update</button>
+                      </>}
+                    </div>
+                  </div>)}
+                  {failedStepJob && <div className="components-failure">
+                    <strong>{failedStepJob.status === "rolled-back" ? "Update failed, the previous version stays in service" : "Update failed"}</strong>
+                    <span>{`Failed step: ${failedComponentStepLabel(failedStepJob)}`}</span>
+                    {failedStepJob.error && <span className="components-job-error">{failedStepJob.error}</span>}
+                    {failedStepJob.logPath && <span>Log <code>{failedStepJob.logPath}</code></span>}
+                    <div className="components-failure-actions">
+                      <button type="button" className="primary-button" disabled={componentBusy !== "" || !components.installed} onClick={() => void runComponentAction(failedStepJob.action === "rollback" ? "rollback" : "update")}>{componentBusy === "update" || componentBusy === "rollback" ? <LoaderCircle size={13} /> : <RotateCcw size={13} />}Try again</button>
+                    </div>
+                  </div>}
                 </div>
               </div>
             </>}
           </section>
           {!release && <div className="settings-inline-loading">{releaseChecking ? <><LoaderCircle size={16} />Loading release information</> : <button type="button" className="secondary-button" onClick={() => void loadReleaseInfo()}>Load release information</button>}</div>}
           {release && <section className="settings-section pi-core-section">
-            <div className="settings-section-title"><PackageOpen size={17} /><div><h3>Ark Code installation</h3><p>Ark Code, its bundled pi core package, and the paths and commands used by this service.</p></div></div>
+            <div className="settings-section-title"><PackageOpen size={17} /><div><h3>Installation</h3><p>Ark Code, its bundled pi core package, and the paths and commands used by this service. These values describe the installation and do not affect component updates.</p></div></div>
             <div className="pi-core-details"><div><span>Ark Code version</span><strong>{release.version}</strong></div><div><span>Bundled pi core</span><strong>{release.coreVersion}</strong></div><div><span>Install mode</span><strong>{release.installedRelease ? `Release · ${release.channel}` : "Development checkout"}</strong></div>{release.latestVersion && <div><span>Latest release</span><strong>{release.latestVersion}</strong></div>}{release.previousVersion && <div><span>Previous release</span><strong>{release.previousVersion}</strong></div>}<div className="path"><span>Install path</span><code>{release.installPath}</code></div><div className="path"><span>Data path</span><code>{release.dataDir}</code></div><div className="path"><span>Ark Code agent data</span><code>{release.agentDir}</code></div><div className="path"><span>Pi core package</span><code>{release.corePath}</code></div></div>
             <div className="maintenance-commands"><span>Service management commands</span>{Object.entries(release.commands).map(([name, command]) => <div key={name}><strong>{name}</strong><code>{command}</code></div>)}</div>
           </section>}

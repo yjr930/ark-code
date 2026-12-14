@@ -14,12 +14,12 @@
 
 ### 1.1 目标
 
-- 把 Ark Code 的发布单位从单一 IDE 快照拆成 `agent-service`、`agent-web` 与 `ide` 三个组件，各组件拥有独立的归档产物与独立的更新入口。
+- 把 Ark Code 的发布单位从单一 IDE 快照拆成 `agent-service`、`agent-web` 与 `ide` 三个组件，各组件拥有独立的归档产物；`agent-service` 与 `ide` 各有独立的更新入口，`agent-web` 的产物随 `agent-service` 发布。
 - IDE 版本与服务版本各自独立递增，版本号与阶段划分见 `docs/standard/README.md`。
 - 允许只更新其中一个组件，并在更新前后用 manifest 与 `serviceApi` 判断兼容性。
 - 为各组件建立自举更新入口，使被替换的负载不执行自身的文件系统切换。
 - 让更新过程可恢复：切换前记录待提交事务，启动失败时回到上一版本，失败版本与日志保留。
-- 为维护界面提供 agent service、agent web 与在线 IDE 客户端的版本与兼容性信息，并提供 agent service 与 agent web 的更新与回滚操作；IDE 的更新操作位于 IDE 内，由 IDE 菜单与桌面启动器执行。
+- 为维护界面提供 agent service、随其发布的 agent web 产物与在线 IDE 客户端的版本与兼容性信息，并提供 agent service 的更新、重启与回滚操作；IDE 的更新操作位于 IDE 内，由 IDE 菜单与桌面启动器执行。
 - 保持源码检出模式可用，现有启动脚本与开发启动器在迁移后仍有明确职责。
 
 ### 1.2 非目标
@@ -46,7 +46,7 @@
 | 组件 | 清单名 | 代码范围 | 产物 | 运行位置 | 更新触发 |
 |---|---|---|---|---|---|
 | agent service | `agent-service` | `app/packages/agent-service` 运行时与 `app/bin/arkcode.mjs` 服务命令 | 平台相关的服务归档 | 按机器单实例运行的服务进程，数据目录 `ARKCODE_HOME` | Web 维护页、`arkcode update service` |
-| agent web | `agent-web` | `app/packages/agents-web` 的 Vite 构建产物 | 平台无关的静态资源归档 | 由服务同源托管 | Web 维护页、`arkcode update web` |
+| agent web | `agent-web` | `app/packages/agents-web` 的 Vite 构建产物 | 平台无关的静态资源归档 | 由服务同源托管 | 随 `agent-service` 的更新事务切换 |
 | IDE | `ide` | `app` 根包与 `app/packages/agents` 等 Theia 扩展，启动器位于 `app/scripts/arkcode-dev/arkcode.mjs` | 自包含的 Theia 应用归档，包含运行所需内容（`lib/`、`package.json`、`plugins/`）与生产 `node_modules/`（含固定的 Electron 运行时），以及 `RELEASE.json` | 桌面进程，快照位于 `<ide-root>/versions/<version>` | IDE 菜单、桌面启动器 `update ide` |
 
 ### 2.2 依赖方向
@@ -67,7 +67,7 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
 |---|---|---|---|
 | 会话状态、终端状态、模型调用与工作区状态 | 拥有 | 通过接口使用 | 通过接口使用 |
 | 静态资源的解析与缓存头 | 拥有 | 产物提供方 | 无 |
-| 服务与 Web 的更新操作 | 提供管理接口 | 维护页触发 | 无 |
+| 服务的更新、重启与回滚操作 | 提供管理接口 | 维护页触发 | 无 |
 | IDE 自身的更新操作 | 提供 `serviceApi` 与版本信息 | 显示在线 IDE 版本 | 菜单触发、启动器执行 |
 | 数据目录 | `ARKCODE_HOME` | 无 | `versions/` 与工作区文件 |
 
@@ -258,7 +258,7 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
 |---|---|---|---|
 | 服务更新 | 已安装 Web 的 `requires.serviceApi` | 候选 `provides.serviceApi` 属于该数组 | 拒绝更新，给出 Web 版本与目标 `serviceApi` |
 | 服务更新 | 在线 IDE 客户端的 `requires.serviceApi` | 候选 `provides.serviceApi` 属于每个客户端的数组 | 拒绝更新，列出客户端版本与最后活动时间 |
-| Web 更新 | 运行中服务的 `provides.serviceApi` | 候选 `requires.serviceApi` 包含该整数 | 拒绝更新，提示先更新服务 |
+| 服务更新携带 Web 载荷 | 目标服务的 `provides.serviceApi` | 候选 Web 的 `requires.serviceApi` 包含该整数 | 拒绝更新，提示先更新服务 |
 | IDE 更新 | 可达服务的 `provides.serviceApi`，或 `install.json` 指向的已安装服务 | 候选 `requires.serviceApi` 包含该整数 | 拒绝更新，提示先更新服务或启动服务 |
 | 服务回滚 | 已安装 Web 与在线 IDE | 目标版本的 `serviceApi` 同时满足已安装 Web 与在线 IDE 的兼容性要求 | 拒绝回滚并说明不兼容的组件 |
 
@@ -272,7 +272,7 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
 | 阶段 | 服务 `serviceApi` | Web `requires` | IDE `requires` | 允许的更新 |
 |---|---|---|---|---|
 | 过渡前 | 1 | `[1]` | `[1]` | 常规更新 |
-| 客户端先行 | 1 | `[1, 2]` | `[1, 2]` | Web 与 IDE 可以单独更新 |
+| 客户端先行 | 1 | `[1, 2]` | `[1, 2]` | IDE 可以单独更新，Web 随下一次服务更新切换 |
 | 服务切换 | 2 | `[1, 2]` | `[1, 2]` | 服务可以更新，客户端继续工作 |
 | 清理旧值 | 2 | `[2]` | `[2]` | 下一个 MINOR 周期移除对 1 的支持 |
 
@@ -305,8 +305,10 @@ agent web ──HTTP/WS + serviceApi──> agent service <──HTTP/WS + servi
     platform.mjs             # 稳定发布辅助模块
   components.json            # 服务与 Web 的安装注册表
   update.lock                # 单任务更新锁
+  restart.lock               # 重启接管的锁
   run/
     control.token            # 本机管理令牌（0600）
+    restart.json             # 接管握手记录
     jobs/
       <jobId>.json           # 更新任务记录
   logs/
@@ -334,8 +336,10 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | `bin/arkcode.mjs` | `arkcode install` 或安装器 | 用户、IDE、更新器 | 跨版本保留 |
 | `bin/platform.mjs` | `arkcode install` 或安装器 | 引导命令 | 跨版本保留 |
 | `components.json` | 安装器或更新器 | 引导命令、服务、维护页、更新器 | 每次事务更新 |
-| `update.lock` | 更新器 | 更新器 | 任务期间存在 |
-| `run/control.token` | 已安装模式的服务启动 | 引导命令、更新器 | 每次服务启动重建；权限 0600 |
+| `update.lock` | 更新器 | 更新器 | 安装步骤期间存在 |
+| `restart.lock` | 接管进程 | 接管进程 | 重启步骤期间存在 |
+| `run/control.token` | 已安装模式的服务启动 | 引导命令、更新器、接管进程 | 每次服务启动重建；权限 0600 |
+| `run/restart.json` | 接管进程 | 服务、接管进程 | 接管期间存在，接管结束时删除 |
 | `run/jobs/<jobId>.json` | 更新器 | 服务、维护页 | 保留最近任务 |
 | `logs/update-<jobId>.log` | 更新器 | 维护页、用户 | 保留最近任务 |
 | `releases/agent-service/<version>` | 安装器或更新器 | 引导命令 | 保留当前与上一版本 |
@@ -404,7 +408,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | 组件 | 稳定入口 | 读取 | 负责 | 不负责 |
 |---|---|---|---|---|
 | `agent-service` | `<prefix>/bin/arkcode.mjs` 与 `<prefix>/bin/platform.mjs` | `components.json`、`config.json`、`run/arkcode.json` | 启动、停止、状态、日志、更新、回滚 | 会话、终端、模型调用 |
-| `agent-web` | 服务的资源解析器与 `POST /api/components/agents-web/reload` | `components.json`、`RELEASE.json` | 解析 Web 目录、切换内存中的 Web 根目录、广播事件 | 下载、校验、写注册表 |
+| `agent-web` | 服务的资源解析器与 `components.json` 的 `agent-web` 条目 | `components.json`、`RELEASE.json` | 解析 Web 目录、按注册表条目加载 Web 根目录 | 下载、校验、写注册表 |
 | `ide` | 启动脚本与 `<ide-root>/app/scripts/arkcode-dev/arkcode.mjs` | `versions/index.json`、`versions/running.json`、`install.json` | 下载、校验、暂存、角色切换、重启 | 会话、工作区数据 |
 
 - 被替换的负载不执行自身的文件系统切换：服务进程不移动自己的目录，Web 产物不写注册表，Electron 进程不暂存或切换版本目录。
@@ -420,7 +424,10 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | `arkcode install --prefix <path>` | 服务 CLI | 创建安装目录、复制 `app/bin/arkcode.mjs` 与 `app/bin/platform.mjs` 到 `<prefix>/bin/`、写入 `install.json` | `提案`，用于首次安装 |
 | `arkcode release <service\|web\|ide> [--from <releaseDir>] [--feed <dir>]` | 服务 CLI | 生成一个组件的本地归档并合并本地更新源 | 只写本地产物，不创建 tag 与 GitHub Release |
 | `arkcode build` | 服务 CLI | 构建 Web 与服务产物 | 现有行为（`app/bin/arkcode.mjs:421`） |
-| `arkcode update service\|web [--to <version>]` | 服务 CLI | 触发指定组件的更新 | 服务与 Web 使用同一套任务接口 |
+| `arkcode update service\|web [--to <version>]` | 服务 CLI | 触发指定组件的更新 | 服务更新默认执行安装与重启两个步骤，`--no-restart` 只执行安装 |
+| `arkcode update service --check [--json]` | 服务 CLI | 查询更新源并报告候选版本 | 不建任务，不写注册表 |
+| `arkcode update service --cancel --job <jobId>` | 服务 CLI | 清空 `pending` 并把任务标记为 `cancelled` | 只适用于 `ready` 状态的任务 |
+| `arkcode restart` | 服务 CLI | 解析遗留的 `pending` 事务并重启服务 | 切换动作与接管进程相同 |
 | `arkcode rollback service\|web [--to <version>]` | 服务 CLI | 回滚指定组件 | 目标缺省为 `previous` |
 | `arkcode.mjs update ide [--to <version>] [--check]` | 桌面启动器 | 更新 IDE 快照并重启 | `--check` 只报告可用版本 |
 | `arkcode.mjs update ide --rollback` | 桌面启动器 | 交换 `latest` 与 `backup` 并重启 | 等价于现有的 `rollback` 语义 |
@@ -482,8 +489,8 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 | 组件 | 稳定入口 | 更新执行者 | 切换动作 |
 |---|---|---|---|
-| `agent-service` | `<prefix>/bin/arkcode.mjs` | 分离的更新器进程 | 停止旧服务、启动新服务 |
-| `agent-web` | 服务的资源解析器与 reload 路由 | 分离的更新器进程 | 交换内存中的 Web 根目录 |
+| `agent-service` | `<prefix>/bin/arkcode.mjs` | 分离的更新器进程（安装）与接管进程（重启） | 写入 `pending`、停止旧服务、启动新服务 |
+| `agent-web` | 服务的资源解析器与 `components.json` 的 `agent-web` 条目 | 服务更新任务 | 在同一个 `pending` 事务里改写 Web 条目，服务启动时加载新的 Web 根目录 |
 | `ide` | 启动脚本与桌面启动器 | 桌面启动器进程 | 切换 `versions/index.json` 角色并重启 |
 
 - 服务与 Web 的更新任务由稳定入口创建，任务记录写入 `<prefix>/run/jobs/<jobId>.json`，日志写入 `<prefix>/logs/update-<jobId>.log`；IDE 更新由启动器记录任务状态与日志路径。
@@ -493,9 +500,9 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 - 锁的持有进程不存在或锁文件早于 2 小时时视为过期，更新器可以删除并重新获取。
 - 同一时间只允许一个服务或 Web 更新任务，第二个任务以 “Another Ark Code component update is running” 拒绝。
 - IDE 更新使用独立的 `<ide-root>/versions/update.lock`，启动前检查 `<prefix>/update.lock`，服务或 Web 更新进行中时提示等待。
-- 注册表的 `pending` 在切换前写入，提交或回退后清空。
+- 注册表的 `pending` 在安装步骤结束时写入，提交、取消或回退后清空。
 - 服务与 Web 的版本字符串在拼接路径前按 SemVer 校验，发布目录必须位于 `releases/<component>/` 下；IDE 版本目录必须位于 `<ide-root>/versions/` 下。
-- 任务结束时更新任务记录的 `status`、`phase`、`error` 与 `finishedAt`，并释放锁。
+- 任务在安装步骤结束时写为 `status: ready` 与 `restartRequired: true`，更新器随即释放 `update.lock`；重启步骤由 `<prefix>/restart.lock` 保证同一时间只有一个接管进程。
 
 | 阶段 | 含义 | 注册表状态 | 失败动作 |
 |---|---|---|---|
@@ -504,94 +511,131 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | `verifying` | 校验哈希与清单 | 无变化 | 删除候选并结束任务 |
 | `staging` | 解压到临时目录并校验 | 无变化 | 删除暂存目录并结束任务 |
 | `validating` | 检查必需文件与原生模块 | 无变化 | 删除候选目录并结束任务 |
-| `switching` | 写入 `pending` 并停止旧进程 | `pending` 已写入 | 恢复旧进程并回退注册表 |
+| `ready` | 安装步骤结束，等待重启 | `pending` 已写入 | 无 |
+| `switching` | 停止旧服务并启动目标版本 | `pending` 已写入 | 启动 `rollbackPath` 并把任务标记为 `rolled-back` |
 | `health-check` | 启动新版本并轮询健康检查 | `pending` 已写入 | 停止新进程、恢复旧版本 |
 | `committed` | 提交注册表并清空 `pending` | `current` 指向新版本 | 无 |
 | `rolled-back` | 回退到 `previous` | `current` 指向旧版本 | 无 |
 | `failed` | 记录失败版本与日志 | `pending` 清空，`failed` 写入 | 无 |
 
-- Web 更新在 `switching` 阶段只写入 `pending`，服务进程保持运行。
-- IDE 更新在服务或 Web 更新完成后执行，兼容性检查读取注册表的最新已提交版本。
+- 更新器以 `--until install` 运行时停在 `validating` 之后的 `ready` 阶段，不进入 `switching`；服务在整段时间内继续运行。
+- 更新器以 `--until all` 运行时连续执行 `switching` 与 `health-check`，供操作者命令行使用。
+- IDE 更新在服务更新完成后执行，兼容性检查读取注册表的最新已提交版本。
 
 ### 7.2 服务自举更新
 
-- 服务更新会短暂中断所有客户端连接，Web 与 IDE 在健康检查通过后重连；更新器在提交注册表后才报告成功。
+- `现状`：服务更新分两个步骤执行，安装步骤下载、校验与暂存发布内容并写入 `pending` 事务，服务在这段时间内继续提供当前版本与当前 Web 根目录；重启步骤停止旧服务、启动目标版本并通过健康检查后提交注册表。
+- 安装步骤由分离的更新器进程执行，重启步骤由接管进程执行；服务进程既不自行启动新进程，也不在接管进程存活之前结束自身。
+- 安装步骤结束后任务停在 `status: ready`，`pending` 事务承载服务载荷与可选的 `webPayload`，两者在同一个事务里提交。
 
-1. 触发入口为 `POST /api/components/agent-service/update` 或 `arkcode update service [--to <version>]`，请求体可带 `{ "version": "0.5.1", "allowPrerelease": false }`。
-2. 服务校验调用方持有管理令牌或已认证的维护页会话，随后创建任务记录，返回 `202` 与 `{ jobId, logPath, targetVersion }`；管理令牌只接受回环地址的请求。
-3. 服务运行时由服务以分离进程启动更新器，更新器拥有自己的进程组，并在启动后校验自己不在服务进程树内；服务停止时由 CLI 直接启动更新器；命令为 `node <prefix>/bin/arkcode.mjs __update --job <jobId>`，环境变量包含以下变量（`ARKCODE_INSTALL_PREFIX`、`ARKCODE_HOME` 与 `ARKCODE_RELEASE_FEED`），命令行参数包含任务 ID。
-4. 更新器获取 `update.lock`，读取 `components.json`，确认当前版本与目标版本。
-5. 更新器解析更新源，选择大于当前版本、稳定、且 `provides.serviceApi` 被已安装 Web 与在线 IDE 客户端接受的最新版本。
-6. 更新器下载归档与 `SHA256SUMS` 到 `<prefix>/.tmp/<jobId>`，校验归档哈希与文件大小。
-7. 更新器解压到 `<prefix>/.tmp/<jobId>/payload`，校验 `RELEASE.json` 的 `component`、`version`、`platform`、`architecture` 与 `provides.serviceApi`。
-8. 更新器校验以下必需文件（`dist/index.js`、`package.json`、`node_modules/@earendil-works/pi-coding-agent/package.json`、`node_modules/node-pty`），并用宿主 Node 执行一次原生模块加载检查。
-9. 更新器把 payload 移动到 `releases/agent-service/<version>`，已存在同版本目录时先比较 `RELEASE.json` 并抽查必需文件，一致且齐全则复用，否则报错。
-10. 更新器写入 `components.json` 的 `pending`，记录目标版本、回退版本与上一版本；服务正在运行时调用 `POST /api/components/agent-service/shutdown` 请求优雅关闭，服务已停止时跳过该请求。
-11. 服务收到关闭请求后执行现有退出流程，释放会话、终端与 Fastify（`app/packages/agent-service/src/index.ts:477`）。
-12. 更新器等待旧进程退出最多 30 秒；超时后按服务 pid 结束服务进程树，Windows 上使用 `taskkill /PID <pid> /T /F`，更新器因位于独立进程组而继续运行。
-13. 更新器以目标版本启动新进程：`node <target>/dist/index.js`，工作目录为目标目录，环境变量包含 `ARKCODE_HOME` 与 `ARKCODE_INSTALL_PREFIX`，其余环境变量继承当前服务进程，标准输出与标准错误追加到 `<home>/logs/arkcode.log`。
-14. 更新器写入 `<home>/run/arkcode.json`，字段与现有状态文件一致（`app/bin/arkcode.mjs:318`）。
-15. 更新器按服务配置选择 `http` 或 `https`，每秒请求一次 `127.0.0.1:<port>` 的 `/api/health`，最多持续 30 秒，要求 HTTP 200、`status` 为 `ok`、`version` 等于目标版本、`serviceApi` 等于目标清单的 `provides.serviceApi`。
-16. 健康检查通过后，更新器提交注册表：`current` 指向目标版本，`previous` 指向回退版本，清空 `pending`，更新任务状态为 `succeeded`。
-17. 更新器释放 `update.lock` 并退出，服务 CLI 与维护页通过任务记录或日志读取结果。
+#### 安装步骤
 
-- 服务停止时，`arkcode update service` 直接创建任务记录并启动更新器，后续步骤与上述流程相同。
+1. 触发入口为 `POST /api/components/agent-service/update` 或 `arkcode update service --no-restart --wait`，请求体可带 `{ "version": "0.5.1", "allowPrerelease": false }`。
+2. 服务校验调用方持有管理令牌或已认证的维护页会话，创建任务记录，返回 `202` 与 `{ jobId, logPath, component, action }`；管理令牌只接受回环地址的请求。
+3. 服务以分离进程启动更新器，命令为 `arkcode.mjs __update --job <jobId> --until install`，环境变量包含 `ARKCODE_INSTALL_PREFIX`、`ARKCODE_HOME` 与 `ARKCODE_RELEASE_FEED`。
+4. 更新器获取 `<prefix>/update.lock`，读取 `components.json`，解析更新源并选择大于当前版本、稳定、且 `provides.serviceApi` 被已安装 Web 与在线 IDE 客户端接受的最新版本。
+5. 更新器下载归档与 `SHA256SUMS`，下载过程带有字节级进度回调，回调把进度写入任务记录的 `progress` 字段，写入频率限制为 500 ms 一次。
+6. 更新器校验归档哈希、文件大小与 `RELEASE.json` 的组件名、版本、平台、架构与 `provides.serviceApi`。
+7. 更新器解压到 `<prefix>/.tmp/<jobId>/payload`，校验必需文件与原生模块加载，再把服务载荷移动到 `releases/agent-service/<version>`。
+8. 更新源在同一版本下列出 `agent-web` 发布时，更新器暂存该版本的 Web 载荷；更新源没有列出该版本时，更新器要求已安装 Web 发布的 `requires.serviceApi` 包含目标的 `provides.serviceApi`。
+9. 更新器写入 `pending` 事务，记录服务载荷、可选的 `webPayload`、回退版本与上一版本。
+10. 更新器把任务写为 `status: ready` 与 `restartRequired: true`，释放 `update.lock`，删除 `.tmp/<jobId>` 并结束本次进程。
+11. 服务在整段安装时间内保持运行，继续提供当前版本与当前 Web 根目录，客户端连接不受影响。
 
-#### 失败恢复
+- `--until all` 保留给操作者命令行，更新器在同一个进程里完成安装与重启两个步骤，行为与单次运行一致。
+- 服务已停止时，`arkcode update service` 直接创建任务并启动更新器，安装步骤与上述流程相同。
 
-- 没有可用版本时，更新器释放 `update.lock`，报告当前已是最新版本，注册表保持不变。
-- 启动失败或健康检查超时时，更新器停止新进程，写入回退注册表，并以回退版本启动服务。
-- 注册表提交失败时，更新器停止新服务，按 `rollbackPath` 启动旧版本，任务状态写为 `rolled-back`，并保留日志。
-- 回退启动同样执行健康检查，通过后把任务状态写为 `rolled-back`，并把目标版本写入 `failed` 字段。
-- 回退启动失败时保留 `pending` 与日志，任务状态写为 `failed`，维护页显示失败原因与日志路径。
-- 服务启动时发现 `pending` 指向 `agent-service`，先按 `current` 启动并执行 30 秒健康检查。
-- `current` 健康检查通过时，清空 `pending` 并按 `current` 运行。
-- `current` 健康检查失败时，原子切换到 `pending.rollbackPath` 启动并执行同样的 30 秒健康检查；成功后把 `pending.targetVersion` 写入 `failed` 并清空 `pending`。
-- `current` 与 `rollbackPath` 都启动失败时，保留 `pending`、日志与错误信息，等待人工处理。
-- 失败版本目录保留在 `releases/agent-service/<version>`，供诊断与后续清理。
-- 更新过程不删除 `previous` 指向的目录。
+#### 重启步骤
+
+1. 触发入口为 `POST /api/components/agent-service/restart`，请求体为 `{ "jobId": "<jobId>" }`；操作者也可以运行 `arkcode restart`。
+2. 服务校验任务状态为 `ready`，并要求 `run/restart.json` 不存在；状态不符返回 `409`，任务不存在返回 `404`。
+3. 服务以分离进程启动 `arkcode.mjs __switch --job <jobId>`。
+4. 服务在最多 5 秒内轮询 `run/restart.json`，只有记录中的任务号与请求一致且记录中的进程存活时才接受该接管记录。
+5. 握手成功后服务返回 `202`，随后通过现有的优雅退出流程结束自身进程。
+6. 握手的 5 秒窗口内没有出现有效接管记录时，服务结束接管进程并返回 `503`，服务继续运行。
+
+- `arkcode restart` 先停止服务，再由启动流程解析 `pending` 事务，切换动作与接管进程相同。
+
+#### 接管进程的切换动作
+
+1. `__switch` 获取 `<prefix>/restart.lock`，把自身进程号写入 `run/restart.json`。
+2. 接管进程用管理令牌请求 `POST /api/components/agent-service/shutdown` 停止旧服务，并等待旧进程退出。
+3. 接管进程以 `pending` 的 Web 根目录启动目标版本，工作目录为目标发布目录。
+4. 接管进程每秒请求一次 `/api/health`，要求 HTTP 200、`status` 为 `ok`、`version` 等于目标版本、`serviceApi` 等于目标清单的 `provides.serviceApi`。
+5. 健康检查通过后，接管进程提交注册表：`current` 指向目标版本，`previous` 指向回退版本，`pending` 带有 `webPayload` 时同时提交 Web 条目，随后清空 `pending`，任务标记为 `succeeded`。
+6. 健康检查不通过时，接管进程启动 `rollbackPath` 并对其执行同样的健康检查，通过后把任务标记为 `rolled-back`。
+7. 回退版本启动失败时，接管进程保留 `pending` 与日志，并把任务标记为 `failed`。
+
+- 服务进程自身不启动新进程，在接管进程确认存活之前保持运行，因此接管失败时留下的是运行中的服务与可恢复的 `pending` 事务。
+- 接管进程结束时删除 `run/restart.json` 并释放 `restart.lock`。
+
+#### 启动恢复
+
+- `arkcode start` 与 `arkcode serve` 在提供服务之前解析遗留的 `pending` 事务。
+- 目标版本可用时，启动命令启动目标版本、执行健康检查并在通过后提交注册表。
+- 目标版本不可用时，启动命令启动 `rollbackPath` 并把失败版本写入 `failed`，随后清空 `pending`。
+- 已经运行的服务报告的版本等于 `pending.targetVersion` 时，启动命令直接提交注册表，不再启动第二个进程。
+- `arkcode start` 在解析失败时保留 `pending`、任务记录与日志，并按注册表的 `current` 启动。
+- `arkcode serve` 在回退版本的健康检查也不通过时保留 `pending` 与日志，等待人工处理。
+
+#### 取消
+
+- `POST /api/components/agent-service/cancel` 执行 `arkcode update service --cancel --job <jobId>`。
+- 该命令清空 `pending` 并把任务标记为 `cancelled`，服务与 Web 的注册表条目保持原值，运行中的服务继续提供当前版本。
+- 只有 `ready` 状态的任务可以取消；其他状态返回 `409` 与 CLI 的错误消息，`pending` 保持原样。
 
 #### 回滚
 
-- `arkcode rollback service [--to <version>]` 或 `POST /api/components/agent-service/rollback` 使用同一事务模型，目标缺省为 `previous`，`previous` 为空时返回错误。
+- `arkcode rollback service --no-restart --wait` 或 `POST /api/components/agent-service/rollback` 使用同一套两步流程，目标缺省为 `previous`，`previous` 为空时返回错误。
 - 回滚前校验目标版本的 `RELEASE.json`、必需文件与 `provides.serviceApi` 对已安装 Web 与在线 IDE 的兼容性，指定版本必须存在于 `releases/agent-service/`。
 - 回滚成功后，原当前版本成为新的 `previous`，注册表的 `failed` 清空。
-- 回滚同样执行健康检查与失败恢复。
-
-### 7.3 Web 自举更新
-
-- HTTP 路由沿用包目录名 `agents-web`，CLI 组件名为 `web`，注册表与清单中的组件名为 `agent-web`。
-
-1. 触发入口为 `POST /api/components/agents-web/update` 或 `arkcode update web [--to <version>]`。
-2. Web 更新要求服务正在运行；服务停止时命令返回错误并提示先启动服务。
-3. 服务创建任务并启动更新器，更新器获取 `update.lock`。
-4. 更新器解析更新源，选择大于当前版本、稳定、且 `requires.serviceApi` 包含运行中服务 `provides.serviceApi` 的最新 Web 版本。
-5. 更新器下载归档与 `SHA256SUMS`，校验哈希、`RELEASE.json` 的组件名、版本、`platform: "any"`、`architecture: "any"` 与 `requires.serviceApi`。
-6. 更新器解压归档到 `<prefix>/.tmp/<jobId>/payload`，校验其中包含 `index.html`、`assets/` 与 `RELEASE.json`，并把 payload 移动到 `releases/agents-web/<version>`。
-7. 更新器写入 `components.json` 的 `pending`，记录目标 Web 版本与回退版本。
-8. 更新器调用 `POST /api/components/agents-web/reload`，请求体为 `{ "version": "<version>" }`，请求头携带管理令牌。
-9. 服务校验版本字符串符合 SemVer、目录位于 `releases/agents-web/` 下、目录存在 `index.html`，校验 `RELEASE.json` 的组件名与版本与请求一致，把内存中的 Web 根目录切换到目标目录，返回 `{ version, previousVersion }`。
-10. 服务向 `GET /api/components/events` 的订阅者广播 `components-changed` 事件，并通过现有 WebSocket 通道通知已连接的 IDE 客户端，事件数据包含服务与 Web 版本。
-11. 更新器提交注册表，`current` 指向新 Web 版本，`previous` 指向旧版本，清空 `pending`，任务状态写为 `succeeded`。
-12. 更新器释放锁并退出，维护页显示新版本并提示刷新页面。
-
-- `现状`：`webDist` 是模块加载时计算的常量（`app/packages/agent-service/src/index.ts:446`），实现 reload 时需要改为可变的当前 Web 根目录，并由资源处理函数在每次请求时读取。
-- Web 更新与回滚都不重启服务进程，服务只替换内存中的 Web 根目录。
-- 该方案选择内存指针切换，保留 `ARKCODE_WEB_DIR` 作为源码模式的覆盖，服务重启切换作为回退手段。
+- 回滚同样走安装步骤与重启步骤，失败处理与更新相同。
 
 #### 失败恢复
 
-- 下载、校验或暂存失败时，注册表保持原值，任务状态写为 `failed`，旧 Web 继续提供服务。
-- reload 失败时，更新器以旧版本再次调用 reload，确认旧目录仍然可用，然后清空 `pending` 并把任务状态写为 `rolled-back`。
-- reload 成功但注册表提交失败时，服务下一次启动按 `components.json` 的 `current` 解析 Web 根目录，回退到旧版本。
-- 提交失败期间，服务内存中的 Web 根目录为新版本，注册表为旧版本；维护页显示待提交状态并允许重试提交。
-- 服务启动时发现 `pending` 指向 Web 组件，按 `current` 解析 Web 根目录并清空 `pending`。
+- 下载、校验或暂存失败时，注册表保持不变，任务标记为 `failed`，服务继续提供当前版本。
+- 服务启动失败或健康检查超时时，接管进程启动回退版本，回退版本通过健康检查后把任务标记为 `rolled-back`。
+- 回退版本启动失败时保留 `pending` 与日志，任务标记为 `failed`，维护页显示失败原因与日志路径。
+- 失败版本目录保留在 `releases/agent-service/<version>`，供诊断与后续清理。
+- 更新过程不删除 `previous` 指向的目录，也不删除当前正在运行的目录。
 
-#### 回滚
+#### 任务记录字段
 
-- `arkcode rollback web [--to <version>]` 或 `POST /api/components/agents-web/rollback` 选择 `previous` 或指定版本，`previous` 为空且未指定版本时返回错误，指定版本必须存在于 `releases/agents-web/`。
-- 回滚调用 reload 切换内存中的 Web 根目录，提交注册表，清空 `failed` 并广播事件。
-- 回滚不重启服务，客户端按事件提示刷新页面。
+| 字段 | 取值 | 说明 |
+|---|---|---|
+| `status` | `queued`、`running`、`ready`、`succeeded`、`rolled-back`、`failed`、`cancelled` | 任务整体状态，`ready` 表示安装完成并等待重启 |
+| `phase` | 7.1 阶段表中的阶段名 | 当前阶段 |
+| `progress` | `receivedBytes`、`totalBytes` | 下载进度，写入频率限制为 500 ms 一次 |
+| `steps` | 每个阶段的 `startedAt`，可选的 `finishedAt` 与 `message` | 分阶段的时间与说明，供维护页显示步骤表 |
+| `restartRequired` | 布尔值 | 安装步骤结束后为 `true`，重启开始后为 `false` |
+| `targetVersion` | 字符串 | 目标版本 |
+| `message` | 字符串 | 面向用户的进度说明 |
+| `error` | 字符串 | 失败原因 |
+| `logPath` | 字符串 | 任务日志路径 |
+
+- 任务记录写入 `<prefix>/run/jobs/<jobId>.json`；`queued`、`running` 与 `ready` 状态的任务阻止新的安装任务。
+- 服务每秒读取一次 `run/jobs/` 下任务文件的修改时间与大小，任务文件变化时向 `GET /api/components/events` 的订阅者广播 `job-changed`，事件数据为任务记录。
+- 注册表在其他进程里变化时，服务广播 `components-changed`。
+
+#### 面向 Agent 的内置技能
+
+- `skills/arkcode-service-update/SKILL.md` 随服务发布进入服务发布目录的 `skills/`，服务把它作为内置技能加载。
+- 该技能把同样的两个步骤教给 Agent 会话：安装步骤使用 `arkcode update service --to <version> --no-restart --wait`，重启步骤使用 `arkcode restart`，并给出与安装方式对应的命令前缀（PATH 上的 `arkcode`、`node <prefix>/bin/arkcode.mjs`、源码检出的 `node app/bin/arkcode.mjs`）。
+- 技能声明两条规则：不得用 `kill`、`pkill`、`killall`、`taskkill`、`Stop-Process` 或容器命令结束服务进程；不得自行启动第二个服务进程。
+- 服务由外部服务管理器托管时，技能要求 Agent 只执行安装步骤，并把重启交给管理器，命令为 `systemctl --user restart arkcode`、`launchctl kickstart -k gui/$(id -u)/<label>` 或 `docker restart <container>`。
+- 技能要求 Agent 在重启前取得用户确认，并说明重启会结束所有运行中的会话，包括当前会话。
+
+### 7.3 Web 产物的切换
+
+- `现状`：Web 产物随 `agent-service` 发布，同一个版本的更新源同时列出 `agent-service` 与 `agent-web` 两个归档。
+- Web 的注册表条目在服务更新的同一个 `pending` 事务里切换：安装步骤暂存 Web 载荷，接管进程以 `pending` 的 Web 根目录启动目标版本，提交时同时改写两个组件的条目。
+- 更新源列出的 Web 版本不高于已安装版本时，更新器不暂存 Web 载荷，改用已安装 Web 的 `requires.serviceApi` 做兼容性判断。
+- 更新源没有为服务版本列出 Web 归档时，已安装 Web 继续提供服务，其 `requires.serviceApi` 必须包含目标的 `provides.serviceApi`。
+- 注册表的 `agent-web` 条目缺少版本或当前目录时，安装步骤报错并结束任务。
+- 回滚服务时按同一规则暂存回退版本的 Web 载荷，两个组件回到回退版本的组合。
+- Web 产物没有独立的更新路由：`POST /api/components/agents-web/update`、`POST /api/components/agents-web/rollback` 与 `POST /api/components/agents-web/reload` 已移除。
+- Web 与服务在同一个事务里切换，服务端不再需要单独切换 Web 根目录的接口。
+- 失败处理与 7.2 相同：健康检查不通过时两个条目都不提交，回退版本启动失败时 `pending` 保留。
 
 #### 客户端加载与兼容性界面
 
@@ -638,20 +682,20 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | 服务 PATCH，`serviceApi` 不变 | `0.5.0` → `0.5.1` | 不变 | 不变 | 目标 `provides` 属于已装 Web 与在线 IDE 的 `requires` | 服务重启，Web 与 IDE 重连，页面无需刷新 |
 | 服务 MINOR 兼容，`serviceApi` 不变 | `0.5.1` → `0.6.0` | 不变 | 不变 | 同上 | 同上 |
 | 服务 MINOR 破坏，api 1 → 2 | `0.6.0` → `0.7.0` | 已装 Web 支持 `[1, 2]` | 在线 IDE 支持 `[1, 2]` | 已装 Web 与在线 IDE 都满足 | 服务重启，Web 刷新，IDE 重连 |
-| Web PATCH 或 MINOR | 不变 | `0.5.0` → `0.5.1` | 不变 | 候选 `requires` 含运行中 `serviceApi` | reload，广播事件，页面刷新 |
+| Web 产物随服务更新 | 不变 | `0.5.0` → `0.5.1` | 不变 | 更新源在该服务版本下列出 Web 归档，或已装 Web 的 `requires` 含目标 `serviceApi` | 同一个 `pending` 事务提交两个条目，重启后页面刷新 |
 | IDE PATCH 或 MINOR | 不变 | 不变 | `0.5.0` → `0.5.1` | 候选 `requires` 含可达 `serviceApi` | IDE 重启，会话保留 |
-| 协调破坏性变更 | 最后更新 | 先更新 | 先更新 | 按 7.6 的顺序 | 见 7.6 |
-| 不兼容的 Web 更新 | 不变 | 候选要求 api 2 | 不变 | 服务提供 api 1 | 拒绝更新并提示先更新服务 |
+| 协调破坏性变更 | 最后更新 | 随服务更新 | 先更新 | 按 7.6 的顺序 | 见 7.6 |
+| 不兼容的 Web 载荷 | 目标提供 api 2 | 候选 Web 要求 api 1 | 不变 | 条件不满足 | 拒绝更新并提示先更新服务 |
 | 不兼容的服务更新 | 候选提供 api 2 | 已装 Web 只支持 `[1]` | 不变 | 条件不满足 | 拒绝更新并提示先更新 Web |
 | 不兼容的服务更新 | 候选提供 api 2 | 已装 Web 支持 `[1, 2]` | 在线 IDE 只支持 `[1]` | 条件不满足 | 拒绝更新并列出在线 IDE |
 
 ### 7.6 协调破坏性变更的顺序
 
-1. 发布同时支持 `[1, 2]` 的 Web 版本，更新 Web 并确认页面正常。
+1. 发布一个携带同时支持 `[1, 2]` 的 Web 产物的服务版本，该服务仍提供 api 1；安装后重启，Web 在同一个事务里切换。
 2. 发布同时支持 `[1, 2]` 的 IDE 版本，更新 IDE 并确认客户端重新连接。
-3. 发布 `provides.serviceApi = 2` 的服务版本，更新服务并确认健康检查与兼容性检查通过。
+3. 发布 `provides.serviceApi = 2` 的服务版本，安装并重启；此时已装 Web 与在线 IDE 都能接受 api 2，兼容性检查通过。
 4. 观察一个 MINOR 周期，确认在线 IDE 与已装 Web 都已升级。
-5. 发布只支持 `[2]` 的 Web 与 IDE 版本，随后服务可以在下一个 MINOR 版本移除对 api 1 的兼容代码。
+5. 发布只支持 `[2]` 的 Web 产物与 IDE 版本，随后服务可以在下一个 MINOR 版本移除对 api 1 的兼容代码。
 
 ### 7.7 拒绝消息
 
@@ -659,7 +703,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 |---|---|
 | 服务更新被已装 Web 阻止 | `Agent service <target> provides serviceApi <n>, but installed agent web <version> requires serviceApi [<list>]. Update agent web first.` |
 | 服务更新被在线 IDE 阻止 | `Agent service <target> provides serviceApi <n>, but connected Ark Code IDE <version> requires serviceApi [<list>]. Update the IDE first, or close those IDE windows.` |
-| Web 更新被服务阻止 | `Agent web <target> requires serviceApi [<list>], but the running agent service provides serviceApi <n>. Update the agent service first.` |
+| Web 载荷与服务接口不兼容 | `Agent web <target> requires serviceApi [<list>], but the running agent service provides serviceApi <n>. Update the agent service first.` |
 | IDE 更新被服务阻止 | `Ark Code IDE <target> requires serviceApi [<list>], but the reachable agent service provides serviceApi <n>. Update the agent service first.` |
 | 已有更新任务 | `Another Ark Code component update is running (job <id>, pid <pid>).` |
 | 没有兼容候选 | `No stable <component> release newer than <version> is compatible with serviceApi <n>.` |
@@ -695,34 +739,62 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 ### 8.4 维护界面
 
-- `现状`：维护页只有一组 “Ark Code release” 信息，操作按钮按 `release.installedRelease` 显示（`app/packages/agents-web/src/components/Settings.tsx:608`）。
-- `提案`：维护页按组件显示信息行，分别为 agent service、agent web 与在线 IDE 客户端。
-- `提案`：服务行显示版本、`serviceApi`、上一版本、兼容性与操作按钮，操作按钮包括以下动作（检查更新、更新、回滚、查看日志）。
-- `提案`：Web 行显示版本、支持的 `serviceApi`、兼容性与操作按钮，操作按钮包括以下动作（检查更新、更新、回滚）。
-- `提案`：IDE 行显示在线客户端版本、最后活动时间、兼容性与提示，更新操作位于 IDE 内。
-- `提案`：维护页订阅 `GET /api/components/events`，收到 `components-changed` 后刷新组件数据。
-- `提案`：事件流失败或疑似被缓冲时，维护页每 5 秒轮询 `GET /api/components` 作为回退。
-- `现状`：源码检出没有 `RELEASE.json`，`installedRelease` 为 false，更新与回滚返回 409（`app/packages/agent-service/src/pi-core.ts:123`、`app/packages/agent-service/src/pi-core.ts:177`）。
-- `提案`：源码检出继续显示版本行，更新与回滚按钮保持隐藏或禁用，`/api/components` 返回空注册表。
+- `现状`：维护页位于设置的 `maintenance` 分类，页面由 agent service 托管（`app/packages/agents-web/src/components/Settings.tsx`）。
+- 页面只管理 agent service 一个组件；IDE 的更新操作位于 IDE 内，由 IDE 菜单与桌面启动器执行。
+- 页面说明服务与其提供的 Web 产物同属一个发布版本：更新在服务运行期间安装，重启等待用户确认。
+- 服务卡片显示版本、`serviceApi`、发布通道、当前目录与上一版本目录。
+- 服务卡片同时显示当前由服务提供的 Web 产物版本，并标注该产物随服务发布一起切换。
+- 服务卡片显示最近 60 秒内出现过的在线 IDE 客户端及其兼容性判定；没有客户端时显示相应的说明文字。
+- 服务卡片的动作为检查更新、更新与回滚；注册表没有上一版本时回滚按钮不可用。
+- 检查更新请求 `GET /api/components/agent-service/candidate?refresh=true`，结果以候选区块显示。
+- 候选区块显示可用版本、归档大小、更新源、归档文件名、不兼容标记与检查时间；没有候选时显示当前已是最新版本的说明，读取失败时显示原因。
+- 任务区块在任务存在时显示动作、状态、目标版本与任务消息。
+- 任务区块的步骤表固定为五行，每行覆盖一组更新阶段：
+
+| 行 | 覆盖的阶段 |
+|---|---|
+| Check for updates | `resolving` |
+| Download | `downloading` |
+| Verify | `verifying`、`validating` |
+| Install | `staging` |
+| Restart | `switching`、`health-check` |
+
+- 每行显示状态（`Pending`、`Running`、`Done`、`Failed`）、开始时间、结束时间与阶段消息；开始时间来自任务记录的 `steps`，缺失时按 `phase` 推算。
+- 下载行显示进度条与已接收、总字节数，两者按 MB 显示。
+- 任务处于 `ready` 时显示重启区块：目标版本、重启会结束运行中的会话与终端的提示、确认勾选框，以及 `Later`、`Restart now` 与 `Cancel update` 三个动作。
+- `Restart now` 在用户点击后开始 5 秒倒计时，倒计时期间由 `Cancel countdown` 取消；倒计时结束才提交 `POST /api/components/agent-service/restart`。
+- 重启请求提交后，页面每秒请求一次 `/api/health`，最多持续 90 秒；返回 `status` 为 `ok` 且版本等于目标版本时刷新页面。
+- 90 秒内没有等到目标版本时，页面显示重启失败的说明与超时时间。
+- 任务失败或回退时显示失败面板：失败步骤、错误文本、日志路径与重试按钮。
+- 页面通过 `components-changed` 与 `job-changed` 事件刷新组件数据与任务记录，任务运行时每秒读取一次任务记录；事件流缺失时每 30 秒重新读取一次组件数据与任务记录。
+- 源码检出模式下页面显示组件更新需要安装版本的提示，更新与回滚按钮不可用。
 
 ### 8.5 接口与客户端
 
-- `提案`：`GET /api/health` 增加 `serviceApi` 与 `webVersion`，保留 `status`、`version`、`home`；`webVersion` 取自内存中的 Web 根目录。
-- `提案`：`GET /api/components` 返回注册表、可用版本、在线 IDE 客户端与最近任务。
-- `提案`：`GET /api/components/events` 使用 `text/event-stream`，响应头包含 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`，事件名为 `components-changed` 与 `job-changed`，并使用与维护页相同的会话认证。
-- `提案`：`POST /api/components/agent-service/shutdown` 只接受来自回环地址的管理令牌，请求服务优雅退出，供更新器在切换前调用。
-- `提案`：`GET /api/settings/release` 保留现有字段，`version` 取自运行中的服务，`previousVersion` 与 `rollbackAvailable` 由注册表派生，`commands` 由当前安装目录生成（`app/packages/agent-service/src/index.ts:179`）。
-- `提案`：IDE 探测请求携带 `X-ArkCode-Client-Id`、`X-ArkCode-Client-Version` 与 `X-ArkCode-Requires-Service-Api` 三个请求头，`Client-Id` 由 IDE 生成并持久化，`Requires-Service-Api` 的值为 JSON 数组字符串，服务记录最近 60 秒的客户端（`app/packages/agents/src/backend/agent-service/connection.ts:377`）。
-- `提案`：IDE 在 `health.serviceApi` 不在自身支持范围时进入 `incompatible` 状态，Agents 视图显示阻塞提示，并显示服务版本与 IDE 版本。
+- `现状`：`GET /api/health` 返回 `status`、`version`、`home`、`serviceApi` 与 `webVersion`；`webVersion` 取自当前 Web 根目录。
+- `GET /api/components` 保持原有结构，返回 `installed`、服务的版本与 `serviceApi`、Web 的版本与 `requires.serviceApi`、在线 IDE 客户端、`pending`、最近任务与更新源信息（`app/packages/agent-service/src/components.ts`）。
+- `GET /api/components/jobs/:jobId` 返回一个任务记录，任务不存在时返回 `404`。
+- `GET /api/components/events` 使用 `text/event-stream`，响应头包含 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`，事件名为 `components-changed` 与 `job-changed`，并使用与维护页相同的会话认证。
+- `GET /api/components/agent-service/candidate?refresh=true` 执行 `arkcode update service --check --json`，超时为 20 秒，结果缓存 5 分钟；`refresh=true` 跳过缓存。
+- 候选接口在更新源不可达时返回 `502` 与 `{ error, reason }`，`reason` 为 CLI 的错误消息；上一次的缓存结果保留给后续读取。
+- `POST /api/components/agent-service/restart` 的请求体为 `{ jobId }`，接管握手成功后返回 `202` 与 `{ restarting: true }`，握手失败返回 `503`。
+- `POST /api/components/agent-service/cancel` 的请求体为 `{ jobId }`，执行 `arkcode update service --cancel --job <jobId>`，成功后返回 `{ cancelled: true }`，CLI 拒绝时返回 `409` 与 CLI 的错误消息。
+- `POST /api/components/agent-service/shutdown` 只接受来自回环地址的管理令牌，请求服务优雅退出；接管进程 `__switch` 用它停止旧服务。
+- `GET /api/settings/release` 保留现有字段，`version` 取自运行中的服务，`previousVersion` 与 `rollbackAvailable` 由注册表派生，`commands` 由当前安装目录生成（`app/packages/agent-service/src/index.ts:242`）。
+- `POST /api/settings/release/update`、`POST /api/settings/release/restart` 与 `POST /api/settings/release/rollback` 继续返回 `409`，并提示改用组件接口（`app/packages/agent-service/src/index.ts:243`）。
+- 已移除的路由为 `POST /api/components/agents-web/update`、`POST /api/components/agents-web/rollback` 与 `POST /api/components/agents-web/reload`。
+- Web 产物随服务发布，并在同一个 `pending` 事务里切换，服务端因此不再需要单独切换 Web 根目录的接口。
+- IDE 探测请求携带 `X-ArkCode-Client-Id`、`X-ArkCode-Client-Version` 与 `X-ArkCode-Requires-Service-Api` 三个请求头，`Client-Id` 由 IDE 生成并持久化，`Requires-Service-Api` 的值为 JSON 数组字符串，服务记录最近 60 秒的客户端（`app/packages/agents/src/backend/agent-service/connection.ts:377`）。
+- IDE 在 `health.serviceApi` 不在自身支持范围时进入 `incompatible` 状态，Agents 视图显示阻塞提示，并显示服务版本与 IDE 版本。
 - `现状`：`AgentServicePhase` 只有 `unknown`、`stopped`、`unreachable`、`unauthorized`、`connected`（`app/packages/agents/src/common/agent-service-api.ts:15`）。
 
 ### 8.6 管理通道
 
 - `提案`：已安装模式的服务启动时生成 `<prefix>/run/control.token`，文件权限为 `0600`，每次服务启动重新生成。
-- `提案`：`/api/components/*` 的读操作、update 与 rollback 接受已认证的维护页会话，会话可以来自服务监听的任意地址；这些操作也接受回环地址上的管理令牌。
-- `提案`：reload、shutdown 与其他仅令牌控制的路由只接受来自回环地址的管理令牌。
+- `提案`：`/api/components/*` 的读操作、update、rollback、restart 与 cancel 接受已认证的维护页会话，会话可以来自服务监听的任意地址；这些操作也接受回环地址上的管理令牌。
+- `提案`：shutdown 与其他仅令牌控制的路由只接受来自回环地址的管理令牌。
 - `提案`：0.5.0 使用文件令牌；命名管道作为后续版本的控制通道选项，推迟实施。
-- 浏览器不读取管理令牌；维护页的写操作由服务进程校验会话后执行，更新器仍使用令牌调用 reload 与 shutdown。
+- 浏览器不读取管理令牌；维护页的写操作由服务进程校验会话后执行，接管进程仍使用令牌调用 shutdown。
 - 服务的监听地址由 `listen.host` 控制，默认只监听 `127.0.0.1`；把服务暴露到其他地址时，维护页的会话认证与 TLS 配置共同决定访问边界。
 - 源码检出模式下管理令牌不存在，管理接口只返回源码模式信息。
 
@@ -743,13 +815,13 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 4. 服务安装目录与引导命令：新增 `app/bin/platform.mjs`，把 `app/bin/arkcode.mjs` 扩展为稳定引导命令，引导命令通过 `./platform.mjs` 导入辅助逻辑，支持从 `components.json` 解析当前服务版本，并保留源码检出回退。
 5. 安装记录：`arkcode install` 把 `app/bin/arkcode.mjs` 与 `app/bin/platform.mjs` 复制到 `<prefix>/bin/`，并写入 `<ARKCODE_HOME>/install.json`。
 6. 注册表：实现 `components.json` 的读写、原子写入、`update.lock`、任务记录与 `pending` 事务。
-7. Web 根目录切换：服务启动时从注册表解析 Web 目录，新增 `POST /api/components/agents-web/reload`，保留 `ARKCODE_WEB_DIR` 作为源码覆盖（`app/packages/agent-service/src/index.ts:446`）。
-8. 组件接口：新增的组件路由包括 `/api/components`、`/api/components/events`、`/api/components/jobs/:jobId` 与各组件的 update、rollback 路由，`/api/settings/release` 改为读取注册表。
+7. Web 根目录加载：服务启动时从注册表解析 Web 目录，保留 `ARKCODE_WEB_DIR` 作为源码覆盖（`app/packages/agent-service/src/index.ts:446`）。
+8. 组件接口：新增的组件路由包括 `/api/components`、`/api/components/events`、`/api/components/jobs/:jobId` 与 agent service 的 update、rollback、restart、cancel 路由，`/api/settings/release` 改为读取注册表。
 9. 更新器：实现 `arkcode __update` 内部命令、更新源解析、SHA256 校验、暂存、验证、切换、健康检查与失败恢复。
 10. 发布构建：新增服务与 Web 的产物构建脚本、归档打包与 `SHA256SUMS` 生成；IDE 产物是自包含的，包含运行所需内容（`lib/`、`package.json`、`plugins/`）与生产 `node_modules`（含固定的 Electron），以及 `RELEASE.json`。
 11. IDE 启动器：新增 `update ide` 命令、`RELEASE.json` 校验、Electron 解析回退、`running.json` 参数记录与 `versions/update.lock`。
 12. IDE 菜单：新增更新命令与进度通知，经 Theia backend 派生启动器。
-13. 维护界面：把维护页改为按组件显示信息行，接入组件接口与事件流，源码检出保持现有提示。
+13. 维护界面：把维护页改为显示服务卡片、步骤表、重启区块与失败面板，接入组件接口与事件流，源码检出保持提示。
 14. 发布流程：新增 `arkcode prerelease --component <ide|service|both>` 与 `npm run release:prepare`、`npm run release:status`、`npm run release:publish`，新增按 tag 前缀触发的 GitHub workflow；阶段划分见 `docs/standard/README.md`。
 15. 规范与文档：在 `docs/standard/README.md` 中记录开发与发布流程，在本文补充组件版本规范、更新命令与最小测试范围等内容。
 16. 开发记录：按 `devlog/README.md` 记录拆分基线、策略变更、验证结果与遗留事项等内容。
@@ -761,14 +833,14 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | 产物构建 | 各包版本为 `0.5.0` | 构建服务、Web、IDE 归档 | 各组件的 `RELEASE.json` 字段正确，`SHA256SUMS` 与归档字节一致 |
 | 服务更新 | 本地更新源含服务 `0.5.0` 与 `0.5.1`，两者的 `serviceApi` 都为 1 | `arkcode update service --to 0.5.1` | 注册表 `current` 为 `0.5.1`、`previous` 为 `0.5.0`，健康检查返回 `0.5.1` |
 | 服务回滚 | 同上，服务已为 `0.5.1` | `arkcode rollback service` | 服务回到 `0.5.0`，注册表角色互换，数据目录不变 |
-| Web 更新 | 服务运行中，更新源含 Web `0.5.0` 与 `0.5.1` | `arkcode update web --to 0.5.1` | 服务 pid 不变，收到 `components-changed`，页面刷新后资源哈希变化 |
+| 两步更新 | 本地更新源含服务 `0.5.1` 及其 Web 归档，服务运行中 | `arkcode update service --to 0.5.1 --no-restart --wait` | 任务为 `ready` 与 `restartRequired: true`，`pending` 已写入，服务仍提供 `0.5.0` |
+| 重启提交 | 上一步的任务为 `ready` | `arkcode restart` | 服务重启，两个注册表条目同时提交，`pending` 清空，健康检查返回 `0.5.1` |
 | IDE 更新 | IDE 运行中，更新源含 IDE `0.5.0` 与 `0.5.1` | `arkcode.mjs update ide --to 0.5.1` | 旧实例停止，`latest` 为 `0.5.1`，新实例出现 ready 标记，会话仍在服务侧 |
-| 拒绝 Web 更新 | 服务 `serviceApi` 为 1，更新源的 Web `0.7.0` 要求 `[2]` | `arkcode update web --to 0.7.0` | 退出码非零，消息说明需要先更新服务，注册表不变 |
 | 拒绝服务更新 | 已装 Web 只支持 `[1]`，更新源的服务 `0.7.0` 提供 2 | `arkcode update service --to 0.7.0` | 退出码非零，消息列出 Web 版本，服务继续运行 |
 | 部分更新 | 服务 `0.5.0`，Web 与 IDE `0.5.0` | 只更新服务到 `0.5.1` | Web 与 IDE 版本不变，客户端重连后继续工作 |
 | 源码检出 | 无安装目录，无 `components.json` | 打开维护页并调用更新 | `installedRelease` 为 false，版本行可见，更新与回滚返回 409 |
-| 启动恢复 | 手工写入指向不存在目录的 `pending`，`current` 可用 | 启动服务 | 服务按 `current` 启动，`pending` 被清空 |
-| 启动回退 | `pending` 的 `rollbackPath` 可用，`current` 不可用 | 启动服务 | 服务按 `rollbackPath` 启动，`pending.targetVersion` 写入 `failed`，`pending` 清空 |
+| 启动恢复 | 手工写入指向可用目标目录的 `pending` | 启动服务 | 服务启动目标版本，健康检查通过后提交注册表，`pending` 清空 |
+| 启动回退 | `pending` 的目标目录不可用，`rollbackPath` 可用 | 启动服务 | 服务按 `rollbackPath` 启动，`pending.targetVersion` 写入 `failed`，`pending` 清空 |
 
 - 每个更新状态只启动一次服务，回滚复用同一实例。
 - IDE 更新只为新版本启动一次，失败恢复的启动单独记录。
@@ -786,7 +858,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | 管理令牌的安全边界 | 同一用户可读取 `<prefix>/run/control.token` | 使用权限 `0600` 的文件令牌，每次服务启动重新生成，只用于回环控制路由；命名管道推迟到后续版本 | 已定 |
 | GitHub 发布策略变更 | 旧规范只推送提交，不创建 tag 与 Release | 策略已批准：`service-<version>` 与 `ide-<version>` 各对应一个 GitHub Release，并附带 `SHA256SUMS`；流程见 `docs/standard/README.md` | 已定 |
 | 跨组件版本对齐 | 两个组件的版本号可能被写成同一个值 | 两个版本号独立递增，一次改动只递增涉及的组件（见 `docs/standard/README.md`） | 已定 |
-| 服务启动恢复 | `pending` 指向不可用版本 | 启动时先按 `current` 启动并做 30 秒健康检查；失败时原子切换 `pending.rollbackPath`，记录 `pending.targetVersion` 到 `failed` 并清空 `pending`；两者都失败时保留 `pending` 与日志 | 已定 |
+| 服务启动恢复 | `pending` 指向不可用版本 | 启动时先启动目标版本并做 30 秒健康检查；健康检查失败时启动 `pending.rollbackPath`，记录 `pending.targetVersion` 到 `failed` 并清空 `pending`；回退版本也无法通过健康检查时保留 `pending` 与日志 | 已定 |
 | SSE 与代理缓冲 | 事件流经反向代理时可能被缓冲 | 响应头使用 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`；维护页在事件流失败或疑似被缓冲时每 5 秒轮询 `/api/components` | 已定 |
 | 回滚时的端口占用 | 旧进程未退出会导致新进程监听失败 | 健康检查前先确认端口空闲，超时后按 pid 结束 | 已定 |
 | 旧 Web 缓存 | `index.html` 缓存导致加载旧入口 | 保持 `no-cache`，事件触发重新加载 | 已定 |
@@ -801,7 +873,9 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 - 清单与注册表增加 `schemaVersion` 字段，用于后续格式演进。
 - Web 与 IDE 清单增加 `requires.agentService` 范围，按既定决策作为提示信息。
 - 增加 `arkcode install` 命令与 `install.json` 的 `ideRoot`、`writtenBy` 字段，用于首次安装与诊断。
-- 增加管理令牌与 `/api/components/agent-service/shutdown`，并为 IDE 增加 `versions/update.lock`，用于更新器与服务之间的控制。
+- 增加管理令牌与 `/api/components/agent-service/shutdown`，用于接管进程停止旧服务；并为 IDE 增加 `versions/update.lock`。
+- 服务更新拆为安装与重启两个步骤：`pending` 在安装步骤写入，重启由 `run/restart.json` 的接管握手保护。
+- 增加 `arkcode restart`、`update service --cancel` 与内部参数 `--until install|all`。
 - IDE 更新在服务或 Web 更新进行中时等待，避免在服务重启期间切换 IDE。
 - 注册表增加 `failed` 字段与任务记录。
 - 锁的过期时间设为 2 小时。
@@ -815,13 +889,13 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 | 指针表达 | POSIX 符号链接，Windows `release-state.json`（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs:79`） | 所有平台统一 JSON 注册表 | 避免 Windows 符号链接权限与多组件指针分散 |
 | 待提交事务 | `pending-release.json`（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs:107`） | `components.json` 的 `pending` 对象 | 同一注册表承载多个组件 |
 | 预检 | `verifyRelease` 检查清单、必需文件与原生模块（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:142`） | 同样的检查，增加归档 SHA256 | 下载通道之外的完整性校验 |
-| 下载与切换 | 下载、解压、`stageRelease`、`switchRelease`、重启（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:457`） | 下载、校验、暂存、写 `pending`、停止、启动、健康检查、提交 | 事务边界覆盖停止与启动 |
+| 下载与切换 | 下载、解压、`stageRelease`、`switchRelease`、重启（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:457`） | 安装步骤完成下载、校验、暂存与 `pending`，重启步骤完成停止、启动、健康检查与提交 | 安装与重启分属两个进程，安装期间服务继续运行 |
 | 启动监督 | 常驻 supervisor 按 `current` 启动子进程（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:411`） | 稳定引导命令加更新器，按需启动服务 | Ark Code 不引入常驻监督进程 |
 | 健康检查 | 30 次、每次 1 秒、目标 `/api/health`（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:390`） | 30 秒轮询，额外校验版本与 `serviceApi` | 组件版本需要参与判定 |
 | 稳定入口 | `<prefix>/bin/<cli>.mjs` 注入环境并加载 `current`（`research/pi-ark-0.1.22-dev.5/scripts/install-release.mjs:116`） | `<prefix>/bin/arkcode.mjs` 与同目录的 `platform.mjs` | 保留同一思路，增加组件命令 |
 | 发布通道 | GitHub Releases、tag `v<version>`、多平台产物（`research/pi-ark-0.1.22-dev.5/.github/workflows/release.yml:141`） | 每个组件一个 tag 与 Release，标签带组件前缀 | 组件独立发布 |
 | 完整性 | 没有 SHA256，依赖 HTTPS 与清单自检 | 归档 SHA256 加清单与原生模块检查；分离签名为后续项 | 组件来自多个发布单元 |
-| Web 位置 | Web 产物在服务发布目录内，随服务一起切换（`research/pi-ark-0.1.22-dev.5/scripts/build-release.mjs:44`） | Web 独立发布，服务 reload 切换目录 | Web 需要独立更新 |
+| Web 位置 | Web 产物在服务发布目录内，随服务一起切换（`research/pi-ark-0.1.22-dev.5/scripts/build-release.mjs:44`） | Web 作为独立归档随服务发布，在同一个 `pending` 事务里切换 | Web 版本与服务版本绑定 |
 | 数据目录 | 发布目录与数据目录分离（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:1066`） | 同样的分离，数据目录保持 `ARKCODE_HOME` | 保持升级与回滚的数据安全 |
 | 平台分支 | 平台模块集中处理路径、解压与健康检查等逻辑（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs`） | 同一思路，注册表统一为 JSON | 减少平台差异 |
 | 开发版本 | `<next-version>-dev.<iteration>` 与稳定版共用流程（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:756`） | 组件版本独立递增，开发版使用 prerelease 后缀 | 对应 `docs/standard/README.md` 的阶段 3 |

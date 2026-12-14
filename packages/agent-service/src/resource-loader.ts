@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,9 +7,31 @@ import { createProviderPluginsExtension } from "./provider-plugins.js";
 import { ensureWorkspaceTrust, loadSkillSelectionSync, piArkAgentDir, type SkillSelection, type WorkspaceDefinition } from "./config.js";
 import { createGlobalSettingsManager } from "./settings.js";
 
-export const installRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-export const builtinSkillDir = join(installRoot, "skills");
+const serverDir = dirname(fileURLToPath(import.meta.url));
+export const installRoot = resolve(serverDir, "../../..");
 export const globalSkillDir = join(piArkAgentDir, "skills");
+
+// The builtin skills ship twice. An installed release keeps `skills/` beside `dist/` at the release
+// root, so the payload directory is `<serverDir>/../skills`. The source checkout keeps the skill at
+// `app/skills`, which is three levels above `packages/agent-service/dist`.
+const builtinSkillCandidates = [resolve(serverDir, "../skills"), resolve(serverDir, "../../../skills")];
+
+function holdsSkill(directory: string): boolean {
+  if (!existsSync(directory)) return false;
+  try {
+    return readdirSync(directory).some((entry) => existsSync(join(directory, entry, "SKILL.md")));
+  } catch {
+    return false;
+  }
+}
+
+// The first candidate that holds a skill wins. The first candidate stays the reported path when
+// neither holds one, so a missing payload keeps a predictable location.
+export function resolveBuiltinSkillDir(): string {
+  return builtinSkillCandidates.find(holdsSkill) ?? builtinSkillCandidates[0];
+}
+
+export const builtinSkillDir = resolveBuiltinSkillDir();
 
 export function workspaceSkillDir(workspace: WorkspaceDefinition): string {
   return join(workspace.path, ".arkcode", "agents", "skills");

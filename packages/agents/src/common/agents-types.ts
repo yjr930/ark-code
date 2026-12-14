@@ -649,16 +649,38 @@ export interface ComponentClient {
   lastSeen: string;
 }
 
+/** `ready` means the release is installed and waits for the confirmed restart. */
+export type ComponentJobStatus = "queued" | "running" | "ready" | "succeeded" | "rolled-back" | "failed" | "cancelled";
+
+export type ComponentJobPhase = "resolving" | "downloading" | "verifying" | "staging" | "validating" | "switching" | "health-check" | "committed" | "ready" | "failed" | "rolled-back" | "cancelled";
+
+/** Download progress of a running job; `totalBytes` is 0 while the size is unknown. */
+export interface ComponentJobProgress {
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+/** One phase the updater recorded, with the times the phase started and finished. */
+export interface ComponentJobStep {
+  phase: ComponentJobPhase;
+  startedAt: string;
+  finishedAt?: string;
+  message?: string;
+}
+
 export interface ComponentJob {
   jobId: string;
-  component: string;
-  action: string;
-  status: string;
-  phase: string;
+  component: ComponentName;
+  action: ComponentAction;
+  status: ComponentJobStatus;
+  phase: ComponentJobPhase;
   targetVersion?: string;
   message?: string;
   error?: string;
   logPath?: string;
+  progress?: ComponentJobProgress;
+  steps?: ComponentJobStep[];
+  restartRequired?: boolean;
   startedAt: string;
   finishedAt?: string;
 }
@@ -666,13 +688,55 @@ export interface ComponentJob {
 export interface ComponentJobStart {
   jobId: string;
   logPath: string;
-  component: string;
-  action: string;
+  component: ComponentName;
+  action: ComponentAction;
 }
 
 export type ComponentName = "agent-service" | "agent-web";
 
 export type ComponentAction = "update" | "rollback";
+
+/** One release feed candidate of the agent service, independent of any job. */
+export interface ComponentCandidateRelease {
+  version: string;
+  size: number | null;
+  source: string;
+  archive: string;
+  compatible: boolean;
+}
+
+/**
+ * Answer of the candidate route. `candidate` is null when the installed version is the newest one or
+ * the feed has no usable release; `reason` carries the explanation of that case.
+ */
+export interface ComponentCandidateResponse {
+  installed: boolean;
+  current: string | null;
+  checkedAt: string;
+  candidate: ComponentCandidateRelease | null;
+  reason?: string;
+}
+
+/** Answer of the restart route; the service ends once the helper owns the takeover. */
+export interface ComponentRestartResult {
+  restarting: boolean;
+}
+
+/** Answer of the cancel route. */
+export interface ComponentCancelResult {
+  cancelled: boolean;
+}
+
+/**
+ * Health of the agent service as the IDE backend observes it through `/api/health`. The restart poll
+ * reads it until the new version answers; `phase` is the connection phase of the IDE backend.
+ */
+export interface ComponentServiceHealth {
+  phase: string;
+  /** Version reported by `/api/health`; empty while the service does not answer. */
+  version: string;
+  serviceApi?: number;
+}
 
 export interface ComponentsFeed {
   configured: boolean;

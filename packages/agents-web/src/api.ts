@@ -6,7 +6,7 @@ export class ApiError extends Error {
 }
 
 const defaultRequestTimeoutMs = 15_000;
-/** Update, rollback and component jobs wait for downloads and installations, so they get a longer timeout. */
+/** Update, rollback, candidate check and job reads wait for downloads, installations and the update CLI, so they get a longer timeout. */
 const longRequestTimeoutMs = 120_000;
 
 /** The timeout abort uses status 0, which no HTTP response carries, so callers can tell it apart from an HTTP error. */
@@ -106,13 +106,14 @@ export const api = {
   createProviderInstance: (input: { pluginId: string; name: string; apiKey: string }, workspaceId?: string) => request<import("./types").ProviderInstanceCreateResult>(`/api/settings/provider-instances${workspaceParam(workspaceId)}`, { method: "POST", body: JSON.stringify(input) }),
   deleteProviderInstance: (providerId: string, workspaceId?: string) => request<import("./types").ProviderInstanceResult>(`/api/settings/provider-instances/${encodeURIComponent(providerId)}${workspaceParam(workspaceId)}`, { method: "DELETE" }),
   releaseInfo: (checkLatest = false) => request<import("./types").ReleaseInfo>(`/api/settings/release${checkLatest ? "?latest=true" : ""}`),
-  updateRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/update", { method: "POST", timeoutMs: longRequestTimeoutMs }),
-  restartRelease: () => request<{ restartScheduled: boolean }>("/api/settings/release/restart", { method: "POST" }),
-  rollbackRelease: () => request<import("./types").ReleaseInfo>("/api/settings/release/rollback", { method: "POST", timeoutMs: longRequestTimeoutMs }),
   health: () => request<import("./types").HealthInfo>("/api/health"),
   components: () => request<import("./types").ComponentsResponse>("/api/components"),
-  updateComponent: (component: "agent-service" | "agents-web", action: "update" | "rollback", version?: string) => request<import("./types").ComponentJobStart>(`/api/components/${component}/${action}`, { method: "POST", body: JSON.stringify(version ? { version } : {}) }),
+  /** The release feed lookup of the agent service; the web bundle ships inside the same release. */
+  componentCandidate: (refresh = false) => request<import("./types").ComponentCandidateResponse>(`/api/components/agent-service/candidate${refresh ? "?refresh=true" : ""}`, { timeoutMs: longRequestTimeoutMs }),
+  componentAction: (action: "update" | "rollback", body?: { version?: string; allowPrerelease?: boolean }) => request<import("./types").ComponentJobStart>(`/api/components/agent-service/${action}`, { method: "POST", body: JSON.stringify(body ?? {}) }),
   componentJob: (jobId: string) => request<import("./types").ComponentJob>(`/api/components/jobs/${encodeURIComponent(jobId)}`, { timeoutMs: longRequestTimeoutMs }),
+  componentRestart: (jobId: string) => request<{ restarting: boolean }>("/api/components/agent-service/restart", { method: "POST", body: JSON.stringify({ jobId }) }),
+  componentCancel: (jobId: string) => request<{ cancelled: boolean }>("/api/components/agent-service/cancel", { method: "POST", body: JSON.stringify({ jobId }) }),
   saveGlobalSettings: (settings: Omit<import("./types").GlobalSettings, "providers"> & { apiKey?: string }) => request<import("./types").GlobalSettings>("/api/settings/global", { method: "PUT", body: JSON.stringify(settings) }),
   saveGlobalAgentDefaults: (settings: Pick<import("./types").GlobalSettings, "steeringMode" | "followUpMode" | "compactionEnabled" | "retryEnabled">) => request<typeof settings>("/api/settings/agent-defaults", { method: "PUT", body: JSON.stringify(settings) }),
   providerModels: (provider: string) => request<{ models: import("./types").ModelOption[] }>(`/api/settings/models?provider=${encodeURIComponent(provider)}`),

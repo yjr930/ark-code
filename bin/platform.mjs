@@ -10,7 +10,9 @@
  *   bin/platform.mjs
  *   components.json
  *   update.lock
+ *   restart.lock
  *   run/jobs/<jobId>.json
+ *   run/restart.json
  *   logs/update-<jobId>.log
  *   releases/agent-service/<version>/
  *   releases/agents-web/<version>/
@@ -29,6 +31,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 /** Registry and release manifest schema version implemented by this module. */
@@ -457,6 +460,25 @@ function validateRegistryPending(pending, prefix) {
     if (value.log !== undefined && (typeof value.log !== 'string' || value.log.length === 0)) {
         throw new Error('pending.log must be a non-empty path.');
     }
+    if (value.webPayload !== undefined && value.webPayload !== null) {
+        validatePendingWebPayload(value.webPayload, prefix);
+    }
+}
+
+/**
+ * Validates the agent-web payload that installs with one agent-service transaction. The web entry
+ * commits in the same registry write as the service entry, so a restart serves both at once.
+ */
+function validatePendingWebPayload(payload, prefix) {
+    const value = requireObject(payload, 'pending.webPayload');
+    for (const [versionKey, pathKey] of [['targetVersion', 'targetPath'], ['rollbackVersion', 'rollbackPath']]) {
+        validateVersion(value[versionKey]);
+        const target = requireAbsolutePath(value[pathKey], `pending.webPayload.${pathKey}`);
+        if (!isPathInside(join(prefix, 'releases'), target)) {
+            throw new Error(`pending.webPayload.${pathKey} must be inside ${join(prefix, 'releases')}, and got ${target}.`);
+        }
+    }
+    return value;
 }
 
 /**
@@ -697,27 +719,18 @@ async function lockIsStale(path, record) {
 }
 
 /**
- * Acquires <prefix>/update.lock with exclusive create.
- * The lock records { jobId, component, pid, startedAt }. A lock is stale when its process does
- * not exist or it is older than two hours. A live lock throws the documented conflict error.
+ * Acquires one JSON lock file with exclusive create. A lock is stale when its process does not
+ * exist or it is older than two hours. A live lock throws the documented conflict error.
  */
-export async function acquireLock(prefix, job = {}) {
-    const record = {
-        jobId: job.jobId ?? jobIdFor(job.component ?? 'agent-service'),
-        component: job.component ?? null,
-        pid: Number.isInteger(job.pid) ? job.pid : process.pid,
-        startedAt: job.startedAt ?? new Date().toISOString()
-    };
-    validateJobId(record.jobId);
-    const path = lockPath(prefix);
-    await mkdir(prefix, { recursive: true });
+async function acquireExclusiveLock(path, record, description) {
+    await mkdir(dirname(path), { recursive: true });
     for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
             await writeFile(path, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
             return record;
         } catch (error) {
             if (!['EEXIST', 'EPERM', 'EACCES'].includes(error.code)) {
-                throw new Error(`Cannot acquire the update lock at ${path}: ${error.message}`);
+                throw new Error(`Cannot acquire the ${description} lock at ${path}: ${error.message}`);
             }
             let existing = null;
             try {
@@ -726,17 +739,16 @@ export async function acquireLock(prefix, job = {}) {
                 existing = null;
             }
             if (existing && !(await lockIsStale(path, existing))) {
-                throw new Error(`Another Ark Code component update is running (job ${existing.jobId ?? 'unknown'}, pid ${existing.pid ?? 'unknown'}).`);
+                throw new Error(`Another Ark Code ${description} is running (job ${existing.jobId ?? 'unknown'}, pid ${existing.pid ?? 'unknown'}).`);
             }
             await rm(path, { force: true });
         }
     }
-    throw new Error(`Cannot acquire the update lock at ${path}.`);
+    throw new Error(`Cannot acquire the ${description} lock at ${path}.`);
 }
 
-/** Releases the update lock when it belongs to jobId, or when no job id is given. */
-export async function releaseLock(prefix, jobId) {
-    const path = lockPath(prefix);
+/** Removes one lock file when it belongs to jobId, or when no job id is given. */
+async function releaseLockFile(path, jobId) {
     let existing = null;
     try {
         existing = await readJson(path);
@@ -750,6 +762,52 @@ export async function releaseLock(prefix, jobId) {
     }
     await rm(path, { force: true });
     return true;
+}
+
+/**
+ * Acquires <prefix>/update.lock with exclusive create.
+ * The lock records { jobId, component, pid, startedAt }.
+ */
+export async function acquireLock(prefix, job = {}) {
+    const record = {
+        jobId: job.jobId ?? jobIdFor(job.component ?? 'agent-service'),
+        component: job.component ?? null,
+        pid: Number.isInteger(job.pid) ? job.pid : process.pid,
+        startedAt: job.startedAt ?? new Date().toISOString()
+    };
+    validateJobId(record.jobId);
+    return await acquireExclusiveLock(lockPath(prefix), record, 'component update');
+}
+
+/** Releases the update lock when it belongs to jobId, or when no job id is given. */
+export async function releaseLock(prefix, jobId) {
+    return await releaseLockFile(lockPath(prefix), jobId);
+}
+
+/** <prefix>/restart.lock guards one restart takeover. */
+export function restartLockPath(prefix) {
+    return join(requirePathText(prefix, 'restartLockPath prefix'), 'restart.lock');
+}
+
+/**
+ * Acquires <prefix>/restart.lock with exclusive create. Only the restart helper takes it, so a
+ * second restart cannot stop the service while the first helper is between stop and start.
+ */
+export async function acquireRestartLock(prefix, job = {}) {
+    const record = {
+        jobId: job.jobId ?? null,
+        pid: Number.isInteger(job.pid) ? job.pid : process.pid,
+        startedAt: job.startedAt ?? new Date().toISOString()
+    };
+    if (record.jobId !== null) {
+        validateJobId(record.jobId);
+    }
+    return await acquireExclusiveLock(restartLockPath(prefix), record, 'service restart');
+}
+
+/** Releases the restart lock when it belongs to jobId, or when no job id is given. */
+export async function releaseRestartLock(prefix, jobId) {
+    return await releaseLockFile(restartLockPath(prefix), jobId);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -797,7 +855,12 @@ export async function createJob(prefix, job = {}) {
         finishedAt: job.finishedAt ?? null,
         pid: Number.isInteger(job.pid) ? job.pid : process.pid,
         log: job.log ?? jobLogPath(prefix, jobId),
-        error: job.error ?? null
+        logPath: job.logPath ?? job.log ?? jobLogPath(prefix, jobId),
+        error: job.error ?? null,
+        message: job.message ?? null,
+        progress: { receivedBytes: 0, totalBytes: 0 },
+        steps: [],
+        restartRequired: false
     };
     await atomicJson(join(directory, `${jobId}.json`), record);
     return record;
@@ -1479,9 +1542,61 @@ async function requestBuffer(url, { headers = {}, timeout = 30000, redirects = 5
     throw new Error(`Too many redirects while requesting ${url}.`);
 }
 
-/** Downloads a file with redirects, optional byte-size and SHA-256 checks, and an atomic rename. */
+/**
+ * Total bytes of one download. The response content-length wins, the expected size covers an
+ * HTTP/1.0 body without the header, and 0 means unknown.
+ */
+function downloadTotalBytes(response, expectedSize) {
+    const declared = Number(response.headers['content-length']);
+    if (Number.isFinite(declared) && declared > 0) {
+        return Math.trunc(declared);
+    }
+    if (Number.isInteger(expectedSize) && expectedSize > 0) {
+        return expectedSize;
+    }
+    return 0;
+}
+
+/**
+ * Counts downloaded bytes and forwards them to onProgress at most every 500 ms and once when the
+ * body ends, so a job record sees a readable rate without a write per chunk.
+ */
+function progressCounter(onProgress, totalBytes) {
+    let receivedBytes = 0;
+    let lastReportedAt = 0;
+    const report = () => {
+        if (typeof onProgress !== 'function') {
+            return;
+        }
+        try {
+            onProgress(receivedBytes, totalBytes);
+        } catch {
+            // A progress reporter never fails the download that it observes.
+        }
+    };
+    return new Transform({
+        transform(chunk, encoding, callback) {
+            receivedBytes += chunk.length;
+            const now = Date.now();
+            if (now - lastReportedAt >= 500) {
+                lastReportedAt = now;
+                report();
+            }
+            callback(null, chunk);
+        },
+        flush(callback) {
+            report();
+            callback();
+        }
+    });
+}
+
+/**
+ * Downloads a file with redirects, optional byte-size and SHA-256 checks, and an atomic rename.
+ * onProgress receives (receivedBytes, totalBytes) while the body arrives.
+ */
 export async function downloadToFile(url, destination, options = {}) {
-    const { headers = {}, expectedSha256 = null, expectedSize = null, redirects = 5, timeout = 120000, allowHttp = false } = options;
+    const { headers = {}, expectedSha256 = null, expectedSize = null, redirects = 5, timeout = 120000, allowHttp = false, onProgress = null } = options;
     await mkdir(dirname(destination), { recursive: true });
     const temporary = `${destination}.${process.pid}.${randomBytes(6).toString('hex')}.part`;
     let currentUrl = url;
@@ -1532,7 +1647,7 @@ export async function downloadToFile(url, destination, options = {}) {
                 const detail = Buffer.concat(chunks).toString('utf8').trim().slice(0, 300);
                 throw new Error(`Download ${url} returned HTTP ${response.statusCode}${detail ? `: ${detail}` : ''}.`);
             }
-            await pipeline(response, createWriteStream(temporary, { mode: 0o600 }));
+            await pipeline(response, progressCounter(onProgress, downloadTotalBytes(response, expectedSize)), createWriteStream(temporary, { mode: 0o600 }));
             const size = (await stat(temporary)).size;
             if (expectedSize !== null && expectedSize !== undefined && size !== expectedSize) {
                 throw new Error(`Downloaded ${size} bytes from ${url}, and ${expectedSize} bytes were expected.`);
@@ -1553,8 +1668,11 @@ export async function downloadToFile(url, destination, options = {}) {
     }
 }
 
-/** Copies or downloads a selected candidate archive into the job temporary directory and verifies it. */
-export async function materializeReleaseArchive(candidate, tmpDir) {
+/**
+ * Copies or downloads a selected candidate archive into the job temporary directory and verifies it.
+ * onProgress forwards the download progress of a remote feed and stays silent for a local copy.
+ */
+export async function materializeReleaseArchive(candidate, tmpDir, onProgress = null) {
     await mkdir(tmpDir, { recursive: true });
     const name = candidate.archiveName ?? (candidate.archivePath ? basename(candidate.archivePath) : 'release-archive');
     if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
@@ -1580,7 +1698,8 @@ export async function materializeReleaseArchive(candidate, tmpDir) {
             headers: candidate.downloadHeaders ?? {},
             expectedSha256: candidate.sha256,
             expectedSize: candidate.size,
-            allowHttp: candidate.source === 'http'
+            allowHttp: candidate.source === 'http',
+            onProgress
         });
         return target;
     } else {
@@ -1909,7 +2028,15 @@ export function normalizePending(prefix, value) {
         previousPath: value.previousPath ? resolve(value.previousPath) : null,
         startedAt: value.startedAt ?? new Date().toISOString(),
         pid: Number.isInteger(value.pid) ? value.pid : process.pid,
-        log: value.log ?? jobLogPath(prefix, value.jobId)
+        log: value.log ?? jobLogPath(prefix, value.jobId),
+        webPayload: value.webPayload
+            ? {
+                targetVersion: value.webPayload.targetVersion,
+                targetPath: resolve(value.webPayload.targetPath),
+                rollbackVersion: value.webPayload.rollbackVersion,
+                rollbackPath: resolve(value.webPayload.rollbackPath)
+            }
+            : null
     };
     const registry = emptyComponents(prefix, 1);
     registry.pending = pending;
@@ -1950,6 +2077,35 @@ export async function commitPending(prefix, { jobId = null } = {}) {
     entry.previous = pending.rollbackPath;
     entry.installedAt = new Date().toISOString();
     entry.failed = null;
+    // The web payload of the same release commits in this write, so one restart serves both.
+    if (pending.webPayload) {
+        const webEntry = registry.components['agent-web'];
+        if (!webEntry) {
+            throw new Error('The registry has no entry for agent-web.');
+        }
+        const webManifest = await readManifest(pending.webPayload.targetPath);
+        validateManifest(webManifest, { component: 'agent-web', version: pending.webPayload.targetVersion });
+        webEntry.version = pending.webPayload.targetVersion;
+        webEntry.current = pending.webPayload.targetPath;
+        webEntry.previous = pending.webPayload.rollbackPath;
+        webEntry.serviceApi = null;
+        webEntry.installedAt = new Date().toISOString();
+        webEntry.failed = null;
+    }
+    registry.pending = null;
+    await writeComponents(prefix, registry);
+    return registry;
+}
+
+/**
+ * Clears pending without touching any component entry. A staged release keeps both entries as they
+ * are, so a cancelled install leaves the running service and the registry unchanged.
+ */
+export async function clearPending(prefix) {
+    const registry = await readComponents(prefix);
+    if (!registry.pending) {
+        return registry;
+    }
     registry.pending = null;
     await writeComponents(prefix, registry);
     return registry;

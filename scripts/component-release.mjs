@@ -511,6 +511,21 @@ function copyPayload(source, target) {
     });
 }
 
+// The service reads its builtin skills from its own release root, so every service payload carries
+// the app skill directory as `skills/`. A release directory built by build-release.mjs already holds
+// the directory; a source tree build adds it here. Releases published before the skill existed have
+// no `skills/`, so the payload check stays quiet about it.
+function stageServiceSkills(appRoot, component, stage) {
+    if (component !== 'agent-service') {
+        return;
+    }
+    const source = join(appRoot, 'skills');
+    if (!existsSync(source) || !statSync(source).isDirectory()) {
+        return;
+    }
+    copyPayload(source, join(stage, 'skills'));
+}
+
 function moveStageToRecycle(stage, appRoot) {
     if (!existsSync(stage)) {
         return null;
@@ -579,6 +594,7 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         }
         mkdirSync(stage, { recursive: true });
         copyPayload(sourceDirectory, stage);
+        stageServiceSkills(appRoot, spec.component, stage);
         await writeManifest(stage, manifest);
         validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
         checkPayloadFiles(spec.component, stage, true);

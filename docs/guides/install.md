@@ -271,18 +271,40 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 `<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
 
-安装方式提供组件更新与回滚命令：
+安装方式提供服务更新与回滚命令：
 
 ```sh
 arkcode update service
-arkcode update web
+arkcode update service --no-restart
+arkcode restart
 arkcode rollback service
-arkcode rollback web
 ```
 
-这些命令属于安装方式的管理命令。首次安装不执行这些命令。命令从更新源读取组件归档，校验清单与 SHA-256 后切换版本。更新源由 `ARKCODE_RELEASE_FEED` 指定为本地目录或 HTTP 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。默认仓库为 `yjr930/ark-code`。使用前先确认目标版本已经出现在更新源中。
+这些命令属于安装方式的管理命令。
+首次安装不执行这些命令。
+命令从更新源读取服务归档，校验清单与 SHA-256 后安装目标版本。
+更新源由 `ARKCODE_RELEASE_FEED` 指定为本地目录或 HTTP 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。
+默认仓库为 `yjr930/ark-code`。
+使用前先确认目标版本已经出现在更新源中。
 
-`arkcode update web` 与 `arkcode rollback web` 需要服务正在运行。Web 切换依赖服务启动时生成的 `<prefix>/run/control.token`。`arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
+agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切换跟随服务一起完成。
+服务更新命令只接受 `service` 组件，更新源内同版本的服务归档与 Web 归档在同一个事务里安装。
+
+服务更新分两个步骤。
+`arkcode update service [--to <version>] [--wait]` 下载并安装目标版本，同时在 `<prefix>/components.json` 写入等待重启的事务；不加 `--no-restart` 时，这条命令安装完成后接着执行第二步的切换。
+加 `--no-restart` 时，更新任务结束于 `status: ready`，运行中的服务继续提供当前版本，用户随后执行 `arkcode restart` 应用切换。
+`arkcode restart` 完成第二步：它停止旧进程，启动目标版本，检查健康状态，提交注册表；新版本启动失败或者健康检查不通过时，它恢复上一版本。
+`arkcode update service --cancel [--job <id>]` 丢弃等待重启的暂存更新，注册表清空等待中的事务，服务继续提供当前版本。
+`arkcode update service --check --json` 打印更新源里的候选版本与兼容性判断，命令执行前后注册表保持相同的值。
+`arkcode status --json` 打印当前版本、安装方式与等待中的更新。
+`arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
+
+在 Web UI 确认重启后，服务把 `arkcode __switch --job <jobId>` 作为分离进程启动，然后等待 `<prefix>/run/restart.json` 出现与该任务号匹配的记录和存活的 pid。
+接管进程记录接管之后，服务结束自己的进程。
+接管进程没有在时限内记录接管时，服务继续运行。
+
+被打断的重启会在 `<prefix>/components.json` 留下等待中的事务。
+`arkcode start` 与 `arkcode serve` 在提供服务之前解析这个事务：启动目标版本并检查健康状态，通过后提交注册表；目标版本不能启动时，启动上一版本并把失败写入任务记录。
 
 0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。已有安装记录时，源码检出中的 `arkcode build` 会按已安装模式运行并拒绝构建；需要源码安装时，先使用独立的 `ARKCODE_HOME` 或移走 `<ARKCODE_HOME>/install.json`。
 

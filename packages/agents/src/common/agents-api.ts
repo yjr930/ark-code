@@ -6,10 +6,14 @@ import type {
     ApprovalSettingsView,
     CacheRetentionValue,
     ComponentAction,
+    ComponentCancelResult,
+    ComponentCandidateResponse,
     ComponentJob,
     ComponentJobStart,
     ComponentName,
+    ComponentRestartResult,
     ComponentsResponse,
+    ComponentServiceHealth,
     DeleteCommandApprovalSettings,
     ExtensionsResponse,
     FileContent,
@@ -153,7 +157,11 @@ export const AGENT_COMMANDS = [
     'getSystemPrompt',
     'getComponents',
     'getComponentJob',
+    'getComponentCandidate',
     'updateComponent',
+    'restartComponent',
+    'cancelComponent',
+    'getServiceHealth',
     'setComponentsWatch',
     'setMcpAdvanced',
     'getMcpBrowserStatus',
@@ -433,7 +441,15 @@ export interface AgentsService {
     deleteProviderInstance(providerId: string): Promise<ProviderInstanceResult>;
     getComponents(): Promise<ComponentsResponse>;
     getComponentJob(jobId: string): Promise<ComponentJob>;
+    /** Reads the release feed candidate; `refresh` bypasses the cache of the service. */
+    getComponentCandidate(refresh?: boolean): Promise<ComponentCandidateResponse>;
     updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart>;
+    /** Asks the service to restart into the installed release of a job whose status is `ready`. */
+    restartComponent(jobId: string): Promise<ComponentRestartResult>;
+    /** Cancels a queued, running or ready job through the service; the installed version stays in service. */
+    cancelComponent(jobId: string): Promise<ComponentCancelResult>;
+    /** Reads `/api/health` through the connection probe of the IDE backend. */
+    getServiceHealth(): Promise<ComponentServiceHealth>;
     /** Starts or stops the component change pump that feeds the `components` and `componentJob` frames. */
     setComponentsWatch(active: boolean): Promise<void>;
 

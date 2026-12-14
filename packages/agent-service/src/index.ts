@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
@@ -9,7 +9,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { AgentService } from "./agents.js";
 import { AuthFlowService } from "./auth-flows.js";
-import { ComponentService, SERVICE_API, isSemVerVersion, type ComponentAction, type ComponentName } from "./components.js";
+import { BLOCKING_JOB_STATUSES, ComponentService, SERVICE_API, isSemVerVersion, type ComponentAction } from "./components.js";
 import { AuthService } from "./auth.js";
 import { arkHome, ensurePiArkAgentState, ensureWorkspaceState, loadConfig, loadGlobalPreferences, loadMemoryDefaults, migrateLegacyDesktopData, piArkAgentDir, saveApprovalSettings, saveCacheRetentionPreference, saveWorkspaceDefinitions, saveGlobalPreferences, saveGlobalProjectInstructions, saveGlobalSystemPrompt, saveMemoryDefaults, saveTerminalSettings, type TerminalSettings, type GlobalPreferences, type WorkspaceDefinition } from "./config.js";
 import { createSessionGroup, deleteSessionGroup, listSessionGroups, moveSessionGroup, renameSessionGroup } from "./session-metadata.js";
@@ -244,48 +244,67 @@ app.post("/api/settings/release/update", async () => { throw Object.assign(new E
 app.post("/api/settings/release/restart", async () => { throw Object.assign(new Error("Ark Code service restarts use /api/components"), { statusCode: 409 }); });
 app.post("/api/settings/release/rollback", async () => { throw Object.assign(new Error("Ark Code service rollbacks use /api/components/agent-service/rollback"), { statusCode: 409 }); });
 
-function componentJobPayload(job: { jobId: string; logPath?: string; action: string; component: string; targetVersion?: string }) {
-  return {
-    jobId: job.jobId,
-    logPath: job.logPath,
-    action: job.action,
-    component: job.component,
-    ...(job.targetVersion ? { targetVersion: job.targetVersion } : {}),
-  };
+function componentJobPayload(job: { jobId: string; logPath?: string; action: string; component: string }) {
+  return { jobId: job.jobId, logPath: job.logPath, component: job.component, action: job.action };
 }
 
-async function startComponentJob(component: ComponentName, action: ComponentAction, body: { version?: unknown; allowPrerelease?: unknown }) {
+/** Spawns an internal Ark Code CLI run detached, with its output appended to `logPath`. */
+function spawnArkcodeCli(prefix: string, argumentsList: string[], logPath: string): ChildProcess {
+  mkdirSync(join(prefix, "logs"), { recursive: true });
+  const logHandle = openSync(logPath, "a");
+  try {
+    const environment = componentCliEnvironment(prefix);
+    return spawn(process.execPath, [join(prefix, "bin", "arkcode.mjs"), ...argumentsList], {
+      cwd: prefix,
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", logHandle, logHandle],
+      env: environment,
+    });
+  } finally {
+    closeSync(logHandle);
+  }
+}
+
+function componentCliEnvironment(prefix: string): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = { ...process.env, ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: arkHome };
+  if (process.env.ARKCODE_RELEASE_FEED) environment.ARKCODE_RELEASE_FEED = process.env.ARKCODE_RELEASE_FEED;
+  return environment;
+}
+
+/** Ends the helper and its children, so a helper that never took over leaves nothing behind. */
+function endProcessTree(pid: number | undefined): void {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return;
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    // The helper is detached, so its process group id equals its pid.
+    else process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    app.log.warn({ err: error }, `component restart: cannot end the restart helper ${pid}`);
+  }
+}
+
+async function startComponentJob(action: ComponentAction, body: { version?: unknown; allowPrerelease?: unknown }) {
   if (!componentService.installed || !componentService.prefix) {
     throw Object.assign(new Error("Ark Code updates require an installed release"), { statusCode: 409 });
   }
-  const active = (await componentService.listJobs(100)).find((job) => job.status === "queued" || job.status === "running");
-  if (active) throw Object.assign(new Error(`Another Ark Code component update is running (job ${active.jobId}).`), { statusCode: 409 });
+  const blocking = (await componentService.listJobs(100)).find((job) => BLOCKING_JOB_STATUSES.includes(job.status));
+  if (blocking) {
+    const waiting = blocking.status === "ready" ? ` Job ${blocking.jobId} is installed and waits for its restart.` : "";
+    throw Object.assign(new Error(`Another Ark Code component job is active (job ${blocking.jobId}).${waiting}`), { statusCode: 409 });
+  }
   const requested = body.version;
   if (requested !== undefined && requested !== null && requested !== "" && !isSemVerVersion(requested)) {
     throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
   }
   const targetVersion = typeof requested === "string" && requested.length > 0 ? requested : undefined;
-  const job = await componentService.createJob({ component, action, targetVersion, allowPrerelease: body.allowPrerelease === true });
+  const allowPrerelease = action === "update" && body.allowPrerelease === true;
+  const job = await componentService.createJob({ component: "agent-service", action, targetVersion, allowPrerelease });
   const logPath = job.logPath;
   if (!logPath) throw Object.assign(new Error("The component job has no log path"), { statusCode: 500 });
   const prefix = componentService.prefix;
   try {
-    mkdirSync(join(prefix, "logs"), { recursive: true });
-    const logHandle = openSync(logPath, "a");
-    let child;
-    try {
-      const environment: NodeJS.ProcessEnv = { ...process.env, ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: arkHome };
-      if (process.env.ARKCODE_RELEASE_FEED) environment.ARKCODE_RELEASE_FEED = process.env.ARKCODE_RELEASE_FEED;
-      child = spawn(process.execPath, [join(prefix, "bin", "arkcode.mjs"), "__update", "--job", job.jobId], {
-        cwd: prefix,
-        detached: true,
-        windowsHide: true,
-        stdio: ["ignore", logHandle, logHandle],
-        env: environment,
-      });
-    } finally {
-      closeSync(logHandle);
-    }
+    const child = spawnArkcodeCli(prefix, ["__update", "--job", job.jobId, "--until", "install"], logPath);
     child.on("error", (error) => {
       void componentService.markJobFailedIfQueued(job.jobId, `The component updater could not start: ${error.message}`).catch((failure) => app.log.warn(failure));
     });
@@ -343,29 +362,97 @@ app.get("/api/components/events", async (request, reply) => attachEventStream(re
 // that travel over it are raw response writes rather than requests.
 app.get("/api/events", async (request, reply) => attachEventStream(request, reply));
 app.post<{ Body: { version?: unknown; allowPrerelease?: unknown } }>("/api/components/agent-service/update", async (request, reply) => {
-  const job = await startComponentJob("agent-service", "update", request.body ?? {});
+  const job = await startComponentJob("update", request.body ?? {});
   return reply.code(202).send(job);
 });
 app.post<{ Body: { version?: unknown } }>("/api/components/agent-service/rollback", async (request, reply) => {
-  const job = await startComponentJob("agent-service", "rollback", request.body ?? {});
+  const job = await startComponentJob("rollback", request.body ?? {});
   return reply.code(202).send(job);
 });
-app.post<{ Body: { version?: unknown; allowPrerelease?: unknown } }>("/api/components/agents-web/update", async (request, reply) => {
-  const job = await startComponentJob("agent-web", "update", request.body ?? {});
-  return reply.code(202).send(job);
+/**
+ * Reports the release feed candidate of the agent service. A feed failure answers 502 with the CLI
+ * error in `reason`, and the previous cached answer stays in place for later reads.
+ */
+app.get<{ Querystring: { refresh?: string } }>("/api/components/agent-service/candidate", async (request, reply) => {
+  try {
+    return await componentService.candidateView(packageVersion, { refresh: request.query.refresh === "true" });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return reply.code(502).send({ error: "The release feed could not be read", reason });
+  }
 });
-app.post<{ Body: { version?: unknown } }>("/api/components/agents-web/rollback", async (request, reply) => {
-  const job = await startComponentJob("agent-web", "rollback", request.body ?? {});
-  return reply.code(202).send(job);
+/**
+ * Starts the confirmed restart. The service ends only after the restart helper recorded its takeover
+ * in `run/restart.json` with a live pid, so a failed takeover leaves the service running.
+ */
+app.post<{ Body: { jobId?: unknown } }>("/api/components/agent-service/restart", async (request, reply) => {
+  if (!componentService.installed || !componentService.prefix) {
+    throw Object.assign(new Error("Ark Code service restarts require an installed release"), { statusCode: 409 });
+  }
+  const jobId = typeof request.body?.jobId === "string" ? request.body.jobId.trim() : "";
+  if (!jobId) throw Object.assign(new Error("jobId is required"), { statusCode: 400 });
+  const job = await componentService.readJob(jobId);
+  if (!job) throw Object.assign(new Error(`The component job ${jobId} does not exist`), { statusCode: 404 });
+  if (job.status !== "ready") {
+    throw Object.assign(new Error(`The component job ${job.jobId} is ${job.status}, and a restart needs the ready status`), { statusCode: 409 });
+  }
+  if (componentService.restartHandshakeExists()) {
+    throw Object.assign(new Error("A restart helper already recorded a takeover for this install"), { statusCode: 409 });
+  }
+  const prefix = componentService.prefix;
+  const logPath = join(prefix, "logs", `restart-${job.jobId}.log`);
+  let child: ChildProcess;
+  try {
+    child = spawnArkcodeCli(prefix, ["__switch", "--job", job.jobId], logPath);
+  } catch (error) {
+    throw Object.assign(new Error(`The restart helper could not be started: ${error instanceof Error ? error.message : String(error)}`), { statusCode: 500 });
+  }
+  child.unref();
+  let spawnFailure: string | undefined;
+  const spawnFailed = new Promise<void>((resolvePromise) => {
+    child.once("error", (error) => {
+      spawnFailure = error.message;
+      resolvePromise();
+    });
+  });
+  const helperPid = await Promise.race([
+    componentService.awaitRestartHandshake(job.jobId, RESTART_HANDSHAKE_TIMEOUT_MS),
+    spawnFailed.then(() => undefined),
+  ]);
+  if (helperPid === undefined) {
+    endProcessTree(child.pid);
+    await componentService.clearRestartHandshake();
+    const detail = spawnFailure ? ` The helper failed to start: ${spawnFailure}.` : "";
+    throw Object.assign(new Error(`The restart helper did not take over within ${RESTART_HANDSHAKE_TIMEOUT_MS} ms, so the service keeps running.${detail} The log is ${logPath}.`), { statusCode: 503 });
+  }
+  // The helper owns the takeover now; this process ends through the existing graceful shutdown.
+  const timer = setTimeout(() => process.emit("SIGTERM", "SIGTERM"), RESTART_EXIT_DELAY_MS);
+  timer.unref();
+  return reply.code(202).send({ restarting: true });
 });
-app.post<{ Body: { version?: unknown } }>("/api/components/agents-web/reload", async (request, reply) => {
-  if (!componentService.installed) return reply.code(409).send({ error: "Ark Code web reloads require an installed release" });
-  if (!componentService.managementAuthorized(request)) return reply.code(403).send({ error: "A loopback management token is required" });
-  const version = request.body?.version;
-  if (!isSemVerVersion(version)) throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
-  const result = await componentService.reloadWeb(version);
-  broadcast("components-changed", { webVersion: result.version });
-  return result;
+/** Cancels a job through the CLI, so every registry and lock write stays in the CLI's hands. */
+app.post<{ Body: { jobId?: unknown } }>("/api/components/agent-service/cancel", async (request) => {
+  if (!componentService.installed || !componentService.prefix) {
+    throw Object.assign(new Error("Ark Code update cancels require an installed release"), { statusCode: 409 });
+  }
+  const jobId = typeof request.body?.jobId === "string" ? request.body.jobId.trim() : "";
+  if (!jobId) throw Object.assign(new Error("jobId is required"), { statusCode: 400 });
+  const prefix = componentService.prefix;
+  const result = spawnSync(process.execPath, [join(prefix, "bin", "arkcode.mjs"), "update", "service", "--cancel", "--job", jobId], {
+    cwd: prefix,
+    env: componentCliEnvironment(prefix),
+    timeout: CANCEL_TIMEOUT_MS,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) {
+    const stderr = typeof result.stderr === "string" ? result.stderr.trim() : "";
+    const detail = stderr || result.error?.message || `the cancel command exited with code ${result.status}`;
+    throw Object.assign(new Error(detail), { statusCode: 409 });
+  }
+  const job = await componentService.readJob(jobId);
+  if (job) broadcast("job-changed", job);
+  return { cancelled: true };
 });
 app.post("/api/components/agent-service/shutdown", async (request, reply) => {
   if (!componentService.installed) return reply.code(409).send({ error: "Ark Code service shutdowns require an installed release" });
@@ -677,7 +764,11 @@ async function serveWebAsset(pathname: string, reply: import("fastify").FastifyR
 app.get("/", async (_request, reply) => serveWebAsset("", reply));
 app.get<{ Params: { "*": string } }>("/*", async (request, reply) => serveWebAsset(request.params["*"], reply));
 
-const COMPONENT_WATCH_INTERVAL_MS = 10_000;
+/** A download writes a job record per few hundred milliseconds, so one tick per second carries its progress. */
+const COMPONENT_WATCH_INTERVAL_MS = 1_000;
+const RESTART_HANDSHAKE_TIMEOUT_MS = 5_000;
+const RESTART_EXIT_DELAY_MS = 300;
+const CANCEL_TIMEOUT_MS = 10_000;
 const INSTALLED_STATE_TTL_MS = 10 * 60_000;
 
 let installedState: { value: boolean; readAt: number } | undefined;

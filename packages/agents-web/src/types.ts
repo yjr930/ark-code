@@ -440,16 +440,40 @@ export interface ComponentClient {
   lastSeen: string;
 }
 
+/**
+ * The six phases the updater runs through, in the order the CLI records them, plus the phases of a
+ * settled job: `committed`, `ready`, `failed`, `rolled-back` and `cancelled`.
+ */
+export type ComponentJobPhase = "resolving" | "downloading" | "verifying" | "staging" | "validating" | "switching" | "health-check" | "committed" | "ready" | "failed" | "rolled-back" | "cancelled";
+
+/** A queued or running job is in flight; `ready` means installed and waiting for the confirmed restart. */
+export type ComponentJobStatus = "queued" | "running" | "ready" | "succeeded" | "rolled-back" | "failed" | "cancelled";
+
+export interface ComponentJobProgress {
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+export interface ComponentJobStep {
+  phase: ComponentJobPhase;
+  startedAt: string;
+  finishedAt?: string;
+  message?: string;
+}
+
 export interface ComponentJob {
   jobId: string;
   component: string;
   action: string;
-  status: string;
-  phase: string;
+  status: ComponentJobStatus;
+  phase: ComponentJobPhase;
   targetVersion?: string;
   message?: string;
   error?: string;
   logPath?: string;
+  progress?: ComponentJobProgress;
+  steps?: ComponentJobStep[];
+  restartRequired?: boolean;
   startedAt: string;
   finishedAt?: string;
 }
@@ -459,6 +483,23 @@ export interface ComponentJobStart {
   logPath: string;
   component: string;
   action: string;
+}
+
+/** One release feed lookup of the agent service, independent of any running job. */
+export interface ComponentCandidate {
+  version: string;
+  size: number | null;
+  source: string;
+  archive: string;
+  compatible: boolean;
+}
+
+export interface ComponentCandidateResponse {
+  installed: boolean;
+  current: string | null;
+  checkedAt: string;
+  candidate: ComponentCandidate | null;
+  reason?: string;
 }
 
 export interface ComponentsFeed {

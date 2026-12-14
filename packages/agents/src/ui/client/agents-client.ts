@@ -15,9 +15,13 @@ import type {
     ApprovalSettingsView,
     CacheRetentionValue,
     ComponentAction,
+    ComponentCancelResult,
+    ComponentCandidateResponse,
     ComponentJob,
     ComponentName,
+    ComponentRestartResult,
     ComponentsResponse,
+    ComponentServiceHealth,
     DeleteCommandApprovalSettings,
     GlobalMemorySettingsResponse,
     GlobalSettings,
@@ -1512,12 +1516,36 @@ export class AgentsClientStore {
         await this.runGlobal(() => this.service.setComponentsWatch(active));
     }
 
-    async updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<void> {
+    /** `refresh` bypasses the candidate cache of the service, so a user check reads the feed. */
+    async loadComponentCandidate(refresh = false): Promise<ComponentCandidateResponse> {
+        return this.runGlobal(() => this.service.getComponentCandidate(refresh));
+    }
+
+    /** Submits the confirmed restart of a `ready` job; the service ends once the helper took over. */
+    async restartComponent(jobId: string): Promise<ComponentRestartResult> {
+        return this.service.restartComponent(jobId);
+    }
+
+    /** Cancels a job through the service and re-reads the component view afterwards. */
+    async cancelComponent(jobId: string): Promise<ComponentCancelResult> {
+        const result = await this.runGlobal(() => this.service.cancelComponent(jobId));
+        await this.loadComponents().catch(() => undefined);
+        return result;
+    }
+
+    /** Reads the health of the service; the restart poll keeps reading until the target version answers. */
+    async readServiceHealth(): Promise<ComponentServiceHealth> {
+        return this.service.getServiceHealth();
+    }
+
+    async updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJob> {
         const started = await this.runGlobal(() => this.service.updateComponent(component, action, version));
         await this.loadComponents();
         const tracked = this.state.components?.jobs.find(job => job.jobId === started.jobId);
         // The job list of the service is authoritative; the start payload covers the first moment.
-        this.update({ componentJob: tracked ?? { ...started, status: 'queued', phase: 'queued', startedAt: new Date().toISOString() } });
+        const job: ComponentJob = tracked ?? { ...started, status: 'queued', phase: 'resolving', startedAt: new Date().toISOString() };
+        this.update({ componentJob: job });
+        return job;
     }
 
     // ----- Settings surfaces --------------------------------------------

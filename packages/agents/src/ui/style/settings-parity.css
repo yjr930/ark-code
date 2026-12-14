@@ -1163,6 +1163,274 @@
     color: var(--arkcode-agents-text-danger);
 }
 
+/* ----- agent service release flow ---------------------------------------- */
+
+/* The service card holds three actions, so the row wraps instead of squeezing the version column. */
+.arkcode-agents-parity-service-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+/* The primary button keeps the dialog height in the dialogs; inside the row and panels of this section it matches the secondary controls. */
+.arkcode-agents-parity-row-actions .arkcode-agents-primary-button,
+.arkcode-agents-parity-ready-actions .arkcode-agents-primary-button,
+.arkcode-agents-parity-failure-actions .arkcode-agents-primary-button {
+    min-height: var(--arkcode-agents-control-default);
+    padding: 0 var(--arkcode-agents-space-md);
+}
+
+.arkcode-agents-parity-spinner {
+    animation: arkcode-agents-spin 1s linear infinite;
+}
+
+.arkcode-agents-parity-candidate {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-xs);
+    padding: var(--arkcode-agents-space-md);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+}
+
+.arkcode-agents-parity-candidate > span {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+}
+
+.arkcode-agents-parity-candidate strong {
+    color: var(--arkcode-agents-text-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-parity-candidate code {
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-caption);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-candidate-note {
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-parity-steps {
+    display: flex;
+    flex-direction: column;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+}
+
+.arkcode-agents-parity-steps-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--arkcode-agents-space-md);
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+}
+
+.arkcode-agents-parity-steps-head strong {
+    color: var(--arkcode-agents-text-body);
+    font-size: var(--arkcode-agents-font-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-parity-step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-xs);
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+}
+
+.arkcode-agents-parity-step:last-child {
+    border-bottom: 0;
+}
+
+.arkcode-agents-parity-step-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+}
+
+.arkcode-agents-parity-step-name {
+    flex: none;
+    min-width: 120px;
+    color: var(--arkcode-agents-text-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-parity-step.pending .arkcode-agents-parity-step-name {
+    color: var(--arkcode-agents-text-muted);
+    font-weight: 500;
+}
+
+.arkcode-agents-parity-step-state {
+    flex: none;
+    padding: 0 var(--arkcode-agents-space-sm);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-small);
+    background: var(--arkcode-agents-surface-base);
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-micro);
+    line-height: var(--arkcode-agents-line-micro);
+    white-space: nowrap;
+}
+
+.arkcode-agents-parity-step-state.active {
+    color: var(--arkcode-agents-text-accent);
+    border-color: var(--arkcode-agents-border-accent);
+}
+
+.arkcode-agents-parity-step-state.done {
+    color: var(--arkcode-agents-text-ready);
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-ready) 35%, var(--arkcode-agents-border-hairline));
+}
+
+.arkcode-agents-parity-step-state.failed {
+    color: var(--arkcode-agents-text-danger);
+    border-color: var(--arkcode-agents-border-danger);
+}
+
+.arkcode-agents-parity-step-times {
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-parity-step-message {
+    color: var(--arkcode-agents-text-muted);
+}
+
+.arkcode-agents-parity-progress {
+    display: flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-md);
+}
+
+.arkcode-agents-parity-progress-track {
+    flex: 1 1 auto;
+    min-width: 80px;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--arkcode-agents-radius-pill);
+    background: var(--arkcode-agents-border-hairline-strong);
+}
+
+.arkcode-agents-parity-progress-fill {
+    display: block;
+    height: 100%;
+    border-radius: var(--arkcode-agents-radius-pill);
+    background: var(--arkcode-agents-accent);
+}
+
+/* A download whose total size is unknown moves a short bar across the track. */
+.arkcode-agents-parity-progress.indeterminate .arkcode-agents-parity-progress-fill {
+    width: 35%;
+    animation: arkcode-agents-parity-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes arkcode-agents-parity-progress-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(290%); }
+}
+
+.arkcode-agents-parity-progress-text {
+    flex: none;
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-parity-ready {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-sm);
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-accent);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+}
+
+.arkcode-agents-parity-ready strong {
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-parity-ready-warning {
+    margin: 0;
+    color: var(--arkcode-agents-text-warning);
+}
+
+.arkcode-agents-parity-ready-ack {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--arkcode-agents-space-sm);
+    color: var(--arkcode-agents-text-body);
+    cursor: pointer;
+}
+
+.arkcode-agents-parity-ready-ack input {
+    flex: none;
+    margin: 2px 0 0;
+}
+
+.arkcode-agents-parity-ready-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+}
+
+.arkcode-agents-parity-ready-restart {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-xs);
+    color: var(--arkcode-agents-text-body);
+}
+
+.arkcode-agents-parity-failure {
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-xs);
+    padding: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-danger);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: var(--arkcode-agents-line-caption);
+}
+
+.arkcode-agents-parity-failure strong {
+    color: var(--arkcode-agents-text-strong);
+    font-size: var(--arkcode-agents-font-body);
+    font-weight: 600;
+}
+
+.arkcode-agents-parity-failure code {
+    color: var(--arkcode-agents-text-body);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-parity-failure-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+    margin-top: var(--arkcode-agents-space-xs);
+}
+
 .arkcode-agents-parity-dialog-form {
     display: flex;
     flex-direction: column;

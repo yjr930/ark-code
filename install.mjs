@@ -3,9 +3,10 @@
  * Installs an extracted Ark Code agent release into a service prefix.
  *
  * The release root holds the service payload (dist/, node_modules/, package.json,
- * scripts/setup.mjs, RELEASE.json), the Web UI build (dist/agents-web/ with index.html, arkcode.svg, assets/ and
- * its RELEASE.json), the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and
- * bin/arkcode-ide.mjs) and this installer. The installer:
+ * scripts/setup.mjs, RELEASE.json and, when the archive carries it, skills/), the Web UI build
+ * (dist/agents-web/ with index.html, arkcode.svg, assets/ and its RELEASE.json), the stable
+ * bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and this installer.
+ * The installer:
  *
  *   1. reads both release manifests and checks the version, the serviceApi, the platform and the
  *      host Node version;
@@ -47,6 +48,12 @@ const minimumNode = '22.19.0';
 
 /** Service archive entries that make up the service release payload. */
 const servicePayloadEntries = ['dist', 'node_modules', 'package.json', 'RELEASE.json'];
+/**
+ * Service archive entries copied only when the archive carries them.
+ * The service reads its builtin skills from `<release>/skills`, so the skill travels with the
+ * service release. A source tree without an `app/skills` directory installs without it.
+ */
+const optionalServicePayloadEntries = ['skills'];
 /** agent-web entries copied from dist/agents-web into the Web release payload. */
 const webPayloadEntries = ['index.html', 'arkcode.svg', 'assets', 'RELEASE.json'];
 /** Bootstrap files copied from bin/ into <prefix>/bin. */
@@ -312,6 +319,11 @@ function stageServiceRelease(prefix, manifest, scratchRoot) {
         buildPayload: async payload => {
             for (const entry of servicePayloadEntries) {
                 await copyPayloadEntry(join(releaseRoot, entry), join(payload, entry));
+            }
+            for (const entry of optionalServicePayloadEntries) {
+                if (existsSync(join(releaseRoot, entry))) {
+                    await copyPayloadEntry(join(releaseRoot, entry), join(payload, entry));
+                }
             }
             await mkdir(join(payload, 'scripts'), { recursive: true });
             await copyFile(join(releaseRoot, 'scripts', 'setup.mjs'), join(payload, 'scripts', 'setup.mjs'));

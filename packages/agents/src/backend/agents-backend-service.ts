@@ -27,10 +27,14 @@ import type {
     ApprovalSettingsView,
     CacheRetentionValue,
     ComponentAction,
+    ComponentCancelResult,
+    ComponentCandidateResponse,
     ComponentJob,
     ComponentJobStart,
     ComponentName,
+    ComponentRestartResult,
     ComponentsResponse,
+    ComponentServiceHealth,
     DeleteCommandApprovalSettings,
     ExtensionsResponse,
     FileContent,
@@ -745,8 +749,34 @@ export class AgentsBackendService implements AgentsService {
         return this.api().getComponentJob(jobId);
     }
 
+    getComponentCandidate(refresh?: boolean): Promise<ComponentCandidateResponse> {
+        return this.api().getComponentCandidate(refresh);
+    }
+
     updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
         return this.api().updateComponent(component, action, version);
+    }
+
+    restartComponent(jobId: string): Promise<ComponentRestartResult> {
+        return this.api().restartComponent(jobId);
+    }
+
+    cancelComponent(jobId: string): Promise<ComponentCancelResult> {
+        return this.api().cancelComponent(jobId);
+    }
+
+    /**
+     * Reads the health of the service through the probe of the connection watchdog. The probe never
+     * throws for a service that is between processes, so a restart poll keeps reading until the target
+     * version answers.
+     */
+    async getServiceHealth(): Promise<ComponentServiceHealth> {
+        const status = await this.connection.getStatus(true);
+        return {
+            phase: status.phase,
+            version: status.version ?? '',
+            ...(status.serviceApi !== undefined ? { serviceApi: status.serviceApi } : {})
+        };
     }
 
     async setComponentsWatch(active: boolean): Promise<void> {

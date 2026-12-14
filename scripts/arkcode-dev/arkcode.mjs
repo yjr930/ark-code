@@ -3484,7 +3484,7 @@ async function rollbackIdeVersion(options) {
 async function updateCommand(args) {
     const component = args[0];
     if (component !== IDE_COMPONENT) {
-        fail(`update takes the ide component. The agent service and agent web update through app/bin/arkcode.mjs: node app/bin/arkcode.mjs update service|web.`);
+        fail(`update takes the ide component. The agent service, with the agent web bundle inside it, updates through app/bin/arkcode.mjs: node app/bin/arkcode.mjs update service.`);
     }
     const options = parseIdeCommandOptions(args.slice(1), 'update ide', 'update');
     if (options.to) {

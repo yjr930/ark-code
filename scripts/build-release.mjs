@@ -7,7 +7,7 @@
  * default.
  *
  * The service archive is a product installer archive. It holds the service payload (dist/,
- * node_modules/, package.json and scripts/setup.mjs), the bootstrap CLI (bin/arkcode.mjs,
+ * node_modules/, package.json, scripts/setup.mjs and skills/), the bootstrap CLI (bin/arkcode.mjs,
  * bin/platform.mjs and bin/arkcode-ide.mjs) and the installers (install.mjs, install.sh, install.ps1
  * and install.cmd). The user installs the extracted archive with the installer and runs the
  * installed `arkcode` command afterwards.
@@ -104,6 +104,7 @@ function assertServiceBuild() {
     join(serviceDir, "dist/index.js"),
     join(serviceDir, "scripts/setup.mjs"),
     join(serviceDir, "package.json"),
+    join(root, "skills"),
     join(root, "lib/agents-web/index.html"),
     join(root, "lib/agents-web/arkcode.svg"),
     join(root, "lib/agents-web/assets"),
@@ -380,6 +381,9 @@ async function buildService(options) {
   await cp(join(serviceDir, "package.json"), join(staging, "package.json"));
   await mkdir(join(staging, "scripts"), { recursive: true });
   await cp(join(serviceDir, "scripts/setup.mjs"), join(staging, "scripts/setup.mjs"));
+  // The service reads its builtin skills from the release root, so the payload carries the whole
+  // app skill directory as `skills/` beside `dist/`.
+  await cp(join(root, "skills"), join(staging, "skills"), { recursive: true });
   await mkdir(join(staging, "bin"), { recursive: true });
   for (const file of bootstrapFiles) await cp(join(root, "bin", file), join(staging, "bin", file));
   for (const file of installerFiles) await cp(join(root, file), join(staging, file));
@@ -420,7 +424,7 @@ async function buildService(options) {
   await createArchive({
     staging,
     archive,
-    members: ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "RELEASE.json"],
+    members: ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "skills", "RELEASE.json"],
     zip: triple.platform === "win32",
   });
   console.log(`Staged ${moduleCount} dependency trees and wrote ${archive}`);

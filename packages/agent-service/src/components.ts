@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -14,9 +15,17 @@ const CLIENTS_WRITE_INTERVAL_MS = 2_000;
 const CLIENTS_HEARTBEAT_INTERVAL_MS = 60_000;
 const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+/** Lifetime of one release feed answer; `refresh=true` bypasses it. */
+const CANDIDATE_CACHE_MS = 5 * 60_000;
+const CANDIDATE_CHECK_TIMEOUT_MS = 20_000;
+const CANDIDATE_CHECK_MAX_BUFFER = 4 * 1024 * 1024;
+const RESTART_HANDSHAKE_POLL_MS = 100;
 
 export type ComponentName = "agent-service" | "agent-web";
 export type ComponentAction = "update" | "rollback";
+
+/** Statuses that block a new install; `ready` counts because its restart is still pending. */
+export const BLOCKING_JOB_STATUSES: readonly string[] = ["queued", "running", "ready"];
 
 export interface ComponentEntry {
   version: string | null;
@@ -42,16 +51,50 @@ export interface ClientRecord {
   lastSeen: string;
 }
 
+export interface JobProgress {
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+export interface JobStep {
+  phase: string;
+  startedAt: string;
+  finishedAt?: string;
+  message?: string;
+}
+
+/** One release feed candidate of the agent service, independent of any job. */
+export interface CandidateRelease {
+  version: string;
+  size: number | null;
+  source: string;
+  archive: string;
+  compatible: boolean;
+}
+
+/** The answer of `/api/components/agent-service/candidate`, cached per install prefix. */
+export interface CandidateView {
+  installed: boolean;
+  current: string | null;
+  checkedAt: string;
+  candidate: CandidateRelease | null;
+  reason?: string;
+}
+
 export interface ComponentJob {
   jobId: string;
   component: ComponentName;
   action: ComponentAction;
+  /** `queued` and `running` while the updater works, `ready` when it waits for the restart, then a terminal status. */
   status: string;
   phase: string;
   targetVersion?: string;
   message?: string;
   error?: string;
   logPath?: string;
+  progress?: JobProgress;
+  steps?: JobStep[];
+  restartRequired?: boolean;
   startedAt: string;
   finishedAt?: string;
   [key: string]: unknown;
@@ -191,6 +234,87 @@ async function atomicJson(path: string, value: unknown): Promise<void> {
   }
 }
 
+function isByteCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function normalizeProgress(value: unknown): JobProgress | undefined {
+  if (!isPlainObject(value) || !isByteCount(value.receivedBytes) || !isByteCount(value.totalBytes)) return undefined;
+  return { receivedBytes: value.receivedBytes, totalBytes: value.totalBytes };
+}
+
+function normalizeSteps(value: unknown): JobStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const steps: JobStep[] = [];
+  for (const entry of value) {
+    if (!isPlainObject(entry) || typeof entry.phase !== "string" || typeof entry.startedAt !== "string") continue;
+    steps.push({
+      phase: entry.phase,
+      startedAt: entry.startedAt,
+      finishedAt: typeof entry.finishedAt === "string" ? entry.finishedAt : undefined,
+      message: typeof entry.message === "string" ? entry.message : undefined,
+    });
+  }
+  return steps.length > 0 ? steps : undefined;
+}
+
+/** A helper process counts as live until the operating system denies the signal call itself. */
+function isLiveProcess(value: unknown): value is number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return false;
+  try {
+    process.kill(value, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Runs `arkcode update service --check --json` and answers its standard output. */
+function runUpdateCheck(cliPath: string, prefix: string, environment: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(process.execPath, [cliPath, "update", "service", "--check", "--json"], {
+      cwd: prefix,
+      env: environment,
+      timeout: CANDIDATE_CHECK_TIMEOUT_MS,
+      maxBuffer: CANDIDATE_CHECK_MAX_BUFFER,
+      encoding: "utf8",
+      windowsHide: true,
+    }, (error, stdout, stderr) => {
+      if (!error) {
+        resolvePromise(stdout);
+        return;
+      }
+      // The feed error of the CLI is the only description of the failure the caller can act on.
+      const detail = `${stderr ?? ""}`.trim();
+      const message = detail || (error.killed ? `The update check timed out after ${CANDIDATE_CHECK_TIMEOUT_MS} ms` : error.message);
+      rejectPromise(Object.assign(new Error(message), { statusCode: 502 }));
+    });
+  });
+}
+
+function parseCheckOutput(stdout: string): Record<string, unknown> | undefined {
+  const text = stdout.trim();
+  if (!text.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isPlainObject(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keeps a candidate only when its version is usable; a malformed answer counts as no candidate. */
+function normalizeCandidate(value: unknown): CandidateRelease | null {
+  if (!isPlainObject(value) || !isSemVerVersion(value.version)) return null;
+  return {
+    version: value.version,
+    size: typeof value.size === "number" && Number.isFinite(value.size) && value.size >= 0 ? value.size : null,
+    source: typeof value.source === "string" ? value.source : "unknown",
+    archive: typeof value.archive === "string" ? value.archive : "",
+    compatible: value.compatible === true,
+  };
+}
+
 function normalizeJob(raw: Record<string, unknown>): ComponentJob {
   const component: ComponentName = raw.component === "agent-web" ? "agent-web" : "agent-service";
   const action: ComponentAction = raw.action === "rollback" ? "rollback" : "update";
@@ -206,6 +330,9 @@ function normalizeJob(raw: Record<string, unknown>): ComponentJob {
     message: typeof raw.message === "string" ? raw.message : undefined,
     error: typeof raw.error === "string" ? raw.error : undefined,
     logPath: typeof raw.logPath === "string" ? raw.logPath : typeof raw.log === "string" ? raw.log : undefined,
+    progress: normalizeProgress(raw.progress),
+    steps: normalizeSteps(raw.steps),
+    restartRequired: typeof raw.restartRequired === "boolean" ? raw.restartRequired : undefined,
     startedAt,
     finishedAt: typeof raw.finishedAt === "string" ? raw.finishedAt : undefined,
   };
@@ -354,6 +481,10 @@ export class ComponentService {
   /** Client list without the heartbeat field as written last time; undefined until a write succeeded. */
   private lastClientsContent?: string;
   private lastRegistryStamp?: string;
+  /** Release feed answers by install prefix, together with the time each one was read. */
+  private readonly candidateCache = new Map<string, { readAt: number; value: CandidateView }>();
+  /** One CLI run per prefix at a time, so concurrent requests share the answer. */
+  private readonly candidateRequests = new Map<string, Promise<CandidateView>>();
 
   static async create(): Promise<ComponentService> {
     const service = new ComponentService();
@@ -461,25 +592,6 @@ export class ComponentService {
     return this.manifestWebVersion;
   }
 
-  /** Switches the in-memory web root to an installed agent-web release. */
-  async reloadWeb(version: string): Promise<{ version: string; previousVersion: string | null }> {
-    if (!this.installed || !this.prefix) throw Object.assign(new Error("Ark Code web reloads require an installed release"), { statusCode: 409 });
-    if (!isSemVerVersion(version)) throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
-    const directory = join(this.prefix, "releases", "agents-web", version);
-    if (!isPathInside(join(this.prefix, "releases"), directory)) throw Object.assign(new Error("The web release path is invalid"), { statusCode: 400 });
-    if (!existsSync(directory)) throw Object.assign(new Error(`The agent web release does not exist: ${version}`), { statusCode: 404 });
-    if (!existsSync(join(directory, "index.html"))) throw Object.assign(new Error(`The agent web release has no index.html: ${version}`), { statusCode: 400 });
-    const manifest = await readJsonFile(join(directory, "RELEASE.json"));
-    if (!isPlainObject(manifest) || manifest.component !== "agent-web" || manifest.version !== version) {
-      throw Object.assign(new Error(`The agent web release manifest does not match ${version}`), { statusCode: 400 });
-    }
-    const previousVersion = this.webVersion();
-    this.webRootPath = resolve(directory);
-    this.webInfo = await readWebRootInfo(directory, this.registry?.components["agent-web"].version ?? version);
-    this.manifestWebVersion = await readManifestWebVersion(directory);
-    return { version, previousVersion };
-  }
-
   serviceManifest(): Promise<ReleaseManifest | undefined> {
     const current = this.registry?.components["agent-service"].current;
     return current ? readReleaseManifest(current) : Promise.resolve(undefined);
@@ -494,6 +606,87 @@ export class ComponentService {
   feedView(): { configured: boolean; source: "local" | "github" } {
     const feed = typeof process.env.ARKCODE_RELEASE_FEED === "string" ? process.env.ARKCODE_RELEASE_FEED.trim() : "";
     return { configured: Boolean(feed), source: feed ? "local" : "github" };
+  }
+
+  /**
+   * The release feed candidate of the agent service. The answer is cached for `CANDIDATE_CACHE_MS`
+   * per install prefix, `refresh` bypasses the cache, and concurrent calls share one CLI run.
+   */
+  async candidateView(packageVersion: string, options: { refresh?: boolean } = {}): Promise<CandidateView> {
+    if (!this.installed || !this.prefix) {
+      return {
+        installed: false,
+        current: packageVersion,
+        checkedAt: new Date().toISOString(),
+        candidate: null,
+        reason: "the service runs from a source checkout",
+      };
+    }
+    const prefix = this.prefix;
+    const cached = this.candidateCache.get(prefix);
+    if (!options.refresh && cached && Date.now() - cached.readAt < CANDIDATE_CACHE_MS) return cached.value;
+    const running = this.candidateRequests.get(prefix);
+    if (running) return running;
+    const request = this.checkCandidate(prefix, packageVersion)
+      .then((value) => {
+        this.candidateCache.set(prefix, { readAt: Date.now(), value });
+        return value;
+      })
+      .finally(() => {
+        this.candidateRequests.delete(prefix);
+      });
+    this.candidateRequests.set(prefix, request);
+    return request;
+  }
+
+  /** A failed check leaves the cached answer in place, so a later read still has a value. */
+  private async checkCandidate(prefix: string, packageVersion: string): Promise<CandidateView> {
+    const environment: NodeJS.ProcessEnv = { ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: arkHome };
+    if (process.env.ARKCODE_RELEASE_FEED) environment.ARKCODE_RELEASE_FEED = process.env.ARKCODE_RELEASE_FEED;
+    const stdout = await runUpdateCheck(join(prefix, "bin", "arkcode.mjs"), prefix, environment);
+    const raw = parseCheckOutput(stdout);
+    if (!raw) throw Object.assign(new Error("The update check printed no JSON answer"), { statusCode: 502 });
+    const reason = typeof raw.reason === "string" && raw.reason.length > 0 ? raw.reason : undefined;
+    return {
+      installed: true,
+      current: typeof raw.current === "string" ? raw.current : packageVersion,
+      checkedAt: typeof raw.checkedAt === "string" ? raw.checkedAt : new Date().toISOString(),
+      candidate: normalizeCandidate(raw.candidate),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  /** The handshake file the restart helper writes before this service may exit. */
+  restartHandshakePath(): string | undefined {
+    return this.prefix ? join(this.prefix, "run", "restart.json") : undefined;
+  }
+
+  restartHandshakeExists(): boolean {
+    const path = this.restartHandshakePath();
+    return path ? existsSync(path) : false;
+  }
+
+  /**
+   * Polls the takeover handshake. The handshake counts only when it names the job and its helper is
+   * alive, so the service ends after another process is ready to start the new release. Returns the
+   * helper pid, or undefined when the deadline passed.
+   */
+  async awaitRestartHandshake(jobId: string, timeoutMs: number): Promise<number | undefined> {
+    const path = this.restartHandshakePath();
+    if (!path) return undefined;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const raw = await readJsonFile(path);
+      if (isPlainObject(raw) && raw.jobId === jobId && isLiveProcess(raw.helperPid)) return raw.helperPid;
+      if (Date.now() >= deadline) return undefined;
+      await delay(RESTART_HANDSHAKE_POLL_MS);
+    }
+  }
+
+  /** Drops a handshake that the service rejected, so a later restart is not blocked by it. */
+  async clearRestartHandshake(): Promise<void> {
+    const path = this.restartHandshakePath();
+    if (path) await rm(path, { force: true }).catch(() => undefined);
   }
 
   /** Builds the /api/components view, re-reading the registry when another process committed. */

@@ -13,6 +13,7 @@
   ],
   "scripts": {
     "build": "tsc -b && node scripts/copy-worker.mjs",
+    "check": "tsc -p tsconfig.json --noEmit --pretty false",
     "watch": "tsc -b -w",
     "clean": "tsc -b --clean"
   },

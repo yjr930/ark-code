@@ -6,9 +6,12 @@ import type {
     ApprovalSettingsView,
     CacheRetentionValue,
     ComponentAction,
+    ComponentCancelResult,
+    ComponentCandidateResponse,
     ComponentJob,
     ComponentJobStart,
     ComponentName,
+    ComponentRestartResult,
     ComponentsResponse,
     DeleteCommandApprovalSettings,
     ExtensionsResponse,
@@ -496,8 +499,31 @@ export class AgentServiceClient {
         return this.request<ComponentJob>('GET', `/api/components/jobs/${encodeURIComponent(jobId)}`);
     }
 
+    /** The release feed candidate; `refresh` bypasses the cache of the service. */
+    getComponentCandidate(refresh = false): Promise<ComponentCandidateResponse> {
+        const query = refresh ? '?refresh=true' : '';
+        return this.request<ComponentCandidateResponse>('GET', `/api/components/agent-service/candidate${query}`, undefined, { timeoutMs: 30_000 });
+    }
+
+    /** Starts an install job. Only the agent service has an install route; its Web bundle ships with the release. */
     updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
+        if (component !== 'agent-service') {
+            return Promise.reject(new Error(`The component ${component} has no install route; it ships with the agent service release.`));
+        }
         return this.request<ComponentJobStart>('POST', `/api/components/${component}/${action}`, version ? { version } : {}, { timeoutMs: 30_000 });
+    }
+
+    /**
+     * Starts the confirmed restart of a `ready` job. The service answers once the restart helper owns
+     * the takeover and ends afterwards, so the answer can arrive just before the connection drops.
+     */
+    restartComponent(jobId: string): Promise<ComponentRestartResult> {
+        return this.request<ComponentRestartResult>('POST', '/api/components/agent-service/restart', { jobId }, { timeoutMs: 30_000 });
+    }
+
+    /** Cancels a job through the service; the installed version stays in service. */
+    cancelComponent(jobId: string): Promise<ComponentCancelResult> {
+        return this.request<ComponentCancelResult>('POST', '/api/components/agent-service/cancel', { jobId }, { timeoutMs: 30_000 });
     }
 
     /**
