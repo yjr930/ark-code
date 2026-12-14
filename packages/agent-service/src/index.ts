@@ -60,7 +60,7 @@ const app = Fastify({ logger: true, https: { key, cert }, bodyLimit: 1024 * 1024
 const auth = new AuthService(config.auth.username, config.auth.passwordHash, join(arkHome, "auth-sessions.json"));
 await auth.initialize();
 const workspaces = new WorkspaceService(config.workspaces);
-const terminals = new TerminalService(workspaces);
+const terminals = new TerminalService(workspaces, (message) => app.log.warn(message));
 app.addHook("onClose", async () => terminals.dispose());
 const settings = await SettingsService.create(config.workspaces[0]?.path || process.cwd());
 const piCore = new PiCoreService(componentService);

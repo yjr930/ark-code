@@ -385,6 +385,12 @@ async function buildService(options) {
   const moduleCount = await copyServiceModules(staging);
   if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
   assertNoSymbolicLinks(join(staging, "node_modules"));
+  // node-pty publishes the macOS spawn helper without an execute bit and the copy keeps that mode.
+  if (triple.platform !== "win32") {
+    const repair = await exec(process.execPath, [join(root, "scripts/fix-node-pty-permissions.mjs"), staging], { cwd: root });
+    const report = `${repair.stdout}${repair.stderr}`.trim();
+    if (report) console.log(report);
+  }
 
   const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
   await writeManifest(staging, {

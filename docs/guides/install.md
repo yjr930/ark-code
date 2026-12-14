@@ -306,7 +306,16 @@ arkcode rollback web
 
 ### macOS 启动时报 `spawn-helper` 权限错误
 
-解压或复制安装目录可能丢失 `spawn-helper` 的可执行权限。按芯片架构对当前服务版本执行：
+解压或复制安装目录可能丢失 `spawn-helper` 的可执行权限，node-pty 1.1.0 的 npm 包本身也发布成 0644，`arkcode start` 之后新建终端会报 `posix_spawnp failed.`。服务启动时会自动给解析到的 `spawn-helper` 补执行位，并在 `arkcode logs` 里记录修复路径，所以正常情况下不需要手动处理。
+
+需要提前修复整个检出或安装目录时，执行：
+
+```sh
+node <app>/scripts/fix-node-pty-permissions.mjs "<directory>"
+node <app>/scripts/fix-node-pty-permissions.mjs --check "<directory>"   # 只检查，缺失时退出码为 1
+```
+
+`npm ci` 与 `npm install` 的 postinstall 会对源码检出执行同一个脚本。需要手动修复某个安装版本时，按芯片架构执行：
 
 ```sh
 chmod +x "<prefix>/releases/agent-service/<version>/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"

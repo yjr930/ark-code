@@ -21,6 +21,7 @@
 | 终端复制 | Theia 在捕获阶段处理 `ctrlcmd+c`，核心 copy 命令复制获得焦点的 textarea 的选区，即空的 xterm 输入框，`Cmd+C` 复制不到终端选区 | 终端获得焦点时由 `AgentsTerminalCopyContribution` 接管 copy 命令：macOS 复制选区，Windows/Linux 发送 `Ctrl+C` 中断 | `packages/agents/src/electron-browser/agents-terminal-copy-contribution.ts`、`terminal-client.ts` |
 | 快捷键文字 | 界面写死 `Ctrl+Shift+C`、`Ctrl+Enter` | 按客户端平台显示 `⌘C`、`⌘Enter` | `packages/agents/src/ui/keyboard.ts`、`markdown-block-editor.tsx` |
 | 终端自定义 shell 占位符 | 只显示 Windows 路径示例 | 按主机平台显示 | `terminal-settings.tsx` |
+| 终端无法启动 | node-pty 1.1.0 的 npm 包把 `prebuilds/darwin-*/spawn-helper` 发布成 0644，`pty.spawn` 在 macOS 上抛 `posix_spawnp failed.`，Terminal 应用新建终端直接失败 | 服务启动时给解析到的 `spawn-helper` 补执行位（失败只记日志），`pty.spawn` 失败返回可读错误；`npm ci` 的 postinstall 修复所有 node-pty 副本；发布检查拒绝缺少执行位的归档 | `packages/agent-service/src/node-pty-spawn-helper.ts`、`packages/agent-service/src/terminal.ts`、`scripts/fix-node-pty-permissions.mjs`、`scripts/check-release.mjs` |
 | 开发启动器 | 依赖 `cmd.exe`、`taskkill`、PowerShell、`.cmd` 用户脚本 | 非 Windows 平台使用 POSIX 构建脚本；先收集进程树再结束（Theia backend 以 detached 方式运行在独立进程组）；macOS 用 `open -a` 激活窗口；提供 `.command` 用户脚本模板 | `scripts/arkcode-dev/arkcode.mjs`、`scripts/arkcode-dev/macos` |
 
 不需要改动的部分：

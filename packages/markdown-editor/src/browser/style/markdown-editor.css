@@ -68,6 +68,44 @@
     font-size: 11px;
 }
 
+.arkcode-markdown-width-switch {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 2px;
+    border: 1px solid var(--theia-editorWidget-border);
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+.arkcode-markdown-width-option {
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 4px;
+    color: var(--theia-descriptionForeground);
+    background: transparent;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 16px;
+    text-transform: none;
+    cursor: pointer;
+}
+
+.arkcode-markdown-width-option:hover {
+    color: var(--theia-foreground);
+    background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-markdown-width-option.active {
+    color: var(--theia-foreground);
+    background: var(--theia-list-activeSelectionBackground);
+}
+
+.arkcode-markdown-width-option:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
 .arkcode-markdown-document {
     flex: 1;
     overflow: auto;
@@ -75,13 +113,29 @@
 }
 
 .arkcode-markdown-content {
-    width: min(820px, calc(100% - 64px));
+    width: 100%;
     margin: 0 auto;
     padding: 52px 0 120px;
     box-sizing: border-box;
     color: var(--theia-editor-foreground);
     font-size: 15px;
     line-height: 1.72;
+}
+
+.arkcode-markdown-page[data-markdown-width='compact'] .arkcode-markdown-content {
+    width: min(680px, calc(100% - 68px));
+}
+
+.arkcode-markdown-page[data-markdown-width='wide'] .arkcode-markdown-content {
+    width: min(1000px, calc(100% - 68px));
+}
+
+.arkcode-markdown-page[data-markdown-width='full'] .arkcode-markdown-content {
+    width: 100%;
+}
+
+.arkcode-markdown-page[data-markdown-width='full'] .arkcode-markdown-document {
+    padding: 0 34px;
 }
 
 .arkcode-markdown-block {
@@ -355,9 +409,22 @@
         font-size: 14px;
     }
 
-    .arkcode-markdown-content {
+    .arkcode-markdown-page[data-markdown-width='compact'] .arkcode-markdown-content,
+    .arkcode-markdown-page[data-markdown-width='wide'] .arkcode-markdown-content {
         width: calc(100% - 32px);
+    }
+
+    .arkcode-markdown-page[data-markdown-width='full'] .arkcode-markdown-document {
+        padding: 0 10px;
+    }
+
+    .arkcode-markdown-content {
         padding-top: 30px;
+    }
+
+    .arkcode-markdown-width-option {
+        padding: 2px 6px;
+        font-size: 10px;
     }
 
     .arkcode-markdown-block {

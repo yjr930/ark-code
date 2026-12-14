@@ -3,6 +3,7 @@ import type { IDisposable, IPty } from "node-pty";
 import pty from "node-pty";
 import type { WebSocket } from "ws";
 import type { WorkspaceDefinition } from "./config.js";
+import { ensureNodePtySpawnHelpers } from "./node-pty-spawn-helper.js";
 import { defaultTerminalSettings, resolveTerminalShell, type TerminalSettings } from "./terminal-shells.js";
 
 export interface TerminalInfo {
@@ -39,7 +40,15 @@ function send(socket: WebSocket, message: unknown): void {
 export class TerminalService {
   private readonly handles = new Map<string, Map<string, TerminalHandle>>();
   private readonly nextTitle = new Map<string, number>();
-  constructor(private readonly workspaces: { get(id: string): WorkspaceDefinition }) {}
+  constructor(
+    private readonly workspaces: { get(id: string): WorkspaceDefinition },
+    private readonly log: (message: string) => void = () => undefined
+  ) {
+    const repaired = ensureNodePtySpawnHelpers({
+      onError: (path, error) => this.log(`Cannot restore the execute bit on ${path}: ${error instanceof Error ? error.message : String(error)}`)
+    });
+    for (const helper of repaired) this.log(`Restored the execute bit on ${helper} so node-pty can start a terminal.`);
+  }
 
   list(workspaceId: string): TerminalInfo[] {
     this.workspaces.get(workspaceId);
@@ -51,7 +60,14 @@ export class TerminalService {
     const cols = dimension(dimensions.cols, 100, 2);
     const rows = dimension(dimensions.rows, 30, 1);
     const shell = resolveTerminalShell(settings);
-    const processPty = pty.spawn(shell.executable, shell.args, { name: "xterm-256color", cwd: workspace.path, cols, rows, env: shell.env });
+    let processPty: IPty;
+    try {
+      processPty = pty.spawn(shell.executable, shell.args, { name: "xterm-256color", cwd: workspace.path, cols, rows, env: shell.env });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.log(`Cannot start the terminal shell ${shell.executable}: ${detail}`);
+      throw fail(`Cannot start the terminal shell ${shell.executable}: ${detail}`, 500);
+    }
     const number = (this.nextTitle.get(workspaceId) ?? 0) + 1;
     this.nextTitle.set(workspaceId, number);
     const info: TerminalInfo = { id: randomUUID(), title: `Terminal ${number}`, createdAt: new Date().toISOString(), status: "running", shell: shell.executable, cols, rows };

@@ -2,6 +2,8 @@ import { Disposable, URI } from '@theia/core/lib/common';
 import { Message } from '@theia/core/shared/@lumino/messaging';
 import * as React from '@theia/core/shared/react';
 import { Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@theia/core/lib/browser';
+import { PreferenceScope } from '@theia/core/lib/common/preferences/preference-scope';
+import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
 import ReactMarkdown, { Components, defaultUrlTransform, ExtraProps } from 'react-markdown';
 import remarkFrontmatter from 'remark-frontmatter';
@@ -9,6 +11,14 @@ import remarkGfm from 'remark-gfm';
 import { MarkdownBlockEditor } from './markdown-block-editor';
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownBlock } from './markdown-parser';
+import {
+    DEFAULT_MARKDOWN_WIDTH_MODE,
+    MARKDOWN_WIDTH_LABELS,
+    MARKDOWN_WIDTH_MODES,
+    MARKDOWN_WIDTH_PREFERENCE,
+    MarkdownWidthMode,
+    resolveMarkdownWidthMode
+} from './markdown-width';
 
 type ElementProps = React.HTMLAttributes<HTMLElement> & ExtraProps & { children?: React.ReactNode };
 
@@ -17,14 +27,28 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         readonly uri: URI,
         readonly model: MarkdownDocumentModel,
         protected readonly editorManager: EditorManager,
-        protected readonly openerService: OpenerService
+        protected readonly openerService: OpenerService,
+        protected readonly preferenceService: PreferenceService
     ) {
         super();
         this.addClass('arkcode-markdown-editor');
         this.node.tabIndex = 0;
         this.toDispose.push(model);
         this.toDispose.push(model.onDidChange(() => this.update()));
+        this.toDispose.push(this.preferenceService.onPreferenceChanged(event => {
+            if (event.preferenceName === MARKDOWN_WIDTH_PREFERENCE) {
+                this.update();
+            }
+        }));
         this.update();
+    }
+
+    protected get widthMode(): MarkdownWidthMode {
+        return resolveMarkdownWidthMode(this.preferenceService.get(MARKDOWN_WIDTH_PREFERENCE, DEFAULT_MARKDOWN_WIDTH_MODE));
+    }
+
+    protected setWidthMode(mode: MarkdownWidthMode): void {
+        void this.preferenceService.set(MARKDOWN_WIDTH_PREFERENCE, mode, PreferenceScope.User);
     }
 
     get saveable(): MarkdownDocumentModel {
@@ -47,7 +71,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 
     protected override render(): React.ReactNode {
         return (
-            <div className='arkcode-markdown-page'>
+            <div className='arkcode-markdown-page' data-markdown-width={this.widthMode}>
                 <header className='arkcode-markdown-header'>
                     <div className='arkcode-markdown-file-heading'>
                         <span className='codicon codicon-markdown' />
@@ -55,6 +79,20 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
                         {this.model.dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
                     </div>
                     <div className='arkcode-markdown-header-actions'>
+                        <div className='arkcode-markdown-width-switch' role='group' aria-label='Rendered width'>
+                            {MARKDOWN_WIDTH_MODES.map(mode => (
+                                <button
+                                    key={mode}
+                                    type='button'
+                                    className={`arkcode-markdown-width-option${mode === this.widthMode ? ' active' : ''}`}
+                                    aria-pressed={mode === this.widthMode}
+                                    title={`${MARKDOWN_WIDTH_LABELS[mode]} width`}
+                                    onClick={() => this.setWidthMode(mode)}
+                                >
+                                    {MARKDOWN_WIDTH_LABELS[mode]}
+                                </button>
+                            ))}
+                        </div>
                         {this.model.externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
                         <button type='button' className='theia-button secondary' onClick={() => void this.openSource()}>
                             <span className='codicon codicon-code' />

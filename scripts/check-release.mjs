@@ -163,6 +163,23 @@ async function assertInstalledFile(path, label) {
   if (!info.isFile()) throw new Error(`The installed entry ${label} is not a file: ${path}`);
 }
 
+/**
+ * node-pty starts every POSIX terminal through prebuilds/<platform>-<arch>/spawn-helper.
+ * An archive that ships the helper without the execute bit fails with "posix_spawnp failed.",
+ * so the smoke rejects the payload instead of letting the Terminal app break on the user machine.
+ */
+async function assertExecutable(path, label) {
+  let info;
+  try {
+    info = await stat(path);
+  } catch {
+    throw new Error(`The release archive is missing ${label}: ${path}`);
+  }
+  if (!info.isFile()) throw new Error(`The release archive entry ${label} is not a file: ${path}`);
+  if ((info.mode & 0o111) === 0o111) return;
+  throw new Error(`The release archive entry ${label} has no execute bit: ${path}. Run node scripts/fix-node-pty-permissions.mjs before building the archive.`);
+}
+
 function assertCommonManifest(manifest, component) {
   assert.equal(manifest.schemaVersion, 1, "RELEASE.json schemaVersion must be 1");
   assert.equal(manifest.component, component, `RELEASE.json component must be ${component}`);
@@ -468,6 +485,9 @@ async function checkService(archive) {
     ]) {
       if (label.endsWith(".json")) await assertFile(join(extracted, path), label);
       else await assertDirectory(join(extracted, path), label);
+    }
+    if (archivePlatform !== "win32") {
+      await assertExecutable(join(extracted, "node_modules", "node-pty", "prebuilds", `${archivePlatform}-${archiveArchitecture}`, "spawn-helper"), "node-pty spawn-helper");
     }
 
     await mkdir(home, { recursive: true });
