@@ -16,7 +16,7 @@
 ## 前置条件
 
 - Node.js 22.19.0 或更新版本，并且 `node` 命令位于 `PATH`。
-- 可写的安装前缀目录。安装器默认使用用户级目录，安装时也可以用 `--prefix` 指定其他目录。
+- 可写的安装目录。安装器默认使用用户级目录，安装时也可以用 `--prefix` 指定其他目录。
 - 能够访问 GitHub Releases 以下载归档。离线环境可以先在其他机器下载归档，再复制到目标机器。
 - 足够的磁盘空间用于保存安装内容（服务负载、Web UI 与运行依赖）。
 
@@ -111,14 +111,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 install.cmd
 ```
 
-### 安装前缀
+### 安装目录
 
-安装器默认把文件写入以下前缀：
+安装器默认把文件写入以下安装目录：
 
 - Unix：`$HOME/.local/share/arkcode`
 - Windows：`%LOCALAPPDATA%\ArkCode`
 
-安装结束时会打印实际使用的前缀。需要安装到其他目录时，使用 `--prefix`：
+安装结束时会打印实际使用的安装目录。需要安装到其他目录时，使用 `--prefix`：
 
 ```sh
 ./install.sh --prefix "$HOME/arkcode"
@@ -132,17 +132,17 @@ install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 
 ### 命令目录与 PATH
 
-安装器始终在前缀的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
+安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
 
-安装器不会修改 `PATH`。省略 `--bin-dir` 时，用户需要把实际前缀的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
+安装器不会修改 `PATH`。省略 `--bin-dir` 时，用户需要把实际安装目录的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
 
 ```sh
 export PATH="$HOME/.local/share/arkcode/bin:$PATH"
 ```
 
-示例使用默认前缀。使用自定义前缀时，替换为实际前缀的 `bin` 目录。
+示例使用默认安装目录。使用自定义安装目录时，替换为实际安装目录的 `bin` 目录。
 
-Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin`。使用自定义前缀时，用户把路径改为 `<prefix>\bin`。打开新的终端后，新的 `PATH` 生效。
+Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin`。使用自定义安装目录时，用户把路径改为 `<prefix>\bin`。打开新的终端后，新的 `PATH` 生效。
 
 `--bin-dir <目录>` 让安装器额外在指定目录创建 `arkcode` 与 `arkcode-ide` 的命令入口。目录不存在时安装器会创建它；这个目录需要已经位于 `PATH` 中：
 
@@ -245,9 +245,9 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 隧道建立后，在本机打开 `https://127.0.0.1:8444`。把 8444 直接暴露到公网需要额外的公网访问配置（反向代理、证书与访问控制）。
 
-## 管理布局
+## 安装目录与管理命令
 
-安装前缀的目录结构如下：
+安装目录的目录结构如下：
 
 ```text
 <prefix>/
@@ -271,7 +271,7 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 `<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
 
-安装布局包含组件更新与回滚命令：
+安装方式提供组件更新与回滚命令：
 
 ```sh
 arkcode update service
@@ -280,15 +280,15 @@ arkcode rollback service
 arkcode rollback web
 ```
 
-这些命令属于安装布局的管理命令。首次安装不执行这些命令。命令从更新源读取组件归档，校验清单与 SHA-256 后切换版本。更新源由 `ARKCODE_RELEASE_FEED` 指定为本地 feed 目录或 HTTP feed 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。默认仓库为 `yjr930/ark-code`。使用前先确认目标版本已经出现在更新源中。
+这些命令属于安装方式的管理命令。首次安装不执行这些命令。命令从更新源读取组件归档，校验清单与 SHA-256 后切换版本。更新源由 `ARKCODE_RELEASE_FEED` 指定为本地目录或 HTTP 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。默认仓库为 `yjr930/ark-code`。使用前先确认目标版本已经出现在更新源中。
 
 `arkcode update web` 与 `arkcode rollback web` 需要服务正在运行。Web 切换依赖服务启动时生成的 `<prefix>/run/control.token`。`arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
 
 0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。已有安装记录时，源码检出中的 `arkcode build` 会按已安装模式运行并拒绝构建；需要源码安装时，先使用独立的 `ARKCODE_HOME` 或移走 `<ARKCODE_HOME>/install.json`。
 
-本地 feed 使用 `<feed>/<component>/<version>/` 目录与 `<feed>/index.json` 索引。
+本地更新源使用 `<更新源>/<component>/<version>/` 目录与 `<更新源>/index.json` 索引。
 
-`arkcode prerelease --component service` 会把服务归档与合并后的 `index.json` 写入本地 release feed，安装布局执行 `arkcode update service --to <version> --allow-prerelease` 就从该 feed 更新。开发与发布流程见 [项目管理规范](../standard/README.md)。
+`arkcode prerelease --component service` 会把服务归档与合并后的 `index.json` 写入本地更新源 `data/releases`，安装方式执行 `arkcode update service --to <version> --allow-prerelease` 就从该更新源更新。开发与发布流程见 [项目管理规范](../standard/README.md)。
 
 ## IDE
 

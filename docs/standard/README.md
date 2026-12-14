@@ -11,16 +11,28 @@
 
 本节是开发与发布流程的权威来源。其他文档描述流程时引用本节，本地细节留在各自的文档中。
 
-有两个可执行文件都叫 `arkcode`。桌面开发启动器是 `app/scripts/arkcode-dev/arkcode.mjs`，它构建 `versions/` 快照并启动桌面实例，本节把启动器命令写成 `node scripts/arkcode-dev/arkcode.mjs <命令>`。agent 服务 CLI 是 `app/bin/arkcode.mjs`，安装布局通过 `<prefix>/bin/arkcode` 提供，它负责服务的构建、启动、更新与回滚，本节把服务 CLI 命令写成 `arkcode <命令>`。
+有两个可执行文件都叫 `arkcode`。桌面开发启动器是 `app/scripts/arkcode-dev/arkcode.mjs`，它构建 `versions/` 快照并启动桌面实例，本节把启动器命令写成 `node scripts/arkcode-dev/arkcode.mjs <命令>`。agent 服务 CLI 是 `app/bin/arkcode.mjs`，在安装目录中由 `<prefix>/bin/arkcode` 提供，它负责服务的构建、启动、更新与回滚，本节把服务 CLI 命令写成 `arkcode <命令>`。
 
 流程分为四个阶段。改动代码后流程自动执行到阶段 1 为止。阶段 2 到阶段 4 由操作者主动发起。
 
-### 版本轴
+只改文档的改动不进入阶段 2 到阶段 4，直接提交并推送到 main，提交信息用 `docs: <说明>`。该类改动也可以留着与下一次 prerelease 的提交一起进入 main。
 
-- IDE 版本写在 `app/package.json`，驱动 `versions/<label>` 快照与该快照所属的 `ide-<version>` 通道。
-- agent service 版本写在 `app/packages/agent-service/package.json`。
+### 术语
+
+- 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。源码方式没有安装目录，也没有组件注册表。
+- 安装方式：服务进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/` 与 `<安装目录>/releases/agents-web/<版本>/`。
+- 安装目录：安装脚本写入的目录。安装目录由 `arkcode install --prefix <目录>` 创建，`<ARKCODE_HOME>/install.json` 记录它的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
+- 更新源：提供组件归档的位置，例如 `data/releases` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
+- 文档说明用户可见的概念时使用中文固定称法，英文只用于命令、环境变量、文件名与字段名。
+
+### 版本号
+
+IDE 与 agent service 各有一个版本号，两个版本号各自独立递增。
+
+- IDE 版本号写在 `app/package.json`，驱动 `versions/<label>` 快照与该快照所属的 `ide-<version>` 通道。
+- agent service 版本号写在 `app/packages/agent-service/package.json`。
 - `app/packages/agents-web/package.json` 跟随 agent service 的版本号，文档与命令中不单独出现 agents-web 的版本号。
-- IDE 版本与服务版本各自递增。一次改动只涉及其中一个组件时，只递增该组件的版本号。
+- 一次改动只涉及其中一个组件时，只递增该组件的版本号。
 
 ### 阶段 1 开发
 
@@ -39,19 +51,20 @@
 ### 阶段 3 prerelease
 
 - 发起方式：操作者主动发起。
-- 生成 dev 版本号之前，先读取本次要递增的组件的正式版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
+- 生成开发版本号之前，先读取本次要递增的组件的正式版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
-- 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的交付物，然后提交并推送到 main。
-- IDE 的交付物是 `versions/<label>` 快照。构建该快照时同时完成 latest 与 backup 的角色轮换。
-- 服务的交付物是服务归档，以及本地 release feed `data/releases` 里合并后的 `index.json`。
+- 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的产物，然后提交并推送到 main。
+- IDE 的产物是 `versions/<label>` 快照。构建该快照时同时完成 latest 与 backup 的角色轮换。
+- 服务的产物是服务归档，以及本地更新源 `data/releases` 里合并后的 `index.json`。
 - 提交信息按 `--component` 的取值取对应形式。
 - `--component ide` 的提交信息是 `prerelease(ide): <IDE 版本>`。
 - `--component service` 的提交信息是 `prerelease(service): <服务版本>`。
 - `--component both` 的提交信息是 `prerelease(ide+service): <IDE 版本> / <服务版本>`。
 - 命令结束前打印本次要执行的替换命令。
-- 源码检出替换服务的命令是服务 CLI 的 `arkcode service restart`。
-- 安装布局替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，更新源指向本地 release feed。
+- 源码方式替换服务的命令是服务 CLI 的 `arkcode service restart`。
+- 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，环境变量 `ARKCODE_RELEASE_FEED` 指向本地更新源 `data/releases`。
 - IDE 的替换命令是 macOS 的 `start-arkcode-update.command` 与 Windows 的 `start-arkcode-update.cmd`。
+- 只改文档的改动按本节开头的规则直接提交，不占用组件版本号。
 
 ### 阶段 4 release
 
