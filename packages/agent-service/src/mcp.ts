@@ -61,7 +61,7 @@ interface McpListPayload {
 const PLAYWRIGHT_SERVER = "playwright";
 const EXA_SERVER = "exa";
 const BUILTIN_SERVERS = new Set([PLAYWRIGHT_SERVER, EXA_SERVER]);
-const EXA_DESCRIPTION = "Web search and page content fetching (Exa). Use for current technical docs, papers and news. web_search_exa requires query and objective: objective names the documents that should rank first and the facts to extract. web_fetch_exa takes urls and accepts many URLs in one call. Exa limits the whole account to about 3 requests per second on the free tier, so this server runs a local queue that spaces calls and retries HTTP 429 with backoff; up to 8 parallel calls in one batch are safe. A result that mentions 429 means Exa is throttling the account, which is temporary: wait a few seconds and retry the same call instead of switching to another tool.";
+const EXA_DESCRIPTION = "Web search and page content fetching (Exa). Use for current technical docs, papers and news. web_search_exa requires query and objective: objective names the documents that should rank first and the facts to extract. web_fetch_exa takes urls and accepts many URLs in one call. Requests go through a local queue that spaces parallel calls and retries HTTP 429 with backoff. Rate limits depend on the credential: with an Exa API key the account plan applies (Starter gives 10 search requests per second and 100 contents requests per second), while without a key Exa applies its much stricter keyless free limit, where parallel calls return 429 and retrying does not help. On a 429 result, tell the user to configure an Exa API key instead of retrying.";
 const PLAYWRIGHT_MCP_NAME = "@playwright/mcp";
 const PLAYWRIGHT_MCP_PACKAGE = `${PLAYWRIGHT_MCP_NAME}@0.0.85`;
 const PLAYWRIGHT_MCP_CLI = `${PLAYWRIGHT_MCP_NAME}/cli.js`;
@@ -221,6 +221,21 @@ function repointExaProxy(entry: Record<string, unknown>): boolean {
   const expected = fileURLToPath(new URL(`./${EXA_PROXY_MODULE}`, import.meta.url));
   if (args[0] === expected) return false;
   entry.args = [expected];
+  return true;
+}
+
+// The shipped description carries the rate limit behavior of the proxy. An entry written by an earlier version keeps
+// the shipped prefix, so it receives the current description; descriptions the operator customized keep their text.
+function refreshExaDescription(entry: Record<string, unknown>): boolean {
+  if (typeof entry.command !== "string") return false;
+  const args = entry.args;
+  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return false;
+  const expected = fileURLToPath(new URL(`./${EXA_PROXY_MODULE}`, import.meta.url));
+  if (!EXA_PROXY_ARGS_PATTERN.test(args[0]) && args[0] !== expected) return false;
+  if (typeof entry.description !== "string") return false;
+  if (!entry.description.startsWith("Web search and page content fetching (Exa)")) return false;
+  if (entry.description === EXA_DESCRIPTION) return false;
+  entry.description = EXA_DESCRIPTION;
   return true;
 }
 
@@ -451,8 +466,13 @@ export class McpService {
         } else if (typeof currentExa === "object" && currentExa !== null && !Array.isArray(currentExa) && isLegacyExaEntry(currentExa as Record<string, unknown>)) {
           servers[EXA_SERVER] = upgradeExaEntry(currentExa as Record<string, unknown>);
           changed = true;
-        } else if (typeof currentExa === "object" && currentExa !== null && !Array.isArray(currentExa) && repointExaProxy(currentExa as Record<string, unknown>)) {
-          changed = true;
+        } else if (typeof currentExa === "object" && currentExa !== null && !Array.isArray(currentExa)) {
+          const entry = currentExa as Record<string, unknown>;
+          if (repointExaProxy(entry)) {
+            changed = true;
+          } else if (refreshExaDescription(entry)) {
+            changed = true;
+          }
         }
         if (changed) await atomicWriteJson(path, config);
       } catch {

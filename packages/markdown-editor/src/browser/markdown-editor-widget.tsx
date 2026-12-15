@@ -227,7 +227,7 @@ function transformMarkdownUrl(url: string): string {
 function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.id === block.id;
     return (
-        <section key={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
+        <section key={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`}>
             <div className='arkcode-markdown-frontmatter-label'>Properties</div>
             <pre>{block.source}</pre>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
@@ -239,7 +239,7 @@ function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, g
 function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.id === block.id;
     return (
-        <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
+        <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`}>
             <div className='arkcode-markdown-rendered-block'>{content}</div>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
             {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source, getEditorCache(block.id))}
@@ -280,13 +280,6 @@ function shouldIgnoreActivationClick(event: React.MouseEvent<HTMLElement>): bool
         }
     }
     return false;
-}
-
-function activateBlockFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel, block: MarkdownBlock): void {
-    if (shouldIgnoreActivationClick(event)) {
-        return;
-    }
-    model.activateBlock(block.id);
 }
 
 function activateEmptyDocumentFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel): void {

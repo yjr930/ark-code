@@ -5,11 +5,11 @@ import { inject, injectable } from '@theia/core/shared/inversify';
 import { FileQuickPickItem, QuickFileSelectOptions, QuickFileSelectService } from '@theia/file-search/lib/browser/quick-file-select-service';
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { FileStat } from '@theia/filesystem/lib/common/files';
-import { hostPathToFileUri, parseAbsoluteHostPath } from './absolute-path';
+import { hostPathToFileUri, normalizeRelativeHostPath, parseAbsoluteHostPath } from './absolute-path';
 
 /**
- * Extends the file palette with absolute host paths. Existing absolute files produce an open item,
- * missing paths produce a create item and existing directories are skipped.
+ * Extends the file palette with absolute host paths and workspace-relative create entries.
+ * Existing absolute files produce an open item, missing paths produce a create item and existing directories are skipped.
  */
 @injectable()
 export class EditorQuickFileSelectService extends QuickFileSelectService {
@@ -24,7 +24,8 @@ export class EditorQuickFileSelectService extends QuickFileSelectService {
         const { filter } = this.splitFilterAndRange(fileFilter);
         const isWindows = OS.backend.isWindows;
         if (!parseAbsoluteHostPath(filter, isWindows)) {
-            return super.getPicks(fileFilter, token, options);
+            const picks = await super.getPicks(fileFilter, token, options);
+            return this.appendWorkspaceCreateItem(picks, filter, token, options, isWindows);
         }
         const uri = hostPathToFileUri(filter, isWindows);
         let stat: FileStat | undefined;
@@ -46,6 +47,52 @@ export class EditorQuickFileSelectService extends QuickFileSelectService {
             return [this.createOpenItem(uri, filter, options)];
         }
         return [this.createCreateItem(uri, filter, options)];
+    }
+
+    protected async appendWorkspaceCreateItem(
+        picks: QuickPicks,
+        filter: string,
+        token: CancellationToken,
+        options: QuickFileSelectOptions,
+        isWindows: boolean
+    ): Promise<QuickPicks> {
+        const relativePath = normalizeRelativeHostPath(filter, isWindows);
+        if (!relativePath) {
+            return picks;
+        }
+        const root = this.workspaceService.tryGetRoots()[0];
+        if (!root) {
+            return picks;
+        }
+        if (token.isCancellationRequested) {
+            return picks;
+        }
+        const rootResource = root.resource;
+        const normalizedRoot = rootResource.normalizePath();
+        const targetUri = rootResource.resolve(relativePath).normalizePath();
+        if (normalizedRoot.path.toString() === targetUri.path.toString() || !normalizedRoot.path.isEqualOrParent(targetUri.path)) {
+            return picks;
+        }
+        let stat: FileStat | undefined;
+        try {
+            if (await this.fileService.exists(targetUri)) {
+                stat = await this.fileService.resolve(targetUri);
+            }
+        } catch (error) {
+            this.messageService.error(`Unable to open '${filter}': ${this.errorMessage(error)}`);
+            return picks;
+        }
+        if (token.isCancellationRequested) {
+            return picks;
+        }
+        if (stat) {
+            return picks;
+        }
+        const createItem = this.createCreateItem(targetUri, targetUri.path.fsPath(), options);
+        if (filter.includes('/') || filter.includes('\\')) {
+            return [createItem, ...picks];
+        }
+        return [...picks, createItem];
     }
 
     protected createOpenItem(uri: URI, absolutePath: string, options: QuickFileSelectOptions): FileQuickPickItem {

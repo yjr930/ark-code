@@ -1,6 +1,7 @@
 import URI from '@theia/core/lib/common/uri';
 
 const WINDOWS_DRIVE_ABSOLUTE_PATTERN = /^[A-Za-z]:[\\/]/;
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/;
 const WINDOWS_UNC_PATTERN = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/;
 const WINDOWS_INVALID_CHARACTERS = /[<>:"|?*\u0000-\u001F]/;
 
@@ -29,6 +30,26 @@ export function parseAbsoluteHostPath(value: string, isWindows: boolean): string
 
 export function isAbsoluteHostPath(value: string, isWindows: boolean): boolean {
     return parseAbsoluteHostPath(value, isWindows) !== undefined;
+}
+
+/**
+ * Normalizes a workspace-relative host path for URI resolution.
+ * Empty values, trailing separators, NUL, platform-invalid and absolute-like values return undefined.
+ */
+export function normalizeRelativeHostPath(value: string, isWindows: boolean): string | undefined {
+    if (!value || value.trim().length === 0 || value.includes('\0')) {
+        return undefined;
+    }
+    if (value.endsWith('/') || value.endsWith('\\')) {
+        return undefined;
+    }
+    if (!isWindows) {
+        return value.startsWith('/') ? undefined : value;
+    }
+    if (value.startsWith('/') || value.startsWith('\\') || WINDOWS_DRIVE_PREFIX_PATTERN.test(value) || WINDOWS_INVALID_CHARACTERS.test(value)) {
+        return undefined;
+    }
+    return value.replace(/\\/g, '/');
 }
 
 /**

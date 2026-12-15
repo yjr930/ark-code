@@ -1,12 +1,14 @@
 /**
  * Exa queue proxy: a stdio MCP server Ark Code registers instead of connecting to upload.mcp directly.
  *
- * Exa limits requests per second for the whole account: about 3 QPS on the keyless free tier, 10 to 50 QPS
- * on paid plans, and 100 QPS for the contents endpoint. A batch of parallel calls over that limit returns 429.
- * The proxy keeps a first-in-first-out wait queue, spaces requests with a token interval, retries 429 with
- * exponential backoff, lowers its own rate when the upstream throttles and raises it again after successes, so
- * a paid plan runs near its real quota while the free tier stays inside the limit. Every Session starts its own
- * proxy process, so the rate is shared through a state file instead of being applied per process.
+ * Rate limits depend on the credential. With an Exa API key the account plan applies: search runs at the plan
+ * rate, contents requests get 100 QPS on paid plans, and the proxy spaces calls and retries 429 so a paid plan
+ * runs near its real quota. Without an API key Exa applies the keyless free limit, which is much lower than an
+ * account quota and returns 429 for parallel calls, so retrying the same call does not recover. The proxy keeps a
+ * first-in-first-out wait queue, spaces requests with a token interval, retries 429 with exponential backoff,
+ * halves its own rate when the upstream throttles and raises it again after successes, and never lowers the rate
+ * below the plan minimum (`minQps`, 0.2 QPS on the free plan). Every Session starts its own proxy process, so the
+ * rate is shared through a state file that expires after 24 hours instead of being applied per process.
  *
  * Configuration comes from the environment of the MCP server entry in `mcp.json`:
  * - `EXA_API_KEY` or the file at `EXA_API_KEY_FILE` (default `ARKCODE_AGENT_DIR/secrets/exa`).
@@ -30,7 +32,7 @@ const MAX_ATTEMPTS = Number(process.env.EXA_PROXY_MAX_ATTEMPTS || 4);
 const UPSTREAM_TIMEOUT_MS = Number(process.env.EXA_PROXY_UPSTREAM_TIMEOUT_MS || 90_000);
 const FALLBACK_PROTOCOL_VERSION = "2025-06-18";
 const MAX_BACKOFF_MS = 8_000;
-const STATE_TTL_MS = 15 * 60 * 1000;
+const STATE_TTL_MS = 24 * 60 * 60 * 1000;
 const LOCK_RETRY_MS = 5;
 const LOCK_RETRIES = 400;
 
@@ -43,18 +45,18 @@ interface PlanLimits {
   fetchInFlight: number;
   /** The free tier shares one allowance across search and contents. */
   sharedPools: boolean;
+  /** Lowest rate the proxy lowers itself to after repeated 429 responses. */
+  minQps: number;
 }
 
 // Paid plans give the contents endpoint 100 QPS while search stays at the plan rate, so they use two pools.
 const PLANS: Record<string, PlanLimits> = {
-  free: { initialQps: 2.4, searchQps: 3, fetchQps: 3, searchInFlight: 1, fetchInFlight: 1, sharedPools: true },
-  starter: { initialQps: 8, searchQps: 10, fetchQps: 100, searchInFlight: 8, fetchInFlight: 12, sharedPools: false },
-  developer: { initialQps: 20, searchQps: 25, fetchQps: 100, searchInFlight: 12, fetchInFlight: 16, sharedPools: false },
-  growth: { initialQps: 40, searchQps: 50, fetchQps: 100, searchInFlight: 16, fetchInFlight: 20, sharedPools: false },
-  auto: { initialQps: 10, searchQps: 50, fetchQps: 100, searchInFlight: 16, fetchInFlight: 20, sharedPools: false },
+  free: { initialQps: 1.2, searchQps: 3, fetchQps: 3, searchInFlight: 1, fetchInFlight: 1, sharedPools: true, minQps: 0.2 },
+  starter: { initialQps: 8, searchQps: 10, fetchQps: 100, searchInFlight: 8, fetchInFlight: 12, sharedPools: false, minQps: 1 },
+  developer: { initialQps: 20, searchQps: 25, fetchQps: 100, searchInFlight: 12, fetchInFlight: 16, sharedPools: false, minQps: 2 },
+  growth: { initialQps: 40, searchQps: 50, fetchQps: 100, searchInFlight: 16, fetchInFlight: 20, sharedPools: false, minQps: 4 },
+  auto: { initialQps: 10, searchQps: 50, fetchQps: 100, searchInFlight: 16, fetchInFlight: 20, sharedPools: false, minQps: 1 },
 };
-
-const TOOL_NOTE = "\n\nRate limiting: this server queues calls instead of rejecting them. It retries 429 with backoff, so up to 8 parallel calls in one batch are safe. Pass many URLs to web_fetch_exa in one call instead of one call per URL.";
 
 const FALLBACK_TOOLS = [
   {
@@ -116,19 +118,25 @@ const overrides = {
   fetchInFlight: Number(process.env.EXA_FETCH_IN_FLIGHT || 0) || PLAN.fetchInFlight,
 };
 
-log(`plan=${PLAN_NAME}${API_KEY ? " (api key)" : " (no api key)"} start=${overrides.initialQps}qps search<${overrides.searchQps}qps fetch<${overrides.fetchQps}qps`);
+const KEYLESS_MODE = !API_KEY;
+const TOOL_NOTE = KEYLESS_MODE
+  ? "\n\nRate limiting: this server runs without an Exa API key, so Exa applies its keyless free rate limit, which is far lower than an account quota. Parallel calls are queued and retried, but a 429 result means the keyless limit is reached: do not keep retrying and do not describe it as a temporary account throttle; tell the user to configure an Exa API key. Pass many URLs to web_fetch_exa in one call instead of one call per URL."
+  : "\n\nRate limiting: this server queues and paces calls to the account rate limit, retries HTTP 429 with backoff, and lowers its own rate when Exa throttles. Pass many URLs to web_fetch_exa in one call instead of one call per URL.";
+
+log(`plan=${PLAN_NAME}${KEYLESS_MODE ? " (no api key, keyless free limit)" : " (api key)"} start=${overrides.initialQps}qps search<${overrides.searchQps}qps fetch<${overrides.fetchQps}qps min=${PLAN.minQps}qps`);
 
 interface PoolLimits {
   initialQps: number;
   maxQps: number;
   inFlight: number;
+  minQps: number;
 }
 
 function limitsFor(pool: "fetch" | "search"): PoolLimits {
   if (pool === "fetch") {
-    return { initialQps: overrides.initialQps, maxQps: overrides.fetchQps, inFlight: overrides.fetchInFlight };
+    return { initialQps: overrides.initialQps, maxQps: overrides.fetchQps, inFlight: overrides.fetchInFlight, minQps: PLAN.minQps };
   }
-  return { initialQps: overrides.initialQps, maxQps: overrides.searchQps, inFlight: overrides.searchInFlight };
+  return { initialQps: overrides.initialQps, maxQps: overrides.searchQps, inFlight: overrides.searchInFlight, minQps: PLAN.minQps };
 }
 
 function poolForTool(toolName: string): "shared" | "fetch" | "search" {
@@ -251,12 +259,11 @@ async function recordSuccess(pool: string): Promise<void> {
 // A 429 means the current rate is above the account quota, so halve it before retrying.
 async function recordThrottle(pool: string): Promise<void> {
   const limits = configForPool(pool as "shared" | "fetch" | "search");
-  const floor = Math.max(0.5, Math.min(limits.maxQps, limits.initialQps) * 0.8);
   await withStateLock(async () => {
     const state = (await readState()) ?? emptyState();
     const current = poolState(state, pool, limits);
     state.plan = PLAN_NAME;
-    state.pools = { ...state.pools, [pool]: { rate: Math.max(floor, current.rate * 0.5), nextSlotAt: current.nextSlotAt } };
+    state.pools = { ...state.pools, [pool]: { rate: Math.max(limits.minQps, current.rate * 0.5), nextSlotAt: current.nextSlotAt } };
     state.updatedAt = Date.now();
     await writeState(state);
   }).catch(() => undefined);
@@ -339,11 +346,11 @@ interface ToolResult {
 }
 
 function rateLimitResult(attempts: number): ToolResult {
+  const text = KEYLESS_MODE
+    ? `Exa returned 429 (keyless free rate limit) on every attempt, ${attempts} in total. This server runs without an Exa API key, and pacing cannot raise the keyless limit, so retrying the same call will not recover. Tell the user to create a key at https://dashboard.exa.ai/api-keys and write it to the file configured by EXA_API_KEY_FILE (default ~/.arkcode/pi-agent/secrets/exa), or set EXA_API_KEY in the exa MCP server env.`
+    : `Exa returned 429 (rate limit) on every attempt, ${attempts} in total. The proxy already spaced and retried these calls and lowered its own rate. If this keeps happening, set EXA_PLAN in the exa MCP server config to match the paid plan and reduce the number of parallel Exa calls in one batch.`;
   return {
-    content: [{
-      type: "text",
-      text: `Exa returned 429 (rate limit) on every attempt, ${attempts} in total. The proxy already spaced and retried these calls, then lowered its own rate. Wait a few seconds and retry the same call, or lower the number of parallel Exa calls in one batch. If this keeps happening on a paid account, set EXA_PLAN in the exa MCP server config to match the plan. This is a temporary throttle, not an outage.`,
-    }],
+    content: [{ type: "text", text }],
     isError: true,
   };
 }
