@@ -31,7 +31,7 @@ export const PROBE_FRESH_MS = 2_000;
 /**
  * Interval of the idle fallback probe.
  *
- * A probe runs on construction, after every connect, disconnect, start and stop, after every
+ * A probe runs on construction, after each connection or lifecycle operation, after every
  * failed session request, and when a caller asks for a status older than `PROBE_FRESH_MS`. The
  * fallback covers the state that this set misses: a service that becomes unreachable while the
  * IDE is idle. It bounds the detection delay of that state to this interval.
@@ -94,14 +94,14 @@ export function isSessionRequestReachabilityFailure(error: unknown): boolean {
     return true;
 }
 
-export type AgentServiceChangeReason = 'probe' | 'connect' | 'disconnect' | 'start' | 'stop';
+export type AgentServiceChangeReason = 'probe' | 'connect' | 'disconnect' | 'start' | 'restart' | 'stop';
 
 export interface AgentServiceConnectionChange {
     status: AgentServiceStatus;
     /** Phase before the change; the facade compares it with the new phase. */
     previous: AgentServicePhase;
     reason: AgentServiceChangeReason;
-    /** True while a connect, disconnect, start or stop operation is running. */
+    /** True while a connection or lifecycle operation is running. */
     operationPending: boolean;
 }
 
@@ -156,7 +156,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
     /** Time of the last status applied to `statusValue`, measured against `PROBE_FRESH_MS`. */
     protected probedAt = 0;
     protected probing: Promise<AgentServiceStatus> | undefined;
-    /** Serializes connect, disconnect, start and stop against the on-demand probe. */
+    /** Serializes connection and lifecycle operations against the on-demand probe. */
     protected operationQueue: Promise<void> = Promise.resolve();
     protected pendingOperations = 0;
     protected generation = 0;
@@ -206,20 +206,6 @@ export class AgentServiceConnection implements BackendApplicationContribution {
 
     get currentStatus(): AgentServiceStatus {
         return { ...this.statusValue };
-    }
-
-    /**
-     * Records the workspace binding of a window in the shared status.
-     *
-     * The connection is machine-level, so the value describes the most recent window that
-     * selected a workspace. The next status read reports it to the status menu.
-     */
-    setWorkspace(workspace: AgentServiceStatus['workspace']): void {
-        const current = this.statusValue.workspace;
-        if (current?.id === workspace?.id && current?.path === workspace?.path && current?.name === workspace?.name) {
-            return;
-        }
-        this.statusValue = { ...this.statusValue, workspace };
     }
 
     /** HTTP client usable by facades; only defined while the probe reports `connected`. */
@@ -429,10 +415,15 @@ export class AgentServiceConnection implements BackendApplicationContribution {
 
     async start(): Promise<AgentServiceStatus> {
         await this.ready();
-        return this.exclusive(() => this.startInternal());
+        return this.exclusive(() => this.startInternal('start'));
     }
 
-    protected async startInternal(): Promise<AgentServiceStatus> {
+    async restart(): Promise<AgentServiceStatus> {
+        await this.ready();
+        return this.exclusive(() => this.startInternal('restart'));
+    }
+
+    protected async startInternal(action: 'start' | 'restart'): Promise<AgentServiceStatus> {
         // A setup run may have created config.json with a different port after the IDE started.
         if (!this.hints.url) {
             const configured = readConfiguredServiceUrl(this.home);
@@ -448,17 +439,22 @@ export class AgentServiceConnection implements BackendApplicationContribution {
                 phase: 'stopped',
                 error: `The Ark Code agent service is not configured. Run "arkcode setup" to create ${configPath}.`,
                 updatedAt: Date.now()
-            }, 'start', true);
+            }, action, true);
             return this.currentStatus;
         }
 
-        const result = await this.runCli('start');
+        if (action === 'restart') {
+            // Close streams before the process changes so the next connected event reopens them.
+            // Keep the login cookie and let the CLI handle any pending release.
+            this.applyStatus({ ...this.statusValue, phase: 'unknown', error: undefined, updatedAt: Date.now() }, action, true);
+        }
+        const result = await this.runCli(action);
         if (result.code !== 0) {
             const status = await this.inspectOnce();
             this.applyStatus({
                 ...status,
-                error: result.output || `arkcode start exited with code ${result.code}.`
-            }, 'start', true);
+                error: result.output || `arkcode ${action} exited with code ${result.code}.`
+            }, action, true);
             return this.currentStatus;
         }
 
@@ -467,7 +463,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
             await delay(500);
             status = await this.inspectOnce();
         }
-        this.applyStatus(status, 'start', true);
+        this.applyStatus(status, action, true);
         return this.currentStatus;
     }
 
@@ -646,7 +642,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         // Any status that reaches `connected` comes from a successful probe or request, so the
         // degradation of a failed session request ends here.
         this.degradedByRequest = next.phase === 'connected' ? false : this.degradedByRequest;
-        this.statusValue = { ...next, workspace: previous.workspace };
+        this.statusValue = { ...next };
         // Every applied status comes from a probe or from an operation that probed, so the cache
         // measures its freshness from here, including the status that changed nothing.
         this.probedAt = Date.now();
@@ -753,7 +749,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
         this.hints = { ...this.hints, cookie: undefined };
     }
 
-    protected async runCli(action: 'start' | 'stop'): Promise<CliResult> {
+    protected async runCli(action: 'start' | 'restart' | 'stop'): Promise<CliResult> {
         const invocation = this.resolveCli();
         const args = [...invocation.args, action];
         console.info(`[agent-service] running ${action}: ${invocation.command} ${args.join(' ')}`);
@@ -798,7 +794,7 @@ export class AgentServiceConnection implements BackendApplicationContribution {
                 finish(-1);
             });
             child.once('close', code => finish(code ?? -1));
-            const timeout = action === 'start' ? START_TIMEOUT_MS : STOP_TIMEOUT_MS;
+            const timeout = action === 'stop' ? STOP_TIMEOUT_MS : START_TIMEOUT_MS;
             timer = setTimeout(() => {
                 output = `${output}\narkcode ${action} did not exit within ${Math.round(timeout / 1000)} seconds.`;
                 child.kill();

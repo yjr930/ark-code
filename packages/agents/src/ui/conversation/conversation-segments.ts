@@ -70,33 +70,48 @@ function isInstructionsMessage(message: AgentMessage): boolean {
     return message.instructions === true;
 }
 
-export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, hideReasoning = false): ToolCallGroup[] {
+/** A result ends its call regardless of success or the status of earlier calls. */
+export function collapsedToolCalls(calls: ContentBlock[], resultByCall: ReadonlyMap<ContentBlock, AgentMessage>): ContentBlock[] {
+    return calls.filter(call => resultByCall.has(call));
+}
+
+export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>): ToolCallGroup[] {
     const groups: ToolCallGroup[] = [];
     let current: Extract<ToolCallGroup, { type: 'tools' }> | undefined;
+    // Only associate standalone reasoning with a sequence once the next call arrives.
+    const reasoning: AgentMessage[] = [];
+    const flushReasoning = () => {
+        for (const message of reasoning) groups.push({ type: 'message', message });
+        reasoning.length = 0;
+    };
     for (const message of messages) {
         if (pairedResults.has(message)) continue;
         const content = contentBlocks(message.content);
-        const hiddenReasoningOnly = hideReasoning && message.role === 'assistant' && content.some(block => block.type === 'thinking') && content.every(block => block.type === 'thinking' || block.type === 'text' && !block.text?.trim());
-        if (hiddenReasoningOnly) {
-            if (current) current.messages.push(message);
-            else groups.push({ type: 'message', message });
+        const assistant = message.role === 'assistant' && !isInstructionsMessage(message);
+        if (assistant && content.some(block => block.type === 'thinking') &&
+            content.every(block => block.type === 'thinking' || block.type === 'text' && !block.text?.trim())) {
+            reasoning.push(message);
             continue;
         }
-        // A background question keeps its own row, so it never joins a collapsed tool series.
-        const calls = content.filter(block => block.type === 'toolCall' && block.name !== 'question_background');
-        const toolOnly = message.role === 'assistant' && calls.length > 0 && !calls.some(call => call.name === 'subagent') && content.every(block => block.type === 'toolCall' || block.type === 'text' && !block.text?.trim() || block.type === 'thinking' && (hideReasoning || !block.thinking?.trim()));
-        if (!toolOnly) {
+        // Background questions keep their own UI even when another call shares their message.
+        const calls = assistant ? content.filter(block => block.type === 'toolCall' && block.name !== 'question_background') : [];
+        if (!calls.length) {
+            flushReasoning();
             current = undefined;
             groups.push({ type: 'message', message });
             continue;
         }
-        if (!current) {
+        const mixed = content.some(block => block.type === 'image' || block.type === 'text' && block.text?.trim());
+        if (!current || mixed) {
             current = { type: 'tools', messages: [], calls: [] };
             groups.push(current);
         }
-        current.messages.push(message);
+        current.messages.push(...reasoning, message);
+        reasoning.length = 0;
         current.calls.push(...calls);
+        if (mixed) current = undefined;
     }
+    flushReasoning();
     return groups;
 }
 

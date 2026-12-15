@@ -75,8 +75,29 @@ export const EDITOR_BLOCKED_COMMAND_PREFIXES: readonly string[] = Object.freeze(
     ...EDITOR_BLOCKED_PLUGIN_PREFIXES
 ]);
 
+export const ARK_OPEN_WORKSPACE_ID = 'arkcode.workspace.open';
+export const ARK_RECENT_WORKSPACE_ID = 'arkcode.workspace.recent';
+
+/** Keep old shortcuts and command links functional without listing legacy pickers in menus or the palette. */
+export const WORKSPACE_COMMAND_ALIASES: ReadonlyMap<string, string> = new Map([
+    ['workspace:openFolder', ARK_OPEN_WORKSPACE_ID],
+    ['workspace:openWorkspace', ARK_OPEN_WORKSPACE_ID],
+    ['workspace:openRecent', ARK_RECENT_WORKSPACE_ID],
+    ['workbench.action.files.openFolder', ARK_OPEN_WORKSPACE_ID],
+    ['workbench.action.openRecent', ARK_RECENT_WORKSPACE_ID]
+]);
+
 /** Individual commands that switch to workbench features the Editor does not show. */
 export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
+    'workspace:addFolder',
+    'workspace:removeFolder',
+    'workspace:close',
+    'workspace:saveAs',
+    'workspace:openConfigFile',
+    'navigator.addRootFolder',
+    'workbench.action.addRootFolder',
+    'workbench.action.saveWorkspaceAs',
+    'workbench.action.openWorkspaceConfigFile',
     'core.openView',
     'core.toggle.bottom.panel',
     'callhierarchy:toggle',

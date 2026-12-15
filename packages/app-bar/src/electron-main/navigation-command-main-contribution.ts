@@ -9,6 +9,7 @@ import {
     NAVIGATION_FORWARD_WINDOW_EVENT,
     NavigationDirection
 } from '../common/navigation-events';
+import { activeWorkspaceContents } from './workspace-electron-window';
 
 /**
  * Forwards the Electron window `app-command` events of Windows and Linux to the renderer.
@@ -65,7 +66,7 @@ export class NavigationCommandMainContribution implements ElectronMainApplicatio
                 return;
             }
             const eventName = direction === 'back' ? NAVIGATION_BACK_WINDOW_EVENT : NAVIGATION_FORWARD_WINDOW_EVENT;
-            TheiaRendererAPI.sendWindowEvent(target.webContents, eventName as unknown as WindowEvent);
+            TheiaRendererAPI.sendWindowEvent(activeWorkspaceContents(target), eventName as unknown as WindowEvent);
         };
         const detach = (): void => {
             window.removeListener('app-command', onAppCommand);

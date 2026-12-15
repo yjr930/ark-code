@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, Link2, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, TerminalSquare } from "lucide-react";
+import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, TerminalSquare } from "lucide-react";
 import { api, openEvents } from "./api";
 import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import { Chat } from "./components/Chat";
@@ -7,7 +7,6 @@ import { Login } from "./components/Login";
 import { MarkdownLineBreaksContext } from "./components/Markdown";
 import { FileLinksContext } from "./file-links";
 import { initializeFileLinks } from "./file-link-dom";
-import { NameDialog } from "./components/NameDialog";
 import { SessionList } from "./components/SessionList";
 import { WorkspaceList } from "./components/WorkspaceList";
 import { appLocation, fileLocation, memoryLocation, parseInternalSessionLink, readPermalink, sessionLocation, sessionPermalink, workspaceLocation, type AppPage, type InternalSessionTarget } from "./permalinks";
@@ -114,7 +113,6 @@ export default function App() {
   const [workspacesExpanded, setWorkspacesExpanded] = useState(() => localStorage.getItem("arkcode-workspaces-expanded") !== "false");
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
-  const [sessionLinkOpen, setSessionLinkOpen] = useState(false);
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
   const [error, setError] = useState("");
 
@@ -531,7 +529,7 @@ export default function App() {
     cacheSessionList(target.workspaceId, result.sessions);
     if (!result.sessions.some((item) => item.id === target.sessionId)) throw new Error("The linked session does not exist");
     setRestorePosition(undefined); setMemoryTarget(undefined);
-    setSessionLinkOpen(false); setShowArchivedSessions(false); setSidebar(false); setError("");
+    setShowArchivedSessions(false); setSidebar(false); setError("");
     selectionRevision.current += 1;
     const destination = sessionPermalink(target.workspaceId, target.sessionId, target.messageId, target.leafEntryId);
     if (page === "memory") window.history.pushState(null, "", destination);
@@ -609,7 +607,7 @@ export default function App() {
         <button className={page === "settings" ? "active" : ""} onClick={() => selectPage("settings")}><Gear size={16} /><span>Settings</span></button>
       </nav>
       <section className="sidebar-section sessions-section">
-        <div className="sidebar-section-header"><span>Sessions</span><div className="sidebar-header-actions"><button className={`icon-button ${showArchivedSessions ? "active" : ""}`} title={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-label={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-pressed={showArchivedSessions} onClick={() => setShowArchivedSessions((current) => !current)}><Archive size={14} /></button><button className="icon-button" title="Open Ark Code session link" aria-label="Open Ark Code session link" onClick={() => setSessionLinkOpen(true)}><Link2 size={14} /></button><button className="icon-button" title="New session group" aria-label="New session group" onClick={() => setCreateGroupOpen(true)}><FolderPlus size={14} /></button><button className="icon-button" title="New session" aria-label="New session" onClick={() => void createSession()}><Plus size={15} /></button></div></div>
+        <div className="sidebar-section-header"><span>Sessions</span><div className="sidebar-header-actions"><button className={`icon-button ${showArchivedSessions ? "active" : ""}`} title={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-label={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-pressed={showArchivedSessions} onClick={() => setShowArchivedSessions((current) => !current)}><Archive size={14} /></button><button className="icon-button" title="New session group" aria-label="New session group" onClick={() => setCreateGroupOpen(true)}><FolderPlus size={14} /></button><button className="icon-button" title="New session" aria-label="New session" onClick={() => void createSession()}><Plus size={15} /></button></div></div>
         {workspace && <SessionList workspaceId={workspace.id} sessions={workspaceSessions} statuses={sessionStatuses} activeSessionId={page === "agent" ? sessionId : ""} showArchived={showArchivedSessions} memoryActive={page === "memory"} createGroupOpen={createGroupOpen} onSelect={selectSession} onOpenMemory={() => openMemory()} onCreateGroupClose={() => setCreateGroupOpen(false)} onChanged={refreshSessions} />}
       </section>
     </aside>
@@ -627,6 +625,5 @@ export default function App() {
       {(settingsVisited || page === "settings") && <div className="settings-page-host" hidden={page !== "settings"}><Suspense fallback={<div className="page-loading"><LoaderCircle size={20} />Loading settings</div>}><Settings active={page === "settings"} appearance={appearance} onAppearanceChange={changeAppearance} memoryCategory={settingsCategory === "memory"} onMemoryCategoryChange={selectMemoryCategory} workspaces={workspaces} workspacesLoading={workspacesLoading} workspaceId={workspaceId} /></Suspense></div>}
     </main>
     {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} onAdded={workspaceAdded} />}
-    {sessionLinkOpen && <NameDialog title="Open session link" description="Paste a Ark Code internal session or message link." label="Ark Code session link" submitLabel="Open session" icon={<Link2 size={18} />} onClose={() => setSessionLinkOpen(false)} onSubmit={openInternalSessionLink} />}
   </div></FileLinksContext.Provider></MarkdownLineBreaksContext.Provider>;
 }

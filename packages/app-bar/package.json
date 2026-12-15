@@ -6,11 +6,13 @@
   "types": "lib/browser/index.d.ts",
   "theiaExtensions": [
     {
-      "frontend": "lib/browser/app-bar-frontend-module"
+      "frontend": "lib/browser/app-bar-frontend-module",
+      "backend": "lib/node/directory-workspace-backend-module"
     },
     {
       "frontendElectron": "lib/electron-browser/app-bar-electron-frontend-module",
-      "electronMain": "lib/electron-main/app-bar-electron-main-module"
+      "electronMain": "lib/electron-main/app-bar-electron-main-module",
+      "preload": "lib/electron-browser/workspace-preload"
     }
   ],
   "scripts": {
@@ -21,7 +23,10 @@
   "dependencies": {
     "@theia/core": "1.74.0",
     "@theia/filesystem": "1.74.0",
-    "@theia/variable-resolver": "1.74.0"
+    "@theia/getting-started": "1.74.0",
+    "@theia/terminal": "1.74.0",
+    "@theia/variable-resolver": "1.74.0",
+    "@theia/workspace": "1.74.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.0",

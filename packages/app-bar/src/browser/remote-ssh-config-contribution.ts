@@ -1,13 +1,14 @@
-import { Command, CommandRegistry, DisposableCollection, MessageService, QuickPickItem } from '@theia/core';
-import { CommonMenus, FrontendApplicationContribution, open, OpenerService, QuickInputService } from '@theia/core/lib/browser';
-import { MenuContribution, MenuModelRegistry } from '@theia/core/lib/common/menu';
+import { Command, CommandRegistry, ContributionProvider, DisposableCollection, MessageService, QuickPickItem } from '@theia/core';
+import { FrontendApplicationContribution, open, OpenerService, QuickInputService } from '@theia/core/lib/browser';
 import { OS } from '@theia/core/lib/common/os';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import URI from '@theia/core/lib/common/uri';
 import { getLocalPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
-import { inject, injectable } from '@theia/core/shared/inversify';
+import { inject, injectable, named } from '@theia/core/shared/inversify';
 import { VariableResolverService } from '@theia/variable-resolver/lib/browser';
+import { AppContribution } from './app-bar-contribution';
+import { AppBarService } from './app-bar-service';
 
 /** Command that opens one of the local OpenSSH configuration files in the editor. */
 export const OPEN_SSH_CONFIG_FILE_COMMAND: Command = {
@@ -47,7 +48,13 @@ interface SshConfigCandidate extends QuickPickItem {
  * the editor opens it.
  */
 @injectable()
-export class RemoteSshConfigContribution implements FrontendApplicationContribution, MenuContribution {
+export class RemoteSshConfigContribution implements FrontendApplicationContribution {
+    @inject(AppBarService)
+    protected readonly appBarService: AppBarService;
+
+    @inject(ContributionProvider) @named(AppContribution)
+    protected readonly apps: ContributionProvider<AppContribution>;
+
     @inject(CommandRegistry)
     protected readonly commandRegistry: CommandRegistry;
 
@@ -81,13 +88,6 @@ export class RemoteSshConfigContribution implements FrontendApplicationContribut
         this.toDispose.dispose();
     }
 
-    registerMenus(registry: MenuModelRegistry): void {
-        registry.registerMenuAction(CommonMenus.FILE, {
-            commandId: OPEN_SSH_CONFIG_FILE_COMMAND.id,
-            order: '2_remote_config'
-        });
-    }
-
     protected async openConfigFile(): Promise<void> {
         if (getLocalPort()) {
             this.messageService.info('The local SSH configuration can only be edited from the local window.');
@@ -109,7 +109,11 @@ export class RemoteSshConfigContribution implements FrontendApplicationContribut
             if (!await this.fileService.exists(uri)) {
                 await this.fileService.create(uri, NEW_SSH_CONFIG_CONTENT);
             }
-            await open(this.openerService, uri);
+            const editor = this.apps.getContributions().find(app => app.id === 'editor');
+            if (editor) {
+                this.appBarService.setCurrentApp(editor);
+            }
+            await open(this.openerService, uri, { mode: 'activate' });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             this.messageService.error(message);

@@ -1788,6 +1788,26 @@ async function waitForReady(logPath, pid, timeoutMilliseconds = 180000) {
     return { ready: false, reason: 'timeout', ...parsePluginCounts(readLogText(logPath)) };
 }
 
+function requireWorkspaceDirectory(workspaceDirectory, abort = fail) {
+    if (workspaceDirectory === '') {
+        abort('Workspace directory cannot be empty.');
+    }
+    const workspace = resolve(workspaceDirectory ?? workspaceRoot);
+    let info;
+    try {
+        info = statSync(workspace, { throwIfNoEntry: false });
+    } catch (error) {
+        abort(`Cannot inspect workspace directory ${workspace}: ${error.message}`);
+    }
+    if (!info) {
+        abort(`Workspace does not exist: ${workspace}`);
+    }
+    if (!info.isDirectory()) {
+        abort(`Workspace must be a directory: ${workspace}`);
+    }
+    return workspace;
+}
+
 async function startUserVersion(target, workspaceDirectory, cdpPort, settings = {}) {
     const exitOnFailure = settings.exitOnFailure !== false;
     const allowOtherInstances = settings.allowOtherInstances === true;
@@ -1799,6 +1819,7 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         }
         throw new Error(message);
     };
+    const workspace = requireWorkspaceDirectory(workspaceDirectory, abort);
     const name = resolveVersionTarget(target);
     const versionDirectory = releaseLayout.dir(name);
     const entryPoint = join(versionDirectory, 'lib', 'backend', 'electron-main.js');
@@ -1808,10 +1829,6 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
     const cliPath = electronCliFor(versionDirectory);
     if (!existsSync(cliPath)) {
         abort(`Electron CLI not found at ${cliPath}.`);
-    }
-    const workspace = resolve(workspaceDirectory ?? workspaceRoot);
-    if (!existsSync(workspace)) {
-        abort(`Workspace does not exist: ${workspace}`);
     }
     const live = aliveInstances();
     if (live.length > 0 && !allowOtherInstances) {
@@ -1962,6 +1979,7 @@ async function switchVersion(target, cdpPort) {
  * moves an older release/preview/<label> aside, which keeps repeated preview runs working.
  */
 async function previewVersion(workspaceDirectory, cdpPort, label) {
+    const workspace = requireWorkspaceDirectory(workspaceDirectory);
     const previewLabel = requireSemver(label ?? `${appVersion()}-preview`, 'preview --label');
     const live = aliveInstances();
     const existing = live.find(entry => entry.name === previewLabel);
@@ -1973,7 +1991,7 @@ async function previewVersion(workspaceDirectory, cdpPort, label) {
         process.stderr.write(`Version ${live.map(entry => entry.name).join(', ')} is running. preview starts ${previewLabel} as a second instance and leaves them running.\n`);
     }
     await snapshotVersion(previewLabel, 'preview', { preview: true });
-    const record = await startUserVersion(previewLabel, workspaceDirectory ?? workspaceRoot, cdpPort, { allowOtherInstances: true });
+    const record = await startUserVersion(previewLabel, workspace, cdpPort, { allowOtherInstances: true });
     process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
     process.stdout.write(`node ${join(scriptDirectory, 'arkcode.mjs')} stop ${previewLabel}\n`);
 }
@@ -2056,7 +2074,7 @@ async function restartVersion(options, positional) {
         fail('Usage: arkcode.mjs restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]');
     }
     const target = positional[0] ?? 'latest';
-    const workspace = positional[1] ?? workspaceRoot;
+    const workspace = requireWorkspaceDirectory(positional[1]);
     const waitSeconds = parseWaitSeconds(options.wait);
     // The port check runs before the stop step, so a bad value leaves the live instance alone.
     const cdpPort = parseCdpPort(options.cdp);

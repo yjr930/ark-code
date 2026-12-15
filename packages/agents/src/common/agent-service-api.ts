@@ -1,5 +1,3 @@
-import type { Workspace } from './agents-types';
-
 /** RPC path of the machine-level Ark Code agent service connection. */
 export const agentServiceConnectionPath = '/services/arkcode-agent-service';
 
@@ -29,8 +27,6 @@ export interface AgentServiceStatus {
     clientVersion?: string;
     /** Data directory reported by `/api/health`. */
     home?: string;
-    /** Workspace bound to the current IDE window, when a workspace is selected. */
-    workspace?: Workspace;
     /** Service log file used by the lifecycle commands. */
     logPath?: string;
     /** Last connection error, shown by the status command and the shell banner. */
@@ -48,7 +44,7 @@ export interface AgentServiceConnectInput {
 }
 
 /**
- * Connection and lifecycle operations behind the five IDE commands.
+ * Connection and lifecycle operations behind the IDE service commands.
  *
  * The methods never throw for an expected service state: they return the new
  * status and put the failure text in `error`. The Agent shell reads `getStatus`
@@ -64,6 +60,9 @@ export interface AgentServiceConnectionService {
 
     /** Runs `arkcode start` with the IDE environment and waits for the health check. */
     start(): Promise<AgentServiceStatus>;
+
+    /** Runs `arkcode restart` and checks the new service with the current login. */
+    restart(): Promise<AgentServiceStatus>;
 
     /** Runs `arkcode stop` and disconnects the client. */
     stop(): Promise<AgentServiceStatus>;

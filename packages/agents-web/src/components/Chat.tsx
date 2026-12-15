@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Archive, ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Copy, File as FileIcon, FileText, GitFork, Info, Link2, LoaderCircle, Paperclip, Pencil, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Trash2, TriangleAlert, Undo2, UserRound, Wrench, X } from "lucide-react";
 import { api, websocketUrl } from "../api";
 import { connectTimeoutMs, connectionWatchdogIntervalMs, isConnectionStale, reconnectDelay } from "../connection-retry";
-import { buildConversationSegments, buildToolCallGroups, toolCallLabel } from "../conversation";
+import { buildConversationSegments, buildToolCallGroups, collapsedToolCalls, toolCallLabel, type ToolCallGroup } from "../conversation";
 import { conversationSticksToBottom } from "../conversation-scroll";
 import { formatMessageTime } from "../message-time";
 import { internalMessageLink, internalSessionLink, sessionPermalink } from "../permalinks";
@@ -22,6 +22,7 @@ import { BackgroundQuestions } from "./BackgroundQuestions";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { subagentCallTasks, subagentElapsedMs, subagentFinished, subagentListItems, subagentResultTasks, subagentStateLabel, type SubagentCallTask, type SubagentListItem } from "../subagent-view";
 import { pinnedPiArkLink } from "../../../agent-service/src/internal-links";
+import { isSubagentActive } from "../../../agent-service/src/subagent-types";
 
 const RoleLabels = createContext({ user: "User", assistant: "AI" });
 const SubagentRunsContext = createContext<SubagentRun[]>([]);
@@ -112,13 +113,12 @@ function queuedTextMatches(queuedText: string, matchText: string): boolean {
   return queuedText === matchText || queuedText.startsWith(`${matchText}\n\nAttached files:\n`);
 }
 
-function hasTextFeedContent(message: AgentMessage): boolean {
-  if (message.role === "user") return true;
-  return blocks(message.content).some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type === "thinking" ? Boolean(block.thinking?.trim()) : block.type === "image");
+function hasReasoning(message: AgentMessage): boolean {
+  return blocks(message.content).some((block) => block.type === "thinking" && block.thinking?.trim());
 }
 
-function hasAssistantFooterContent(message: AgentMessage): boolean {
-  return message.role === "assistant" && blocks(message.content).some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type === "image");
+function hasTextOrImage(message: AgentMessage): boolean {
+  return blocks(message.content).some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type === "image");
 }
 
 function matchesToolResult(call: ContentBlock, result: AgentMessage | undefined): result is AgentMessage {
@@ -414,13 +414,15 @@ function FeedMessage({ message, hiddenCalls, idByMessage, resultByCall, targetMe
   if (message.role === "toolResult") { if (message.toolName === "question_background") return null; const stateKey = `tool:${messageIdentity}`; return <article id={messageId ? `message-${messageId}` : undefined} data-message-id={messageId} data-message-role={message.role} data-entry-id={message.entryId} className={`feed-source-message ${target ? "permalink-target" : ""}`}><ToolFeedItem result={message} messageId={messageId} target={target} stateKey={stateKey} disclosureOpen={disclosures[stateKey]} onDisclosureChange={onDisclosureChange} onImageOpen={onImageOpen} onCopyLink={onCopyLink} /></article>; }
   const isUser = message.role === "user";
   const isSteering = isUser && message.steering === true;
-  const hasText = hasTextFeedContent(message);
-  const showAssistantFooter = hasAssistantFooterContent(message);
+  // Keep the same parent for interactive cards when reasoning visibility changes.
+  const textOrImage = hasTextOrImage(message);
+  const showAssistantFooter = message.role === "assistant" && textOrImage;
+  const hasText = textOrImage || hasReasoning(message);
   const sourceBlocks = blocks(message.content);
   const contentBlocks = sourceBlocks.map((block, index) => {
-    if (block.type === "text") return block.text ? <Markdown source={block.text} className="message-markdown feed-text-block" onImageOpen={onImageOpen} key={index} /> : null;
+    if (block.type === "text") return block.text && (isUser || block.text.trim()) ? <Markdown source={block.text} className="message-markdown feed-text-block" onImageOpen={onImageOpen} key={index} /> : null;
     if (block.type === "image" && block.data && block.mimeType) { const source = `data:${block.mimeType};base64,${block.data}`; return <button type="button" className="message-image-button feed-text-block" onClick={() => onImageOpen(source, "Attached image")} key={index}><img className="message-image" src={source} alt="Attached image" /></button>; }
-    if (block.type === "thinking") { const stateKey = `reasoning:${messageIdentity}:${index}`; const open = disclosures[stateKey] ?? false; return !hideReasoning && block.thinking ? <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className="thinking feed-text-block" key={index}><summary>Reasoning</summary><Markdown source={block.thinking} className="message-markdown thinking-markdown" onImageOpen={onImageOpen} /></details> : null; }
+    if (block.type === "thinking") { const stateKey = `reasoning:${messageIdentity}:${index}`; const open = disclosures[stateKey] ?? false; return !hideReasoning && block.thinking?.trim() ? <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className="thinking feed-text-block" key={index}><summary>Reasoning</summary><Markdown source={block.thinking} className="message-markdown thinking-markdown" onImageOpen={onImageOpen} /></details> : null; }
     if (block.type === "toolCall") {
       if (block.name === "question_background") return null;
       const result = resultByCall.get(block);
@@ -443,18 +445,17 @@ function FeedMessage({ message, hiddenCalls, idByMessage, resultByCall, targetMe
     }
     return null;
   });
-  if (message.role === "assistant" && !hasText && contentBlocks.every((block) => block === null) && !(message.stopReason === "error" && message.errorMessage)) return null;
+  const assistantError = message.role === "assistant" && message.stopReason === "error" ? message.errorMessage || "Unknown response error" : undefined;
+  if (message.role === "assistant" && !assistantError && contentBlocks.every((block) => block === null)) return null;
   if (isUser) {
     const clampKey = `clamp:${messageIdentity}`;
     const textBlocks = contentBlocks.filter((_, index) => sourceBlocks[index].type === "text" && Boolean(sourceBlocks[index].text));
     const otherBlocks = contentBlocks.filter((_, index) => sourceBlocks[index].type !== "text");
     return <article id={messageId ? `message-${messageId}` : undefined} data-message-id={messageId} data-message-role={message.role} data-entry-id={message.entryId} className={`feed-source-message feed-user message-user ${isSteering ? "steering" : ""} ${target ? "permalink-target" : ""}`}><div className="feed-user-header"><div className="feed-user-identity"><div className="feed-user-avatar"><UserRound size={16} /></div><div className="feed-user-label">{roles.user}{isSteering && <span>Steering</span>}</div></div><div className="feed-user-actions"><MessageLinkButton messageId={messageId} onCopyLink={onCopyLink} />{canRollback && rollbackTargetId && <button type="button" className="icon-tooltip" aria-label="Roll back latest user message" data-tooltip="Roll back latest user message" onClick={() => onRollback(rollbackTargetId)}><RotateCcw size={13} /></button>}</div></div><div className="feed-message-content">{textBlocks.length > 0 && <UserTextClamp stateKey={clampKey} disclosureOpen={disclosures[clampKey]} target={target} onDisclosureChange={onDisclosureChange}>{textBlocks}</UserTextClamp>}{otherBlocks}</div></article>;
   }
-  const assistantError = message.role === "assistant" && message.stopReason === "error" ? message.errorMessage || "Unknown response error" : undefined;
   const content = hasText ? <div className="feed-ai-text-body"><div className="feed-message-content">{contentBlocks}</div>{assistantError && <AssistantError message={assistantError} />}{showAssistantFooter && <FeedTextFooter message={message} messageId={messageId} infoOpen={textInfoOpen} onInfoToggle={() => onDisclosureChange(textInfoKey, !textInfoOpen)} onCopyLink={onCopyLink} onFork={onFork} />}</div> : <div className="feed-message-content">{contentBlocks}{assistantError && <AssistantError message={assistantError} />}</div>;
-  const calls = blocks(message.content).filter((block) => block.type === "toolCall");
-  const allCallsHidden = Boolean(hiddenCalls && calls.length > 0 && calls.every((block) => hiddenCalls.has(block)));
-  return <article hidden={allCallsHidden} id={messageId ? `message-${messageId}` : undefined} data-message-id={messageId} data-message-role={message.role} data-entry-id={message.entryId} className={`feed-source-message feed-ai-message message-agent ${target ? "permalink-target" : ""}`}>{content}</article>;
+  const hidden = !assistantError && contentBlocks.every((block, index) => block === null || hiddenCalls?.has(sourceBlocks[index]));
+  return <article hidden={hidden} id={messageId ? `message-${messageId}` : undefined} data-message-id={messageId} data-message-role={message.role} data-entry-id={message.entryId} className={`feed-source-message feed-ai-message message-agent ${target ? "permalink-target" : ""}`}>{content}</article>;
 }
 
 function RunCollapse({ active, duration, toolMessages, target, stateKey, disclosureOpen, onDisclosureChange, proposalIds, children }: { active: boolean; duration: string; toolMessages: number; target: boolean; stateKey: string; disclosureOpen?: boolean; onDisclosureChange: DisclosureChange; proposalIds: string[]; children: ReactNode }) {
@@ -472,8 +473,19 @@ function RunCollapse({ active, duration, toolMessages, target, stateKey, disclos
   return <><details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className={`run-collapse ${active ? "active" : ""}`}><summary><Clock3 size={13} />{active ? "Running" : duration}<span>{toolMessages} tool messages</span></summary><div>{children}</div></details>{!open && proposalIds.map((proposalId) => <ReviewMemoryAction key={proposalId} proposalId={proposalId} />)}</>;
 }
 
-function ToolCallSequence({ calls, target, stateKey, disclosureOpen, onDisclosureChange, children }: { calls: ContentBlock[]; target: boolean; stateKey: string; disclosureOpen?: boolean; onDisclosureChange: DisclosureChange; children: (hiddenCalls: ReadonlySet<ContentBlock>) => ReactNode }) {
+function ToolCallSequence({ group, resultByCall, hideReasoning, target, stateKey, disclosureOpen, onDisclosureChange, children }: {
+  group: Extract<ToolCallGroup, { type: "tools" }>;
+  resultByCall: ReadonlyMap<ContentBlock, AgentMessage>;
+  hideReasoning: boolean;
+  target: boolean;
+  stateKey: string;
+  disclosureOpen?: boolean;
+  onDisclosureChange: DisclosureChange;
+  children: (hiddenCalls: ReadonlySet<ContentBlock>, foldReasoning: boolean) => ReactNode;
+}) {
   const approvalUi = useContext(ToolApprovalUiContext);
+  const questionUi = useContext(QuestionUiContext);
+  const subagentRuns = useContext(SubagentRunsContext);
   const expanded = disclosureOpen ?? target;
   const targetOpenedRef = useRef(false);
   useLayoutEffect(() => {
@@ -482,9 +494,25 @@ function ToolCallSequence({ calls, target, stateKey, disclosureOpen, onDisclosur
       if (disclosureOpen !== true) onDisclosureChange(stateKey, true);
     }
   }, [disclosureOpen, onDisclosureChange, stateKey, target]);
-  const collapsedCalls = calls.slice(0, -3).filter((call) => call.name !== "question" && call.name !== "question_background" && call.name !== "memory_propose" && !(call.id && approvalUi?.byToolCall.has(call.id)));
+  const collapsedCalls = collapsedToolCalls(group.calls, resultByCall).filter((call) => {
+    if (call.id && (approvalUi?.byToolCall.has(call.id) || questionUi?.groups.get(call.id)?.status === "pending")) return false;
+    if (call.name !== "subagent") return true;
+    const run = subagentRuns.find((item) => item.toolCallId === call.id);
+    return !run?.tasks.some((task) => isSubagentActive(task.state));
+  });
   const hiddenCalls = new Set(expanded ? [] : collapsedCalls);
-  return <div className="feed-tool-sequence">{collapsedCalls.length > 0 && <button type="button" className="tool-sequence-toggle" aria-expanded={expanded} onClick={() => onDisclosureChange(stateKey, !expanded)}>{expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}{expanded ? "show fewer tool calls" : `show more tool calls (${collapsedCalls.length})`}</button>}{children(hiddenCalls)}</div>;
+  const showToggle = collapsedCalls.length > 0 || (!hideReasoning && group.messages.some(hasReasoning));
+  const label = collapsedCalls.length > 0
+    ? expanded ? "show fewer tool calls" : `show more tool calls (${collapsedCalls.length})`
+    : expanded ? "Hide reasoning" : "Show reasoning";
+  return <div className="feed-tool-sequence">
+    {showToggle && <button type="button" className="tool-sequence-toggle" aria-expanded={expanded} onClick={() => onDisclosureChange(stateKey, !expanded)}>{expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}{label}</button>}
+    {children(hiddenCalls, !expanded)}
+    {Array.from(hiddenCalls, (call, index) => {
+      const proposalId = pendingMemoryProposalId(resultByCall.get(call), call.name);
+      return proposalId ? <ReviewMemoryAction key={call.id || index} proposalId={proposalId} /> : null;
+    })}
+  </div>;
 }
 
 function TurnMessages({ messages, active, targetMessageId, hideReasoning, rollbackEntryId, disclosures, onDisclosureChange, onImageOpen, onCopyLink, onFork, onRollback }: { messages: AgentMessage[]; active: boolean; targetMessageId?: string; hideReasoning: boolean; rollbackEntryId?: string; disclosures: Record<string, boolean>; onDisclosureChange: DisclosureChange; onImageOpen: (source: string, alt: string) => void; onCopyLink: (messageId: string) => void; onFork: (entryId: string) => void; onRollback: (entryId: string) => void }) {
@@ -506,14 +534,15 @@ function TurnMessages({ messages, active, targetMessageId, hideReasoning, rollba
   }
   let latestUserMessage: AgentMessage | undefined;
   if (rollbackEntryId) for (let index = messages.length - 1; index >= 0; index -= 1) { const candidate = messages[index]; if (candidate.role === "user") { latestUserMessage = candidate; break; } }
-  const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>) => pairedToolResults.has(message) ? null : <FeedMessage message={message} hiddenCalls={hiddenCalls} idByMessage={idByMessage} resultByCall={resultByCall} targetMessageId={targetMessageId} hideReasoning={hideReasoning} canRollback={message === latestUserMessage} rollbackTargetId={rollbackEntryId} disclosures={disclosures} onDisclosureChange={onDisclosureChange} onImageOpen={onImageOpen} onCopyLink={onCopyLink} onFork={onFork} onRollback={onRollback} key={key} />;
-  const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults, hideReasoning).map((group, groupIndex) => {
+  const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>, foldReasoning = false) => pairedToolResults.has(message) ? null : <FeedMessage message={message} hiddenCalls={hiddenCalls} idByMessage={idByMessage} resultByCall={resultByCall} targetMessageId={targetMessageId} hideReasoning={hideReasoning || foldReasoning} canRollback={message === latestUserMessage} rollbackTargetId={rollbackEntryId} disclosures={disclosures} onDisclosureChange={onDisclosureChange} onImageOpen={onImageOpen} onCopyLink={onCopyLink} onFork={onFork} onRollback={onRollback} key={key} />;
+  const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults).map((group, groupIndex) => {
     if (group.type === "message") return renderMessage(group.message, `message-${groupIndex}`);
     const first = group.messages[0];
     const stateKey = `tool-sequence:${first.entryId || first.messageId || groupIndex}:${group.calls[0].id || 0}`;
-    if (group.calls.length <= 3) return group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`));
     const target = Boolean(targetMessageId && (group.messages.some((message) => message.messageId === targetMessageId) || group.calls.some((call) => resultByCall.get(call)?.messageId === targetMessageId)));
-    return <ToolCallSequence calls={group.calls} target={target} stateKey={stateKey} disclosureOpen={disclosures[stateKey]} onDisclosureChange={onDisclosureChange} key={stateKey}>{(hiddenCalls) => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls))}</ToolCallSequence>;
+    return <ToolCallSequence group={group} resultByCall={resultByCall} hideReasoning={hideReasoning} target={target} stateKey={stateKey} disclosureOpen={disclosures[stateKey]} onDisclosureChange={onDisclosureChange} key={stateKey}>
+      {(hiddenCalls, foldReasoning) => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls, foldReasoning))}
+    </ToolCallSequence>;
   });
   return <>{buildConversationSegments(messages, active).map((segment) => {
     if (segment.type === "message" && segment.message.role === "user") return renderMessage(segment.message, segment.key);

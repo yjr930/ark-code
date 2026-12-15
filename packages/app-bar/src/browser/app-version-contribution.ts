@@ -1,6 +1,6 @@
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { StatusBar, StatusBarAlignment, StatusBarEntry } from '@theia/core/lib/browser/status-bar/status-bar-types';
-import { ApplicationInfo, ApplicationServer } from '@theia/core/lib/common/application-protocol';
+import { ApplicationServer } from '@theia/core/lib/common/application-protocol';
 import { inject, injectable } from '@theia/core/shared/inversify';
 
 /** Status bar entry id of the running application version. */
@@ -29,10 +29,26 @@ export class AppVersionContribution implements FrontendApplicationContribution {
     @inject(ApplicationServer)
     protected readonly applicationServer: ApplicationServer;
 
-    async onDidInitializeLayout(): Promise<void> {
-        const applicationInfo = await this.readApplicationInfo();
+    private stopped = false;
+    private displayed = false;
+
+    onDidInitializeLayout(): void {
+        void this.showVersion().catch(() => {
+            // The version is optional if the backend or status bar is unavailable.
+        });
+    }
+
+    onStop(): void {
+        this.stopped = true;
+        if (this.displayed) {
+            void this.removeVersion();
+        }
+    }
+
+    private async showVersion(): Promise<void> {
+        const applicationInfo = await this.applicationServer.getApplicationInfo();
         const version = applicationInfo?.version?.trim();
-        if (!version) {
+        if (this.stopped || !version) {
             return;
         }
         const entry: StatusBarEntry = {
@@ -42,14 +58,18 @@ export class AppVersionContribution implements FrontendApplicationContribution {
             tooltip: `Ark Code ${version}`
         };
         await this.statusBar.setElement(APPLICATION_VERSION_STATUS_BAR_ID, entry);
+        this.displayed = true;
+        if (this.stopped) {
+            await this.removeVersion();
+        }
     }
 
-    /** Reads the application info and swallows a backend failure so that startup continues without the entry. */
-    protected async readApplicationInfo(): Promise<ApplicationInfo | undefined> {
+    private async removeVersion(): Promise<void> {
+        this.displayed = false;
         try {
-            return await this.applicationServer.getApplicationInfo();
+            await this.statusBar.removeElement(APPLICATION_VERSION_STATUS_BAR_ID);
         } catch {
-            return undefined;
+            // The status bar may already be disposed during shutdown.
         }
     }
 }

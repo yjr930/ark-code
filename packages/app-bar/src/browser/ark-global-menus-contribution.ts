@@ -2,13 +2,18 @@ import { Command, CommandContribution, CommandRegistry } from '@theia/core';
 import { OpenerService } from '@theia/core/lib/browser';
 import { HttpOpenHandlerOptions } from '@theia/core/lib/browser/http-open-handler';
 import { open as openUri } from '@theia/core/lib/browser/opener-service';
+import { quickCommand } from '@theia/core/lib/browser/quick-input/quick-command-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
+import { WindowCommands } from '@theia/core/lib/browser/window-contribution';
 import { ApplicationInfo, ApplicationServer } from '@theia/core/lib/common/application-protocol';
+import { MAIN_MENU_BAR, MANAGE_MENU, MenuAction, MenuModelRegistry } from '@theia/core/lib/common/menu';
 import { getThemeMode, ThemeMode } from '@theia/core/lib/common/theme';
 import URI from '@theia/core/lib/common/uri';
 import { inject, injectable } from '@theia/core/shared/inversify';
+import { ARK_OPEN_WORKSPACE_ID, ARK_RECENT_WORKSPACE_ID } from '../common/workbench-mode';
 import { ArkAboutDialog } from './ark-about-dialog';
-import { REMOTE_CONNECT_COMMAND } from './remote-connect-contribution';
+import { REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
+import { OPEN_SSH_CONFIG_FILE_COMMAND } from './remote-ssh-config-contribution';
 import { TitleBarMenuContribution } from './title-bar-menu-contribution';
 import { TitleBarMenuRegistry } from './title-bar-menu-registry';
 
@@ -42,14 +47,26 @@ export const ARK_HELP_COMMAND: Command = {
     label: 'Help and Documentation'
 };
 
-/**
- * The global band of the title row.
- *
- * The contribution registers the `Ark` menu and its four entries. The entries run commands, so the same actions are
- * reachable from the command palette, and later global entries only add one command and one menu item here.
- */
+/** The existing theme designer contribution follows the theme toggle at 2_theme_designer. */
+const ARK_MENU_ITEMS: readonly MenuAction[] = [
+    { commandId: WindowCommands.NEW_WINDOW.id, order: '0_1_window' },
+    { commandId: ARK_OPEN_WORKSPACE_ID, label: 'Open Workspace...', order: '0_2_workspace' },
+    { commandId: ARK_RECENT_WORKSPACE_ID, label: 'Open Recent Workspace...', order: '0_3_recent' },
+    { commandId: REMOTE_SELECT_COMMAND_ID, label: REMOTE_CONNECT_COMMAND.label, order: '0_4_remote' },
+    { commandId: OPEN_SSH_CONFIG_FILE_COMMAND.id, order: '0_5_ssh' },
+    { commandId: quickCommand.id, label: 'Command Palette...', order: '0_6_palette' },
+    { commandId: 'arkcode.service.manage', label: 'Manage Agent Service...', order: '0_7_service' },
+    { commandId: ARK_ABOUT_COMMAND.id, order: '1_about' },
+    { commandId: ARK_TOGGLE_THEME_COMMAND.id, order: '2_theme' },
+    { commandId: ARK_HELP_COMMAND.id, order: '4_help' }
+];
+
+/** The global band of the title row, shared by every app. */
 @injectable()
 export class ArkGlobalMenusContribution implements TitleBarMenuContribution, CommandContribution {
+    @inject(MenuModelRegistry)
+    protected readonly menus: MenuModelRegistry;
+
     @inject(ApplicationServer)
     protected readonly applicationServer: ApplicationServer;
 
@@ -60,11 +77,17 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
     protected readonly openerService: OpenerService;
 
     registerTitleBarMenus(registry: TitleBarMenuRegistry): void {
+        // Theia has registered its menus before TitleBarMenuRegistry.onStart. Remove only the Editor entries,
+        // keeping the same command handlers and keybindings available to the Ark menu and the palette.
+        this.menus.unregisterMenuAction(quickCommand.id, MANAGE_MENU);
+        for (const id of [REMOTE_CONNECT_COMMAND.id, 'remote.ssh.connect', 'remote.ssh.connectCurrentWindow', 'remote.ssh.connectToConfigHost']) {
+            this.menus.unregisterMenuAction(id, MAIN_MENU_BAR);
+        }
         registry.registerGlobalMenu(ARK_MENU_ID, ARK_MENU_LABEL, { order: '0_ark' });
-        registry.registerGlobalItem(ARK_MENU_ID, { commandId: ARK_ABOUT_COMMAND.id, order: '1_about' });
-        registry.registerGlobalItem(ARK_MENU_ID, { commandId: ARK_TOGGLE_THEME_COMMAND.id, order: '2_theme' });
-        registry.registerGlobalItem(ARK_MENU_ID, { commandId: REMOTE_CONNECT_COMMAND.id, order: '3_remote' });
-        registry.registerGlobalItem(ARK_MENU_ID, { commandId: ARK_HELP_COMMAND.id, order: '4_help' });
+        for (const item of ARK_MENU_ITEMS) {
+            this.menus.unregisterMenuAction(item.commandId, MAIN_MENU_BAR);
+            registry.registerGlobalItem(ARK_MENU_ID, item);
+        }
     }
 
     registerCommands(commands: CommandRegistry): void {

@@ -1,8 +1,8 @@
 import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
-import type { SubagentRun } from '../../common/subagent-types';
+import { isSubagentActive, type SubagentRun } from '../../common/subagent-types';
 import { AgentsIcon } from '../icons';
-import { buildConversationSegments, buildToolCallGroups, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
+import { buildConversationSegments, buildToolCallGroups, collapsedToolCalls, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
 import type { ParsedSessionLink } from './markdown';
 import { MemoryReviewAction, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
@@ -14,7 +14,6 @@ type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | '
 export interface TurnViewProps extends SharedProps {
     messages: AgentMessage[];
     active: boolean;
-    targetMessageId?: string;
 }
 
 function matchesToolResult(call: ContentBlock, result: AgentMessage | undefined): result is AgentMessage {
@@ -24,11 +23,6 @@ function matchesToolResult(call: ContentBlock, result: AgentMessage | undefined)
 
 function messageIdentity(message: AgentMessage, messageId: string | undefined): string {
     return message.entryId || messageId || `${message.role}-${message.timestamp || 'pending'}`;
-}
-
-/** Question rows and memory suggestions keep their place outside a collapsed tool series. */
-function pinnedToolCall(call: ContentBlock): boolean {
-    return call.name === 'question' || call.name === 'question_background' || call.name === 'memory_propose';
 }
 
 /** A steering message joined the running reply; the card marks it as a steering marker. */
@@ -46,7 +40,7 @@ interface TranscriptModel {
 }
 
 /** Pairing, segmentation and tool grouping are derived once per snapshot instead of per render. */
-function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideReasoning: boolean): TranscriptModel {
+function buildTranscriptModel(messages: AgentMessage[], active: boolean): TranscriptModel {
     const idByMessage = new Map(messages.map(message => [message, message.messageId]));
     const resultByToolCallId = new Map<string, AgentMessage>();
     for (const message of messages) {
@@ -71,7 +65,7 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean, hideRea
     const segments = buildConversationSegments(messages, active);
     const groupsBySegment = new Map<string, ToolCallGroup[]>();
     for (const segment of segments) {
-        if (segment.type === 'collapsed') groupsBySegment.set(segment.key, buildToolCallGroups(segment.messages, pairedToolResults, hideReasoning));
+        if (segment.type === 'collapsed') groupsBySegment.set(segment.key, buildToolCallGroups(segment.messages, pairedToolResults));
     }
     return { idByMessage, resultByCall, callNameByResult, pairedToolResults, segments, groupsBySegment };
 }
@@ -137,12 +131,16 @@ function RunCollapse(props: {
 }
 
 function ToolCallSequence(props: {
-    calls: ContentBlock[];
+    group: Extract<ToolCallGroup, { type: 'tools' }>;
+    resultByCall: ReadonlyMap<ContentBlock, AgentMessage>;
+    subagentRuns: readonly SubagentRun[];
+    questions: QuestionHandlers;
+    hideReasoning: boolean;
     target: boolean;
     stateKey: string;
     disclosureOpen?: boolean;
     onDisclosureChange: (key: string, open: boolean) => void;
-    children: (hiddenCalls: ReadonlySet<ContentBlock>) => React.ReactNode;
+    children: (hiddenCalls?: ReadonlySet<ContentBlock>) => React.ReactNode;
 }): React.ReactElement {
     const expanded = props.disclosureOpen ?? props.target;
     const targetOpenedRef = React.useRef(false);
@@ -152,19 +150,29 @@ function ToolCallSequence(props: {
             if (props.disclosureOpen !== true) props.onDisclosureChange(props.stateKey, true);
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
-    const collapsedCalls = props.calls.slice(0, -3).filter(call => !pinnedToolCall(call));
-    // Streaming replaces the message objects, so the call blocks get new identities while their ids stay the same.
-    // The hidden set therefore has to follow the current calls array, otherwise it keeps blocks that are no longer rendered.
-    const hiddenCalls = React.useMemo(() => new Set(expanded ? [] : collapsedCalls), [expanded, props.calls]);
+    const { group, resultByCall, subagentRuns, questions } = props;
+    // A result can arrive while a question still needs an answer or a child task is running.
+    const collapsedCalls = React.useMemo(() => collapsedToolCalls(group.calls, resultByCall).filter(call => {
+        if (call.id && questions.groups.get(call.id)?.status === 'pending') return false;
+        const result = resultByCall.get(call);
+        if (call.name !== 'subagent' && result?.toolName !== 'subagent') return true;
+        const id = call.id || result?.toolCallId;
+        return !subagentRuns.some(run => run.toolCallId === id && run.tasks.some(task => isSubagentActive(task.state)));
+    }), [group, resultByCall, questions.groups, subagentRuns]);
+    const hiddenCalls = React.useMemo(() => expanded ? undefined : new Set(collapsedCalls), [expanded, collapsedCalls]);
+    const hasReasoning = !props.hideReasoning && group.messages.some(message =>
+        contentBlocks(message.content).some(block => block.type === 'thinking' && block.thinking?.trim()));
     return <div className="arkcode-agents-tool-sequence">
-        {collapsedCalls.length > 0 && <button
+        {(collapsedCalls.length > 0 || hasReasoning) && <button
             type="button"
             className="arkcode-agents-tool-sequence-toggle"
             aria-expanded={expanded}
             onClick={() => props.onDisclosureChange(props.stateKey, !expanded)}
         >
             <AgentsIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={12} />
-            {expanded ? 'Show fewer tool calls' : `Show more tool calls (${collapsedCalls.length})`}
+            {collapsedCalls.length
+                ? expanded ? 'Show fewer tool calls' : `Show more tool calls (${collapsedCalls.length})`
+                : expanded ? 'Hide reasoning' : 'Show reasoning'}
         </button>}
         {props.children(hiddenCalls)}
     </div>;
@@ -173,8 +181,8 @@ function ToolCallSequence(props: {
 export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
     const { messages, targetMessageId, hideReasoning, disclosures, onDisclosureChange } = props;
     const model = React.useMemo(
-        () => buildTranscriptModel(messages, props.active, hideReasoning),
-        [messages, props.active, hideReasoning]
+        () => buildTranscriptModel(messages, props.active),
+        [messages, props.active]
     );
     const { idByMessage, resultByCall, pairedToolResults } = model;
 
@@ -216,6 +224,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
             messageId={messageId}
             target={target}
             hiddenCalls={hiddenCalls}
+            hideReasoning={hideReasoning || hiddenCalls !== undefined}
             resultByCall={resultByCall}
             idByMessage={idByMessage}
             key={key}
@@ -229,15 +238,18 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
         </div>;
     };
 
-    const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults, hideReasoning)).map((group, groupIndex) => {
+    const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults)).map((group, groupIndex) => {
         if (group.type === 'message') return renderMessage(group.message, `message-${groupIndex}`);
         const first = group.messages[0];
         const firstCallId = group.calls[0]?.id || 0;
         const stateKey = `tool-sequence:${first.entryId || first.messageId || groupIndex}:${firstCallId}`;
-        if (group.calls.length <= 3) return group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`));
         const target = Boolean(targetMessageId && (group.messages.some(message => message.messageId === targetMessageId) || group.calls.some(call => resultByCall.get(call)?.messageId === targetMessageId)));
         return <ToolCallSequence
-            calls={group.calls}
+            group={group}
+            resultByCall={resultByCall}
+            subagentRuns={props.subagentRuns}
+            questions={props.questions}
+            hideReasoning={hideReasoning}
             target={target}
             stateKey={stateKey}
             disclosureOpen={disclosures[stateKey]}

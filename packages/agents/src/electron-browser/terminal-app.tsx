@@ -8,8 +8,9 @@ import * as React from '@theia/core/shared/react';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentsFrame } from '../common/agents-api';
 import { TerminalPage } from '../ui/terminal/terminal-page';
+import { AgentServiceFrontendStatus } from './agent-service-connection';
 import { AgentsConnection } from './agents-connection';
-import { agentsStorageAdapter, AgentsService, toFileUri } from './agents-platform';
+import { agentsStorageAdapter, AgentsService, selectRendererWorkspace, toFileUri } from './agents-platform';
 
 /**
  * Desktop entry of the Terminal app.
@@ -32,6 +33,9 @@ export class TerminalApp implements AppContribution {
     @inject(AgentsConnection)
     protected readonly connection: AgentsConnection;
 
+    @inject(AgentServiceFrontendStatus)
+    protected readonly serviceStatus: AgentServiceFrontendStatus;
+
     @inject(ThemeService)
     protected readonly themeService: ThemeService;
 
@@ -51,6 +55,7 @@ export class TerminalApp implements AppContribution {
         return <TerminalShell
             service={this.service}
             connection={this.connection}
+            serviceStatus={this.serviceStatus}
             themeService={this.themeService}
             storageService={this.storageService}
             workspaceService={this.workspaceService}
@@ -63,6 +68,7 @@ export class TerminalApp implements AppContribution {
 interface TerminalShellProps {
     service: AgentsService;
     connection: AgentsConnection;
+    serviceStatus: AgentServiceFrontendStatus;
     themeService: ThemeService;
     storageService: StorageService;
     workspaceService: WorkspaceService;
@@ -115,23 +121,35 @@ function TerminalShell(props: TerminalShellProps): React.ReactElement {
         return () => disposable.dispose();
     }, [props.themeService]);
 
-    // Terminals belong to the host workspace; follow the folder opened in Theia.
+    // TerminalPage restores a tab and may create a shell on mount. Bind the directory first.
+    const [connected, setConnected] = React.useState(props.serviceStatus.current.phase === 'connected');
+    const [bound, setBound] = React.useState(false);
+    const [error, setError] = React.useState<string>();
     React.useEffect(() => {
-        let lastPath = '';
-        const sync = (): void => {
-            const path = props.workspaceService.workspace?.resource.path.fsPath();
-            if (!path || path === lastPath) {
-                return;
-            }
-            lastPath = path;
-            void props.service.selectWorkspace(path).catch(() => {
-                lastPath = '';
-            });
-        };
-        sync();
-        const disposable = props.workspaceService.onWorkspaceChanged(() => sync());
+        setConnected(props.serviceStatus.current.phase === 'connected');
+        const disposable = props.serviceStatus.onDidChange(status => setConnected(status.phase === 'connected'));
         return () => disposable.dispose();
-    }, [props.service, props.workspaceService]);
+    }, [props.serviceStatus]);
+    React.useEffect(() => {
+        setBound(false);
+        setError(undefined);
+        if (!connected) {
+            return;
+        }
+        let cancelled = false;
+        void selectRendererWorkspace(props.service, props.workspaceService).then(() => {
+            if (!cancelled) setBound(true);
+        }, reason => {
+            if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+        });
+        return () => { cancelled = true; };
+    }, [connected, props.service, props.workspaceService]);
+
+    if (!connected || !bound) {
+        return <div role={error ? 'alert' : 'status'}>
+            {error ?? (connected ? 'Loading workspace…' : 'Waiting for the agent service…')}
+        </div>;
+    }
 
     return <TerminalPage
         service={props.service}

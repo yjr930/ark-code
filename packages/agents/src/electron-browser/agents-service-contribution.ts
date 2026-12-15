@@ -5,8 +5,10 @@ import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { MessageService } from '@theia/core/lib/common/message-service';
 import { QuickPickItem, QuickPickSeparator, QuickPickService } from '@theia/core/lib/common/quick-pick-service';
 import { inject, injectable } from '@theia/core/shared/inversify';
+import { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentServicePhase, AgentServiceStatus } from '../common/agent-service-api';
 import { AgentServiceConnection, AgentServiceFrontendStatus } from './agent-service-connection';
+import { rendererWorkspacePath } from './agents-platform';
 
 /** Service URL offered by the connect dialog when no URL is stored. */
 const DEFAULT_AGENT_SERVICE_URL = 'https://127.0.0.1:8444';
@@ -47,8 +49,10 @@ export const AGENT_SERVICE_STATUS_PROBE_ARGUMENT = 'probe';
 type AgentServiceCommand = Command & { label: string };
 
 /** Commands of the agent service, shared with the offline panel of the Agent page. */
-export const AGENT_SERVICE_COMMANDS: Record<'start' | 'connect' | 'stop' | 'status' | 'disconnect', AgentServiceCommand> = {
+export const AGENT_SERVICE_COMMANDS: Record<'manage' | 'start' | 'restart' | 'connect' | 'stop' | 'status' | 'disconnect', AgentServiceCommand> = {
+    manage: { id: 'arkcode.service.manage', label: 'Manage Agent Service' },
     start: { id: 'arkcode.service.start', label: '启动服务' },
+    restart: { id: 'arkcode.service.restart', label: '重启服务' },
     connect: { id: 'arkcode.service.connect', label: '连接服务' },
     stop: { id: 'arkcode.service.stop', label: '停止服务' },
     status: { id: 'arkcode.service.status', label: '服务状态' },
@@ -94,6 +98,9 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
     @inject(AgentServiceFrontendStatus)
     protected readonly frontendStatus: AgentServiceFrontendStatus;
 
+    @inject(WorkspaceService)
+    protected readonly workspaceService: WorkspaceService;
+
     @inject(StatusBar)
     protected readonly statusBar: StatusBar;
 
@@ -120,8 +127,14 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
     protected refreshTimer: number | undefined;
 
     registerCommands(commands: CommandRegistry): void {
+        commands.registerCommand(AGENT_SERVICE_COMMANDS.manage, {
+            execute: () => this.manageCommand()
+        });
         commands.registerCommand(AGENT_SERVICE_COMMANDS.start, {
-            execute: () => this.startCommand()
+            execute: () => this.startCommand('start')
+        });
+        commands.registerCommand(AGENT_SERVICE_COMMANDS.restart, {
+            execute: () => this.startCommand('restart')
         });
         commands.registerCommand(AGENT_SERVICE_COMMANDS.connect, {
             execute: () => this.connectCommand()
@@ -141,6 +154,14 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         this.toDispose.push(this.frontendStatus.onDidChange(() => {
             void this.updateStatusBar();
         }));
+        void this.workspaceService.ready.then(() => {
+            if (!this.toDispose.disposed) {
+                this.toDispose.push(this.workspaceService.onWorkspaceChanged(() => {
+                    void this.updateStatusBar();
+                }));
+                void this.updateStatusBar();
+            }
+        });
         void this.updateStatusBar();
         void this.probe();
         // The fallback refresh covers a phase that changed without a probe of this window. A probe of
@@ -182,6 +203,14 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         }
     }
 
+    protected workspaceLabel(): string {
+        const directory = this.workspaceService.workspace;
+        if (!directory?.isDirectory) {
+            return 'IDE workspace directory: not selected';
+        }
+        return `IDE workspace directory: ${rendererWorkspacePath(directory.resource)}`;
+    }
+
     protected async updateStatusBar(): Promise<void> {
         const status = this.frontendStatus.current;
         const entry: StatusBarEntry = {
@@ -189,7 +218,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             alignment: StatusBarAlignment.RIGHT,
             priority: AGENT_SERVICE_STATUS_BAR_PRIORITY,
             command: AGENT_SERVICE_COMMANDS.status.id,
-            tooltip: statusTooltip(status)
+            tooltip: statusTooltip(status, this.workspaceLabel())
         };
         if (status.phase === 'unreachable' || status.phase === 'unauthorized' || status.phase === 'incompatible') {
             entry.color = AGENT_SERVICE_WARNING_COLOR;
@@ -202,6 +231,35 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
     }
 
     // ----- commands -----------------------------------------------------
+
+    protected async manageCommand(): Promise<void> {
+        if (this.busy) {
+            return;
+        }
+        this.busy = true;
+        let picked: AgentServiceCommand | undefined;
+        try {
+            const actions = AGENT_SERVICE_COMMANDS;
+            picked = await this.quickPick.show<AgentServiceCommand>([
+                actions.status, actions.connect, actions.start, actions.restart, actions.stop, actions.disconnect
+            ], {
+                title: actions.manage.label,
+                placeholder: 'Select an agent service action'
+            });
+        } catch (reason) {
+            void this.messageService.error(describeError(reason));
+        } finally {
+            // Each action acquires the same dialog lock when dispatched.
+            this.busy = false;
+        }
+        if (picked) {
+            try {
+                await this.commandService.executeCommand(picked.id);
+            } catch (reason) {
+                void this.messageService.error(describeError(reason));
+            }
+        }
+    }
 
     protected async connectCommand(): Promise<void> {
         if (this.busy) {
@@ -225,13 +283,32 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         await this.probe();
     }
 
-    protected async startCommand(): Promise<void> {
+    protected async startCommand(action: 'start' | 'restart'): Promise<void> {
         if (this.busy) {
             return;
         }
         this.busy = true;
+        let confirmed = action === 'start';
         try {
-            const started = await this.connection.start();
+            if (action === 'restart') {
+                const picked = await this.quickPick.show<QuickPickItem>([
+                    { id: 'cancel', label: '取消' },
+                    { id: 'restart', label: AGENT_SERVICE_COMMANDS.restart.label }
+                ], {
+                    title: 'Restart the agent service',
+                    placeholder: 'Restart the machine-level agent service? This interrupts active sessions for all clients.'
+                });
+                if (picked?.id !== 'restart') {
+                    return;
+                }
+                confirmed = true;
+            }
+            const started = action === 'restart' ? await this.connection.restart() : await this.connection.start();
+            // A failed restart can leave the previous service reachable.
+            if (action === 'restart' && started.error) {
+                void this.messageService.error(startFailureText(started));
+                return;
+            }
             if (started.phase === 'unauthorized') {
                 const connected = await this.runConnectFlow();
                 if (connected) {
@@ -248,7 +325,9 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             void this.messageService.error(describeError(reason));
         } finally {
             this.busy = false;
-            await this.probe();
+            if (confirmed) {
+                await this.probe();
+            }
         }
     }
 
@@ -417,7 +496,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
             { id: 'serviceApi', label: `Service API: ${serviceApiLabel(status)}` },
             { id: 'clientVersion', label: `IDE version: ${status.clientVersion || 'unknown'}` },
             { id: 'home', label: `Home: ${status.home || 'unknown'}` },
-            { id: 'workspace', label: `Workspace: ${status.workspace?.path || 'not bound'}` }
+            { id: 'workspace', label: this.workspaceLabel() }
         ];
         if (status.error) {
             items.push({ id: 'error', label: `Error: ${status.error}` });
@@ -489,7 +568,7 @@ function incompatibleText(status: AgentServiceStatus): string {
     return `The agent service provides serviceApi ${status.serviceApi ?? 'unknown'}, and ${status.clientVersion || 'this IDE'} supports ${status.supportedServiceApi?.join(', ') || 'an unknown range'}.`;
 }
 
-function statusTooltip(status: AgentServiceStatus): string {
+function statusTooltip(status: AgentServiceStatus, workspaceLabel: string): string {
     const lines = [`Agent service: ${phaseName(status.phase)}`];
     if (status.url) {
         lines.push(`URL: ${status.url}`);
@@ -506,9 +585,7 @@ function statusTooltip(status: AgentServiceStatus): string {
     if (status.home) {
         lines.push(`Home: ${status.home}`);
     }
-    if (status.workspace?.path) {
-        lines.push(`Workspace: ${status.workspace.path}`);
-    }
+    lines.push(workspaceLabel);
     if (status.error) {
         lines.push(`Error: ${status.error}`);
     }

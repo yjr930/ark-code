@@ -5,6 +5,8 @@ import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service
 import type { StorageService } from '@theia/core/lib/browser/storage-service';
 import type { ThemeService } from '@theia/core/lib/browser/theming';
 import { URI } from '@theia/core/lib/common';
+import { Path } from '@theia/core/lib/common/path';
+import type { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentsService as AgentsServiceContract } from '../common/agents-api';
 import type { AgentsFileLink, AgentsSessionOpenOptions, AgentsUiPlatform } from '../ui/platform';
 
@@ -20,6 +22,25 @@ export const AgentsService = Symbol('AgentsService');
 
 export type AgentsService = AgentsServiceContract;
 
+/** A UNC file URI stores the server name in its authority, outside the path. */
+export function rendererWorkspacePath(resource: URI): string {
+    const path = resource.authority ? new Path(`//${resource.authority}${resource.path}`) : resource.path;
+    return path.fsPath();
+}
+
+/** Theia initializes one directory per renderer. Only this directory can bind the shared host proxy. */
+export async function selectRendererWorkspace(service: AgentsService, workspaceService: WorkspaceService): Promise<void> {
+    await workspaceService.ready;
+    const directory = workspaceService.workspace;
+    if (!directory?.isDirectory) {
+        throw new Error('Open a workspace directory to use Agent and Terminal.');
+    }
+    const state = await service.selectWorkspace(rendererWorkspacePath(directory.resource));
+    if (!state.runtime.workspace) {
+        throw new Error('The agent service could not bind the workspace directory.');
+    }
+}
+
 /** Storage key prefix of the agents interface; drafts and folded sections live under it. */
 export const AGENTS_STORAGE_PREFIX = 'arkcode.agents.';
 
@@ -34,15 +55,25 @@ export function toFileUri(path: string): URI {
     return new URI(`file:///${encoded}`);
 }
 
-function storageKey(key: string): string {
-    return key.startsWith(AGENTS_STORAGE_PREFIX) ? key : AGENTS_STORAGE_PREFIX + key;
+function storageKey(key: string): string | undefined {
+    const fullKey = key.startsWith(AGENTS_STORAGE_PREFIX) ? key : AGENTS_STORAGE_PREFIX + key;
+    // TerminalPage writes an empty selection before it knows the path. Keep only terminal.active:<path>.
+    return fullKey === `${AGENTS_STORAGE_PREFIX}terminal.active` ? undefined : fullKey;
 }
 
-/** Storage adapter under the agents prefix; the platform and the client store share it. */
+/** Theia's WorkspaceStorageService already prefixes these keys with the directory URI. */
 export function agentsStorageAdapter(storageService: StorageService): AgentsUiPlatform['storage'] {
     return {
-        get: <T>(key: string): Promise<T | undefined> => storageService.getData<T>(storageKey(key)),
-        set: <T>(key: string, value: T): Promise<void> => storageService.setData(storageKey(key), value)
+        async get<T>(key: string): Promise<T | undefined> {
+            const scoped = storageKey(key);
+            return scoped ? storageService.getData<T>(scoped) : undefined;
+        },
+        async set<T>(key: string, value: T): Promise<void> {
+            const scoped = storageKey(key);
+            if (scoped) {
+                await storageService.setData(scoped, value);
+            }
+        }
     };
 }
 

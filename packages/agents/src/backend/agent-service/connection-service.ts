@@ -7,7 +7,7 @@ import type {
 import { AgentServiceConnection } from './connection';
 
 /**
- * RPC endpoint behind the five IDE service commands.
+ * RPC endpoint behind the IDE service commands.
  *
  * The connection singleton owns the state; this service only exposes it to the frontend
  * and never throws for an expected service state.
@@ -33,6 +33,10 @@ export class AgentServiceConnectionServiceImpl implements AgentServiceConnection
 
     start(): Promise<AgentServiceStatus> {
         return this.connection.start();
+    }
+
+    restart(): Promise<AgentServiceStatus> {
+        return this.connection.restart();
     }
 
     stop(): Promise<AgentServiceStatus> {

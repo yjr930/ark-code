@@ -1,10 +1,13 @@
 import { ElectronMainApplication, ElectronMainApplicationContribution } from '@theia/core/lib/electron-main/electron-main-application';
+import { TheiaElectronWindow } from '@theia/core/lib/electron-main/theia-electron-window';
 import { ContainerModule } from '@theia/core/shared/inversify';
 import { MacTitleBarMainApplication } from './mac-title-bar-main-application';
 import { NavigationCommandMainContribution } from './navigation-command-main-contribution';
 import { RecentWorkspacesDockMenu } from './recent-workspaces-dock-menu';
+import { WorkspaceElectronWindow } from './workspace-electron-window';
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+    rebind(TheiaElectronWindow).to(WorkspaceElectronWindow).inTransientScope();
     bind(NavigationCommandMainContribution).toSelf().inSingletonScope();
     bind(ElectronMainApplicationContribution).toService(NavigationCommandMainContribution);
     // Windows and Linux keep the Theia custom title bar; only macOS needs the hidden native title bar.

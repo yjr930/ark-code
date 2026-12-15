@@ -6,7 +6,7 @@ import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMar
 import { Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
 import { isImageAttachmentName, userMessageParts, type UserMessageAttachment, type UserMessagePart } from './user-message-text';
-import { MessageTime, ToolCallRow, type QuestionHandlers } from './tool-call';
+import { MemoryReviewAction, MessageTime, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
 import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
 
@@ -25,6 +25,7 @@ export interface MessageViewProps {
     message: AgentMessage;
     messageId?: string;
     target: boolean;
+    targetMessageId?: string;
     hideReasoning: boolean;
     roles: { user: string; assistant: string };
     branches?: MessageBranchActions;
@@ -112,6 +113,7 @@ function sameMessageViewProps(previous: MessageViewProps, next: MessageViewProps
     return previous.message === next.message
         && previous.messageId === next.messageId
         && previous.target === next.target
+        && previous.targetMessageId === next.targetMessageId
         && previous.hideReasoning === next.hideReasoning
         && previous.roles === next.roles
         && previous.branches === next.branches
@@ -289,7 +291,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
 
     const renderBlock = (block: ContentBlock, index: number) => {
         if (block.type === 'text') {
-            return block.text
+            return block.text?.trim()
                 ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} />
                 : null;
         }
@@ -302,7 +304,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             </button>;
         }
         if (block.type === 'thinking') {
-            if (hideReasoning || !block.thinking) return null;
+            if (hideReasoning || !block.thinking?.trim()) return null;
             const stateKey = `reasoning:${identity}:${index}`;
             return <ThinkingBlock
                 key={index}
@@ -320,14 +322,15 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             const result = props.resultByCall.get(block);
             const resultMessageId = result ? props.idByMessage.get(result) : undefined;
             const stateKey = `tool:${block.id || `${identity}:${index}`}`;
-            return <div hidden={props.hiddenCalls?.has(block)} className="arkcode-agents-tool-call-slot" key={index}>
+            const hidden = props.hiddenCalls?.has(block);
+            return <div hidden={hidden} className="arkcode-agents-tool-call-slot" key={index}>
                 <ToolCallRow
                     call={block}
                     callTimestamp={message.timestamp}
                     result={result}
                     messageId={messageId}
                     resultMessageId={resultMessageId}
-                    target={target || Boolean(resultMessageId && resultMessageId === props.messageId)}
+                    target={target || Boolean(resultMessageId && resultMessageId === props.targetMessageId)}
                     stateKey={stateKey}
                     disclosureOpen={disclosures[stateKey]}
                     onDisclosureChange={onDisclosureChange}
@@ -338,7 +341,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     fileBasePath={props.fileBasePath}
                     subagentRuns={props.subagentRuns}
                     questions={props.questions}
-                    onReviewMemory={props.onReviewMemory}
+                    onReviewMemory={hidden ? undefined : props.onReviewMemory}
                 />
             </div>;
         }
@@ -480,22 +483,28 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
     const hasText = hasTextFeedContent(message);
     const showFooter = hasAssistantFooterContent(message);
     const markdown = messageMarkdown(message);
-    const calls = contentBlocksOfMessage.filter(block => block.type === 'toolCall');
-    const allCallsHidden = Boolean(props.hiddenCalls && calls.length > 0 && calls.every(block => props.hiddenCalls!.has(block)));
-    const hasVisibleBlock = contentBlocksOfMessage.some(block => block.type === 'text'
-        ? Boolean(block.text)
-        : block.type === 'image'
-            ? Boolean(block.data)
-            : block.type === 'thinking' ? !hideReasoning && Boolean(block.thinking) : false);
+    const hasVisibleBlock = contentBlocksOfMessage.some(block => {
+        if (block.type === 'toolCall') return !props.hiddenCalls?.has(block);
+        if (block.type === 'text') return Boolean(block.text?.trim());
+        if (block.type === 'image') return Boolean(block.data && block.mimeType);
+        return block.type === 'thinking' && !hideReasoning && Boolean(block.thinking?.trim());
+    });
+    // Keep pending actions accessible outside the hidden slots of their completed calls.
+    const proposalIds = props.hiddenCalls?.size && props.onReviewMemory ? contentBlocksOfMessage.flatMap(block => {
+        if (!props.hiddenCalls?.has(block)) return [];
+        const id = pendingMemoryProposalId(props.resultByCall.get(block), block.name);
+        return id ? [id] : [];
+    }) : [];
     const forkAction = message.role === 'assistant' && message.entryId && props.branches
         ? <ForkAction entryId={message.entryId} branches={props.branches} />
         : null;
     const body = <div className="arkcode-agents-message-content">
         {contentBlocksOfMessage.map(renderBlock)}
+        {proposalIds.map(id => <MemoryReviewAction key={id} proposalId={id} onReviewMemory={props.onReviewMemory} />)}
         {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={14} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
     </div>;
     return <article
-        hidden={!hasVisibleBlock && allCallsHidden}
+        hidden={!hasVisibleBlock && !assistantError && proposalIds.length === 0}
         id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
         data-message-id={messageId}
         data-message-role={message.role}

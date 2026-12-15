@@ -8,11 +8,7 @@ import { AppBarService } from './app-bar-service';
 export const AppBarWidgetFactory = Symbol('AppBarWidgetFactory');
 export type AppBarWidgetFactory = () => AppBarWidget;
 
-/**
- * Vector glyphs of the rail, keyed by the icon class of the app. A glyph is a list of path strings on the 24 grid of
- * the source icon set, so the rail draws a crisp edge at the small glyph size. The shapes: `messages-square` for the
- * Agents app, `files` for the Editor app and `square-terminal` for the Terminal app.
- */
+/** Vector glyphs of the app switcher, keyed by the icon class of the app. */
 const APP_BAR_ICON_PATHS: Record<string, string[]> = {
     'codicon codicon-comment-discussion': [
         'M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z',
@@ -30,12 +26,7 @@ const APP_BAR_ICON_PATHS: Record<string, string[]> = {
     ]
 };
 
-/**
- * App rail with the app switchers.
- *
- * The widget renders as a vertical rail of icon-only buttons at the left edge of the body band, below the title row.
- * The label of an app is the tooltip of its button, because the rail has no room for text.
- */
+/** The title bar switches apps while the workspace rail stays in place. */
 @injectable()
 export class AppBarWidget extends ReactWidget {
     static readonly ID = 'arkcode-app-bar';
@@ -46,40 +37,40 @@ export class AppBarWidget extends ReactWidget {
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
 
+    protected sortedApps: readonly AppContribution[] = [];
+
     constructor() {
         super();
+        this.scrollOptions = undefined;
         this.id = AppBarWidget.ID;
         this.addClass('arkcode-app-bar');
     }
 
     @postConstruct()
     protected init(): void {
-        const apps = this.sortedApps();
-        if (!this.appBarService.currentApp && apps.length > 0) {
-            // The workbench still starts in the Editor; the app bar order does not move the start app.
-            this.appBarService.setCurrentApp(apps.find(app => app.id === 'editor') ?? apps[0]);
-        }
-        this.appBarService.onDidChangeCurrentApp(() => this.update());
+        this.toDispose.push(this.appBarService.onDidChangeCurrentApp(() => this.update()));
     }
 
-    protected sortedApps(): AppContribution[] {
-        return [...this.apps.getContributions()]
+    /** Resolve apps after shell construction because the Editor's navigation service depends on the shell. */
+    initializeApps(): void {
+        this.sortedApps = [...this.apps.getContributions()]
             .sort((left, right) => (left.order ?? Number.MAX_SAFE_INTEGER) - (right.order ?? Number.MAX_SAFE_INTEGER));
+        if (!this.appBarService.currentApp && this.sortedApps.length > 0) {
+            this.appBarService.setCurrentApp(this.sortedApps.find(app => app.id === 'editor') ?? this.sortedApps[0]);
+        }
+        this.update();
     }
 
     protected override render(): React.ReactNode {
         const currentAppId = this.appBarService.currentApp?.id;
         return (
-            <div className='arkcode-app-bar-content' role='toolbar' aria-orientation='vertical'>
-                {this.sortedApps().map(app => this.renderApp(app, app.id === currentAppId))}
+            <div className='arkcode-app-bar-content' role='toolbar' aria-label='Apps' aria-orientation='horizontal'>
+                {this.sortedApps.map(app => this.renderApp(app, app.id === currentAppId))}
             </div>
         );
     }
 
-    /**
-     * Renders one button of the rail. The press keeps the focus in the app content, so a click on the button of the
-     * current app neither moves the focus to the rail nor interrupts the app that the app host activated.
-     */
+    /** Keep focus in the app content when the user clicks the current app. */
     protected renderApp(app: AppContribution, active: boolean): React.ReactNode {
         return (
             <button
@@ -92,9 +83,8 @@ export class AppBarWidget extends ReactWidget {
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => this.appBarService.setCurrentApp(app)}
             >
-                {app.iconClass
-                    ? this.renderIcon(app.iconClass)
-                    : <span className='arkcode-app-bar-item-label'>{app.label}</span>}
+                {app.iconClass && this.renderIcon(app.iconClass)}
+                <span className='arkcode-app-bar-item-label'>{app.label}</span>
             </button>
         );
     }

@@ -1,0 +1,116 @@
+#arkcode-workspace-rail {
+  color: var(--theia-activityBar-foreground, var(--theia-foreground));
+  background: var(--theia-activityBar-background, var(--theia-sideBar-background));
+  box-shadow: inset -1px 0 var(--theia-activityBar-border, var(--theia-widget-border));
+}
+
+#arkcode-workspace-rail .ark-workspaces {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  height: 100%;
+  gap: 10px;
+  padding: 10px 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 10px;
+}
+
+#arkcode-workspace-rail .ark-workspaces::-webkit-scrollbar {
+  width: 4px;
+}
+
+#arkcode-workspace-rail .ark-workspaces::-webkit-scrollbar-thumb {
+  background: var(--theia-scrollbarSlider-background);
+  border-radius: 2px;
+}
+
+#arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add) {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: 600 16px/1 var(--theia-ui-font-family, sans-serif);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 100ms ease-out;
+}
+
+#arkcode-workspace-rail .ark-workspace-icon[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: -6px;
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--theia-activityBar-activeBorder, var(--theia-activityBar-foreground));
+}
+
+#arkcode-workspace-rail .ark-workspace-add {
+  font-size: 0;
+}
+
+#arkcode-workspace-rail .ark-workspace-add::before,
+#arkcode-workspace-rail .ark-workspace-add::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  forced-color-adjust: preserve-parent-color;
+}
+
+#arkcode-workspace-rail .ark-workspace-add::after {
+  transform: rotate(90deg);
+}
+
+#arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):hover {
+  transform: translateY(-1px);
+}
+
+#arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):focus {
+  outline: none;
+}
+
+#arkcode-workspace-rail .ark-workspace-icon:focus-visible {
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
+
+#arkcode-workspace-rail .ark-workspace-add:focus-visible {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+#arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):active {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):is(:hover, :active) {
+    transform: none;
+  }
+
+  #arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add) {
+    transition: none;
+  }
+}
+
+#arkcode-workspace-rail .ark-workspaces button[aria-busy='true'] {
+  box-shadow: 0 4px 0 -2px var(--theia-activityBar-activeBorder, var(--theia-activityBar-foreground));
+  cursor: progress;
+}

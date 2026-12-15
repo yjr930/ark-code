@@ -523,18 +523,6 @@
 }
 
 /*
- * Workbench chrome of the Agent mode: the status bar keeps the theme's own pair
- * (`statusBar-background` with `statusBar-foreground`), because the custom widget surface left the
- * item foreground at the theme's white and the text became unreadable. The active app item keeps
- * the 2 px accent marker of the selected rows over the theme foreground fill.
- */
-body:not(.arkcode-workbench-mode-editor) #arkcode-app-bar .arkcode-app-bar-item.active {
-    color: var(--theia-foreground);
-    background: color-mix(in srgb, var(--theia-foreground) 17%, transparent);
-    box-shadow: inset 2px 0 0 var(--arkcode-agents-accent, var(--theia-focusBorder));
-}
-
-/*
  * The app rail paints the surface of the current app. The Agent app reads the shared palette role,
  * which the document element carries for the palette that the workbench theme selects.
  */

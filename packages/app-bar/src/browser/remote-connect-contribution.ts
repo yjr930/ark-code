@@ -1,9 +1,8 @@
 import { Command, CommandRegistry, DisposableCollection } from '@theia/core';
-import { CommonMenus, FrontendApplicationContribution } from '@theia/core/lib/browser';
-import { MenuContribution, MenuModelRegistry } from '@theia/core/lib/common/menu';
+import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 
-/** Command that opens the remote connection quick pick from a menu entry. */
+/** Labeled command palette entry for Theia's unlabeled remote selector. */
 export const REMOTE_CONNECT_COMMAND: Command = {
     id: 'arkcode.remote.connect',
     label: 'Connect to Remote...'
@@ -24,10 +23,10 @@ const REMOTE_COMMAND_CATEGORIES: ReadonlyArray<readonly [RegExp, string]> = [
  * Theia registers the SSH and WSL commands with the categories `SSH` and `WSL`, so the palette
  * shows `SSH: Connect to Host...` and the search term `remote-ssh` finds nothing. The commands are
  * renamed to `Remote-SSH` and `Remote-WSL`, which matches the command identifiers and the product
- * naming. The File menu entry opens the same quick pick as the remote status bar element.
+ * naming. The Ark menu and the remote status bar use the same selector.
  */
 @injectable()
-export class RemoteConnectContribution implements FrontendApplicationContribution, MenuContribution {
+export class RemoteConnectContribution implements FrontendApplicationContribution {
     @inject(CommandRegistry)
     protected readonly commandRegistry: CommandRegistry;
 
@@ -43,13 +42,6 @@ export class RemoteConnectContribution implements FrontendApplicationContributio
 
     onStop(): void {
         this.toDispose.dispose();
-    }
-
-    registerMenus(registry: MenuModelRegistry): void {
-        registry.registerMenuAction(CommonMenus.FILE, {
-            commandId: REMOTE_CONNECT_COMMAND.id,
-            order: '2_remote'
-        });
     }
 
     /** Applies the product categories to every registered remote command, including later registrations. */

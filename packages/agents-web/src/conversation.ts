@@ -52,22 +52,46 @@ function isInstructionsMessage(message: AgentMessage): boolean {
 
 export type ToolCallGroup = { type: "message"; message: AgentMessage } | { type: "tools"; messages: AgentMessage[]; calls: ContentBlock[] };
 
-export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, hideReasoning = false): ToolCallGroup[] {
+export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>): ToolCallGroup[] {
   const groups: ToolCallGroup[] = [];
   let current: Extract<ToolCallGroup, { type: "tools" }> | undefined;
+  // Keep standalone reasoning with the next call, or leave it alone if the next message is prose.
+  const pendingReasoning: AgentMessage[] = [];
+  const flushReasoning = () => {
+    for (const message of pendingReasoning) groups.push({ type: "message", message });
+    pendingReasoning.length = 0;
+  };
   for (const message of messages) {
     if (pairedResults.has(message)) continue;
-    const content = blocks(message.content);
-    const hiddenReasoningOnly = hideReasoning && message.role === "assistant" && content.some((block) => block.type === "thinking") && content.every((block) => block.type === "thinking" || block.type === "text" && !block.text?.trim());
-    if (hiddenReasoningOnly) { if (current) current.messages.push(message); else groups.push({ type: "message", message }); continue; }
+    const content = message.role === "assistant" ? blocks(message.content) : [];
     const calls = content.filter((block) => block.type === "toolCall" && block.name !== "question_background");
-    const toolOnly = message.role === "assistant" && calls.length > 0 && !calls.some((call) => call.name === "subagent") && content.every((block) => block.type === "toolCall" || block.type === "text" && !block.text?.trim() || block.type === "thinking" && (hideReasoning || !block.thinking?.trim()));
-    if (!toolOnly) { current = undefined; groups.push({ type: "message", message }); continue; }
-    if (!current) { current = { type: "tools", messages: [], calls: [] }; groups.push(current); }
-    current.messages.push(message);
+    if (!calls.length) {
+      const reasoningOnly = content.some((block) => block.type === "thinking") && content.every((block) => block.type === "thinking" || block.type === "text" && !block.text?.trim());
+      if (reasoningOnly) {
+        pendingReasoning.push(message);
+        continue;
+      }
+      flushReasoning();
+      current = undefined;
+      groups.push({ type: "message", message });
+      continue;
+    }
+    const mixed = content.some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type !== "thinking" && block.type !== "toolCall");
+    if (!current || mixed) {
+      current = { type: "tools", messages: [], calls: [] };
+      groups.push(current);
+    }
+    current.messages.push(...pendingReasoning, message);
+    pendingReasoning.length = 0;
     current.calls.push(...calls);
+    if (mixed) current = undefined;
   }
+  flushReasoning();
   return groups;
+}
+
+export function collapsedToolCalls(calls: ContentBlock[], resultByCall: ReadonlyMap<ContentBlock, AgentMessage>): ContentBlock[] {
+  return calls.filter((call) => resultByCall.has(call));
 }
 
 function durationLabel(messages: AgentMessage[], finalMessage: AgentMessage): string {

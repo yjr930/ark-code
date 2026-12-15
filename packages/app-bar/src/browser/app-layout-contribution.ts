@@ -5,6 +5,7 @@ import { MenuModelRegistry } from '@theia/core/lib/common/menu';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { ApplicationShellWithAppBar } from './application-shell-with-app-bar';
 import { AppBarService } from './app-bar-service';
+import { AppBarWidget } from './app-bar-widget';
 import { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
 
 /**
@@ -19,6 +20,9 @@ export class AppLayoutContribution implements FrontendApplicationContribution {
     @inject(ApplicationShellWithAppBar)
     protected readonly shell: ApplicationShellWithAppBar;
 
+    @inject(AppBarWidget)
+    protected readonly appBar: AppBarWidget;
+
     @inject(TitleBarMenuBarFactory)
     protected readonly menuFactory: TitleBarMenuBarFactory;
 
@@ -31,6 +35,10 @@ export class AppLayoutContribution implements FrontendApplicationContribution {
     protected menuBar: MenuBarWidget | undefined;
     protected readonly toDispose = new DisposableCollection();
     protected rebuildScheduled = false;
+
+    initialize(): void {
+        this.appBar.initializeApps();
+    }
 
     onDidInitializeLayout(_app: FrontendApplication): void {
         // The bands are read while the menus are created, so the first bar is built after the view visibility is set.
@@ -58,7 +66,17 @@ export class AppLayoutContribution implements FrontendApplicationContribution {
         const titleRow = this.shell.getTitleRow();
         const previous = this.menuBar;
         const menuBar = this.menuFactory.createMenuBar();
-        titleRow.addWidget(menuBar);
+        // Theia disables Lumino's overflow menu. A mouse wheel can reach the clipped titles too.
+        const titles = menuBar.contentNode;
+        titles.addEventListener('wheel', event => {
+            if (event.ctrlKey || event.shiftKey || event.deltaX || titles.scrollWidth <= titles.clientWidth) {
+                return;
+            }
+            event.preventDefault();
+            titles.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : titles.clientHeight);
+        });
+        // Keep the keyboard navigation order aligned with the title row across menu rebuilds.
+        titleRow.insertWidget(0, menuBar);
         if (previous) {
             // An open popup is attached to the document on its own, so the menus are cleared before the bar is disposed.
             previous.clearMenus();

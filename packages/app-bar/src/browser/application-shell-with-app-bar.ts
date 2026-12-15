@@ -37,16 +37,15 @@ const ACTIVITY_BAR_STRIP_CLASS = 'arkcode-activity-bar-strip';
 /** Custom property that holds the width of the collapsed left panel. */
 const COLLAPSED_WIDTH_PROPERTY = '--arkcode-left-panel-collapsed-width';
 
-/** Width of the app rail; the width that the former activity bar had. */
-const APP_RAIL_WIDTH = 48;
+const WORKSPACE_RAIL_WIDTH = 48;
 
-/** Id of the horizontal band below the title row that holds the app rail and the body column. */
+/** Id of the horizontal band below the title row that holds the workspace rail and the body column. */
 const BODY_BAND_ID = 'arkcode-body-band';
 
 /** Id of the vertical column that holds the app host and the side areas. */
 const BODY_COLUMN_ID = 'arkcode-body-column';
 
-/** Id of the title row, which holds the menu bands of the current app and the window controls. */
+/** Id of the title row, which holds the menus, the app switcher and the window controls. */
 const TITLE_ROW_ID = 'arkcode-title-row';
 
 /** Id of the host element that holds the window controls of the custom title bar. */
@@ -73,7 +72,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected readonly widgetManager: WidgetManager;
 
     protected appBar: AppBarWidget;
-    /** Title row above the body band: the menu bands of the current app, the drag space and the window controls. */
+    protected readonly workspaceRail = new Widget();
     protected titleRow: Panel;
     /** Host of the window controls, moved out of the top panel into the title row. */
     protected windowControlsHost: HTMLDivElement;
@@ -90,14 +89,16 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     @postConstruct()
     protected override init(): void {
         this.appBar = this.appBarFactory();
-        this.appBar.id = AppBarWidget.ID;
+        this.workspaceRail.id = 'arkcode-workspace-rail';
         this.titleRow = new Panel();
         this.titleRow.id = TITLE_ROW_ID;
+        this.titleRow.addWidget(this.appBar);
         this.windowControlsHost = document.createElement('div');
         this.windowControlsHost.id = WINDOW_CONTROLS_HOST_ID;
         this.titleRow.node.appendChild(this.windowControlsHost);
         super.init();
         this.watchTopPanelForWindowControls();
+        this.watchTitleRowHeight();
         // The app host sits in the body column and the shell does not track it on its own. Without this call the
         // previously tracked widget stays current, so the command handlers of that widget (for example paste on the
         // Explorer) consume key strokes meant for the app content.
@@ -131,12 +132,8 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     }
 
     /**
-     * Assembles the shell around the app rail.
-     *
-     * The root box layout keeps a title row, a body band and the status bar. The title row is the title bar of the
-     * frameless window in every app: it spans the window width, holds the menu bands of the current app and the window
-     * controls, and its free space drags the window. The body band holds the app rail at the left edge and the body
-     * column at its right, and the body column holds the app host and the side areas.
+     * The title row spans the window so that the app switcher stays centered across apps. The body band holds the
+     * workspace rail at the left edge and the body column at its right, above the status bar.
      *
      * The band is not one of the panels that `updateAppAreaVisibility` hides, so the rail and the title row stay visible
      * in every app. The app host and the side areas are never visible at the same time, and the visible one fills the
@@ -173,11 +170,10 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
         const bodyBand = new BoxPanel({ direction: 'left-to-right', spacing: 0 });
         bodyBand.id = BODY_BAND_ID;
-        BoxPanel.setStretch(this.appBar, 0);
-        // The rail keeps its width, because the size basis and the width in the style sheet agree with each other.
-        BoxPanel.setSizeBasis(this.appBar, APP_RAIL_WIDTH);
+        BoxPanel.setStretch(this.workspaceRail, 0);
+        BoxPanel.setSizeBasis(this.workspaceRail, WORKSPACE_RAIL_WIDTH);
         BoxPanel.setStretch(bodyColumn, 1);
-        bodyBand.addWidget(this.appBar);
+        bodyBand.addWidget(this.workspaceRail);
         bodyBand.addWidget(bodyColumn);
 
         return this.createBoxLayout(
@@ -496,7 +492,25 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         }
     }
 
-    /** The title row of the shell, which holds the menu bar and the window controls. */
+    /** Mount point for the workspace selector, shared by all apps. */
+    getWorkspaceRail(): Widget {
+        return this.workspaceRail;
+    }
+
+    /** Refit the body when the app switcher wraps onto its own line in a narrow window. */
+    protected watchTitleRowHeight(): void {
+        let height = 0;
+        const observer = new ResizeObserver(([entry]) => {
+            if (entry.contentRect.height !== height) {
+                height = entry.contentRect.height;
+                this.fit();
+                this.updateMaximizedOverlayBounds();
+            }
+        });
+        observer.observe(this.titleRow.node);
+        this.titleRow.disposed.connect(() => observer.disconnect());
+    }
+
     getTitleRow(): Panel {
         return this.titleRow;
     }
@@ -505,8 +519,8 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
      * Maximizes the given panel over the workbench.
      *
      * The base implementation sets the top of the overlay to the bottom edge of the top panel. The top panel is not part of
-     * the layout of this shell, so that edge is 0 and the overlay would cover the title row, the app rail and the status bar.
-     * The overlay takes the rectangle that the maximized panel covers instead: below the title row, right of the app rail
+     * the layout of this shell, so that edge is 0 and the overlay would cover the title row, workspace rail and status bar.
+     * The overlay takes the rectangle of the panel: below the title row, right of the workspace rail
      * and above the status bar. The bands are read from their layout rectangles, so a collapsed or hidden band gives the
      * same edge as the band that is visible.
      */
@@ -534,7 +548,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             return;
         }
         style.top = `${Math.round(this.getTitleBandBottom())}px`;
-        style.left = `${Math.round(this.appBar.node.getBoundingClientRect().right)}px`;
+        style.left = `${Math.round(this.workspaceRail.node.getBoundingClientRect().right)}px`;
         const statusBarTop = this.statusBar.node.getBoundingClientRect().top;
         style.bottom = `${Math.max(0, Math.round(window.innerHeight - statusBarTop))}px`;
     }

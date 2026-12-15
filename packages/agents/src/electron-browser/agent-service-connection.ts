@@ -39,7 +39,7 @@ export class AgentServiceFrontendStatus {
 
     /**
      * Stores the newest backend status and notifies subscribers when a rendered field changed.
-     * The notification is limited to phase, URL, version, workspace and error; changes of
+     * The notification is limited to phase, URL, version and error; changes of
      * `updatedAt`, `username`, `home` or `logPath` only update the stored value.
      */
     setStatus(status: AgentServiceStatus): void {
@@ -56,7 +56,5 @@ function sameRenderedStatus(left: AgentServiceStatus, right: AgentServiceStatus)
     return left.phase === right.phase
         && left.url === right.url
         && left.version === right.version
-        && left.workspace?.id === right.workspace?.id
-        && left.workspace?.path === right.workspace?.path
         && left.error === right.error;
 }

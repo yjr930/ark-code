@@ -202,7 +202,6 @@ export class AgentsBackendService implements AgentsService {
         const bound = workspace ? workspaces.find(candidate => candidate.id === workspace.id) : undefined;
         if (bound) {
             this.workspaceValue = bound;
-            this.connection.setWorkspace?.(bound);
         }
         let sessions: SessionInfo[] = [];
         let groups: SessionGroup[] = [];
@@ -1238,7 +1237,6 @@ export class AgentsBackendService implements AgentsService {
             this.stopStatusRefresh();
         }
         this.workspaceValue = workspace;
-        this.connection.setWorkspace?.(workspace);
         this.startStatusRefresh();
     }
 

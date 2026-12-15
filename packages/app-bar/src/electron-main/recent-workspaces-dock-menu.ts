@@ -4,7 +4,7 @@ import URI from '@theia/core/lib/common/uri';
 import { injectable } from '@theia/core/shared/inversify';
 import { Menu, MenuItemConstructorOptions, app, ipcMain } from '@theia/electron/shared/electron';
 import type { BrowserWindow, IpcMainEvent } from '@theia/electron/shared/electron';
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { WorkspaceWindowOpener } from './mac-title-bar-main-application';
 
@@ -16,10 +16,8 @@ export const DEFAULT_CATEGORY_NAME = 'Recent Workspaces';
 export const EMPTY_LIST_LABEL = 'No Recent Workspaces';
 
 /**
- * Resolves the recent workspace URIs into existing filesystem paths.
- *
- * Entries that are not file URIs, whose path does not exist, or that repeat a previous entry are
- * dropped. The incoming order is kept and the result is capped at {@link MAX_RECENT_WORKSPACES}.
+ * Resolves file URIs to existing workspace directories.
+ * Keeps the first occurrence of each path in input order up to {@link MAX_RECENT_WORKSPACES}.
  */
 export function resolveRecentWorkspacePaths(workspaceUris: readonly string[]): string[] {
     const paths: string[] = [];
@@ -56,7 +54,11 @@ export function buildRecentWorkspacesMenuTemplate(
     const items: MenuItemConstructorOptions[] = workspacePaths.map((workspacePath, index) => ({
         id: `recent-workspace-${index}`,
         label: workspaceLabel(workspacePath),
-        click: () => onSelect(workspacePath),
+        click: () => {
+            if (isWorkspaceDirectory(workspacePath)) {
+                onSelect(workspacePath);
+            }
+        },
     }));
     if (items.length === 0) {
         items.push({
@@ -82,11 +84,23 @@ function resolveExistingWorkspacePath(workspaceUri: unknown): string | undefined
         if (uri.scheme !== 'file') {
             return undefined;
         }
-        workspacePath = resolve(uri.path.fsPath());
+        const path = uri.path.fsPath();
+        if (!path) {
+            return undefined;
+        }
+        workspacePath = resolve(path);
     } catch {
         return undefined;
     }
-    return existsSync(workspacePath) ? workspacePath : undefined;
+    return isWorkspaceDirectory(workspacePath) ? workspacePath : undefined;
+}
+
+function isWorkspaceDirectory(workspacePath: string): boolean {
+    try {
+        return statSync(workspacePath).isDirectory();
+    } catch {
+        return false;
+    }
 }
 
 function categoryLabel(categoryName: unknown): string {
@@ -96,7 +110,7 @@ function categoryLabel(categoryName: unknown): string {
     return categoryName;
 }
 
-/** Directory base name, or the full file name for a `*.code-workspace` file. */
+/** Use the full directory path when it has no base name. */
 function workspaceLabel(workspacePath: string): string {
     return basename(workspacePath) || workspacePath;
 }

@@ -2,8 +2,10 @@ import { bindRootContributionProvider, commandServicePath, CommandContribution, 
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging/ws-connection-provider';
 import { MenuContribution } from '@theia/core/lib/common/menu';
-import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
+import { ContainerModule, injectable, interfaces } from '@theia/core/shared/inversify';
 import { BrowserMainMenuFactory } from '@theia/core/lib/browser/menu/browser-menu-plugin';
+import { GettingStartedWidget } from '@theia/getting-started/lib/browser/getting-started-widget';
+import { TerminalFrontendContribution } from '@theia/terminal/lib/browser/terminal-frontend-contribution';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
 import { AppContribution } from './app-bar-contribution';
 import { bindAppBarApplicationShell } from './application-shell-with-app-bar';
@@ -13,7 +15,9 @@ import { NavigationHistoryContribution } from './navigation-history-contribution
 import { NavigationHistoryService } from './navigation-history-service';
 import { AppVersionContribution } from './app-version-contribution';
 import { AppLayoutContribution } from './app-layout-contribution';
+import { ArkGettingStartedWidget } from './ark-getting-started-widget';
 import { ArkGlobalMenusContribution } from './ark-global-menus-contribution';
+import { bindDirectoryWorkspace } from './directory-workspace-service';
 import { EditorModeCommandRegistry } from './editor-mode-command-registry';
 import { RemoteConnectContribution } from './remote-connect-contribution';
 import { RemoteSshConfigContribution } from './remote-ssh-config-contribution';
@@ -21,7 +25,16 @@ import { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
 import { TitleBarMenuContribution } from './title-bar-menu-contribution';
 import { TitleBarMenuRegistry } from './title-bar-menu-registry';
 import { WorkbenchModeService } from './workbench-mode-service';
+import { WorkspaceIcons } from './workspace-icons';
+import { WorkspaceRailContribution } from './workspace-rail-contribution';
 import '../../src/browser/style/app-bar.css';
+
+@injectable()
+class ArkTerminalFrontendContribution extends TerminalFrontendContribution {
+    override async initializeLayout(): Promise<void> {
+        // Ark Code hides the bottom panel and starts its Terminal app through agent-service.
+    }
+}
 
 export default new ContainerModule((
     bind: interfaces.Bind,
@@ -29,6 +42,15 @@ export default new ContainerModule((
     isBound: interfaces.IsBound,
     rebind: interfaces.Rebind,
 ) => {
+    bindDirectoryWorkspace(bind, rebind);
+    rebind(GettingStartedWidget).to(ArkGettingStartedWidget);
+    rebind(TerminalFrontendContribution).to(ArkTerminalFrontendContribution).inSingletonScope();
+    bind(WorkspaceIcons).toSelf().inSingletonScope();
+    bind(WorkspaceRailContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(WorkspaceRailContribution);
+    bind(CommandContribution).toService(WorkspaceRailContribution);
+    bind(MenuContribution).toService(WorkspaceRailContribution);
+
     bind(AppBarWidget).toSelf().inSingletonScope();
     bind(AppBarWidgetFactory).toFactory(({ container }) => (): AppBarWidget => container.get(AppBarWidget));
     bind(AppBarService).toSelf().inSingletonScope();
@@ -43,10 +65,8 @@ export default new ContainerModule((
     bind(WorkbenchModeService).toSelf().inSingletonScope();
     bind(RemoteConnectContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(RemoteConnectContribution);
-    bind(MenuContribution).toService(RemoteConnectContribution);
     bind(RemoteSshConfigContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(RemoteSshConfigContribution);
-    bind(MenuContribution).toService(RemoteSshConfigContribution);
     bind(AppVersionContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(AppVersionContribution);
     bindRootContributionProvider(bind, AppContribution);
