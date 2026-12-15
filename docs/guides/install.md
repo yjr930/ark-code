@@ -310,7 +310,9 @@ agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切
 
 本地更新源使用 `<更新源>/<component>/<version>/` 目录与 `<更新源>/index.json` 索引。
 
-`arkcode prerelease --component service` 会把服务归档与合并后的 `index.json` 写入本地更新源 `data/releases`，安装方式执行 `arkcode update service --to <version> --allow-prerelease` 就从该更新源更新。开发与发布流程见 [项目管理规范](../standard/README.md)。
+在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component service` 时，启动器将服务归档和合并后的 `index.json` 写入工作区的 `release/prerelease/service/feed`。
+安装方式使用该更新源时，先将 `ARKCODE_RELEASE_FEED` 设为该目录的绝对路径，再执行 `arkcode update service --to <version> --allow-prerelease`。
+开发与发布流程见 [项目管理规范](../standard/README.md)。
 
 ## IDE
 

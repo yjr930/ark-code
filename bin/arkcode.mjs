@@ -170,7 +170,8 @@ Files:
   install record        ${installRecordPath(home)}
   update feed           ARKCODE_RELEASE_FEED (local directory) or GitHub Releases of
                         ARKCODE_RELEASE_REPOSITORY (default yjr930/ark-code)
-  release feed          data/releases under the workspace, overridden by release --feed
+  release feed          release/<prerelease|stable>/<service|ide>/feed under the workspace,
+                        overridden by release --feed
 
 Startup errors:
   Missing config        Run: arkcode setup --username <name> --password <password> --workspace <path>
@@ -3021,8 +3022,7 @@ async function runReleaseCommand(argumentsList) {
     if (!existsSync(appPackagePath) || !existsSync(servicePackagePath) || !existsSync(webPackagePath) || !existsSync(componentReleaseScript)) {
         fail('arkcode release requires a source checkout with app/package.json, packages/agent-service and packages/agents-web.');
     }
-    const workspaceRoot = basename(appRoot).toLowerCase() === 'app' ? dirname(appRoot) : appRoot;
-    const feed = options.feed ? resolve(options.feed) : join(workspaceRoot, 'data', 'releases');
+    const feed = options.feed ? resolve(options.feed) : null;
     const { releaseComponent } = await import(pathToFileURL(componentReleaseScript).href);
     const result = await releaseComponent({
         appRoot,

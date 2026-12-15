@@ -23,7 +23,7 @@ import { ModelSpeedTracker } from "./model-speed.js";
 import { createSubagentTool, SUBAGENT } from "./agent-tools/subagent.js";
 import { createSubagentMessageTool, SUBAGENT_MESSAGE } from "./agent-tools/subagent-message.js";
 import { createWebfetchTool, WEBFETCH } from "./agent-tools/webfetch.js";
-import { createHostBashTools } from "./windows-bash-job.js";
+import { createSessionBash, type SessionBash } from "./agent-tools/bash.js";
 import { createQuestionTools } from "./agent-tools/question.js";
 import { createDeleteApprovalExtension, type DeleteApprovalInput } from "./agent-tools/tool-approval.js";
 import { loadEffectiveApprovalSettings } from "./approval-settings.js";
@@ -93,6 +93,7 @@ interface AgentHandle {
   queueRebuildPromise?: Promise<void>;
   activeOperations: number;
   resourceReload?: Promise<void>;
+  bashStop?: Promise<void>;
   closing?: boolean;
   /** When Ark Code last used this Session; the idle sweep compares it with the idle timeout. */
   lastUsedAt: number;
@@ -236,7 +237,7 @@ export interface IdleEvictionState {
   clients: number;
   /** `AgentSession.isIdle`. */
   idle: boolean;
-  /** `AgentSession.isBashRunning`. */
+  /** Either the SDK shell or a Session bash job is still active. */
   bashRunning: boolean;
   activeOperations: number;
   pendingQuestions: number;
@@ -285,6 +286,7 @@ function sessionMcpServers(session: AgentSession): string[] {
 
 export class AgentService {
   private readonly handles = new Map<string, AgentHandle>();
+  private readonly sessionBash = new WeakMap<AgentSession, SessionBash>();
   private readonly opening = new Map<string, Promise<AgentHandle>>();
   /** In-flight idle evictions, so a caller that opens the same Session waits for the teardown. */
   private readonly evictions = new Map<string, Promise<boolean>>();
@@ -324,8 +326,12 @@ export class AgentService {
       const handle = await this.getOrOpen(workspace, sessionId);
       await handle.resourceReload?.catch(() => undefined);
       this.assertRuntimeAvailable(handle);
+      if (this.bashRunning(handle)) throw new Error("The child Session has running bash jobs");
       return handle.session;
-    }, async (workspace, parent, tierNames) => this.delegationTargets(workspace, parent, tierNames));
+    }, async (workspace, parent, tierNames) => this.delegationTargets(workspace, parent, tierNames), undefined, async (workspace, session) => {
+      const handle = this.handles.get(this.key(workspace, session.sessionId));
+      if (handle?.session === session) await this.stopBash(handle);
+    });
     this.sessionAutomation = new SessionAutomationService({
       loadSettings: async () => (await loadGlobalPreferences()).sessionAutomation,
       readMetadata: async (workspace, sessionId) => (await getSessionMetadata(workspace))[sessionId],
@@ -382,8 +388,8 @@ export class AgentService {
     const prefix = `${workspace.id}:`;
     return [...this.handles.entries()].filter(([key]) => key.startsWith(prefix)).map(([, handle]) => ({
       id: handle.session.sessionId,
-      // A parent turn can settle while its delegated subagent tasks keep running, so a ready own turn still reports the Session as running.
-      state: handle.runtimeState === "ready" && this.hasActiveSubagentWork(workspace, handle.session.sessionId) ? "running" : handle.runtimeState,
+      // A turn can settle while delegated tasks or yielded bash jobs keep running.
+      state: handle.runtimeState === "ready" && (this.bashRunning(handle) || this.hasActiveSubagentWork(workspace, handle.session.sessionId)) ? "running" : handle.runtimeState,
       waitingForAnswer: this.hasBlockingQuestion(handle),
       waitingForApproval: handle.pendingApprovals.size > 0,
       runtimeId: handle.runtimeId,
@@ -567,13 +573,14 @@ export class AgentService {
   }
 
   private async rollback(handle: AgentHandle, requestedEntryId?: string): Promise<RollbackMarkerData & { id: string }> {
+    if (this.bashRunning(handle)) throw Object.assign(new Error("Stop the running bash jobs before rolling back"), { statusCode: 409 });
     if (this.hasBlockingQuestion(handle)) {
       await this.settleQuestions(handle, "rollback", (pending) => pending.mode === "blocking");
       if (!handle.session.isIdle) await handle.session.abort();
       await handle.session.waitForIdle();
     }
     if (handle.pendingApprovals.size > 0) this.settleApprovals(handle, "rollback");
-    if (!handle.session.isIdle || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before rolling back"), { statusCode: 409 });
+    if (!handle.session.isIdle || this.bashRunning(handle) || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before rolling back"), { statusCode: 409 });
     const manager = handle.session.sessionManager;
     if (this.rollbackState(handle)) throw Object.assign(new Error("Restore the rolled back message or send a new message before another rollback"), { statusCode: 409 });
     // Rollback removes the latest user message and the assistant output generated after it.
@@ -597,7 +604,7 @@ export class AgentService {
     const handle = await this.getOrOpen(workspace, sessionId);
     this.assertInteractive(workspace, sessionId);
     await this.withRuntimeOperation(handle, async () => {
-      if (!handle.session.isIdle || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before restoring"), { statusCode: 409 });
+      if (!handle.session.isIdle || this.bashRunning(handle) || handle.session.pendingMessageCount > 0 || this.subagents.hasDetached(handle.workspace, handle.session.sessionId)) throw Object.assign(new Error("Wait for the session and queue to finish before restoring"), { statusCode: 409 });
       const rollback = this.rollbackState(handle);
       if (!rollback) throw Object.assign(new Error("Rolled back message is no longer available to restore"), { statusCode: 409 });
       await this.moveLeafTo(handle, rollback.restoreEntryId, "Restore was cancelled");
@@ -669,7 +676,7 @@ export class AgentService {
     running?.session.clearQueue();
     this.subagents.cancelDetached(workspace, sessionId);
     if (running) running.steeringDeliveries = [];
-    await Promise.all([this.subagents.stop(workspace, sessionId), running && !running.session.isIdle ? running.session.abort() : Promise.resolve()]);
+    await Promise.all([this.subagents.stop(workspace, sessionId), running && this.stopBash(running), running && !running.session.isIdle ? running.session.abort() : undefined]);
     await this.opening.get(this.key(workspace, sessionId));
     const sessionDir = await ensureWorkspaceState(workspace);
     const path = SessionManager.findById(workspace.path, sessionId, sessionDir);
@@ -1003,28 +1010,47 @@ export class AgentService {
     }
   }
 
+  private bashRunning(handle: AgentHandle): boolean {
+    return handle.session.isBashRunning || Boolean(handle.bashStop || this.sessionBash.get(handle.session)?.hasRunning());
+  }
+
+  private stopBash(handle: AgentHandle): Promise<void> {
+    if (handle.bashStop) return handle.bashStop;
+    const session = handle.session;
+    const bash = this.sessionBash.get(session);
+    if (!bash?.hasRunning()) return Promise.resolve();
+    handle.bashStop = bash.stopAll().finally(() => {
+      handle.bashStop = undefined;
+      if (this.disposed || handle.closing || handle.session !== session) return;
+      this.noteStatusChange(handle.workspace.id);
+      this.scheduleSnapshot(handle);
+    });
+    return handle.bashStop;
+  }
+
   async abort(workspace: WorkspaceDefinition, sessionId: string): Promise<void> {
     await this.subagents.store.load(workspace);
     this.subagents.cancelDetached(workspace, sessionId);
-    const stopping = this.subagents.stop(workspace, sessionId);
-    if (this.subagents.store.findTask(workspace, sessionId) && !this.handles.has(this.key(workspace, sessionId))) { await stopping; return; }
-    try {
-      const handle = await this.getOrOpen(workspace, sessionId);
-      await this.withRuntimeOperation(handle, async () => {
-        handle.session.clearQueue();
-        handle.steeringDeliveries = [];
-        await this.settleQuestions(handle, "aborted", (pending) => pending.mode === "blocking");
-        this.settleApprovals(handle, "aborted");
-        await Promise.all([stopping, handle.session.isIdle ? Promise.resolve() : handle.session.abort()]);
-      });
-    } finally { await stopping; }
+    await Promise.all([this.subagents.stop(workspace, sessionId), this.abortSession(workspace, sessionId)]);
+  }
+
+  private async abortSession(workspace: WorkspaceDefinition, sessionId: string): Promise<void> {
+    if (this.subagents.store.findTask(workspace, sessionId) && !this.handles.has(this.key(workspace, sessionId))) return;
+    const handle = await this.getOrOpen(workspace, sessionId);
+    await this.withRuntimeOperation(handle, async () => {
+      handle.session.clearQueue();
+      handle.steeringDeliveries = [];
+      await this.settleQuestions(handle, "aborted", (pending) => pending.mode === "blocking");
+      this.settleApprovals(handle, "aborted");
+      await Promise.all([this.stopBash(handle), handle.session.isIdle ? undefined : handle.session.abort()]);
+    });
   }
 
   async compact(workspace: WorkspaceDefinition, sessionId: string, instructions?: string): Promise<void> {
     const handle = await this.getOrOpen(workspace, sessionId);
     this.assertInteractive(workspace, sessionId);
     await this.withRuntimeOperation(handle, async () => {
-      if (!handle.session.isIdle) throw Object.assign(new Error("Stop the running task before compacting the context."), { statusCode: 409 });
+      if (!handle.session.isIdle || this.bashRunning(handle)) throw Object.assign(new Error("Stop the running task before compacting the context."), { statusCode: 409 });
       if (handle.session.isCompacting) throw Object.assign(new Error("This Session is already compacting."), { statusCode: 409 });
       await this.compactSessionRuntime(handle, instructions?.trim() || undefined);
     });
@@ -1063,8 +1089,8 @@ export class AgentService {
   }
 
   private canReloadResources(handle: AgentHandle): boolean {
-    return !handle.closing && !handle.resourceReload && handle.activeOperations === 0 && !handle.rebuildingQueue
-      && handle.runtimeState !== "running" && handle.session.isIdle && !handle.session.isBashRunning
+    return !this.disposed && !handle.closing && !handle.resourceReload && handle.activeOperations === 0 && !handle.rebuildingQueue
+      && handle.runtimeState !== "running" && handle.session.isIdle && !this.bashRunning(handle)
       && handle.session.pendingMessageCount === 0 && handle.queue.length === 0 && !this.hasBlockingQuestion(handle) && handle.pendingApprovals.size === 0
       && !this.subagents.managesSession(handle.workspace, handle.session.sessionId) && !this.subagents.hasDetached(handle.workspace, handle.session.sessionId);
   }
@@ -1085,10 +1111,18 @@ export class AgentService {
   }
 
   private async reloadRuntime(handle: AgentHandle): Promise<void> {
+    const previous = handle.session;
     const reload = this.replaceSessionRuntime(handle);
     handle.resourceReload = reload;
     try { await reload; }
-    finally { handle.resourceReload = undefined; }
+    catch (error) {
+      // A failed build leaves the previous runtime usable. Once swapped, release a failed binding.
+      if (handle.session !== previous) {
+        handle.resourceReload = undefined;
+        await this.teardownHandle(handle, { closeReason: "Session reload failed" });
+      }
+      throw error;
+    } finally { handle.resourceReload = undefined; }
   }
 
   private async replaceSessionRuntime(handle: AgentHandle): Promise<void> {
@@ -1096,7 +1130,6 @@ export class AgentService {
     const replacement = await this.buildSessionRuntime(handle.workspace, previous.sessionManager, undefined, previous);
     handle.unsubscribe();
     await this.shutdownSession(previous, "reload");
-    previous.dispose();
     handle.session = replacement.session;
     handle.steeringDeliveries = [];
     handle.systemPromptAppend = replacement.systemPromptAppend;
@@ -1119,6 +1152,7 @@ export class AgentService {
   }
 
   private openOnce(workspace: WorkspaceDefinition, sessionId: string, open: () => Promise<AgentHandle>): Promise<AgentHandle> {
+    if (this.disposed) return Promise.reject(Object.assign(new Error("The agent service is shutting down"), { statusCode: 409 }));
     const key = this.key(workspace, sessionId);
     // An eviction removes the handle when it finishes. A caller that arrives meanwhile waits for the
     // teardown and opens the Session from disk, so it never receives the handle being torn down.
@@ -1193,6 +1227,20 @@ export class AgentService {
     }
   }
 
+  private async deliverBashCompletion(workspace: WorkspaceDefinition, session: AgentSession, executionId: string, status: string): Promise<void> {
+    const handle = this.handles.get(this.key(workspace, session.sessionId));
+    if (this.disposed || !handle || handle.session !== session || handle.closing || handle.resourceReload || handle.bashStop) return;
+    this.touch(handle);
+    this.noteStatusChange(workspace.id);
+    this.scheduleSnapshot(handle);
+    const content = `[Bash completed] execution_id=${executionId} status=${status}. Call bash with action=status to retrieve output.`;
+    // Custom context avoids injecting a user prompt or mutating the editable queue. Idle Sessions
+    // receive it alongside their next prompt, so a completion never starts a new run.
+    if (!session.isStreaming) this.broadcast(handle, { type: "notice", message: content });
+    await session.sendCustomMessage({ customType: "pi-ark.bash-completed", content, display: false },
+      { deliverAs: session.isStreaming && !handle.rebuildingQueue ? "steer" : "nextTurn" });
+  }
+
   async getGlobalSystemPrompt(workspace: WorkspaceDefinition): Promise<{ content: string; systemPromptPath: string; appendSystemPromptPath: string }> {
     const preferences = await loadGlobalPreferences();
     const systemPromptPath = join(piArkAgentDir, "SYSTEM.md");
@@ -1201,10 +1249,12 @@ export class AgentService {
     const resourceLoader = await createWorkspaceResourceLoader({ workspace, globalAppend: preferences.agent.systemPrompt.append, settingsManager, contextFilesInSystemPrompt: preferences.agent.projectInstructions.mode === "system" });
     const extensionTools = extensionToolNames(resourceLoader);
     const tools = [...new Set([...FILE_TOOLS, READ_LINK, WEBFETCH, SUBAGENT, SUBAGENT_MESSAGE, ...QUESTION_TOOLS, ...extensionTools])];
-    const hostBashTools = await createHostBashTools(workspace.path);
-    const { session } = await createAgentSession({ cwd: workspace.path, settingsManager, sessionManager: SessionManager.inMemory(), tools, customTools: [...hostBashTools, createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), await this.subagentTool(workspace, "preview"), createSubagentMessageTool(() => Promise.reject(new Error("Subagent messages are unavailable in the system prompt preview"))), ...createQuestionTools(() => Promise.reject(new Error("Questions are unavailable in the system prompt preview")), () => Promise.reject(new Error("Questions are unavailable in the system prompt preview")))], resourceLoader });
-    try { return { content: session.systemPrompt, systemPromptPath, appendSystemPromptPath }; }
-    finally { session.dispose(); }
+    const bash = await createSessionBash(workspace.path);
+    try {
+      const { session } = await createAgentSession({ cwd: workspace.path, settingsManager, sessionManager: SessionManager.inMemory(), tools, customTools: [bash.tool, createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), await this.subagentTool(workspace, "preview"), createSubagentMessageTool(() => Promise.reject(new Error("Subagent messages are unavailable in the system prompt preview"))), ...createQuestionTools(() => Promise.reject(new Error("Questions are unavailable in the system prompt preview")), () => Promise.reject(new Error("Questions are unavailable in the system prompt preview")))], resourceLoader });
+      try { return { content: session.systemPrompt, systemPromptPath, appendSystemPromptPath }; }
+      finally { session.dispose(); }
+    } finally { await bash.dispose(); }
   }
 
   private instantiate(workspace: WorkspaceDefinition, manager: SessionManager, configuration?: SubagentConfiguration): Promise<AgentHandle> {
@@ -1262,15 +1312,28 @@ export class AgentService {
     const tools = [...new Set([...activeTools, "codemode", ...(memory ? MEMORY_TOOLS : [])])];
     const subagentTool = origin ? undefined : await this.subagentTool(workspace, manager.getSessionId());
     const subagentMessageTool = origin ? undefined : createSubagentMessageTool((sessionIds, message, mode) => this.subagents.message(workspace, manager.getSessionId(), sessionIds, message, mode));
-    const customTools = [...(await createHostBashTools(workspace.path)), createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), ...(subagentTool ? [subagentTool] : []), ...(subagentMessageTool ? [subagentMessageTool] : []), ...questionTools, ...(memory ? createMemoryTools(workspace, memory, memoryStoreId, ensureMemoryStore) : [])];
-    const { session, modelFallbackMessage } = await createAgentSession({
-      cwd: workspace.path, modelRuntime: this.settings.modelRuntime, sessionManager: manager, settingsManager, tools, customTools, resourceLoader,
-      model: previous?.model ?? configuration?.model ?? (hasExistingSession ? undefined : modelConfiguration.model),
-      thinkingLevel: previous?.thinkingLevel ?? configuration?.thinkingLevel ?? (hasExistingSession ? undefined : modelConfiguration.thinkingLevel), scopedModels: modelConfiguration.scopedModels,
-      ...(previous ? { sessionStartEvent: { type: "session_start", reason: "reload" } } : {}),
+    let session: AgentSession | undefined;
+    const bash = await createSessionBash(workspace.path, (executionId, status) => {
+      if (session) void this.deliverBashCompletion(workspace, session, executionId, status)
+        .catch((error) => console.warn("[bash] Could not deliver completion", error));
     });
-    session.setActiveToolsByName(activeTools);
-    return { session, systemPromptAppend, modelFallbackMessage, projectInstructions };
+    try {
+      const customTools = [bash.tool, createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), ...(subagentTool ? [subagentTool] : []), ...(subagentMessageTool ? [subagentMessageTool] : []), ...questionTools, ...(memory ? createMemoryTools(workspace, memory, memoryStoreId, ensureMemoryStore) : [])];
+      const created = await createAgentSession({
+        cwd: workspace.path, modelRuntime: this.settings.modelRuntime, sessionManager: manager, settingsManager, tools, customTools, resourceLoader,
+        model: previous?.model ?? configuration?.model ?? (hasExistingSession ? undefined : modelConfiguration.model),
+        thinkingLevel: previous?.thinkingLevel ?? configuration?.thinkingLevel ?? (hasExistingSession ? undefined : modelConfiguration.thinkingLevel), scopedModels: modelConfiguration.scopedModels,
+        ...(previous ? { sessionStartEvent: { type: "session_start", reason: "reload" } } : {}),
+      });
+      session = created.session;
+      this.sessionBash.set(session, bash);
+      session.setActiveToolsByName(activeTools);
+      return { session, systemPromptAppend, modelFallbackMessage: created.modelFallbackMessage, projectInstructions };
+    } catch (error) {
+      if (session) await this.shutdownSession(session);
+      else await bash.dispose();
+      throw error;
+    }
   }
 
   private async instantiateSession(workspace: WorkspaceDefinition, manager: SessionManager, configuration?: SubagentConfiguration): Promise<AgentHandle> {
@@ -1281,7 +1344,7 @@ export class AgentService {
     else this.sessionPresets.delete(sessionId);
     const { session, systemPromptAppend, modelFallbackMessage, projectInstructions } = await this.buildSessionRuntime(workspace, manager, configuration);
     try { await session.bindExtensions({}); }
-    catch (error) { await this.shutdownSession(session); session.dispose(); throw error; }
+    catch (error) { await this.shutdownSession(session); throw error; }
     const handle: AgentHandle = {
       workspace,
       systemPromptAppend,
@@ -1304,11 +1367,16 @@ export class AgentService {
       steeringDeliveries: [],
       projectInstructions,
     };
-    handle.unsubscribe = session.subscribe((event) => this.onEvent(handle, event));
+    try {
+      this.restoreBackgroundQuestions(handle);
+      handle.unsubscribe = session.subscribe((event) => this.onEvent(handle, event));
+    } catch (error) {
+      await this.shutdownSession(session);
+      throw error;
+    }
     this.handles.set(this.key(workspace, session.sessionId), handle);
     // The new handle adds one entry to the statuses payload of the workspace.
     this.noteStatusChange(workspace.id);
-    this.restoreBackgroundQuestions(handle);
     if (modelFallbackMessage) this.broadcast(handle, { type: "notice", message: modelFallbackMessage });
     return handle;
   }
@@ -1353,6 +1421,8 @@ export class AgentService {
     } else if (event.type === "auto_retry_end" && !event.success) {
       handle.pendingError = event.finalError || "Agent retry failed";
     } else if (event.type === "agent_settled") {
+      // SubagentService can interrupt its child directly, bypassing AgentService.abort().
+      if (event.aborted && !handle.closing) void this.stopBash(handle).catch((error) => console.warn("[bash] Could not stop jobs after abort", error));
       const errorMessage = event.aborted ? undefined : handle.pendingError;
       if (!event.aborted) {
         handle.updateRevision += 1;
@@ -1552,7 +1622,7 @@ export class AgentService {
   }
 
   private rollbackEntryId(handle: AgentHandle, state = this.rollbackState(handle)): string | undefined {
-    if (state || !handle.session.isIdle || handle.session.pendingMessageCount > 0) return undefined;
+    if (state || !handle.session.isIdle || this.bashRunning(handle) || handle.session.pendingMessageCount > 0) return undefined;
     return latestUserMessageEntry(handle.session.sessionManager.getBranch())?.id;
   }
 
@@ -1610,7 +1680,7 @@ export class AgentService {
         targetMessageId: client.targetMessageId,
         hasEarlierMessages: windowStart > 0,
         isStreaming: client.leafEntryId ? false : handle.session.isStreaming,
-        isIdle: client.leafEntryId ? true : handle.session.isIdle,
+        isIdle: client.leafEntryId ? true : handle.session.isIdle && !this.bashRunning(handle),
         leafEntryId: client.leafEntryId,
         subagents: this.subagents.store.state(handle.workspace, handle.session.sessionId),
         model: handle.session.model ? { provider: handle.session.model.provider, id: handle.session.model.id } : null,
@@ -1687,7 +1757,7 @@ export class AgentService {
     return {
       clients: handle.clients.size,
       idle: handle.session.isIdle,
-      bashRunning: handle.session.isBashRunning,
+      bashRunning: this.bashRunning(handle),
       activeOperations: handle.activeOperations,
       pendingQuestions: handle.pendingQuestions.size,
       pendingApprovals: handle.pendingApprovals.size,
@@ -1713,7 +1783,7 @@ export class AgentService {
     return {
       idle: handle.session.isIdle,
       compacting: handle.session.isCompacting,
-      bashRunning: handle.session.isBashRunning,
+      bashRunning: this.bashRunning(handle),
       runtimeRunning: handle.runtimeState === "running",
       activeOperations: Math.max(0, handle.activeOperations - ownOperations),
       queueLength: handle.queue.length,
@@ -1923,7 +1993,7 @@ export class AgentService {
    */
   private async releaseIdleCompactedHandle(handle: AgentHandle): Promise<void> {
     const key = this.key(handle.workspace, handle.session.sessionId);
-    if (this.handles.get(key) !== handle || handle.closing || handle.clients.size > 0 || handle.activeOperations > 0) return;
+    if (this.handles.get(key) !== handle || handle.closing || handle.clients.size > 0 || handle.activeOperations > 0 || this.bashRunning(handle)) return;
     const release = this.teardownHandle(handle, { closeReason: "Idle compaction" });
     // Opening the Session waits for this teardown, like it waits for an idle eviction.
     this.evictions.set(key, release);
@@ -1962,6 +2032,11 @@ export class AgentService {
   private async shutdownSession(session: AgentSession, reason: "quit" | "reload" = "quit"): Promise<void> {
     try { await session.extensionRunner.emit({ type: "session_shutdown", reason }); }
     catch { /* Extension cleanup is best effort. */ }
+    const bash = this.sessionBash.get(session);
+    this.sessionBash.delete(session);
+    try { await bash?.dispose(); }
+    catch (error) { console.warn("[bash] Session cleanup failed", error); }
+    finally { session.dispose(); }
   }
 
   /**
@@ -1992,8 +2067,8 @@ export class AgentService {
       // subscriptions do not outlive the handle.
       if (!handle.session.isIdle) await handle.session.abort().catch(() => undefined);
       handle.unsubscribe();
+      await handle.bashStop?.catch(() => undefined);
       await this.shutdownSession(handle.session);
-      handle.session.dispose();
       if (options.closeReason !== undefined) for (const client of handle.clients.keys()) client.close(1000, options.closeReason);
       handle.clients.clear();
       // A concurrent open can replace the map entry, so only the handle that is still registered is removed.

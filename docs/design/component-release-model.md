@@ -2,12 +2,12 @@
 
 状态：决策已定，待实施
 日期：2026-12-11
-参照实现：pi-ark 0.1.22-dev.5，本地副本位于 `research/pi-ark-0.1.22-dev.5`
-依据材料：`research/2026-12-11-component-release-notes.md`、`app/docs/design/agent-service-split.md`
+参照实现：[pi-ark 0.1.22-dev.5](https://github.com/yjr930/pi-ark/tree/503cdef60354fcc275050dd41ca3cb6b7b6b8bfc)
+依据材料（`app/docs/research/2026-12-11-component-release-notes.md`、`app/docs/design/agent-service-split.md`）
 适用仓库：`app`（Eclipse Theia 1.74.0，electron target，自研包 `app/packages/agents`）
 
 标记约定：本文用 `现状` 标注当前代码的事实，用 `提案` 标注本次设计新增的行为；没有标注的条目属于通用规则或已确认的决策。
-所有路径以工作区 `D:/workspace/arkcode` 为基准。
+源码工作区的路径以 `D:/workspace/arkcode` 为基准。文中的 `versions/` 指外部安装的 IDE 的目录。源码工作区的启动器使用 `release/`，目录与清理规则见 [项目管理规范](../standard/README.md#工作区目录与清理)。
 除 `现状` 明确标注的观察外，第 2 节到第 8 节描述的目标行为都属于本次设计的提案内容。
 
 ## 1. 目标与范围
@@ -352,12 +352,12 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 ### 5.3 IDE 根目录
 
-- `提案`：IDE 根目录是包含启动脚本与 `versions/` 的目录，默认示例为 `D:\arkcode`，源码开发时沿用 `D:/workspace/arkcode`。
+- `提案`：外部安装的 IDE 根目录包含启动脚本与 `versions/`，默认示例为 `D:\arkcode`。源码开发时，启动脚本与 `release/` 位于工作区的顶层目录（例如 `D:/workspace/arkcode`）。
 - 启动脚本保留在 IDE 根目录，文件名仍为 `start-arkcode.cmd`、`start-arkcode-backup.cmd`、`start-arkcode-update.cmd`。
 - 桌面启动器保留在 `<ide-root>/app/scripts/arkcode-dev/arkcode.mjs`，源码开发时该路径就是仓库内的脚本。
 - 生产 IDE 版本目录是自包含的，包含运行所需内容（`lib/`、`package.json`、`plugins/`）与生产 `node_modules/`（含固定的 Electron 运行时），以及元数据文件（`RELEASE.json`、`version.json`）。
-- 源码开发时 `versions/<version>/node_modules` 与 `plugins` 仍使用指向 `app` 的目录联接，Electron 沿用 `<ide-root>/app/node_modules/electron`，保持现有行为（`app/scripts/arkcode-dev/arkcode.mjs:695-697`）。
-- `versions/index.json` 继续记录 `latest` 与 `backup` 角色（`versions/index.json:35`），`versions/running.json` 继续记录存活实例。
+- 源码工作区的启动器按阶段保存快照（`release/build/<label>/`、`release/preview/<label>/`、`release/prerelease/ide/<label>/`、`release/stable/ide/<version>/`）。快照中的 `node_modules` 链接到 `app/node_modules`，启用的插件链接到 `app/plugins/` 下的对应目录。Electron 来自 `app/node_modules/electron`。
+- 源码工作区的 `release/state/index.json` 记录 `latest` 与 `backup` 角色，`release/state/running.json` 记录运行中的实例，`release/state/plugin-set.json` 记录插件集合。外部安装的 IDE 沿用 `versions/index.json` 与 `versions/running.json`。
 - 版本号与目录名一致，目录名必须是 SemVer，现有校验保持不变。
 
 ### 5.4 `install.json`
@@ -434,7 +434,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 - `arkcode release` 只写本地产物与本地更新源，不创建 tag 与 GitHub Release。
 - `arkcode release` 一次只处理一个组件，只改动目标组件的版本字段与清单。
-- 正式发布的命令、发起人与产物见 `docs/standard/README.md`。
+- 在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 构建正式的 IDE 快照。正式发布的命令、发起人与产物见 [项目管理规范](../standard/README.md)。
 
 ### 6.2 tag 与资产命名
 
@@ -470,6 +470,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 - `ARKCODE_RELEASE_FEED` 可以指向本地目录或 HTTP 基地址，用于离线验证与本地测试。
 - 本地与测试更新源可以使用 HTTP 或本地目录；0.5.0 的 HTTPS 要求只作用于默认的 GitHub Release 通道。
 - 本地更新源的目录结构为 `<更新源>/<component>/<version>/`，其中放置归档与 `SHA256SUMS`，`<更新源>/index.json` 按组件列出可用版本。
+- 源码工作区的服务开发版本使用 `release/prerelease/service/feed` 作为本地更新源，正式版本使用 `release/stable/service/feed`。对应的 `service/` 目录下的 `stage/<version>/` 存放暂存产物。正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。
 - 稳定通道只接受不带 `-` 的版本号，带 prerelease 后缀的版本在稳定通道中被忽略。
 - 更新检查按组件解析。服务与 Web 共用 `service-` tag 前缀，IDE 使用 `ide-` 前缀。
 - 更新器列出 Releases 并按 `tag_name` 前缀过滤，不使用跨组件的 `releases/latest`。
@@ -726,15 +727,15 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 ### 8.2 桌面启动器
 
 - `app/scripts/arkcode-dev/arkcode.mjs` 提供 `build`、`start`、`stop`、`preview` 与 `prerelease` 命令，`update ide` 与 `--check`、`--to`、`--rollback` 选项沿用。
-- `arkcode prerelease --component service` 同时写服务包与 Web 包的版本号，`app/package-lock.json` 的对应条目随之更新。
+- `node scripts/arkcode-dev/arkcode.mjs prerelease --component service` 同时写服务包与 Web 包的版本号，`app/package-lock.json` 的对应条目随之更新。
 - IDE 快照包含 `RELEASE.json`，`version.json` 的现有字段保留（`app/scripts/arkcode-dev/arkcode.mjs:699`）。
 - 启动器从版本目录的 `node_modules/electron` 解析 Electron；源码检出的目录联接快照沿用 `<ide-root>/app/node_modules/electron/cli.js`。
-- `versions/running.json` 的记录增加 `arguments` 与 `serviceUrl`，用于失败后按原参数重启（`app/scripts/arkcode-dev/arkcode.mjs:1324`）。
+- 启动器在实例记录中增加 `arguments` 与 `serviceUrl`，用于失败后按原参数重启。源码工作区的记录位于 `release/state/running.json`，外部安装的记录位于 `versions/running.json`。
 
 ### 8.3 开发与发布流程的衔接
 
 - 四个阶段的发起人、命令与产物见 `docs/standard/README.md`。
-- 开发启动器与 IDE 更新共用 `<ide-root>/versions/update.lock`，避免同时修改 `versions/index.json`。
+- 源码工作区的开发启动器与 IDE 更新流程共用 `release/state/update.lock`，避免同时修改 `release/state/index.json`。外部安装的 IDE 沿用 `<ide-root>/versions/update.lock` 与 `versions/index.json`。
 - 启动器推送失败时以非零码退出并保留本地提交（`app/scripts/arkcode-dev/arkcode.mjs:552`）。
 
 ### 8.4 维护界面
@@ -822,9 +823,9 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 11. IDE 启动器：新增 `update ide` 命令、`RELEASE.json` 校验、Electron 解析回退、`running.json` 参数记录与 `versions/update.lock`。
 12. IDE 菜单：新增更新命令与进度通知，经 Theia backend 派生启动器。
 13. 维护界面：把维护页改为显示服务卡片、步骤表、重启区块与失败面板，接入组件接口与事件流，源码检出保持提示。
-14. 发布流程：新增 `arkcode prerelease --component <ide|service|both>` 与 `npm run release:prepare`、`npm run release:status`、`npm run release:publish`，新增按 tag 前缀触发的 GitHub workflow；阶段划分见 `docs/standard/README.md`。
+14. 发布流程：新增 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both>` 与 `npm run release:prepare`、`npm run release:status`、`npm run release:publish`，新增按 tag 前缀触发的 GitHub workflow；阶段划分见 `docs/standard/README.md`。
 15. 规范与文档：在 `docs/standard/README.md` 中记录开发与发布流程，在本文补充组件版本规范、更新命令与最小测试范围等内容。
-16. 开发记录：按 `devlog/README.md` 记录拆分基线、策略变更、验证结果与遗留事项等内容。
+16. 开发记录：按 [项目管理规范](../standard/README.md#工作区目录与清理) 在 `devlog/` 的 Markdown 记录中写明拆分基线、策略变更、验证结果与遗留事项。
 
 ## 10. 验收与最小测试
 
@@ -844,8 +845,8 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 - 每个更新状态只启动一次服务，回滚复用同一实例。
 - IDE 更新只为新版本启动一次，失败恢复的启动单独记录。
-- 测试使用 `data/test_workspace` 作为工作区，更新源使用本地目录，不访问 GitHub。
-- 测试实例完成后停止，保留一份更新日志作为验证材料。
+- 测试工作区使用 `.onetime/<YYYY-MM-DD>/<HHMMSS>-<说明>/test_workspace/`。测试使用本地目录作为更新源，不访问 GitHub。
+- 测试结束后停止测试实例，将更新日志存入本次测试的 `.onetime/<YYYY-MM-DD>/<HHMMSS>-<说明>/` 目录，并将验证结论写入开发记录。
 
 ## 11. 风险与决策记录
 
@@ -883,19 +884,21 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 
 ## 12. 参考 pi-ark 的机制与差异
 
+下表的 pi-ark 路径相对于 [pi-ark 0.1.22-dev.5 的上游仓库](https://github.com/yjr930/pi-ark/tree/503cdef60354fcc275050dd41ca3cb6b7b6b8bfc)。
+
 | 机制 | pi-ark 0.1.22-dev.5 | Ark Code 方案 | 差异原因 |
 |---|---|---|---|
-| 发布状态 | `<prefix>/releases/<version>` 加 `current` 与 `previous`（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs:102`） | `<prefix>/components.json` 记录各组件指针 | 需要按组件独立更新 |
-| 指针表达 | POSIX 符号链接，Windows `release-state.json`（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs:79`） | 所有平台统一 JSON 注册表 | 避免 Windows 符号链接权限与多组件指针分散 |
-| 待提交事务 | `pending-release.json`（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs:107`） | `components.json` 的 `pending` 对象 | 同一注册表承载多个组件 |
-| 预检 | `verifyRelease` 检查清单、必需文件与原生模块（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:142`） | 同样的检查，增加归档 SHA256 | 下载通道之外的完整性校验 |
-| 下载与切换 | 下载、解压、`stageRelease`、`switchRelease`、重启（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:457`） | 安装步骤完成下载、校验、暂存与 `pending`，重启步骤完成停止、启动、健康检查与提交 | 安装与重启分属两个进程，安装期间服务继续运行 |
-| 启动监督 | 常驻 supervisor 按 `current` 启动子进程（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:411`） | 稳定引导命令加更新器，按需启动服务 | Ark Code 不引入常驻监督进程 |
-| 健康检查 | 30 次、每次 1 秒、目标 `/api/health`（`research/pi-ark-0.1.22-dev.5/scripts/pi-ark.mjs:390`） | 30 秒轮询，额外校验版本与 `serviceApi` | 组件版本需要参与判定 |
-| 稳定入口 | `<prefix>/bin/<cli>.mjs` 注入环境并加载 `current`（`research/pi-ark-0.1.22-dev.5/scripts/install-release.mjs:116`） | `<prefix>/bin/arkcode.mjs` 与同目录的 `platform.mjs` | 保留同一思路，增加组件命令 |
-| 发布通道 | GitHub Releases、tag `v<version>`、多平台产物（`research/pi-ark-0.1.22-dev.5/.github/workflows/release.yml:141`） | 每个组件一个 tag 与 Release，标签带组件前缀 | 组件独立发布 |
+| 发布状态 | `<prefix>/releases/<version>` 加 `current` 与 `previous`（`scripts/platform.mjs:102`） | `<prefix>/components.json` 记录各组件指针 | 需要按组件独立更新 |
+| 指针表达 | POSIX 符号链接，Windows `release-state.json`（`scripts/platform.mjs:79`） | 所有平台统一 JSON 注册表 | 避免 Windows 符号链接权限与多组件指针分散 |
+| 待提交事务 | `pending-release.json`（`scripts/platform.mjs:107`） | `components.json` 的 `pending` 对象 | 同一注册表承载多个组件 |
+| 预检 | `verifyRelease` 检查清单、必需文件与原生模块（`scripts/pi-ark.mjs:142`） | 同样的检查，增加归档 SHA256 | 下载通道之外的完整性校验 |
+| 下载与切换 | 下载、解压、`stageRelease`、`switchRelease`、重启（`scripts/pi-ark.mjs:457`） | 安装步骤完成下载、校验、暂存与 `pending`，重启步骤完成停止、启动、健康检查与提交 | 安装与重启分属两个进程，安装期间服务继续运行 |
+| 启动监督 | 常驻 supervisor 按 `current` 启动子进程（`scripts/pi-ark.mjs:411`） | 稳定引导命令加更新器，按需启动服务 | Ark Code 不引入常驻监督进程 |
+| 健康检查 | 30 次、每次 1 秒、目标 `/api/health`（`scripts/pi-ark.mjs:390`） | 30 秒轮询，额外校验版本与 `serviceApi` | 组件版本需要参与判定 |
+| 稳定入口 | `<prefix>/bin/<cli>.mjs` 注入环境并加载 `current`（`scripts/install-release.mjs:116`） | `<prefix>/bin/arkcode.mjs` 与同目录的 `platform.mjs` | 保留同一思路，增加组件命令 |
+| 发布通道 | GitHub Releases、tag `v<version>`、多平台产物（`.github/workflows/release.yml:141`） | 每个组件一个 tag 与 Release，标签带组件前缀 | 组件独立发布 |
 | 完整性 | 没有 SHA256，依赖 HTTPS 与清单自检 | 归档 SHA256 加清单与原生模块检查；分离签名为后续项 | 组件来自多个发布单元 |
-| Web 位置 | Web 产物在服务发布目录内，随服务一起切换（`research/pi-ark-0.1.22-dev.5/scripts/build-release.mjs:44`） | Web 作为独立归档随服务发布，在同一个 `pending` 事务里切换 | Web 版本与服务版本绑定 |
-| 数据目录 | 发布目录与数据目录分离（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:1066`） | 同样的分离，数据目录保持 `ARKCODE_HOME` | 保持升级与回滚的数据安全 |
-| 平台分支 | 平台模块集中处理路径、解压与健康检查等逻辑（`research/pi-ark-0.1.22-dev.5/scripts/platform.mjs`） | 同一思路，注册表统一为 JSON | 减少平台差异 |
-| 开发版本 | `<next-version>-dev.<iteration>` 与稳定版共用流程（`research/pi-ark-0.1.22-dev.5/docs/architecture.md:756`） | 组件版本独立递增，开发版使用 prerelease 后缀 | 对应 `docs/standard/README.md` 的阶段 3 |
+| Web 位置 | Web 产物在服务发布目录内，随服务一起切换（`scripts/build-release.mjs:44`） | Web 作为独立归档随服务发布，在同一个 `pending` 事务里切换 | Web 版本与服务版本绑定 |
+| 数据目录 | 发布目录与数据目录分离（`docs/architecture.md:1066`） | 同样的分离，数据目录保持 `ARKCODE_HOME` | 保持升级与回滚的数据安全 |
+| 平台分支 | 平台模块集中处理路径、解压与健康检查等逻辑（`scripts/platform.mjs`） | 同一思路，注册表统一为 JSON | 减少平台差异 |
+| 开发版本 | `<next-version>-dev.<iteration>` 与稳定版共用流程（`docs/architecture.md:756`） | 组件版本独立递增，开发版使用 prerelease 后缀 | 对应 `docs/standard/README.md` 的阶段 3 |

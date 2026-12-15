@@ -3,11 +3,11 @@
  * Ark Code single-instance development launcher.
  *
  * Commands:
- *   create <name>                Create versions/<name> from the current app/lib build.
- *   build [--label <name>] [--full]
+ *   create <name>                Create release/build/<name> from the current app/lib build.
+ *   build [--label <name>] [--full] [--stable]
  *                                Run the app build in the background, then snapshot app/lib as
- *                                versions/<name>. The fast path skips rebuild:electron and
- *                                download:plugins; --full runs the app's full npm run build.
+ *                                release/build/<name> or release/stable/ide/<name> with --stable.
+ *                                --full adds rebuild:electron and download:plugins.
  *   prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]
  *                                Development stage 3 of the four stages: stage 1 develops and builds
  *                                a local test snapshot, stage 2 is the preview instance the operator
@@ -20,9 +20,9 @@
  *                                component dev iteration, so 0.8.0-dev.4 becomes 0.8.0-dev.5, and a
  *                                stable label becomes <current>-dev.1. --bump moves the core version
  *                                and writes <new core>-dev.1. --label wins over both. The ide work
- *                                runs the fast build, snapshots versions/<ide label>, writes the IDE
+ *                                runs the fast build, snapshots release/prerelease/ide/<ide label>, writes the IDE
  *                                release manifest, marks the snapshot good, rotates latest and
- *                                backup and archives the previous backup. The service work builds
+ *                                backup, then applies retention. The service work builds
  *                                the Web UI and the service bundle and writes <feed>/agent-service/
  *                                <service label>/ through `arkcode release service`. One commit with
  *                                git add -A covers the whole run, and the command prints the
@@ -30,20 +30,18 @@
  *                                { current, label } per component and changes nothing. Running
  *                                instances keep running; the operator switches versions with
  *                                start-arkcode-update (.cmd on Windows, .command on macOS) and
- *                                restarts the service with `arkcode service restart`. A previous
- *                                backup that is running stays in place, and a failed rename does not
- *                                abort the release; both cases are reported in archiveSkipped.
+ *                                restarts the service with `arkcode service restart`. Retention
+ *                                preserves live instances and the latest and backup roles.
  *   restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]
  *                                Stop every live instance, wait (default 5 seconds, skipped when
- *                                nothing was stopped), archive the versions outside the latest and
- *                                backup roles, then start the target through the same path as
- *                                `start`.
+ *                                nothing was stopped), then start the target through the same path
+ *                                as `start`. Retention runs after the restart.
  *   start <latest|backup|name> [workspace] [--cdp <port>]
  *                                Start the target version with the workspace directory.
  *   switch <name> [--cdp <port>]
  *                                Start the version through the same path as `start`.
  *   preview [workspace] [--cdp <port>] [--label <name>]
- *                                Snapshot the current app/lib build as versions/<label> and start it
+ *                                Snapshot the current app/lib build as release/preview/<label> and start it
  *                                as a second instance beside the running one. The default label is
  *                                <app version>-preview, for example 0.6.2-dev.1-preview. The command
  *                                leaves the running instances in place and prints the stop command.
@@ -53,22 +51,23 @@
  *                                Install an Ark Code IDE release from the release feed and restart
  *                                the recorded instances on the new latest. --check reports the
  *                                feed candidate, the serviceApi compatibility and the current latest
- *                                without taking versions/update.lock or changing any file.
+ *                                without taking release/state/update.lock or changing any file.
  *                                --rollback swaps latest and backup instead of installing a feed
- *                                release. Requires an installed IDE root (versions/index.json).
+ *                                release. Requires an IDE with a version index.
  *   rollback ide [--to <version>] [--wait]
  *                                Swap latest and backup and restart the recorded instances.
  *                                The plain `rollback` command still starts a version snapshot.
- *   mark-good <name>             Set status 'good' in versions/index.json.
+ *   mark-good <name>             Set status 'good' in release/state/index.json.
  *   mark-stable <name>           Set status 'good' and the single stable flag.
  *   focus <port>                 Bring a development instance window to the front over CDP.
  *   list                         List versions, roles and running instances.
+ *   prune [--dry-run]            Apply or preview release retention. Alias: prune-archive.
  *   stop <name|pid>              Terminate a running instance and its child processes.
  *   plugins [list|sync] [--version <name>]
  *                                Print the default and optional plugin sets and the enabled count.
  *   plugins enable <name> [--version <name>]
  *   plugins disable <name> [--version <name>]
- *                                Update data/plugin-set.json and regenerate plugins-enabled.
+ *                                Update release/state/plugin-set.json and regenerate plugins-enabled.
  *   plugin-set [list|sync|enable <name>|disable <name>]
  *                                Alias of `plugins`.
  *
@@ -81,28 +80,28 @@
  * instance and starts another one.
  *
  * The user start path passes exactly two Electron arguments: the version directory (the app path)
- * and the workspace directory. The launcher writes versions/running.json and waits for the ready
- * state in versions/<version>/run.log.
+ * and the workspace directory. The launcher writes release/state/running.json and waits for the ready
+ * state in <snapshot>/run.log.
  *
  * The `--cdp <port>` option serves development verification alone. When the operator gives it to
  * `start`, `restart`, `switch` or `rollback`, the launcher appends
  * `--remote-debugging-port=<port>` after the version directory and the workspace, and records
- * cdpPort in versions/running.json so `list` shows it. Screenshots, DOM reads and key injection
+ * cdpPort in release/state/running.json so `list` shows it. Screenshots, DOM reads and key injection
  * then work over CDP. A missing option keeps the two-argument launch unchanged. The user start
  * scripts never pass it.
  *
  * The IDE root defaults to the workspace root. ARKCODE_IDE_ROOT points the launcher at another IDE
- * root, so a test root with its own versions/ directory works without an installed application.
+ * directory. External installations with versions/index.json retain their existing layout.
  *
  * `update ide` and `rollback ide` read the release feed from ARKCODE_RELEASE_FEED (a local
  * directory or an HTTP base URL) or from the GitHub Releases of ARKCODE_RELEASE_REPOSITORY
  * (default yjr930/ark-code, tag ide-<version>), verify the archive with SHA256SUMS, check
  * RELEASE.json against the reachable or installed agent service serviceApi, stage the payload
- * under versions/.install-<jobId>, run the node-pty load check with the payload Electron in
- * ELECTRON_RUN_AS_NODE mode, then switch versions/index.json. The launcher stops the instances
- * that belong to this versions root, restarts `latest` for their workspaces and waits for the
+ * under release/.install-<jobId>, run the node-pty load check with the payload Electron in
+ * ELECTRON_RUN_AS_NODE mode, then switch release/state/index.json. The launcher stops the instances
+ * that belong to this installation, restarts `latest` for their workspaces and waits for the
  * ready marker. A failed start restores the previous roles and records the failure in
- * versions/index.json. ARKCODE_IDE_SKIP_NATIVE_CHECK=1 skips the node-pty load check for fake
+ * release/state/index.json. ARKCODE_IDE_SKIP_NATIVE_CHECK=1 skips the node-pty load check for fake
  * payload tests alone.
  *
  * The three user scripts sit side by side in the workspace root: start-arkcode starts the latest
@@ -121,11 +120,11 @@
  * <version>/plugins is a junction to <version>/plugins-enabled. The Electron entry shim sets
  * THEIA_DEFAULT_PLUGINS=local-dir:plugins, and the launcher working directory is the version
  * directory, so the app loads the version plugin set without a launch parameter.
- * data/plugin-set.json holds the default set (enabled at startup) and the optional set
+ * release/state/plugin-set.json holds the default set (enabled at startup) and the optional set
  * (installed, enabled through `plugins enable`).
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -134,6 +133,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { agentServiceRange, writeManifest } from '../component-release.mjs';
 import { excludedPluginDirectories, pruneExcludedPlugins, readPluginExcludeIds } from '../plugin-excludes.mjs';
+import { checkDirectory } from '../feed-retention.mjs';
+import { layoutFor } from './workspace-layout.mjs';
 import {
     MAX_LOCK_AGE_MS,
     compareVersions,
@@ -162,21 +163,40 @@ const updateScriptName = `start-arkcode-update${userScriptExtension}`;
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDirectory, '..', '..');
 const workspaceRoot = resolve(appRoot, '..');
-// The IDE root holds the user start scripts and versions/. An installed IDE root can differ from
-// the workspace root, so ARKCODE_IDE_ROOT selects it; without the variable the launcher keeps
-// using the workspace root that contains app/.
+// Only an explicitly selected external installation can use the old versions/ layout.
 const ideRoot = process.env.ARKCODE_IDE_ROOT ? resolve(process.env.ARKCODE_IDE_ROOT) : workspaceRoot;
-const versionsRoot = join(ideRoot, 'versions');
-const indexPath = join(versionsRoot, 'index.json');
-const runningPath = join(versionsRoot, 'running.json');
+const releaseLayout = layoutFor(ideRoot, {
+    legacy: ideRoot !== workspaceRoot && existsSync(join(ideRoot, 'versions', 'index.json'))
+});
+const { base: versionsRoot, state: stateRoot } = releaseLayout;
+const indexPath = join(stateRoot, 'index.json');
+const runningPath = join(stateRoot, 'running.json');
 const electronCli = join(appRoot, 'node_modules', 'electron', 'cli.js');
-const versionCycleRoot = join(workspaceRoot, 'data', 'version-cycle');
+const serviceRoot = join(workspaceRoot, 'release', 'prerelease', 'service');
 const pluginsRoot = join(appRoot, 'plugins');
-const pluginSetPath = join(workspaceRoot, 'data', 'plugin-set.json');
+const pluginSetPath = pluginSetFile();
+const snapshotProtection = new Set();
+
+function pluginSetFile() {
+    const installed = join(stateRoot, 'plugin-set.json');
+    if (!releaseLayout.legacy) {
+        return installed;
+    }
+    // build-plugin-set uses release/state even when an external IDE still stores versions in versions/.
+    const generated = join(ideRoot, 'release', 'state', 'plugin-set.json');
+    checkDirectory(ideRoot, dirname(generated));
+    const file = lstatSync(generated, { throwIfNoEntry: false });
+    if (file && !file.isFile()) {
+        throw new Error(`Expected a regular plugin set file: ${generated}`);
+    }
+    return file || !existsSync(installed) ? generated : installed;
+}
+
+// Unwind transactions and run retention even on a CLI error or an already-running instance.
+class LauncherExit extends Error {}
 
 function fail(message) {
-    process.stderr.write(`${message}\n`);
-    process.exit(1);
+    throw new LauncherExit(message);
 }
 
 function readJson(path, fallback) {
@@ -185,7 +205,11 @@ function readJson(path, fallback) {
     }
     try {
         return JSON.parse(readFileSync(path, 'utf8'));
-    } catch {
+    } catch (error) {
+        // A temporary read failure must not turn a live instance or a role into an empty state.
+        if (path === runningPath || path === indexPath) {
+            throw error;
+        }
         return fallback;
     }
 }
@@ -200,7 +224,7 @@ function delay(milliseconds) {
 }
 
 /**
- * data/plugin-set.json schema.
+ * release/state/plugin-set.json schema.
  *
  * {
  *   createdAt: string,
@@ -478,7 +502,7 @@ function pluginSetReport(set) {
 
 function pluginSetTargetVersions(options) {
     if (options.version) {
-        const directory = join(versionsRoot, options.version);
+        const directory = releaseLayout.dir(requireSemver(options.version, '--version'));
         if (!existsSync(directory)) {
             fail(`Version ${options.version} does not exist under ${versionsRoot}.`);
         }
@@ -486,7 +510,7 @@ function pluginSetTargetVersions(options) {
     }
     const index = readJson(indexPath, { versions: [] });
     return (index.versions ?? [])
-        .map(entry => join(versionsRoot, entry.name))
+        .map(entry => releaseLayout.dir(entry.name))
         .filter(directory => existsSync(directory) && existsSync(join(directory, 'plugins-enabled')));
 }
 
@@ -503,7 +527,7 @@ function setPluginEnabled(name, enable, options) {
     }
     const set = readPluginSet();
     if (!set) {
-        fail(`Plugin set not found at ${pluginSetPath}. Build it with node data/plugin-trim/build-plugin-set.mjs.`);
+        fail(`Plugin set not found at ${pluginSetPath}. Build it with node app/scripts/arkcode-dev/build-plugin-set.mjs from the workspace directory.`);
     }
     const isDefault = (set.default ?? []).some(entry => entry.dir === directory);
     if (!isDefault && !(set.optional ?? []).some(entry => entry.dir === directory)) {
@@ -541,7 +565,7 @@ function setPluginEnabled(name, enable, options) {
 function runPluginCommand(action, name, options) {
     const set = readPluginSet();
     if (!set) {
-        fail(`Plugin set not found at ${pluginSetPath}. Build it with node data/plugin-trim/build-plugin-set.mjs.`);
+        fail(`Plugin set not found at ${pluginSetPath}. Build it with node app/scripts/arkcode-dev/build-plugin-set.mjs from the workspace directory.`);
     }
     if (!action || action === 'list' || action === 'status') {
         process.stdout.write(`${JSON.stringify(pluginSetReport(set), null, 2)}\n`);
@@ -565,7 +589,7 @@ function runPluginCommand(action, name, options) {
 
 const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
-const booleanOptionNames = new Set(['from-lib', 'full', 'dry-run']);
+const booleanOptionNames = new Set(['from-lib', 'full', 'dry-run', 'stable']);
 
 /** Turns an option name such as dry-run into the camelCase option key dryRun. */
 function optionKey(name) {
@@ -694,7 +718,7 @@ function writeServiceVersions(version) {
 }
 
 function moveVersionToArchive(name) {
-    const source = join(versionsRoot, name);
+    const source = releaseLayout.dir(name);
     if (!pathEntryExists(source)) {
         return null;
     }
@@ -753,10 +777,6 @@ function submitVersion(label) {
     result.pushed = true;
     result.step = 'done';
     return result;
-}
-
-function timestampForPath(date = new Date()) {
-    return date.toISOString().replace(/[:.]/g, '-');
 }
 
 function gitInfo() {
@@ -838,25 +858,51 @@ async function cdpReachable(port) {
     }
 }
 
-async function snapshotVersion(name, metadataOverrides = {}) {
+function snapshotTarget(name, stage) {
     requireSemver(name, 'The version name');
-    // The running application keeps an open handle on its version directory, so the rename of an
-    // existing versions/<name> fails with EBUSY. Stop that instance before snapshotting over it.
-    if (aliveInstances().some(entry => entry.name === name)) {
-        fail(`Version ${name} is running. Stop it before snapshotting over versions/${name}.`);
+    const target = releaseLayout.dir(name, stage);
+    const existing = releaseLayout.dir(name);
+    if (!samePath(existing, target) && pathEntryExists(existing)) {
+        fail(`Version ${name} already exists at ${existing}. Choose a different label for ${stage}.`);
     }
-    const libSource = join(appRoot, 'lib');
-    if (!existsSync(join(libSource, 'backend', 'electron-main.js'))) {
-        fail(`No build found at ${libSource}. Run the Theia build first.`);
+    const roles = readJson(indexPath, {}).roles ?? {};
+    if ([roles.latest, roles.backup].some(role => role === name || (role && samePath(releaseLayout.dir(role), target)))) {
+        fail(`Version ${name} holds the latest or backup role. Choose a different label.`);
     }
-    mkdirSync(versionsRoot, { recursive: true });
-    const versionDirectory = join(versionsRoot, name);
-    if (existsSync(versionDirectory)) {
-        const archived = `${versionDirectory}.prev-${timestampForPath()}`;
-        renameSync(versionDirectory, archived);
-        process.stdout.write(`Existing version moved to ${archived}\n`);
+    if (ideInstanceUsesVersion(name)) {
+        fail(`Version ${name} is running. Stop it before replacing ${target}.`);
     }
-    mkdirSync(versionDirectory, { recursive: true });
+    return target;
+}
+
+async function writeSnapshotManifest(versionDirectory, label) {
+    if (readJson(join(versionDirectory, 'package.json'), null)?.version !== label) {
+        fail(`The snapshot package version must match the IDE release label ${label}.`);
+    }
+    for (const required of [join('lib', 'backend', 'electron-main.js'), 'package.json']) {
+        if (!existsSync(join(versionDirectory, required))) {
+            fail(`The ${label} snapshot is missing ${required}, so the IDE release manifest was not written.`);
+        }
+    }
+    // The advisory service range follows the release label: 0.x uses >=label <0.(minor+3).0,
+    // and 1.x and later uses >=label <(major+1).0.0. The helper documents the derivation.
+    const ideTriple = platformTriple(process.platform, process.arch);
+    await writeManifest(versionDirectory, {
+        schemaVersion: 1,
+        component: 'ide',
+        version: label,
+        builtAt: new Date().toISOString(),
+        platform: ideTriple.platform,
+        architecture: ideTriple.architecture,
+        provides: {},
+        requires: {
+            serviceApi: [1],
+            agentService: agentServiceRange(label)
+        }
+    });
+}
+
+async function prepareSnapshot(versionDirectory, libSource, stage, metadata) {
     process.stdout.write(`Copying ${libSource} -> ${versionDirectory}/lib\n`);
     await cp(libSource, join(versionDirectory, 'lib'), { recursive: true });
     await cp(join(appRoot, 'package.json'), join(versionDirectory, 'package.json'));
@@ -873,9 +919,36 @@ async function snapshotVersion(name, metadataOverrides = {}) {
         process.stderr.write(`Pruning excluded plugins failed: ${error.message}\n`);
     }
     symlinkSync(join(appRoot, 'node_modules'), join(versionDirectory, 'node_modules'), 'junction');
-    const enabledDirectory = join(versionDirectory, 'plugins-enabled');
-    mkdirSync(enabledDirectory, { recursive: true });
-    symlinkSync(enabledDirectory, join(versionDirectory, 'plugins'), 'junction');
+    mkdirSync(join(versionDirectory, 'plugins-enabled'));
+    if (stage === 'stable/ide' || stage === 'prerelease/ide') {
+        await writeSnapshotManifest(versionDirectory, metadata.name);
+    }
+    writeJson(join(versionDirectory, 'version.json'), metadata);
+}
+
+function snapshotRecyclePath(name) {
+    const recycle = join(ideRoot, '.recycle_bin');
+    checkDirectory(ideRoot, recycle);
+    mkdirSync(recycle, { recursive: true });
+    return join(mkdtempSync(join(recycle, 'snapshot-')), name);
+}
+
+// Stage in the destination filesystem. The old snapshot remains usable throughout the copy.
+// Only the final, synchronous publication step may change the destination and its index.
+async function snapshotVersion(name, stage, metadataOverrides = {}) {
+    const versionDirectory = snapshotTarget(name, stage);
+    snapshotProtection.add(name);
+    const libSource = join(appRoot, 'lib');
+    if (!existsSync(join(libSource, 'backend', 'electron-main.js'))) {
+        fail(`No build found at ${libSource}. Run the Theia build first.`);
+    }
+    const inspect = path => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    const original = inspect(versionDirectory);
+    if (original && readJson(join(versionDirectory, 'version.json'), null)?.name !== name) {
+        fail(`Cannot replace an unrecognized snapshot at ${versionDirectory}.`);
+    }
+    checkDirectory(ideRoot, join(ideRoot, '.recycle_bin'));
+    mkdirSync(dirname(versionDirectory), { recursive: true });
     const metadata = {
         name,
         version: name,
@@ -885,18 +958,57 @@ async function snapshotVersion(name, metadataOverrides = {}) {
         ...metadataOverrides,
         git: gitInfo()
     };
-    writeJson(join(versionDirectory, 'version.json'), metadata);
-    const index = readJson(indexPath, { versions: [] });
-    index.versions = (index.versions ?? []).filter(entry => entry.name !== name);
-    index.versions.push(metadata);
-    writeJson(indexPath, index);
-    return metadata;
+    const staged = mkdtempSync(join(dirname(versionDirectory), '.snapshot-'));
+    const owned = inspect(staged);
+    function ownsDirectory(path) {
+        const info = inspect(path);
+        return info?.dev === owned.dev && info.ino === owned.ino && checkDirectory(ideRoot, path);
+    }
+    let previous;
+    let work = staged;
+    try {
+        await prepareSnapshot(staged, libSource, stage, metadata);
+        snapshotTarget(name, stage);
+        if (!ownsDirectory(staged)) {
+            fail(`Staging directory changed during creation: ${staged}`);
+        }
+        checkDirectory(ideRoot, stateRoot);
+        const current = inspect(versionDirectory);
+        if (current?.dev !== original?.dev || current?.ino !== original?.ino) {
+            fail(`Snapshot changed during creation: ${versionDirectory}`);
+        }
+        const index = readJson(indexPath, { versions: [] });
+        index.versions = (index.versions ?? []).filter(entry => entry.name !== name);
+        index.versions.push(metadata);
+        mkdirSync(stateRoot, { recursive: true });
+        // The temporary index travels with this attempt, including on a failed write.
+        writeFileSync(join(staged, '.index.tmp'), `${JSON.stringify(index, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+        if (original) {
+            const destination = snapshotRecyclePath(name);
+            renameSync(versionDirectory, destination);
+            previous = destination;
+        }
+        renameSync(staged, versionDirectory);
+        work = versionDirectory;
+        symlinkSync(join(work, 'plugins-enabled'), join(work, 'plugins'), 'junction');
+        renameSync(join(work, '.index.tmp'), indexPath);
+        return metadata;
+    } catch (error) {
+        try {
+            if (ownsDirectory(work)) {
+                renameSync(work, snapshotRecyclePath(name));
+            }
+        } finally {
+            if (previous && !inspect(versionDirectory)) {
+                renameSync(previous, versionDirectory);
+            }
+        }
+        throw error;
+    }
 }
 
 async function createVersion(name) {
-    const metadata = await snapshotVersion(name, {
-        buildLog: join(workspaceRoot, 'data', 'multi-instance-test', 'build.log')
-    });
+    const metadata = await snapshotVersion(name, 'build');
     process.stdout.write(`${JSON.stringify(metadata, null, 2)}\n`);
 }
 
@@ -974,13 +1086,14 @@ function buildCommandScript(steps, mode) {
 }
 
 /**
- * Writes the build script and its log under data/version-cycle, runs the script and fails on a
+ * Writes the build script and its log under the stage logs directory, runs the script and fails on a
  * nonzero exit. Returns the log path and the duration in seconds.
  */
-async function runBuildScript({ steps, name, mode }) {
-    mkdirSync(versionCycleRoot, { recursive: true });
-    const logPath = join(versionCycleRoot, `build-${name}.log`);
-    const scriptPath = join(versionCycleRoot, `build-${name}${isWindows ? '.cmd' : '.sh'}`);
+async function runBuildScript({ steps, name, mode, stageRoot }) {
+    const logs = join(stageRoot, 'logs');
+    mkdirSync(logs, { recursive: true });
+    const logPath = join(logs, `build-${name}.log`);
+    const scriptPath = join(logs, `build-${name}${isWindows ? '.cmd' : '.sh'}`);
     writeFileSync(logPath, '');
     writeFileSync(scriptPath, isWindows ? buildCommandScript(steps, mode) : buildShellScript(steps, mode));
     const logHandle = openSync(logPath, 'a');
@@ -1027,18 +1140,26 @@ async function runBuildScript({ steps, name, mode }) {
     return { logPath, durationSeconds };
 }
 
-async function runBuild(options) {
-    const name = options.label ?? nextSemver(appVersion(), 'minor');
+async function runBuild(options, stage = options.stable ? 'stable/ide' : 'build') {
+    const name = options.label ?? (options.stable ? appVersion() : nextSemver(appVersion(), 'minor'));
     requireSemver(name, 'The build label');
+    if (stage === 'stable/ide' && !isStableVersion(name)) {
+        fail('build --stable needs a stable SemVer label like 0.1.0.');
+    }
+    if (stage === 'stable/ide' && name !== appVersion()) {
+        fail('build --stable requires a label matching app/package.json.');
+    }
+    // Check before writing logs, then recheck immediately before replacing a snapshot.
+    const stageRoot = dirname(snapshotTarget(name, stage));
     const full = options.full === true;
     const mode = full ? 'full' : 'fast';
-    const { logPath, durationSeconds } = await runBuildScript({ steps: buildSteps(full), name, mode });
+    const { logPath, durationSeconds } = await runBuildScript({ steps: buildSteps(full), name, mode, stageRoot });
     const entryPoint = join(appRoot, 'lib', 'backend', 'start.js');
     if (!existsSync(entryPoint)) {
         fail(`Build reported success but ${entryPoint} is missing. See ${logPath}.`);
     }
-    const metadata = await snapshotVersion(name, {
-        status: 'new',
+    const metadata = await snapshotVersion(name, stage, {
+        status: stage === 'prerelease/ide' ? 'good' : 'new',
         buildLog: logPath,
         buildMode: mode
     });
@@ -1106,43 +1227,22 @@ function prereleaseCommands({ ideLabel, serviceLabel, feed }) {
 }
 
 /**
- * IDE branch of a prerelease: fast build, versions/<label> snapshot, IDE release manifest, good
- * status, latest and backup rotation, and the archive of the previous backup.
+ * IDE branch of a prerelease: fast build, snapshot, manifest, good status and role rotation.
+ * Retention runs after the command; legacy installations archive the previous backup inline.
  */
 async function prereleaseIde(label) {
     const before = readJson(indexPath, { versions: [], roles: {} });
     const oldLatest = before.roles?.latest ?? null;
     const oldBackup = before.roles?.backup ?? null;
+    const stage = 'prerelease/ide';
+    const versionDirectory = snapshotTarget(label, stage);
     writeIdeVersion(label);
-    await runBuild({ label, full: false });
-    const versionDirectory = join(versionsRoot, label);
-    for (const required of [join('lib', 'backend', 'electron-main.js'), 'package.json']) {
-        if (!existsSync(join(versionDirectory, required))) {
-            fail(`The ${label} snapshot is missing ${required}, so the IDE release manifest was not written.`);
-        }
-    }
-    // The advisory service range follows the release label: 0.x uses >=label <0.(minor+3).0,
-    // and 1.x and later uses >=label <(major+1).0.0. The helper documents the derivation.
-    const ideTriple = platformTriple(process.platform, process.arch);
-    await writeManifest(versionDirectory, {
-        schemaVersion: 1,
-        component: 'ide',
-        version: label,
-        builtAt: new Date().toISOString(),
-        platform: ideTriple.platform,
-        architecture: ideTriple.architecture,
-        provides: {},
-        requires: {
-            serviceApi: [1],
-            agentService: agentServiceRange(label)
-        }
-    });
+    await runBuild({ label, full: false }, stage);
     const index = readJson(indexPath, { versions: [], roles: {} });
     const archived = [];
     const archiveSkipped = [];
-    const liveNames = aliveInstances().map(entry => entry.name);
-    if (oldBackup && oldBackup !== label && oldBackup !== oldLatest) {
-        if (liveNames.includes(oldBackup)) {
+    if (releaseLayout.legacy && oldBackup && oldBackup !== label && oldBackup !== oldLatest) {
+        if (ideInstanceUsesVersion(oldBackup)) {
             // The running instance holds versions/<oldBackup> open. `restart` archives that version
             // once the instances are stopped.
             archiveSkipped.push({ name: oldBackup, reason: 'running' });
@@ -1161,19 +1261,10 @@ async function prereleaseIde(label) {
             }
         }
     }
-    const entry = (index.versions ?? []).find(candidate => candidate.name === label);
-    if (entry) {
-        entry.status = 'good';
-        entry.version = label;
-    }
-    const snapshotPath = join(versionsRoot, label, 'version.json');
-    const snapshot = readJson(snapshotPath, null);
-    if (snapshot) {
-        snapshot.status = 'good';
-        writeJson(snapshotPath, snapshot);
-    }
     const backup = oldLatest && oldLatest !== label ? oldLatest : null;
-    index.versions = (index.versions ?? []).filter(candidate => candidate.name === label || candidate.name === backup);
+    if (releaseLayout.legacy) {
+        index.versions = (index.versions ?? []).filter(candidate => candidate.name === label || candidate.name === backup);
+    }
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
     return {
@@ -1194,17 +1285,15 @@ async function prereleaseIde(label) {
  * The version write comes first, because both the release builder and `arkcode release service` name
  * the staged directory and the release directory from packages/agent-service/package.json.
  *
- * The staging directory is <workspace>/data/release-stage, passed to the builder with --output so the
- * staged payload lands in the workspace data directory and the app build directory keeps no release
- * staging. The builder runs with --no-archive, so it skips the staged zip that this branch never
- * reads, and prints the staged directory as its final stdout line.
+ * The builder receives release/prerelease/service/stage/<label> as its output directory.
+ * --no-archive skips a redundant archive; the final stdout line identifies the staged payload.
  *
  * The builder runs with --no-smoke: the smoke check installs into a temporary prefix and starts a
  * service, which belongs to verification and not to a prerelease run.
  */
 async function prereleaseService(label) {
     writeServiceVersions(label);
-    const { logPath } = await runBuildScript({ steps: serviceBuildSteps(), name: `service-${label}`, mode: 'service' });
+    const { logPath } = await runBuildScript({ steps: serviceBuildSteps(), name: `service-${label}`, mode: 'service', stageRoot: serviceRoot });
     const webEntry = join(appRoot, 'lib', 'agents-web', 'index.html');
     if (!existsSync(webEntry)) {
         fail(`The Web build did not write ${webEntry}. See ${logPath}.`);
@@ -1213,8 +1302,8 @@ async function prereleaseService(label) {
     if (!existsSync(serviceEntry)) {
         fail(`The service build did not write ${serviceEntry}. See ${logPath}.`);
     }
-    const feed = join(workspaceRoot, 'data', 'releases');
-    const stageRoot = join(workspaceRoot, 'data', 'release-stage');
+    const feed = join(serviceRoot, 'feed');
+    const stageRoot = join(serviceRoot, 'stage', label);
     const releaseBuilder = join(appRoot, 'scripts', 'build-release.mjs');
     const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke', '--no-archive'], {
         cwd: appRoot,
@@ -1317,7 +1406,7 @@ async function prereleaseCommand(rawOptions) {
         : ideTarget
             ? `prerelease(ide): ${ideTarget.label}`
             : `prerelease(service): ${serviceTarget.label}`;
-    const feed = join(workspaceRoot, 'data', 'releases');
+    const feed = join(serviceRoot, 'feed');
     const commands = prereleaseCommands({ ideLabel: ideTarget?.label, serviceLabel: serviceTarget?.label, feed });
     let ideReport = ideTarget
         ? { current: ideTarget.current, label: ideTarget.label, writes: ['app/package.json'], lockMirrors: ['app/package-lock.json'] }
@@ -1343,9 +1432,6 @@ async function prereleaseCommand(rawOptions) {
             submission: null
         }, null, 2)}\n`);
         return;
-    }
-    if (ideTarget && aliveInstances().some(entry => entry.name === ideTarget.label)) {
-        fail(`Version ${ideTarget.label} is running. Stop it before prereleasing ${ideTarget.label}, because the snapshot replaces versions/${ideTarget.label}.`);
     }
     if (ideTarget) {
         ideReport = { ...ideReport, ...(await prereleaseIde(ideTarget.label)) };
@@ -1384,7 +1470,7 @@ function listState() {
         commit: entry.git?.commit,
         branch: entry.git?.branch,
         dirty: entry.git?.dirty,
-        exists: existsSync(entry.path)
+        exists: existsSync(releaseLayout.dir(entry.name))
     }));
     const instances = (running.instances ?? []).map(entry => ({
         ...entry,
@@ -1714,7 +1800,7 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         throw new Error(message);
     };
     const name = resolveVersionTarget(target);
-    const versionDirectory = join(versionsRoot, name);
+    const versionDirectory = releaseLayout.dir(name);
     const entryPoint = join(versionDirectory, 'lib', 'backend', 'electron-main.js');
     if (!existsSync(entryPoint)) {
         abort(`Version ${name} has no lib/backend/electron-main.js at ${entryPoint}.`);
@@ -1733,15 +1819,14 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         if (targetInstance) {
             if (exitOnFailure) {
                 process.stdout.write(`${JSON.stringify({ action: 'already-running', ...instanceSummary(targetInstance) }, null, 2)}\n`);
-                process.exit(0);
+                throw new LauncherExit();
             }
             abort(`Version ${name} is already running (pid ${targetInstance.pid}).`);
         }
         const running = live.map(instanceSummary);
         if (exitOnFailure) {
             process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-            process.stderr.write(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, run ${updateScriptName} to switch to ${name}, or run preview to start a second instance.\n`);
-            process.exit(1);
+            fail(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, run ${updateScriptName} to switch to ${name}, or run preview to start a second instance.`);
         }
         abort(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.`);
     }
@@ -1845,7 +1930,7 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
     writeJson(runningPath, running);
     if (!readyState.ready) {
         killProcessTree(child.pid);
-        running.instances = running.instances.filter(entry => entry.pid !== child.pid);
+        running.instances = running.instances.filter(entry => entry.pid !== child.pid || isAlive(entry.pid));
         writeJson(runningPath, running);
         record.readyFailure = readyState.reason;
         if (exitOnFailure) {
@@ -1874,7 +1959,7 @@ async function switchVersion(target, cdpPort) {
  * Starts the current app/lib build as an extra instance beside the running ones.
  * The default label carries the -preview suffix, so a preview never becomes the latest or backup
  * role. A live instance with the same label answers already-running; otherwise snapshotVersion
- * moves an older versions/<label> aside, which keeps repeated preview runs working.
+ * moves an older release/preview/<label> aside, which keeps repeated preview runs working.
  */
 async function previewVersion(workspaceDirectory, cdpPort, label) {
     const previewLabel = requireSemver(label ?? `${appVersion()}-preview`, 'preview --label');
@@ -1887,7 +1972,7 @@ async function previewVersion(workspaceDirectory, cdpPort, label) {
     if (live.length > 0) {
         process.stderr.write(`Version ${live.map(entry => entry.name).join(', ')} is running. preview starts ${previewLabel} as a second instance and leaves them running.\n`);
     }
-    await snapshotVersion(previewLabel, { preview: true });
+    await snapshotVersion(previewLabel, 'preview', { preview: true });
     const record = await startUserVersion(previewLabel, workspaceDirectory ?? workspaceRoot, cdpPort, { allowOtherInstances: true });
     process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
     process.stdout.write(`node ${join(scriptDirectory, 'arkcode.mjs')} stop ${previewLabel}\n`);
@@ -1984,14 +2069,14 @@ async function restartVersion(options, positional) {
     } else {
         process.stdout.write(`No live instance to stop. Starting ${name} without a wait.\n`);
     }
-    const archived = archiveOrphanVersions(name);
+    const archived = releaseLayout.legacy ? archiveOrphanVersions(name) : [];
     const record = await startUserVersion(name, workspace, cdpPort);
     process.stdout.write(`${JSON.stringify({ action: 'started', restartedTo: record.name, ...instanceSummary(record), ready: record.ready, syncPlugins: record.syncPlugins, startPlugins: record.startPlugins, stopped, archived }, null, 2)}\n`);
 }
 
 function versionCandidates() {
     const index = readJson(indexPath, { versions: [] });
-    return (index.versions ?? []).filter(entry => existsSync(join(versionsRoot, entry.name, 'lib', 'backend', 'electron-main.js')));
+    return (index.versions ?? []).filter(entry => existsSync(join(releaseLayout.dir(entry.name), 'lib', 'backend', 'electron-main.js')));
 }
 
 async function rollbackVersion(options) {
@@ -2070,7 +2155,7 @@ function stopInstances(names) {
     for (const entry of matches) {
         killProcessTree(entry.pid);
     }
-    running.instances = instances.filter(entry => !matches.includes(entry));
+    running.instances = instances.filter(entry => !matches.includes(entry) || isAlive(entry.pid));
     writeJson(runningPath, running);
     return matches.map(entry => ({ name: entry.name, pid: entry.pid }));
 }
@@ -2089,7 +2174,7 @@ function stopInstance(target) {
         const output = killProcessTree(entry.pid);
         process.stdout.write(output ? `${output}\n` : '');
     }
-    running.instances = instances.filter(entry => !matches.includes(entry));
+    running.instances = instances.filter(entry => !matches.includes(entry) || isAlive(entry.pid));
     writeJson(runningPath, running);
     process.stdout.write(`Stopped ${matches.map(entry => entry.pid).join(', ')}\n`);
 }
@@ -2097,20 +2182,18 @@ function stopInstance(target) {
 // ---------------------------------------------------------------------------------------------
 // IDE component updates (design section 7.4)
 //
-// `update ide` installs an IDE release into <ide-root>/versions/<version>, validates it, stops the
-// instances that run from this versions root, switches the latest and backup roles, writes
-// versions/<version>/version.json and starts the new latest for the recorded workspaces.
-// `rollback ide` swaps latest and backup instead of installing a feed release. Both commands hold
-// <ide-root>/versions/update.lock, write <ide-root>/versions/logs/update-<jobId>.log, and record
-// pending, update and failed fields in versions/index.json. The agent service is never modified:
-// sessions stay on the service and the restarted IDE connects to it again.
+// `update ide` installs and validates a snapshot, stops instances from this installation, switches
+// the latest and backup roles, writes <snapshot>/version.json and restarts recorded workspaces.
+// `rollback ide` swaps latest and backup instead. Both commands hold <state>/update.lock, write
+// <state>/logs/update-<jobId>.log, and record pending, update and failed fields in <state>/index.json.
+// Sessions stay on the agent service and the restarted IDE connects to it again.
 // ---------------------------------------------------------------------------------------------
 
 const IDE_COMPONENT = 'ide';
 const IDE_FEED_SCHEMA_VERSION = 1;
 const IDE_GITHUB_API_ORIGIN = 'https://api.github.com';
-const IDE_UPDATE_LOCK_PATH = join(versionsRoot, 'update.lock');
-const IDE_UPDATE_LOGS_ROOT = join(versionsRoot, 'logs');
+const IDE_UPDATE_LOCK_PATH = join(stateRoot, 'update.lock');
+const IDE_UPDATE_LOGS_ROOT = join(stateRoot, 'logs');
 const IDE_STOP_TIMEOUT_MS = 30000;
 /** Skips the node-pty load check for fake payload tests alone. */
 const IDE_NATIVE_CHECK_SKIP_ENV = 'ARKCODE_IDE_SKIP_NATIVE_CHECK';
@@ -2727,26 +2810,27 @@ function ideManifestIdentity(manifest) {
 }
 
 function ideInstanceUsesVersion(version) {
-    const directory = join(versionsRoot, version);
-    return aliveInstances().some(entry => typeof entry.versionPath === 'string' && samePath(entry.versionPath, directory));
+    const directory = releaseLayout.dir(version);
+    return aliveInstances().some(entry => entry.name === version
+        || (typeof entry.versionPath === 'string' && samePath(entry.versionPath, directory)));
 }
 
 /**
- * Moves the staged payload to versions/<version>. An existing directory is reused only when it is
+ * Moves the staged payload to the snapshot directory. An existing directory is reused only when it is
  * identical and complete and holds neither the latest nor the backup role; a referenced version
  * is never overwritten.
  */
 async function promoteIdeVersion(staged, version, manifest, index, writeLog) {
-    const target = join(versionsRoot, version);
+    const target = releaseLayout.dir(version);
     if (pathEntryExists(target)) {
         const roles = index.roles ?? {};
         const role = roles.latest === version ? 'latest' : roles.backup === version ? 'backup' : null;
         if (role) {
             const hint = role === 'backup' ? ` Run \`arkcode.mjs update ide --rollback\` to switch back to it.` : '';
-            throw new Error(`Refusing to install Ark Code IDE ${version}: versions/${version} holds the ${role} role.${hint}`);
+            throw new Error(`Refusing to install Ark Code IDE ${version}: ${target} holds the ${role} role.${hint}`);
         }
         if (ideInstanceUsesVersion(version)) {
-            throw new Error(`Refusing to install Ark Code IDE ${version}: an instance started from versions/${version} is running.`);
+            throw new Error(`Refusing to install Ark Code IDE ${version}: an instance started from ${target} is running.`);
         }
         let existing = null;
         try {
@@ -2755,15 +2839,16 @@ async function promoteIdeVersion(staged, version, manifest, index, writeLog) {
             existing = null;
         }
         if (!existing || ideManifestIdentity(existing) !== ideManifestIdentity(manifest)) {
-            throw new Error(`Refusing to overwrite versions/${version}: the directory exists with a different RELEASE.json. Move it out of ${versionsRoot} and run the update again.`);
+            throw new Error(`Refusing to overwrite ${target}: the directory exists with a different RELEASE.json. Move it out of ${versionsRoot} and run the update again.`);
         }
         await validateIdePayload(target, { version, triple: platformTriple(process.platform, process.arch) });
         rmSync(staged, { recursive: true, force: true, maxRetries: 3 });
-        writeLog(`reused the complete versions/${version} because it matches the feed payload`);
+        writeLog(`reused the complete ${target} because it matches the feed payload`);
         return { directory: target, reused: true };
     }
+    mkdirSync(dirname(target), { recursive: true });
     renameSync(staged, target);
-    writeLog(`promoted the staged payload to versions/${version}`);
+    writeLog(`promoted the staged payload to ${target}`);
     return { directory: target, reused: false };
 }
 
@@ -2815,7 +2900,7 @@ function updateLockIsStale(path, record) {
 }
 
 function acquireIdeUpdateLock(jobId, writeLog) {
-    mkdirSync(versionsRoot, { recursive: true });
+    mkdirSync(stateRoot, { recursive: true });
     const record = { jobId, component: IDE_COMPONENT, pid: process.pid, startedAt: new Date().toISOString() };
     for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -2884,14 +2969,29 @@ function ensureNoComponentUpdateRunning(context, writeLog) {
 // Instances, index and version.json
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Stops every live instance whose version path is under this versions root and records the
- * workspace and CDP port needed to start it again. Instances from other IDE roots stay untouched.
- */
+function isMigratedInstance(entry) {
+    if (ideRoot !== workspaceRoot || !isSemver(entry.name)
+        || entry.versionPath !== join(workspaceRoot, 'versions', entry.name)) {
+        return false;
+    }
+    const markerPath = join(stateRoot, 'legacy-versions.json');
+    if (!lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()) {
+        return false;
+    }
+    const marker = readJson(markerPath, null);
+    return marker?.schemaVersion === 1
+        && Array.isArray(marker.labels) && marker.labels.includes(entry.name)
+        && Array.isArray(marker.pids) && marker.pids.includes(entry.pid)
+        && checkDirectory(workspaceRoot, entry.versionPath);
+}
+
+/** Stop this installation's instances, including the recorded handoff from versions/. */
 async function stopIdeInstances(writeLog) {
     const running = readJson(runningPath, { instances: [] });
     const instances = running.instances ?? [];
-    const matches = instances.filter(entry => typeof entry.versionPath === 'string' && isPathInsideDirectory(versionsRoot, entry.versionPath) && isAlive(entry.pid));
+    const matches = instances.filter(entry => typeof entry.versionPath === 'string'
+        && (isPathInsideDirectory(versionsRoot, entry.versionPath) || isMigratedInstance(entry))
+        && isAlive(entry.pid));
     const records = matches.map(entry => ({
         name: entry.name,
         pid: entry.pid,
@@ -3009,7 +3109,7 @@ function writeIdeVersionJson(directory, { version, jobId, installedAt, manifest,
 
 /** Moves the previous backup into versions/archive unless a live instance uses it. */
 function archiveOldIdeBackup(backup, targetVersion, previousLatest, writeLog) {
-    if (!backup || backup === targetVersion || backup === previousLatest) {
+    if (!releaseLayout.legacy || !backup || backup === targetVersion || backup === previousLatest) {
         return null;
     }
     if (ideInstanceUsesVersion(backup)) {
@@ -3049,7 +3149,7 @@ function requireIdeLatestVersion(index) {
 
 /**
  * Restores the roles after a failed start, restarts the previous latest for the recorded
- * workspaces, and records the failure in versions/index.json.
+ * workspaces, and records the failure in the version index.
  */
 async function finishIdeFailure({ action, failure, originalRoles, originalNames, records, switched, targetVersion, jobId, startedAt, logPath, writeLog }) {
     writeLog(`failed: ${failure.message}`);
@@ -3197,7 +3297,7 @@ async function checkIdeUpdate(options) {
         report.compatible = true;
         report.requiresServiceApi = candidate.manifest.requires?.serviceApi ?? [];
         report.archive = candidate.archiveName;
-        report.installedDirectory = pathEntryExists(join(versionsRoot, candidate.version));
+        report.installedDirectory = pathEntryExists(releaseLayout.dir(candidate.version));
         const roles = index.roles ?? {};
         report.installedRole = roles.latest === candidate.version ? 'latest' : roles.backup === candidate.version ? 'backup' : null;
         process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
@@ -3261,22 +3361,22 @@ async function applyIdeUpdate(options) {
                 writeLog
             });
         } catch (error) {
-            // Feed and compatibility refusals leave versions/index.json untouched.
+            // Feed and compatibility refusals leave the version index untouched.
             error.preflight = true;
             throw error;
         }
         targetVersion = candidate.version;
-        const targetDirectory = join(versionsRoot, targetVersion);
+        const targetDirectory = releaseLayout.dir(targetVersion);
         if (pathEntryExists(targetDirectory)) {
             const role = originalRoles.latest === targetVersion ? 'latest' : originalRoles.backup === targetVersion ? 'backup' : null;
             if (role) {
                 const hint = role === 'backup' ? ' Run `arkcode.mjs update ide --rollback` to switch back to it.' : '';
-                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: versions/${targetVersion} holds the ${role} role.${hint}`);
+                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: ${targetDirectory} holds the ${role} role.${hint}`);
                 error.preflight = true;
                 throw error;
             }
             if (ideInstanceUsesVersion(targetVersion)) {
-                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: an instance started from versions/${targetVersion} is running.`);
+                const error = new Error(`Refusing to install Ark Code IDE ${targetVersion}: an instance started from ${targetDirectory} is running.`);
                 error.preflight = true;
                 throw error;
             }
@@ -3310,11 +3410,11 @@ async function applyIdeUpdate(options) {
             component: IDE_COMPONENT,
             action: 'update',
             targetVersion,
-            targetPath: join(versionsRoot, targetVersion),
+            targetPath: promoted.directory,
             rollbackVersion: originalRoles.latest ?? null,
-            rollbackPath: originalRoles.latest ? join(versionsRoot, originalRoles.latest) : null,
+            rollbackPath: originalRoles.latest ? releaseLayout.dir(originalRoles.latest) : null,
             previousVersion: originalRoles.backup ?? null,
-            previousPath: originalRoles.backup ? join(versionsRoot, originalRoles.backup) : null,
+            previousPath: originalRoles.backup ? releaseLayout.dir(originalRoles.backup) : null,
             startedAt,
             pid: process.pid,
             log: logPath
@@ -3429,7 +3529,7 @@ async function rollbackIdeVersion(options) {
     if (!isSemver(target)) {
         fail(`rollback ide needs a SemVer version directory, and got ${JSON.stringify(target)}.`);
     }
-    const targetDirectory = join(versionsRoot, target);
+    const targetDirectory = releaseLayout.dir(target);
     const manifest = requireIdeRollbackTarget(targetDirectory, target);
     const jobId = jobIdFor(IDE_COMPONENT);
     const logPath = ideJobLogPath(jobId);
@@ -3462,9 +3562,9 @@ async function rollbackIdeVersion(options) {
             targetVersion: target,
             targetPath: targetDirectory,
             rollbackVersion: currentLatest,
-            rollbackPath: join(versionsRoot, currentLatest),
+            rollbackPath: releaseLayout.dir(currentLatest),
             previousVersion: originalRoles.backup ?? null,
-            previousPath: originalRoles.backup ? join(versionsRoot, originalRoles.backup) : null,
+            previousPath: originalRoles.backup ? releaseLayout.dir(originalRoles.backup) : null,
             startedAt,
             pid: process.pid,
             log: logPath
@@ -3474,7 +3574,7 @@ async function rollbackIdeVersion(options) {
         const installedAt = new Date().toISOString();
         index.roles = { latest: target, backup: currentLatest, archived: [] };
         recordIdeVersionInIndex(index, { version: target, directory: targetDirectory, jobId, installedAt, status: 'good', manifest });
-        recordIdeVersionInIndex(index, { version: currentLatest, directory: join(versionsRoot, currentLatest) });
+        recordIdeVersionInIndex(index, { version: currentLatest, directory: releaseLayout.dir(currentLatest) });
         index.pending = null;
         index.failed = null;
         index.update = {
@@ -3568,15 +3668,48 @@ async function rollbackIdeCommand(args) {
     await rollbackIdeVersion(options);
 }
 
-const [command, ...rest] = process.argv.slice(2);
-if (command === 'update') {
-    await updateCommand(rest);
-} else if (command === 'rollback' && rest[0] === IDE_COMPONENT) {
-    await rollbackIdeCommand(rest.slice(1));
-} else {
+function pruneReleases(dryRun) {
+    if (!releaseLayout.legacy && pathEntryExists(IDE_UPDATE_LOCK_PATH)
+        && !updateLockIsStale(IDE_UPDATE_LOCK_PATH, readUpdateLockRecord(IDE_UPDATE_LOCK_PATH))) {
+        fail('Release retention deferred while an IDE update holds the update lock.');
+    }
+    const protect = [...snapshotProtection, ...aliveInstances().map(entry => entry.name)];
+    const { pending } = readJson(indexPath, {});
+    if (pending) {
+        protect.push(...[pending.targetVersion, pending.rollbackVersion, pending.previousVersion].filter(Boolean));
+    }
+    return releaseLayout.prune({ dryRun, protect });
+}
+
+async function runCommand(command, rest) {
+    if (command === 'update') {
+        return updateCommand(rest);
+    }
+    if (command === 'rollback' && rest[0] === IDE_COMPONENT) {
+        return rollbackIdeCommand(rest.slice(1));
+    }
     const { positional, options } = parseOptions(rest);
+    if (command === 'plugins' || command === 'plugin-set') {
+        mutatesReleases = ['enable', 'disable', 'sync'].includes(positional[0]);
+    }
+    if (options.stable && command !== 'build') {
+        fail('--stable applies to build.');
+    }
+    if (options.check !== undefined) {
+        fail('--check applies to update ide.');
+    }
+    if (options.dryRun && !['prerelease', 'prune', 'prune-archive'].includes(command)) {
+        fail(`${command} does not take --dry-run.`);
+    }
 
     switch (command) {
+        case 'prune':
+        case 'prune-archive':
+            if (positional.length || Object.keys(options).some(key => key !== 'dryRun')) {
+                fail('Usage: arkcode.mjs prune [--dry-run]');
+            }
+            process.stdout.write(`${JSON.stringify(pruneReleases(options.dryRun === true), null, 2)}\n`);
+            break;
         case 'create':
             await createVersion(positional[0]);
             break;
@@ -3643,6 +3776,32 @@ if (command === 'update') {
             runPluginCommand(positional[0], positional[1], options);
             break;
         default:
-            fail('Usage: arkcode.mjs <create|build|prerelease|preview|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update> ...');
+            fail('Usage: arkcode.mjs <create|build|prerelease|preview|restart|switch|rollback|mark-good|mark-stable|focus|list|start|stop|plugins|update|prune> ...');
+    }
+}
+
+const [command, ...rest] = process.argv.slice(2);
+let mutatesReleases = ['create', 'build', 'prerelease', 'preview', 'restart', 'switch', 'rollback',
+    'mark-good', 'mark-stable', 'start', 'stop', 'update'].includes(command);
+
+try {
+    await runCommand(command, rest);
+} catch (error) {
+    if (!(error instanceof LauncherExit)) {
+        throw error;
+    }
+    if (error.message) {
+        process.stderr.write(`${error.message}\n`);
+        process.exitCode = 1;
+    }
+} finally {
+    // The helper can now reclaim deferred legacy snapshots after a restart. A cleanup error
+    // must not hide the command's result or roll back a completed role change.
+    if (mutatesReleases && !rest.includes('--dry-run') && !rest.includes('--check')) {
+        try {
+            pruneReleases(false);
+        } catch (error) {
+            process.stderr.write(`Release retention failed: ${error.message}\n`);
+        }
     }
 }

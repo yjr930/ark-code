@@ -11,7 +11,7 @@
 
 本节是开发与发布流程的权威来源。其他文档描述流程时引用本节，本地细节留在各自的文档中。
 
-有两个可执行文件都叫 `arkcode`。桌面开发启动器是 `app/scripts/arkcode-dev/arkcode.mjs`，它构建 `versions/` 快照并启动桌面实例，本节把启动器命令写成 `node scripts/arkcode-dev/arkcode.mjs <命令>`。agent 服务 CLI 是 `app/bin/arkcode.mjs`，在安装目录中由 `<prefix>/bin/arkcode` 提供，它负责服务的构建、启动、更新与回滚，本节把服务 CLI 命令写成 `arkcode <命令>`。
+有两个可执行文件都叫 `arkcode`。桌面开发启动器是 `app/scripts/arkcode-dev/arkcode.mjs`，它在工作区的 `release/` 下构建快照并启动桌面实例，本节把启动器命令写成 `node scripts/arkcode-dev/arkcode.mjs <命令>`。agent 服务 CLI 是 `app/bin/arkcode.mjs`，在安装目录中由 `<prefix>/bin/arkcode` 提供，它负责服务的构建、启动、更新与回滚，本节把服务 CLI 命令写成 `arkcode <命令>`。
 
 流程分为四个阶段。改动代码后流程自动执行到阶段 1 为止。阶段 2 到阶段 4 由操作者主动发起。
 
@@ -19,19 +19,47 @@
 
 - 改动代码或执行发布工作的会话，在开始之前必须读本节。本节与其他说明冲突时以本节为准，两个 `AGENTS.md` 文件只承载入口说明与不可协商的规则。
 
+### 工作区目录与清理
+
+以下规则适用于源码检出的工作区。路径从工作区的顶层目录算起，命令在 `app/` 中执行。外部安装的目录结构保持不变。
+
+- 工作区停用以下顶层目录（`data/`、`research/`、`tmp/`、`versions/`）。长期维护的脚本、资源和文档存入 `app/`。
+- 临时工作使用 `.onetime/<YYYY-MM-DD>/<HHMMSS>-<说明>/`，包括临时日志、实验文件、截图、一次性脚本和测试工作区。用户在文件保留 7 天后自行清理，也可以随时清空 `.onetime/`。构建、运行、测试、发布和回退所需的文件必须独立于该目录。
+- `devlog/` 只存放 Markdown 格式的开发记录。新增记录必须能独立阅读，正文直接写明工作结果、测试结论和关键数据。本地依赖仅限于 `app/` 内的文件。历史记录保持原样。
+
+开发与发布流程管理 `release/` 下的产物。下表按目录分别列出最近保留的快照数或版本数。
+
+| 用途 | 产物路径 | 保留数量 |
+|---|---|---:|
+| 开发构建 | `release/build/<label>/` | 2 |
+| 预览 | `release/preview/<label>/` | 2 |
+| IDE 开发版本 | `release/prerelease/ide/<label>/` | 3 |
+| 服务开发版本 | `release/prerelease/service/` | 3 |
+| IDE 正式版本 | `release/stable/ide/<version>/` | 2 |
+| 服务正式版本 | `release/stable/service/` | 2 |
+
+- IDE 的开发版本和正式版本的快照直接存放在对应的 `ide/` 下。正式版本使用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 构建。
+- 服务的开发版本和正式版本各自在对应的 `service/` 下使用 `feed/index.json` 记录更新源的索引，使用 `stage/<version>/` 暂存产物。开发版本的本地更新源是 `release/prerelease/service/feed`。正式发布的作业目录是 `release/stable/service/process/<version>/`，其中的 `candidate/` 是候选版本的 Git worktree。
+- `release/state/index.json` 记录快照和版本角色，`release/state/running.json` 记录运行中的实例，`release/state/plugin-set.json` 记录插件集合。执行 `node scripts/arkcode-dev/build-plugin-set.mjs` 生成插件集合文件。
+
+每次会改动产物或状态的作业结束时，无论成功或失败，清理程序都将过期产物和可清理的作业残留移入工作区的 `.recycle_bin/`，并同步更新快照索引与更新源索引。
+清理程序保留版本角色（`latest`、`backup`）对应的快照、运行中的实例及其依赖、进行中的作业和有未提交改动的 Git worktree。遇到目录结构或元数据异常时，清理程序跳过相关条目。保护规则优先于表中的保留数量。
+
+在 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs prune [--dry-run]` 可手动清理。`--dry-run` 只预览清理计划，`prune-archive` 是 `prune` 的别名。移入 `.recycle_bin/` 的文件仍占用磁盘空间，用户定期清空该目录以释放空间。
+
 ### 术语
 
 - 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。源码方式没有安装目录，也没有组件注册表。
 - 安装方式：服务进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/` 与 `<安装目录>/releases/agents-web/<版本>/`。
 - 安装目录：安装脚本写入的目录。安装目录由 `arkcode install --prefix <目录>` 创建，`<ARKCODE_HOME>/install.json` 记录它的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
-- 更新源：提供组件归档的位置，例如 `data/releases` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
+- 更新源：提供组件归档的位置，例如 `release/prerelease/service/feed` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
 - 文档说明用户可见的概念时使用中文固定称法，英文只用于命令、环境变量、文件名与字段名。
 
 ### 版本号
 
 IDE 与 agent service 各有一个版本号，两个版本号各自独立递增。
 
-- IDE 版本号写在 `app/package.json`，驱动 `versions/<label>` 快照与该快照所属的 `ide-<version>` 通道。
+- IDE 版本号写在 `app/package.json`，用于生成 IDE 快照的版本号和 `ide-<version>` 通道名。
 - agent service 版本号写在 `app/packages/agent-service/package.json`。
 - `app/packages/agents-web/package.json` 跟随 agent service 的版本号，文档与命令中不单独出现 agents-web 的版本号。
 - 一次改动只涉及其中一个组件时，只递增该组件的版本号。
@@ -40,15 +68,15 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - 发起方式：改动代码后自动执行到本阶段。
 - 修改代码，然后运行包级检查与构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。
-- 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `versions/<label>` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
+- 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `release/build/<label>/` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
 - 源码改动只能通过新快照进入正在运行的实例，`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换。会话本身运行在这个 IDE 内部，停止或重启实例会结束会话，因此验证路径交给操作者，即先执行 `build --label <label>`，再执行 `start <label>`，或者执行 `preview` 命令。
-- `versions/<label>/lib` 是 `app/lib` 的副本，`versions/<label>/node_modules` 是指向 `app/node_modules` 的符号链接。`packages/*` 的构建产物由所有快照共享，`app/lib` 的构建产物属于该快照，因此改动涉及 `app/lib` 产物时需要重新构建快照，改动只涉及 `packages/*` 时需要执行该包的构建。
+- `release/build/<label>/lib` 是 `app/lib` 的副本，`release/build/<label>/node_modules` 链接到 `app/node_modules`。`packages/*` 的构建产物由所有快照共享，`app/lib` 的构建产物属于该快照，因此改动涉及 `app/lib` 产物时需要重新构建快照，改动只涉及 `packages/*` 时需要执行该包的构建。
 - 本阶段不执行 `git commit`，也不执行 `git push`。
 
 ### 阶段 2 preview
 
 - 发起方式：操作者主动发起。
-- 执行 `node scripts/arkcode-dev/arkcode.mjs preview [workspace] [--label <name>]`。该命令把当前构建快照成 `<version>-preview`，并把它作为与正在运行的实例并行的实例启动，供操作者验证。
+- 执行 `node scripts/arkcode-dev/arkcode.mjs preview [workspace] [--label <name>]`。启动器在 `release/preview/<label>/` 下生成快照，默认标签为 `<version>-preview`。启动器启动预览实例，供操作者与当前实例并行验证。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs stop <label>` 结束该实例。
 - 本阶段不提交代码。
 
@@ -59,15 +87,15 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - 版本号由脚本推导，会话不向操作者询问版本号的选取方式。不带 `--bump` 的 `prerelease` 递增开发迭代号，所以 `0.8.0-dev.7` 变成 `0.8.0-dev.8`，`--bump` 与 `--label` 只在操作者明确要求移动核心版本号或指定标签时使用。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
 - 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的产物，然后提交并推送到 main。
-- IDE 的产物是 `versions/<label>` 快照。构建该快照时同时完成 latest 与 backup 的角色轮换。
-- 服务的产物是服务归档，以及本地更新源 `data/releases` 里合并后的 `index.json`。
+- IDE 的产物是 `release/prerelease/ide/<label>/` 快照。构建快照时，启动器轮换 `latest` 与 `backup` 角色。
+- 服务的构建流程在 `release/prerelease/service/stage/<version>/` 暂存产物，将归档写入 `release/prerelease/service/feed`，并合并更新源的索引 `release/prerelease/service/feed/index.json`。
 - 提交信息按 `--component` 的取值取对应形式。
 - `--component ide` 的提交信息是 `prerelease(ide): <IDE 版本>`。
 - `--component service` 的提交信息是 `prerelease(service): <服务版本>`。
 - `--component both` 的提交信息是 `prerelease(ide+service): <IDE 版本> / <服务版本>`。
 - 命令结束前打印本次要执行的替换命令。
 - 源码方式替换服务的命令是服务 CLI 的 `arkcode service restart`。
-- 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，环境变量 `ARKCODE_RELEASE_FEED` 指向本地更新源 `data/releases`。
+- 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/service/feed` 的绝对路径。
 - IDE 的替换命令是 macOS 的 `start-arkcode-update.command` 与 Windows 的 `start-arkcode-update.cmd`。
 - 只改文档的改动按本节开头的规则直接提交，不占用组件版本号。
 
@@ -75,8 +103,8 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - 发起方式：操作者主动发起。
 - 发布范围：操作者说明本次发布的是 agent service 还是 IDE。
-- agent service：执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。
-- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --label <version>` 构建快照，再创建 `ide-<version>` tag。IDE 归档当前没有 CI 作业，归档在本地构建。
+- agent service：正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。
+- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 在 `release/stable/ide/<version>/` 下构建快照，再创建 `ide-<version>` tag。IDE 归档当前没有 CI 作业，归档在本地构建。
 - 正式版本号只在本阶段修改。
 
 ### 插件排除列表

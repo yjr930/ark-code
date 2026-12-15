@@ -13,10 +13,11 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { archiveCandidate, formalBatch, formalPaths, pruneFormal } from "./formal-retention.mjs";
 import { AGENT_WORKFLOW, SERVICE_TAG_PREFIX, findVerifiedCandidate, githubJson, releaseArchiveNames } from "./release-candidate.mjs";
 
 const exec = promisify(execFile);
@@ -49,7 +50,8 @@ Options:
   --workflow <file>
   --help
 
-Candidate worktrees and state live in <workspace>/data/release-process/<version>.
+Candidate worktrees and state live in <workspace>/release/stable/service/process/<version>.
+Set ARKCODE_RELEASE_WORKSPACE to override the workspace.
 The GitHub API reads GH_TOKEN or GITHUB_TOKEN; git push uses the existing git configuration.
 `;
 
@@ -100,17 +102,12 @@ function parseArgs(argv) {
   return options;
 }
 
+function releaseWorkspace() {
+  return resolve(process.env.ARKCODE_RELEASE_WORKSPACE || join(repo, ".."));
+}
+
 function releasePaths(version) {
-  const workspace = resolve(process.env.ARKCODE_RELEASE_WORKSPACE || join(repo, ".."));
-  const directory = join(workspace, "data", "release-process", version);
-  return {
-    workspace,
-    directory,
-    candidate: join(directory, "candidate"),
-    temporary: join(directory, "tmp"),
-    statePath: join(directory, "state.json"),
-    lockPath: join(directory, "command.lock"),
-  };
+  return formalPaths(releaseWorkspace(), version);
 }
 
 function gitOptions(cwd) {
@@ -248,7 +245,7 @@ async function readState(paths) {
   } catch (error) {
     throw new Error(`Cannot parse the release state ${paths.statePath}: ${error.message}`, { cause: error });
   }
-  if (state?.schemaVersion !== 1 || typeof state.version !== "string" || state.branch !== `release/${state.version}` || state.tag !== `${SERVICE_TAG_PREFIX}${state.version}` || state.candidate !== paths.candidate || typeof state.repository !== "string" || typeof state.workflow !== "string") throw new Error(`The release state needs attention: ${paths.statePath}`);
+  if (state?.schemaVersion !== 1 || state.version !== paths.version || state.workspace !== paths.workspace || state.branch !== `release/${state.version}` || state.tag !== `${SERVICE_TAG_PREFIX}${state.version}` || state.candidate !== paths.candidate || typeof state.repository !== "string" || typeof state.workflow !== "string") throw new Error(`The release state needs attention: ${paths.statePath}`);
   if (state.releaseCommit !== undefined && !commitPattern.test(state.releaseCommit)) throw new Error(`The release state has no valid candidate commit: ${paths.statePath}`);
   if (state.sourceCommit !== undefined && !commitPattern.test(state.sourceCommit)) throw new Error(`The release state has no valid source commit: ${paths.statePath}`);
   return state;
@@ -262,7 +259,8 @@ async function saveState(state, paths) {
 }
 
 async function withLock(paths, action) {
-  await mkdir(paths.temporary, { recursive: true });
+  const lockBatch = formalBatch(paths.workspace);
+  const created = await mkdir(paths.directory, { recursive: true });
   let handle;
   try {
     handle = await open(paths.lockPath, "wx");
@@ -276,15 +274,24 @@ async function withLock(paths, action) {
     } catch (check) {
       if (check.code !== "ESRCH") throw check;
     }
-    await rm(paths.lockPath, { force: true });
+    await rename(paths.lockPath, join(lockBatch, `${paths.version}.stale.lock`));
     handle = await open(paths.lockPath, "wx");
   }
   try {
     await handle.writeFile(String(process.pid));
+    await mkdir(paths.temporary, { recursive: true });
     return await action();
+  } catch (error) {
+    if (created && !existsSync(paths.statePath) && !existsSync(paths.candidate)) {
+      const failed = { schemaVersion: 1, version: paths.version, workspace: paths.workspace, phase: "failed" };
+      await writeFile(paths.failurePath, JSON.stringify(failed), { flag: "wx" }).catch((markerError) => {
+        if (markerError.code !== "EEXIST") console.warn(`Cannot mark failed release: ${markerError.message}`);
+      });
+    }
+    throw error;
   } finally {
     await handle.close();
-    await rm(paths.lockPath, { force: true });
+    await rename(paths.lockPath, join(lockBatch, `${paths.version}.lock`));
   }
 }
 
@@ -296,26 +303,17 @@ async function resolveRef(ref) {
   return commit;
 }
 
-async function removeCandidateWorktree(paths, branch) {
-  if (existsSync(paths.candidate)) {
-    const removed = await optionalGit(["worktree", "remove", "--force", paths.candidate]);
-    if (removed === undefined) await rm(paths.candidate, { recursive: true, force: true });
-  }
-  await optionalGit(["worktree", "prune"]);
-  if (await localRef(`refs/heads/${branch}`)) await optionalGit(["branch", "-D", branch]);
-}
-
-async function ensureCandidateWorktree(paths, branch, headCommit, { create, sourceCommit } = {}) {
+async function ensureCandidateWorktree(paths, branch, headCommit, { create, refresh } = {}) {
   if (existsSync(paths.candidate)) {
     if (existsSync(join(paths.candidate, ".git"))) {
       const current = await git(["rev-parse", "HEAD"], paths.candidate);
       const currentBranch = await optionalGit(["symbolic-ref", "--short", "HEAD"], paths.candidate);
-      if (current !== headCommit || (currentBranch && currentBranch !== branch)) throw new Error(`The release worktree ${paths.candidate} is not on ${branch} at ${headCommit}. Remove it and run prepare again.`);
+      if (current !== headCommit || (currentBranch && currentBranch !== branch)) throw new Error(`Inspect the release worktree ${paths.candidate}; expected ${branch} at ${headCommit}.`);
       return;
     }
-    await rm(paths.candidate, { recursive: true, force: true });
+    throw new Error(`Inspect the existing candidate directory: ${paths.candidate}`);
   }
-  if (create) await git(["worktree", "add", "-b", branch, paths.candidate, sourceCommit]);
+  if (create) await git(["worktree", "add", refresh ? "-B" : "-b", branch, paths.candidate, headCommit]);
   else await git(["worktree", "add", paths.candidate, branch]);
 }
 
@@ -393,12 +391,16 @@ async function prepare(options) {
     if (options.refresh && !state?.releaseCommit) throw new Error(`--refresh needs an existing candidate for ${version}; run prepare without --refresh first.`);
 
     const previousReleaseCommit = state?.releaseCommit;
-    if (previousReleaseCommit) log(`Rebuilding the candidate for ${version} from ${sourceCommit}.`);
-    await removeCandidateWorktree(paths, branch);
+    if (previousReleaseCommit) {
+      log(`Rebuilding the candidate for ${version} from ${sourceCommit}.`);
+      const tip = await localRef(`refs/heads/${branch}`);
+      if (tip && tip !== previousReleaseCommit) throw new Error(`Inspect the changed branch ${branch} at ${tip}.`);
+      archiveCandidate(paths, state);
+    }
 
     await mkdir(paths.directory, { recursive: true });
     await mkdir(paths.temporary, { recursive: true });
-    await ensureCandidateWorktree(paths, branch, sourceCommit, { create: true, sourceCommit });
+    await ensureCandidateWorktree(paths, branch, sourceCommit, { create: true, refresh: Boolean(previousReleaseCommit) });
     for (const file of [servicePackage, webPackage, lockFile]) {
       const original = await jsonAt(sourceCommit, file);
       const value = file === lockFile ? versionedLock(original, version) : versionedPackage(original, version);
@@ -571,12 +573,23 @@ async function status(options) {
   temporaryDirectory = paths.temporary;
   repository = options.repository;
   workflow = options.workflow;
-  const state = await loadPreparedState(paths, options);
-  for (;;) {
-    const result = await inspect(state);
-    if (!options.watch || result.done) return result;
-    await sleep(options.interval * 1000);
-  }
+  return withLock(paths, async () => {
+    const state = await loadPreparedState(paths, options);
+    for (;;) {
+      const result = await inspect(state);
+      if (result.formal && result.done && result.success) await confirmPublication(state, paths);
+      if (!options.watch || result.done) return result;
+      await sleep(options.interval * 1000);
+    }
+  });
+}
+
+async function confirmPublication(state, paths) {
+  if (state.phase === "published") return;
+  state.phase = "published";
+  state.publishedAt = new Date().toISOString();
+  state.updatedAt = state.publishedAt;
+  await saveState(state, paths);
 }
 
 async function publish(options) {
@@ -595,10 +608,7 @@ async function publish(options) {
     if (remoteTag) {
       const check = await inspectRelease(state, { formal: true, done: false });
       if (check.done && check.success) {
-        state.phase = "published";
-        state.publishedAt ||= new Date().toISOString();
-        state.updatedAt = new Date().toISOString();
-        await saveState(state, paths);
+        await confirmPublication(state, paths);
         return { ...check, state };
       }
       if (!check.done) log(`The tag ${tag} already exists; the release assets are still incomplete.`);
@@ -610,10 +620,10 @@ async function publish(options) {
     if (candidate.artifacts.length !== 6) throw new Error("The verified candidate does not carry six artifacts.");
     if (!localTag) await git(["tag", "-a", tag, state.releaseCommit, "-m", `Ark Code Agent ${state.version}`]);
     await git(["push", "origin", `refs/tags/${tag}:refs/tags/${tag}`]);
-    state.phase = "published";
+    state.phase = "tagged";
     state.candidateRunId = candidate.runId;
-    state.publishedAt = new Date().toISOString();
-    state.updatedAt = state.publishedAt;
+    state.taggedAt = new Date().toISOString();
+    state.updatedAt = state.taggedAt;
     await saveState(state, paths);
     log(`Pushed the annotated tag ${tag}\nTag: https://github.com/${state.repository}/tree/${tag}\nRelease: https://github.com/${state.repository}/releases/tag/${tag}\nNext: npm run release:status -- --version ${state.version} --watch`);
     return { state, formal: true, done: false, success: undefined, pushed: true, candidate };
@@ -628,9 +638,19 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(help);
     return;
   }
-  const result = options.command === "prepare" ? await prepare(options) : options.command === "status" ? await status(options) : await publish(options);
-  if (result?.done && result.success === false) process.exitCode = 1;
-  return result;
+  const workspace = releaseWorkspace();
+  try {
+    const result = options.command === "prepare" ? await prepare(options) : options.command === "status" ? await status(options) : await publish(options);
+    if (result?.done && result.success === false) process.exitCode = 1;
+    return result;
+  } finally {
+    try {
+      const report = pruneFormal(workspace, { dryRun: options.dryRun });
+      for (const version of report.planned) log(`${options.dryRun ? "Would recycle" : "Recycled"} formal service job ${version}.`);
+    } catch (error) {
+      console.warn(`Formal release cleanup: ${error.message}`);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

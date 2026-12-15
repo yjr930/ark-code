@@ -6,7 +6,7 @@
 
 日期：2026-11-14
 
-参照实现：pi-ark 0.1.12，源码提交 `e512a769ad1a111ab94682553f0216f51d4643ce`，本地只读副本位于 `research/pi-ark-0.1.12`。
+参照实现：[pi-ark 0.1.12](https://github.com/yjr930/pi-ark/tree/e512a769ad1a111ab94682553f0216f51d4643ce)，源码提交 `e512a769ad1a111ab94682553f0216f51d4643ce`。文中的 `apps/` 路径相对于该提交的仓库目录。
 
 目标仓库：`app`（Eclipse Theia 1.74.0，electron target，自研包 `app/packages/agents`）。
 
@@ -771,7 +771,7 @@ W1 依赖 P2，W2 依赖 P3 与 P4，W3 依赖 W1；R0 依赖 P2 与 W1，R1 依
 
 ### 9.1 验证方式
 
-验证方式沿用现有做法：每个阶段用 node 脚本检查存储与协议行为，用 CDP 脚本检查界面状态并保存截图到 `data/`，阶段完成后在 `devlog/` 写入开发记录。
+每个阶段用 Node.js 脚本检查存储与协议行为，用 CDP 脚本检查界面状态。截图存入 `.onetime/<YYYY-MM-DD>/<HHMMSS>-<说明>/`。阶段完成后，在 `devlog/` 的 Markdown 记录中直接写明验证结果和关键数据。
 Web 阶段用浏览器自动化检查登录、会话收发与 760 px 以下布局，并保存移动端截图。
 远程阶段以本机 WSL 作为远端测试机（在 WSL 内运行 sshd，Windows 侧通过 SSH 连接），分别验证 stock Remote-SSH 与 attach 两种连接，并记录安装、升级与回滚步骤。
 
@@ -895,8 +895,8 @@ Web 阶段用浏览器自动化检查登录、会话收发与 760 px 以下布�
 
 ## 附录 C：事实来源
 
-- pi-ark 0.1.12 源码：`research/pi-ark-0.1.12`，提交 `e512a769ad1a111ab94682553f0216f51d4643ce`。
-- pi-ark 架构文档：`research/pi-ark-0.1.12/docs/architecture.md`。
+- pi-ark 0.1.12 源码：[上游提交](https://github.com/yjr930/pi-ark/tree/e512a769ad1a111ab94682553f0216f51d4643ce)。
+- pi-ark 架构文档：[docs/architecture.md](https://github.com/yjr930/pi-ark/blob/e512a769ad1a111ab94682553f0216f51d4643ce/docs/architecture.md)。
 - pi-coding-agent 1.5.0 类型声明与文档：安装目录 `C:\Applications\Pi-Ark\app\releases\0.1.12\node_modules\@earendil-works\pi-coding-agent`。
 - Ark Code Agents 现状：`app/packages/agents/src/common/agents-protocol.ts`、`src/electron-main/agents-service-impl.ts`、`src/electron-main/pi-agent-worker.mjs`、`src/electron-browser/agents-app.tsx`。
 - 启动耗时与 safeStorage 现象：`devlog/2026-11-14-launch-test.md`。

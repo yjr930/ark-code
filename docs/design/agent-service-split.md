@@ -2,8 +2,8 @@
 
 状态：方案待审阅（v2，按 2026-12-10 决策修订）
 日期：2026-12-10
-参照实现：pi-ark 0.1.22-dev.5，提交 `503cdef60354fcc275050dd41ca3cb6b7b6b8bfc`，本地副本位于 `research/pi-ark-0.1.22-dev.5`
-依据材料（`research/pi-ark-0.1.20-service-notes.md`、`research/arkcode-agent-service-inventory.md`、`research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md`）
+参照实现：[pi-ark 0.1.22-dev.5](https://github.com/yjr930/pi-ark/tree/503cdef60354fcc275050dd41ca3cb6b7b6b8bfc)，提交 `503cdef60354fcc275050dd41ca3cb6b7b6b8bfc`。文中的 `apps/` 路径相对于该提交的仓库目录。
+依据材料：`app/docs/research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md`。
 
 ## 1. 摘要与决策
 
@@ -80,7 +80,7 @@ host 从命令行取一个工作区（`app/packages/agents/src/node/host-main.ts
 backend 把每一帧广播给全部 RPC 客户端（`app/packages/agents/src/backend/agents-host-bridge.ts:211`）。
 
 Ark Code 旧桌面运行时来自 pi-ark 0.1.12 时期，pi SDK 原为 1.5.0（`app/packages/agents/package.json:28`），现已升级到 1.8.0。
-pi-ark 0.1.22-dev.5 使用 pi SDK 1.8.0（`research/pi-ark-0.1.22-dev.5/apps/server/package.json:14` 与 `research/pi-ark-0.1.22-dev.5/apps/server/package.json:15`）。
+pi-ark 0.1.22-dev.5 使用 pi SDK 1.8.0（`apps/server/package.json:14` 与 `apps/server/package.json:15`）。
 0.1.12 到 0.1.22-dev.5 的规模差距体现在核心模块（`agents.ts` 从 836 行增长到 1492 行，`index.ts` 从 372 行增长到 477 行，HTTP 路由从 78 条增长到 107 条）。
 0.1.20 新增了以下能力（增量快照 `stream=2`、Provider 插件与 Provider 实例、Workspace Memory、模型预设、Session 级 cache retention、自动命名与自动分组、项目指令投递、删除命令审批、交互式问题、`subagent_message`）。
 [infer] 这些能力与 pi-ark 的 Web UI 紧密耦合，逐项移植到 Ark Code 现有运行时的成本高于直接复制服务端。
@@ -121,20 +121,20 @@ Ark Code 的改动集中在以下位置（路径常量、品牌、链接 scheme�
              └────────── ARKCODE_HOME（配置、凭据、日志、运行状态）──────────┘
 ```
 
-服务进程只有一个 Fastify 实例，同时托管工作区列表内的全部工作区（对照 `research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:477`）。
-每个已开启的 Session 对应一个 `AgentSession`，句柄键为 `${workspace.id}:${sessionId}`（`research/pi-ark-0.1.22-dev.5/apps/server/src/agents.ts:204` 与 `research/pi-ark-0.1.22-dev.5/apps/server/src/agents.ts:240`）。
-终端由 `node-pty` 在服务进程内创建，工作目录为工作区路径（`research/pi-ark-0.1.22-dev.5/apps/server/src/terminal.ts:49`）。
-静态 Web 站点由服务进程读取构建目录并返回（`research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:435` 与 `research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:448`）。
+服务进程只有一个 Fastify 实例，同时托管工作区列表内的全部工作区（对照 `apps/server/src/index.ts:477`）。
+每个已开启的 Session 对应一个 `AgentSession`，句柄键为 `${workspace.id}:${sessionId}`（`apps/server/src/agents.ts:204` 与 `apps/server/src/agents.ts:240`）。
+终端由 `node-pty` 在服务进程内创建，工作目录为工作区路径（`apps/server/src/terminal.ts:49`）。
+静态 Web 站点由服务进程读取构建目录并返回（`apps/server/src/index.ts:435` 与 `apps/server/src/index.ts:448`）。
 
 IDE 服务与 agent 服务属于独立进程族。
 IDE 服务继续由 Theia backend 与 Electron 管理；同一个工作区建议只打开一个 IDE 或 Electron 实例，重复打开由启动器输出 warning 并继续启动。
 不同工作区可以并行运行多个 IDE 或 Electron 实例；一个 IDE 窗口绑定一个工作区，多个 IDE 窗口连接同一个 agent 服务。
-agent 服务由独立 CLI 启动，按机器单实例运行，不进入启动器的 `versions/running.json`。
+agent 服务由独立 CLI 启动，按机器单实例运行，不进入启动器的 `release/state/running.json`。
 IDE 实例按工作区启动，agent 服务按机器单实例运行。本地测试实例的启动方式见 `docs/standard/README.md` 的阶段 1。
 
 | 进程族 | 启动方 | 并行规则 | 数据位置 |
 |---|---|---|---|
-| IDE 与 Electron | 启动器 | 每个工作区一个，重复打开只输出 warning；不同工作区并行 | `versions/` 与 Theia 用户数据 |
+| IDE 与 Electron | 启动器 | 每个工作区一个，重复打开只输出 warning；不同工作区并行 | `release/` 下的 IDE 快照与状态 与 Theia 用户数据 |
 | agent 服务 | `arkcode` CLI 或 IDE 命令 | 每台机器一个，多个 IDE 窗口共享 | 单个 `ARKCODE_HOME` |
 
 ## 5. 代码布局与上游同步
@@ -174,7 +174,7 @@ Web 模块导出 Web 常量（API 前缀、品牌文案、链接 scheme、存储
 
 合入新版本 pi-ark 的流程如下。
 
-1. 拉取目标标签，检出对应提交，并把该提交的 `apps/server/src` 与 `apps/web/src` 复制到临时基线目录。
+1. 拉取目标标签，检出对应提交，并把该提交的 `apps/server/src` 与 `apps/web/src` 复制到 `.onetime/<YYYY-MM-DD>/<HHMMSS>-<说明>/` 下的临时基线目录。
 2. 用 `git diff <基线提交> <目标提交>` 得到 upstream 变更集。
 3. 用三方合并把变更集应用到 `agent-service/src` 与 `agents-web/src`，合并基线取上一次复制的 pi-ark 目录。
 4. 按改动文件清单重新应用服务与 Web 各自的 `arkcode.ts` 常量与品牌替换，并运行常量扫描脚本。
@@ -198,8 +198,8 @@ Web 模块导出 Web 常量（API 前缀、品牌文案、链接 scheme、存储
 类型检查使用 `tsc -p tsconfig.json --noEmit`，与 pi-ark 的 `check` 脚本一致。
 产物构建使用 `tsc -p tsconfig.json`，输出 `app/packages/agent-service/dist`，入口为 `dist/index.js`。
 服务 CLI 入口为 `app/bin/arkcode.mjs`，只使用 Node 内置模块。
-开发机的服务版本目录为 `<Ark Code 源码目录>/agent-versions/<version>` 加 `current`；服务器的服务版本目录为 `/opt/arkcode/releases/<version>` 加 `current`。
-这里的源码目录指 Ark Code 源码检出目录，与 agent 工作区 `<workspace>` 不同。
+源码方式从 `app/packages/agent-service/dist/index.js` 启动服务。源码工作区的服务开发版本使用 `release/prerelease/service/feed` 作为本地更新源。服务器的服务版本目录为 `/opt/arkcode/releases/<version>` 加 `current`。
+上述源码工作区指包含 `app/` 和 `release/` 的开发工作区，区别于 agent 工作区 `<workspace>`。
 后台运行由 `start` 直接派生的服务进程负责；健康检查使用回环地址 `127.0.0.1`；日志写入 `<home>/logs/arkcode.log`，运行状态写入 `<home>/run/arkcode.json`。
 
 服务 CLI 的命令如下。
@@ -245,10 +245,10 @@ Web 模块导出 Web 常量（API 前缀、品牌文案、链接 scheme、存储
 }
 ```
 
-认证沿用 pi-ark 的 scrypt 口令哈希与哈希化会话令牌（`research/pi-ark-0.1.22-dev.5/apps/server/src/auth.ts:39` 与 `research/pi-ark-0.1.22-dev.5/apps/server/src/auth.ts:76`）。
-登录会话保存在 `<home>/auth-sessions.json`，默认有效期 30 天，续期节流 1 小时（`research/pi-ark-0.1.22-dev.5/apps/server/src/auth.ts:8` 与 `research/pi-ark-0.1.22-dev.5/apps/server/src/auth.ts:9`）。
-Cookie 名为 `arkcode_session`，属性取以下值（`httpOnly`、`secure`、`sameSite=strict`）（`research/pi-ark-0.1.22-dev.5/apps/server/src/auth.ts:126`）。
-TLS 材料位于 `<home>/tls/server.key` 与 `<home>/tls/server.crt`，服务启动时读取并以 HTTPS 监听（`research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:36`）。
+认证沿用 pi-ark 的 scrypt 口令哈希与哈希化会话令牌（`apps/server/src/auth.ts:39` 与 `apps/server/src/auth.ts:76`）。
+登录会话保存在 `<home>/auth-sessions.json`，默认有效期 30 天，续期节流 1 小时（`apps/server/src/auth.ts:8` 与 `apps/server/src/auth.ts:9`）。
+Cookie 名为 `arkcode_session`，属性取以下值（`httpOnly`、`secure`、`sameSite=strict`）（`apps/server/src/auth.ts:126`）。
+TLS 材料位于 `<home>/tls/server.key` 与 `<home>/tls/server.crt`，服务启动时读取并以 HTTPS 监听（`apps/server/src/index.ts:36`）。
 本机回环地址允许桌面适配层信任自签证书；非回环地址要求证书与主机名匹配。
 
 工作区状态映射如下。
@@ -265,30 +265,30 @@ TLS 材料位于 `<home>/tls/server.key` 与 `<home>/tls/server.crt`，服务启
 
 链接 scheme 改为 `agent://workspace/<id>/session/<id>/message/<id>`。
 解析器同时接受 `pi-ark://`，并保留 Ark Code 旧的无工作区形式 `agent://session/<id>`，该形式只在调用方提供当前工作区时解析。
-工作区 id 使用 Ark Code 现有的 FNV-1a 路径哈希（`app/packages/agents/src/node/agent/paths.ts:107`），覆盖 pi-ark 的 slug 生成（`research/pi-ark-0.1.22-dev.5/apps/server/src/workspaces.ts:65`）。
+工作区 id 使用 Ark Code 现有的 FNV-1a 路径哈希（`app/packages/agents/src/node/agent/paths.ts:107`），覆盖 pi-ark 的 slug 生成（`apps/server/src/workspaces.ts:65`）。
 这样既保留旧 `agent://` 链接的可读性，也让新服务继续使用相同的 workspace id 方案。
 
 工具集保留 pi-ark 的文件工具与扩展工具，链接工具改名为 `read_link`。
-文件工具集（`read`、`bash`、`edit`、`write`、`ls`、`grep`、`find`）保持不变（`research/pi-ark-0.1.22-dev.5/apps/server/src/agents.ts:48`）。
-父会话额外启用以下工具（`read_link`、`webfetch`、`subagent`、`subagent_message`、`question`、`question_background`）（`research/pi-ark-0.1.22-dev.5/apps/server/src/agents.ts:1107`）。
+文件工具集（`read`、`bash`、`edit`、`write`、`ls`、`grep`、`find`）保持不变（`apps/server/src/agents.ts:48`）。
+父会话额外启用以下工具（`read_link`、`webfetch`、`subagent`、`subagent_message`、`question`、`question_background`）（`apps/server/src/agents.ts:1107`）。
 
 测试专用 Provider 只在 `ARKCODE_AGENTS_FAKE=1` 时注册，入口放在 `app/packages/agent-service/src/testing/fake-provider.ts`，不进入生产路由。
 该入口在 `src/index.ts` 注册路由之前按环境变量条件加载。
 该 Provider 复用旧运行时的 fake provider 行为（`app/packages/agents/src/node/agent/runtime.ts:281`），为 A2 与 A3 提供无需真实 API key 的模型响应。
 
 服务端能力（Provider 插件、Memory、Notebook）直接复制，路径改到 Ark Code 的数据目录。
-Provider 插件目录为 `<agentDir>/provider-plugins`，插件记录为 `<agentDir>/provider-instances.json`（`research/pi-ark-0.1.22-dev.5/apps/server/src/provider-plugins.ts:7`）。
-Memory 文件为 `<home>/memory/<storeId>.json`（`research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:60`）。
+Provider 插件目录为 `<agentDir>/provider-plugins`，插件记录为 `<agentDir>/provider-instances.json`（`apps/server/src/provider-plugins.ts:7`）。
+Memory 文件为 `<home>/memory/<storeId>.json`（`apps/server/src/index.ts:60`）。
 
 计划让发布面板在 M1 与 M2 只显示版本信息。
 服务返回 `installedRelease: false` 与当前包版本。
 更新接口与回退接口返回 409。
-Web UI 在 `installedRelease` 为 false 时隐藏更新按钮（对照 `research/pi-ark-0.1.22-dev.5/apps/web/src/components/Settings.tsx:612`）。
-兼容细节以 `research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md` 第 1 节为准，包括以下值（`ARKCODE_HOME`、`arkcode_session`、8444、`agent://`、`.arkcode/agents`、`yjr930/ark-code`）。
+Web UI 在 `installedRelease` 为 false 时隐藏更新按钮（对照 `apps/web/src/components/Settings.tsx:612`）。
+兼容细节以 `app/docs/research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md` 第 1 节为准，包括以下值（`ARKCODE_HOME`、`arkcode_session`、8444、`agent://`、`.arkcode/agents`、`yjr930/ark-code`）。
 M4 再决定是否建立与 `RELEASE.json` 配套的服务发布目录。
 
 移植时把服务端与 Web 的品牌字符串统一改为 `Ark Code`，CLI 与 MCP 提示改为 `arkcode`；`arkcode-agent` 保留为可选命令别名。
-复制后的服务路由按领域分组，完整清单见 `research/pi-ark-0.1.20-service-notes.md` 第 6 节。
+复制后的服务路由按领域分组，原始路由定义见 pi-ark 的 `apps/server/src/index.ts`。
 
 ## 7. Web 端移植
 
@@ -300,7 +300,7 @@ Web 端移植步骤如下。
 4. 新建 `src/arkcode.ts`，替换以下内容（品牌、链接 scheme、存储键前缀、仓库常量、路径提示）。
 5. 移除旧 Web UI 的登录二维码与旧入口文件，保留 pi-ark 的登录页。
 
-`agents-web` 使用自己的 Vite 构建与 React 19 依赖（`research/pi-ark-0.1.22-dev.5/apps/web/package.json:18` 与 `research/pi-ark-0.1.22-dev.5/apps/web/package.json:26`）。
+`agents-web` 使用自己的 Vite 构建与 React 19 依赖（`apps/web/package.json:18` 与 `apps/web/package.json:26`）。
 `packages/agents` 保持 Theia 1.74 与现有 React 解析（`app/package.json:61` 与 `app/package-lock.json:17192`）。
 各包不互相导入，Web UI 由服务以独立页面托管。
 设计上，React 19 与 Theia 前端使用独立的 React 树与 hook 运行时。
@@ -310,15 +310,15 @@ M0 在 app 顶层执行 `npm ls react`，并在安装 `agents-web` 后构建 The
 
 静态托管沿用 pi-ark 的规则。
 带内容哈希的文件返回一年期不可变缓存，其余返回 `no-cache`。
-路径不含扩展名且文件缺失时返回 `index.html`，实现前端路由回退（`research/pi-ark-0.1.22-dev.5/apps/server/src/index.ts:448`）。
-Vite 的 `base` 为 `./`，页面可以从任意 URL 前缀加载（`research/pi-ark-0.1.22-dev.5/apps/web/vite.config.ts:5`）。
+路径不含扩展名且文件缺失时返回 `index.html`，实现前端路由回退（`apps/server/src/index.ts:448`）。
+Vite 的 `base` 为 `./`，页面可以从任意 URL 前缀加载（`apps/web/vite.config.ts:5`）。
 Web UI 在回环地址使用 HTTPS 与自签证书，浏览器首次访问需要信任该证书。
 文档需要给出信任步骤，桌面适配层继续使用回环地址例外。
 
 登录流程与 pi-ark 一致。
-页面启动时调用 `GET /api/auth/session`，未登录时渲染登录页（`research/pi-ark-0.1.22-dev.5/apps/web/src/App.tsx:87`）。
+页面启动时调用 `GET /api/auth/session`，未登录时渲染登录页（`apps/web/src/App.tsx:87`）。
 登录成功后服务写入 `arkcode_session` Cookie，页面加载工作区列表。
-`fetch` 使用 `credentials: "same-origin"`，WebSocket 复用同一 Cookie（`research/pi-ark-0.1.22-dev.5/apps/web/src/api.ts:10`）。
+`fetch` 使用 `credentials: "same-origin"`，WebSocket 复用同一 Cookie（`apps/web/src/api.ts:10`）。
 
 Web UI 的改动范围如下。
 
@@ -374,7 +374,7 @@ RPC 门面按连接创建，每个 Theia 前端连接持有一个工作区绑定
 帧转发按工作区过滤，backend 只把绑定工作区的帧转给对应前端客户端。
 聊天页与终端页共用同一个 `workspaceId`，取消各自切换活动工作区的行为（`app/packages/agents/src/electron-browser/agents-app-v2.tsx:266` 与 `app/packages/agents/src/electron-browser/terminal-app.tsx:87`）。
 
-方法映射按领域汇总如下，逐方法表见 `research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md` 第 4 节。
+方法映射按领域汇总如下，逐方法表见 `app/docs/research/pi-ark-0.1.22-dev.5-arkcode-adaptation.md` 第 4 节。
 
 | 领域 | 方法数 | 主要路由 | 适配方式 |
 |---|---|---|---|
@@ -490,8 +490,8 @@ M2 完成桌面切换后，服务使用 `~/.arkcode`；M3 删除旧运行时。
 
 ### M4 发布与上游同步
 
-- 范围与产物：服务发布（安装目录、`RELEASE.json`、启动器命令）；上游记录（`app/docs/UPSTREAM-pi-ark.md`、常量扫描脚本）；启动器按工作区记录 `versions/running.json`，并对重复工作区输出 warning。
-- 验收：同一工作区重复启动输出 warning 且继续启动；不同工作区并行启动时 `running.json` 分别记录。
+- 范围与产物：服务发布（安装目录、`RELEASE.json`、启动器命令）；上游记录（`app/docs/UPSTREAM-pi-ark.md`、常量扫描脚本）；启动器按工作区记录 `release/state/running.json`，并对重复工作区输出 warning。
+- 验收：同一工作区重复启动输出 warning 且继续启动；不同工作区并行启动时 `release/state/running.json` 分别记录。
 - 验收要求以下命令依次成功（`arkcode start`、`arkcode status`、`arkcode logs`、`arkcode stop`）。
 - 验收还要求 IDE 快照由开发启动器生成，服务产物进入独立版本目录，`UPSTREAM-pi-ark.md` 记录基线提交与改动清单。开发与发布流程见 `docs/standard/README.md`。
 - 回滚：`current` 指回上一版本目录；启动器忽略服务安装目录。

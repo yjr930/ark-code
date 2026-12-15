@@ -15,12 +15,15 @@ export interface DeleteApprovalInput {
 export type DeleteApprovalDispatch = (input: DeleteApprovalInput) => Promise<ToolApprovalDecision>;
 export type DeleteApprovalSettingsLoader = () => Promise<ApprovalSettings>;
 
-/** Applies the effective global or workspace rule before a bash delete command runs. */
+/** Applies the effective global or workspace rule before starting bash or writing to stdin. */
 export function createDeleteApprovalExtension(request: DeleteApprovalDispatch, loadSettings: DeleteApprovalSettingsLoader = loadApprovalSettings): ExtensionFactory {
   return (pi) => {
     pi.on("tool_call", async (event, ctx) => {
       if (event.toolName !== "bash") return undefined;
-      const command = event.input.command;
+      // Pi's built-in bash schema only describes command and timeout.
+      const { action = "start", command: startCommand, input }: Record<string, unknown> = event.input;
+      if (action !== "start" && action !== "input") return undefined;
+      const command = action === "input" ? input : startCommand;
       if (typeof command !== "string" || !command.trim()) return undefined;
       const detection = detectDeleteCommand(command);
       if (!detection) return undefined;

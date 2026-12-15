@@ -20,13 +20,14 @@
  * writes only the staging directory and prints that directory as its final stdout line.
  */
 import { execFile } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readBuildSource, verifyBuildSource } from "./release-source.mjs";
+import { packagePaths, publishFiles, withPackageWork } from "./feed-retention.mjs";
 
 const exec = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -45,7 +46,8 @@ Usage:
 
 Options:
   --component <name>    Build the service or the web archive
-  --output <dir>        Output directory (default: dist/release)
+  --output <dir>        Default: ../release/<prerelease|stable>/service/stage/<version>
+                        CI default: dist/release
   --no-smoke            Skip the release smoke check
   --no-archive          Skip the archive and print the staging directory
   --help                Show this help
@@ -58,7 +60,7 @@ function readJson(path) {
 }
 
 function parseArgs(argv) {
-  const options = { output: join(root, "dist/release"), smoke: true, archive: true };
+  const options = { smoke: true, archive: true };
   // The defaults above must not count as explicit arguments, so a flag is rejected only when the
   // same name appears twice on the command line.
   const given = new Set();
@@ -88,8 +90,13 @@ function parseArgs(argv) {
   }
   if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");
   if (!options.archive && options.smoke) throw new Error("--no-archive requires --no-smoke");
-  options.output = resolve(root, options.output);
   return options;
+}
+
+export function buildOutput(appRoot, paths, output, env = process.env) {
+  if (output) return resolve(appRoot, output);
+  if (env.CI === "true" || env.GITHUB_ACTIONS === "true") return join(appRoot, "dist/release");
+  return paths.stage;
 }
 
 function targetTriple() {
@@ -140,7 +147,6 @@ function tarExecutable() {
 
 async function createArchive({ staging, archive, members, zip }) {
   mkdirSync(dirname(archive), { recursive: true });
-  if (existsSync(archive)) rmSync(archive, { force: true });
   const tar = tarExecutable();
   const args = zip ? ["-a", "-h", "-cf", archive, "-C", staging, ...members] : ["-czf", archive, "-C", staging, ...members];
   try {
@@ -456,8 +462,8 @@ async function buildService(options) {
   assertInstallerInputs();
   const servicePackage = readJson(join(serviceDir, "package.json"));
   const webPackage = readJson(join(webDir, "package.json"));
-  const version = servicePackage.version;
-  if (typeof version !== "string" || !version) throw new Error("packages/agent-service/package.json has no version");
+  const version = options.version;
+  if (servicePackage.version !== version) throw new Error("The service package version changed during packaging");
   if (version !== webPackage.version) throw new Error(`The agent-service version ${version} and the agent-web version ${webPackage.version} must be aligned`);
   const piCoreVersion = servicePackage.dependencies?.["@earendil-works/pi-coding-agent"];
   if (typeof piCoreVersion !== "string" || !piCoreVersion) throw new Error("packages/agent-service/package.json has no @earendil-works/pi-coding-agent dependency");
@@ -466,7 +472,6 @@ async function buildService(options) {
 
   const name = `arkcode-service-${version}-${triple.platform}-${triple.architecture}`;
   const staging = join(options.output, name);
-  await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
   await cp(join(serviceDir, "dist"), join(staging, "dist"), { recursive: true });
   await cp(join(root, "lib/agents-web"), join(staging, "dist/agents-web"), { recursive: true });
@@ -512,7 +517,7 @@ async function buildService(options) {
   });
 
   if (!options.archive) {
-    console.log(`Staged ${moduleCount} dependency trees in ${staging}`);
+    console.log(`Staged ${moduleCount} dependency trees`);
     return staging;
   }
   const archiveName = `${name}.${triple.platform === "win32" ? "zip" : "tar.gz"}`;
@@ -523,7 +528,7 @@ async function buildService(options) {
     members: ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "skills", "RELEASE.json"],
     zip: triple.platform === "win32",
   });
-  console.log(`Staged ${moduleCount} dependency trees and wrote ${archive}`);
+  console.log(`Staged ${moduleCount} dependency trees and wrote ${archiveName}`);
   if (options.smoke) await runSmoke(archive, "service");
   return archive;
 }
@@ -532,15 +537,14 @@ async function buildWeb(options) {
   assertWebBuild();
   const webPackage = readJson(join(webDir, "package.json"));
   const servicePackage = readJson(join(serviceDir, "package.json"));
-  const version = webPackage.version;
-  if (typeof version !== "string" || !version) throw new Error("packages/agents-web/package.json has no version");
+  const version = options.version;
+  if (webPackage.version !== version) throw new Error("The web package version changed during packaging");
   if (version !== servicePackage.version) throw new Error(`The agent-web version ${version} and the agent-service version ${servicePackage.version} must be aligned`);
   const initialSource = await readBuildSource(root);
   verifyBuildSource(initialSource, initialSource, version);
 
   const name = `arkcode-web-${version}`;
   const staging = join(options.output, name);
-  await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
   await cp(join(root, "lib/agents-web/index.html"), join(staging, "index.html"));
   await cp(join(root, "lib/agents-web/arkcode.svg"), join(staging, "arkcode.svg"));
@@ -560,12 +564,12 @@ async function buildWeb(options) {
     repository,
   });
   if (!options.archive) {
-    console.log(`Staged the web payload in ${staging}`);
+    console.log("Staged the web payload");
     return staging;
   }
   const archive = join(options.output, `${name}.tar.gz`);
   await createArchive({ staging, archive, members: ["index.html", "arkcode.svg", "assets", "RELEASE.json"], zip: false });
-  console.log(`Wrote ${archive}`);
+  console.log(`Wrote ${basename(archive)}`);
   if (options.smoke) await runSmoke(archive, "web");
   return archive;
 }
@@ -576,7 +580,16 @@ async function main() {
     console.log(help);
     return;
   }
-  const output = options.component === "service" ? await buildService(options) : await buildWeb(options);
+  const version = readJson(join(serviceDir, "package.json")).version;
+  const paths = packagePaths(dirname(root), options.component, version);
+  const destination = buildOutput(root, paths, options.output);
+  const output = await withPackageWork(paths, "stage", destination, async (work) => {
+    const build = options.component === "service" ? buildService : buildWeb;
+    const result = await build({ ...options, version, output: work });
+    const files = readdirSync(work).map(name => [join(work, name), join(destination, name)]);
+    publishFiles(work, files);
+    return join(destination, basename(result));
+  });
   console.log(output);
 }
 

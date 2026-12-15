@@ -3,7 +3,7 @@ import { constants as fsConstants, existsSync, statSync } from "node:fs";
 import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
-import { createBashToolDefinition, defineTool, getShellConfig, SHELL_COMMAND_ENV_VAR, type BashOperations, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR, type BashOperations } from "@earendil-works/pi-coding-agent";
 import { piArkAgentDir } from "./config.js";
 
 /**
@@ -15,10 +15,10 @@ import { piArkAgentDir } from "./config.js";
  * JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so terminating the launcher closes the job handle and the
  * OS ends the whole tree, including descendants whose ParentProcessId disappeared.
  *
- * Other platforms and any helper build/injection failure keep pi's built-in bash tool.
+ * Direct shells use a detached process group on POSIX or taskkill /T as a Windows fallback.
  */
 
-const HELPER_VERSION = "v1";
+const HELPER_VERSION = "v2";
 const HELPER_SOURCE_NAME = `windows-job-bash-launcher.${HELPER_VERSION}.cs`;
 const HELPER_EXE_NAME = `windows-job-bash-launcher.${HELPER_VERSION}.exe`;
 const HELPER_LOCK_NAME = `${HELPER_EXE_NAME}.lock`;
@@ -290,10 +290,10 @@ internal static class Program
         }
 
         IntPtr job = CreateKillOnCloseJob();
-        bool selfAssigned = false;
-        if (job != IntPtr.Zero)
+        if (job == IntPtr.Zero || !AssignProcessToJobObject(job, GetCurrentProcess()))
         {
-            selfAssigned = AssignProcessToJobObject(job, GetCurrentProcess());
+            Console.Error.WriteLine("arkcode-win-job-bash: failed to join kill-on-close job");
+            return 125;
         }
 
         StringBuilder commandBuilder = new StringBuilder();
@@ -322,16 +322,15 @@ internal static class Program
         {
             int code = Marshal.GetLastWin32Error();
             Console.Error.WriteLine("arkcode-win-job-bash: CreateProcess failed with error " + code);
-            if (job != IntPtr.Zero && !selfAssigned) CloseHandle(job);
             if (parentHandle != IntPtr.Zero) CloseHandle(parentHandle);
             return 127;
         }
 
-        if (job != IntPtr.Zero && !selfAssigned)
+        if (ResumeThread(processInfo.hThread) == UInt32.MaxValue)
         {
-            AssignProcessToJobObject(job, processInfo.hProcess);
+            Console.Error.WriteLine("arkcode-win-job-bash: failed to resume shell");
+            return 125;
         }
-        ResumeThread(processInfo.hThread);
         CloseHandle(processInfo.hThread);
 
         if (parentHandle != IntPtr.Zero)
@@ -341,8 +340,7 @@ internal static class Program
             Thread monitor = new Thread(delegate()
             {
                 WaitForSingleObject(parentHandle, INFINITE);
-                if (jobHandle != IntPtr.Zero) TerminateJobObject(jobHandle, 1);
-                else TerminateProcess(childHandle, 1);
+                if (!TerminateJobObject(jobHandle, 1)) TerminateProcess(childHandle, 1);
             });
             monitor.IsBackground = true;
             monitor.Start();
@@ -352,14 +350,13 @@ internal static class Program
         uint exitCode = 1;
         GetExitCodeProcess(processInfo.hProcess, out exitCode);
         CloseHandle(processInfo.hProcess);
-        if (job != IntPtr.Zero && !selfAssigned) CloseHandle(job);
-        if (parentHandle != IntPtr.Zero) CloseHandle(parentHandle);
+        // Process exit closes the job and the parent handle still in use by the monitor.
         return unchecked((int)exitCode);
     }
 }
 `;
 
-interface HostBashToolOptions {
+export interface HostBashToolOptions {
   platform?: NodeJS.Platform;
   agentDir?: string;
   cscPath?: string;
@@ -371,7 +368,7 @@ let fallbackLogged = false;
 function logFallback(reason: string): void {
   if (fallbackLogged) return;
   fallbackLogged = true;
-  console.warn(`[windows-bash-job] using built-in bash tool: ${reason}`);
+  console.warn(`[windows-bash-job] using direct shell with taskkill fallback: ${reason}`);
 }
 
 function findCscPath(override?: string): string | undefined {
@@ -411,14 +408,14 @@ function delay(ms: number): Promise<void> {
 
 async function ensureHelper(options: HostBashToolOptions): Promise<string | undefined> {
   if ((options.platform ?? process.platform) !== "win32") return undefined;
-  const cscPath = findCscPath(options.cscPath);
-  if (!cscPath) throw new Error("csc.exe was not found under the .NET Framework directory");
   const cacheDir = join(options.agentDir ?? piArkAgentDir, "cache", "win-job-bash");
   await mkdir(cacheDir, { recursive: true });
   const sourcePath = join(cacheDir, HELPER_SOURCE_NAME);
   const executablePath = join(cacheDir, HELPER_EXE_NAME);
   if (existsSync(executablePath) && verifyHelper(executablePath)) return executablePath;
 
+  const cscPath = findCscPath(options.cscPath);
+  if (!cscPath) throw new Error("csc.exe was not found under the .NET Framework directory");
   const lockPath = join(cacheDir, HELPER_LOCK_NAME);
   const deadline = Date.now() + HELPER_LOCK_TIMEOUT_MS;
   let locked = false;
@@ -550,30 +547,81 @@ function waitForChildProcess(child: ChildProcess): Promise<number | null> {
   });
 }
 
-function killLauncherTree(child: ChildProcess): void {
-  if (!child.pid) return;
-  let killed = false;
+function killChild(child: ChildProcess): boolean {
   try {
-    killed = child.kill("SIGKILL");
+    return child.kill("SIGKILL");
   } catch {
-    killed = false;
-  }
-  if (killed) return;
-  try {
-    const killer = spawn(join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/F", "/T", "/PID", String(child.pid)], {
-      stdio: "ignore",
-      detached: true,
-      windowsHide: true,
-    });
-    killer.once("error", () => undefined);
-    killer.unref();
-  } catch {
-    // The launcher is already gone.
+    return false;
   }
 }
 
-function createWindowsJobBashOperations(helperPath: string): BashOperations {
-  return {
+function killWindowsTree(child: ChildProcess, shutdown = false): void {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+  const args = ["/F", "/T", "/PID", String(child.pid)];
+  const options = { stdio: "ignore", windowsHide: true, timeout: 2000 } as const;
+  try {
+    // taskkill needs the live shell PID. At service exit Node cannot wait for an async spawn.
+    if (shutdown) {
+      if (spawnSync(taskkill, args, options).status !== 0) killChild(child);
+      return;
+    }
+    const killer = spawn(taskkill, args, { ...options, detached: true });
+    killer.once("error", () => killChild(child));
+    killer.once("exit", (code) => { if (code !== 0) killChild(child); });
+    killer.unref();
+  } catch {
+    killChild(child);
+  }
+}
+
+function killProcessGroup(child: ChildProcess, platform: NodeJS.Platform): void {
+  if (!child.pid) return;
+  if (platform === "darwin") {
+    // Match pi: stop the shell before killing a pipeline can wake it to start the next command.
+    try { process.kill(-child.pid, "SIGSTOP"); } catch { /* Still attempt SIGKILL. */ }
+  }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    if (child.exitCode === null && child.signalCode === null) killChild(child);
+  }
+}
+
+// Share one process exit listener across all Sessions. The Job launcher monitors its own parent.
+const directChildren = new Map<ChildProcess, NodeJS.Platform>();
+function stopDirectChildren(): void {
+  for (const [child, platform] of directChildren) {
+    if (platform === "win32") killWindowsTree(child, true);
+    else killProcessGroup(child, platform);
+  }
+}
+
+function trackDirectChild(child: ChildProcess, platform: NodeJS.Platform): void {
+  if (!directChildren.size) process.once("exit", stopDirectChildren);
+  directChildren.set(child, platform);
+  child.once("exit", () => {
+    directChildren.delete(child);
+    if (!directChildren.size) process.off("exit", stopDirectChildren);
+    // Descendants can still hold the output pipes after their shell exits.
+    if (platform !== "win32") killProcessGroup(child, platform);
+  });
+}
+
+export async function createHostBashOperations(options: HostBashToolOptions = {}): Promise<(onSpawn: (child: ChildProcess) => void) => BashOperations> {
+  const platform = options.platform ?? process.platform;
+  const windows = platform === "win32";
+  let helperPath: string | undefined;
+  if (windows) {
+    try {
+      // Share the default setup (including a failed build) across Sessions. Keep overrides isolated.
+      helperPath = await (options.agentDir || options.cscPath ? ensureHelper(options) : (helperPromise ??= ensureHelper(options)));
+      if (!helperPath) logFallback("helper path unavailable");
+    } catch (error) {
+      logFallback(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return (onSpawn) => ({
     exec: async (command, cwd, { onData, signal, timeout, env }) => {
       const timeoutMs = resolveTimeoutMs(timeout);
       if (signal?.aborted) throw new Error("aborted");
@@ -583,80 +631,67 @@ function createWindowsJobBashOperations(helperPath: string): BashOperations {
       } catch {
         throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
       }
+      if (signal?.aborted) throw new Error("aborted");
       const transport = shellConfig.commandTransport ?? "argv";
-      const shellEnv = env ?? { ...process.env };
-      const shellArgs = transport === "argv" ? [...shellConfig.args, command] : [...shellConfig.args];
-      const launcherEnv: NodeJS.ProcessEnv = {
-        ...shellEnv,
-        ...(transport === "env" ? { [SHELL_COMMAND_ENV_VAR]: command } : {}),
-        ARKCODE_WIN_JOB_SHELL: shellConfig.shell,
-        ARKCODE_WIN_JOB_ARGS_B64: shellArgs.map((arg) => Buffer.from(arg, "utf8").toString("base64")).join(","),
-        ARKCODE_WIN_JOB_PARENT_PID: String(process.pid),
-      };
-      const child = spawn(helperPath, [], {
+      const shellArgs = transport === "argv" ? [...shellConfig.args, command] : shellConfig.args;
+      const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+      if (transport === "env") shellEnv[SHELL_COMMAND_ENV_VAR] = command;
+      if (helperPath) {
+        shellEnv.ARKCODE_WIN_JOB_SHELL = shellConfig.shell;
+        shellEnv.ARKCODE_WIN_JOB_ARGS_B64 = shellArgs.map((arg) => Buffer.from(arg, "utf8").toString("base64")).join(",");
+        shellEnv.ARKCODE_WIN_JOB_PARENT_PID = String(process.pid);
+      }
+      const child = spawn(helperPath ?? shellConfig.shell, helperPath ? [] : shellArgs, {
         cwd,
-        env: launcherEnv,
-        stdio: [transport === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
+        env: shellEnv,
+        detached: !windows,
+        stdio: "pipe",
         windowsHide: true,
       });
-      if (transport === "stdin") {
-        child.stdin?.on("error", () => undefined);
-        child.stdin?.end(command);
-      }
+      // A write can race with shell exit (EPIPE). Writers receive the error in their callback.
+      child.stdin?.on("error", () => undefined);
+      if (child.pid && !helperPath) trackDirectChild(child, platform);
+      const completion = waitForChildProcess(child);
       let timedOut = false;
       let timeoutHandle: NodeJS.Timeout | undefined;
-      const onAbort = () => killLauncherTree(child);
+      const terminate = () => {
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+        if (!windows) killProcessGroup(child, platform);
+        else if (!helperPath || !killChild(child)) killWindowsTree(child);
+      };
       try {
         if (timeoutMs !== undefined) {
           timeoutHandle = setTimeout(() => {
             timedOut = true;
-            killLauncherTree(child);
+            terminate();
           }, timeoutMs);
         }
         child.stdout?.on("data", onData);
         child.stderr?.on("data", onData);
-        if (signal) {
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
+        signal?.addEventListener("abort", terminate, { once: true });
+        if (child.pid) {
+          if (transport === "stdin") child.stdin?.end(command);
+          onSpawn(child);
         }
-        const exitCode = await waitForChildProcess(child);
+        const exitCode = await completion;
         if (signal?.aborted) throw new Error("aborted");
         const signalCode = child.signalCode;
         const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
         if (timedOut) throw new Error(`timeout:${timeout}`);
         return { exitCode: resolvedExitCode };
+      } catch (error) {
+        // A throwing spawn hook must not leave a running process or an unobserved rejection.
+        terminate();
+        await completion.catch(() => undefined);
+        throw error;
       } finally {
         if (timeoutHandle) clearTimeout(timeoutHandle);
-        if (signal) signal.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", terminate);
+        child.stdout?.off("data", onData);
+        child.stderr?.off("data", onData);
       }
     },
-  };
-}
-
-export async function createHostBashTools(cwd: string, options: HostBashToolOptions = {}): Promise<ToolDefinition[]> {
-  const platform = options.platform ?? process.platform;
-  if (platform !== "win32") {
-    logFallback(`platform ${platform}`);
-    return [];
-  }
-  try {
-    if (!helperPromise) {
-      helperPromise = ensureHelper({ ...options, platform });
-      // A rejected build promise stays cached so every Session falls back without rebuilding.
-      helperPromise.catch(() => undefined);
-    }
-    const helperPath = await helperPromise;
-    if (!helperPath) {
-      logFallback("helper path unavailable");
-      return [];
-    }
-    const definition = defineTool(createBashToolDefinition(cwd, { operations: createWindowsJobBashOperations(helperPath) }));
-    if (definition.name !== "bash") throw new Error(`Unexpected custom tool name: ${definition.name}`);
-    return [definition];
-  } catch (error) {
-    logFallback(error instanceof Error ? error.message : String(error));
-    return [];
-  }
+  });
 }
 
 export const windowsBashJobInternals = {

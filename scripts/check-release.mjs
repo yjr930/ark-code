@@ -13,7 +13,7 @@
  * extracted archive into a temporary prefix with the archive installer: install.ps1 on Windows and
  * install.sh on Unix. The installed `arkcode` wrapper runs `setup`, `start` and `status`, the smoke
  * checks the health response and `arkcode-ide version`, and the cleanup runs `arkcode stop`. The
- * temporary prefix, home and workspace are removed afterwards.
+ * cleanup then moves the temporary prefix, home and workspace to the workspace recycle directory.
  *
  * CLI (run from the app repository):
  *   node scripts/check-release.mjs --archive <file> [--component service|web]
@@ -21,13 +21,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, stat } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkDirectory, recycleWork } from "./feed-retention.mjs";
+
+const workspaceDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const exec = promisify(execFile);
 const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -191,7 +193,7 @@ function assertCommonManifest(manifest, component) {
 async function checkWeb(archive) {
   const match = webArchivePattern.exec(basename(archive));
   assert.ok(match, `The web archive name does not follow arkcode-web-<version>.tar.gz: ${basename(archive)}`);
-  const extracted = await mkdtemp(join(probeRoot(), "arkcode-web-check-"));
+  const extracted = await probeDirectory("web");
   try {
     await extractArchive(archive, extracted);
     await assertNoSymbolicLinks(extracted, "agent-web");
@@ -210,12 +212,17 @@ async function checkWeb(archive) {
     assert.ok(html.includes("assets/"), "index.html must reference the assets directory");
     console.log(`Release archive check passed: agent-web ${manifest.version}`);
   } finally {
-    await removeDirectory(extracted);
+    recycleProbe(extracted);
   }
 }
 
-function probeRoot() {
-  return process.env.RUNNER_TEMP || tmpdir();
+async function probeDirectory(component) {
+  if (process.env.RUNNER_TEMP) return mkdtemp(join(process.env.RUNNER_TEMP, `arkcode-${component}-check-`));
+  const now = new Date().toISOString();
+  const day = join(workspaceDirectory, ".onetime", now.slice(0, 10));
+  checkDirectory(workspaceDirectory, day);
+  await mkdir(day, { recursive: true });
+  return mkdtemp(join(day, `${now.slice(11, 19).replaceAll(":", "")}-${component}-check-`));
 }
 
 function freePort() {
@@ -289,11 +296,11 @@ function delay(milliseconds) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
 }
 
-async function removeDirectory(directory) {
+function recycleProbe(directory) {
   try {
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    recycleWork(workspaceDirectory, directory);
   } catch (error) {
-    console.warn(`Cannot remove the temporary directory ${directory}: ${error.message}`);
+    console.warn(`Cannot recycle the temporary directory ${directory}: ${error.message}`);
   }
 }
 
@@ -428,7 +435,7 @@ async function checkService(archive) {
   assert.equal(archivePlatform, process.platform, "The service archive platform must match the smoke host");
   assert.equal(archiveArchitecture, process.arch, "The service archive architecture must match the smoke host");
 
-  const temporary = await mkdtemp(join(probeRoot(), "arkcode-service-check-"));
+  const temporary = await probeDirectory("service");
   const extracted = join(temporary, "payload");
   const prefix = join(temporary, "prefix");
   const binDirectory = join(temporary, "bin");
@@ -540,7 +547,7 @@ async function checkService(archive) {
       () => null,
       (error) => error,
     );
-    await removeDirectory(temporary);
+    recycleProbe(temporary);
   }
   if (primaryError) throw primaryError;
   if (cleanupError) throw cleanupError;

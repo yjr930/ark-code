@@ -22,10 +22,11 @@
  * `npm run release:prepare` and `npm run release:publish`.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { checkDirectory, packagePaths, publishFiles, readFeedIndex, withPackageWork } from './feed-retention.mjs';
 import {
     atomicJson,
     compareVersions,
@@ -408,8 +409,27 @@ function buildIdeManifest(version, triple) {
     };
 }
 
-function ideVersionsRoot(appRoot) {
-    return basename(appRoot).toLowerCase() === 'app' ? join(dirname(appRoot), 'versions') : join(appRoot, 'versions');
+/** Stable builds leave roles unchanged. Only prerelease packaging requires the latest role. */
+export function latestIdeDirectory(workspace, version) {
+    const state = join(workspace, 'release', 'state');
+    checkDirectory(workspace, state);
+    const indexPath = join(state, 'index.json');
+    if (!lstatSync(indexPath).isFile()) throw new Error(`Invalid IDE version index: ${indexPath}`);
+    const index = JSON.parse(readFileSync(indexPath, 'utf8'));
+    const paths = packagePaths(workspace, 'ide', version);
+    const latest = index?.roles?.latest;
+    if (paths.channel === 'prerelease' && latest !== version) {
+        throw new Error(`The latest IDE snapshot is ${latest}. Build the ${version} snapshot before releasing the IDE.`);
+    }
+    const entries = Array.isArray(index.versions) ? index.versions.filter(entry => entry?.name === version) : [];
+    const path = entries[0]?.path;
+    const expected = join(paths.directory, version);
+    if (entries.length !== 1 || typeof path !== 'string' || !isAbsolute(path)
+        || path.split(/[\\/]/).includes('..') || relative(expected, path) !== '') {
+        throw new Error(`Invalid IDE snapshot path for ${version} in ${indexPath}`);
+    }
+    if (!checkDirectory(workspace, path)) throw new Error(`Missing IDE snapshot: ${path}`);
+    return resolve(path);
 }
 
 async function prepareReleaseSource({ appRoot, spec, component, from, build, version, triple }) {
@@ -424,7 +444,7 @@ async function prepareReleaseSource({ appRoot, spec, component, from, build, ver
         checkPayloadFiles(spec.component, directory, true);
         return { directory, manifest, built: false };
     }
-    if (typeof build !== 'function') {
+    if (spec.buildScript && typeof build !== 'function') {
         throw new Error('release needs a build callback when --from is not provided.');
     }
     if (spec.component === 'agent-service') {
@@ -454,23 +474,7 @@ async function prepareReleaseSource({ appRoot, spec, component, from, build, ver
         }
         return { directory, manifest, built: true };
     }
-    const versionsRoot = ideVersionsRoot(appRoot);
-    const indexPath = join(versionsRoot, 'index.json');
-    let index;
-    try {
-        index = JSON.parse(await readFile(indexPath, 'utf8'));
-    } catch (error) {
-        throw new Error(`Cannot read the IDE version index ${indexPath}: ${error.message}`);
-    }
-    const latest = index?.roles?.latest;
-    if (typeof latest !== 'string' || latest.length === 0) {
-        throw new Error(`The IDE version index ${indexPath} has no latest role. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component ide to build a snapshot.`);
-    }
-    if (latest !== version) {
-        throw new Error(`The latest IDE snapshot is ${latest}, and the coordinated version is ${version}. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component ide to build the ${version} snapshot.`);
-    }
-    const directory = join(versionsRoot, latest);
-    requireDirectory(directory, 'IDE snapshot');
+    const directory = latestIdeDirectory(dirname(resolve(appRoot)), version);
     checkPayloadFiles(spec.component, directory, true);
     const manifest = await readReleaseManifest(directory, manifestExpectation(spec, version, triple));
     return { directory, manifest, built: false };
@@ -482,7 +486,27 @@ function isInside(root, candidate) {
     return path === '' || (!path.startsWith('..') && !isAbsolute(path));
 }
 
-function copyPayload(source, target) {
+// Launcher snapshots share app/node_modules and link enabled plugins by directory name.
+// Allow these specific junctions when copying a validated IDE snapshot, including npm workspace
+// links inside the shared dependency tree. Explicit --from payloads keep their in-tree policy.
+export function copyIdeSnapshot(source, target, appRoot) {
+    const checkout = realpathSync(appRoot);
+    const modules = join(checkout, 'node_modules');
+    const shared = join(source, 'node_modules');
+    const linkedModules = isLinkedDirectory(shared) && relative(modules, realpathSync(shared)) === '';
+    copyPayload(source, target, (path, real) => {
+        const [group, name] = relative(source, path).split(sep);
+        if (group === 'node_modules' && linkedModules) {
+            return isInside(modules, real) || (name && isInside(join(checkout, 'packages'), real));
+        }
+        if ((group === 'plugins-enabled' || group === 'plugins') && name) {
+            return isInside(join(checkout, 'plugins', name), real);
+        }
+        return false;
+    });
+}
+
+function copyPayload(source, target, allowExternal = null) {
     const root = realpathSync(source);
     mkdirSync(target, { recursive: true });
     cpSync(source, target, {
@@ -510,7 +534,7 @@ function copyPayload(source, target) {
                 } catch (error) {
                     throw new Error(`Cannot resolve the symlink ${path}: ${error.message}`);
                 }
-                if (!isInside(root, real)) {
+                if (!isInside(root, real) && !allowExternal?.(path, real)) {
                     throw new Error(`Refusing to archive ${path}: it links outside the payload (${real}).`);
                 }
                 if (real === root || root.startsWith(`${real}${sep}`)) {
@@ -573,22 +597,6 @@ function stageServiceSkills(appRoot, component, stage) {
     copyPayload(source, join(stage, 'skills'));
 }
 
-function moveStageToRecycle(stage, appRoot) {
-    if (!existsSync(stage)) {
-        return null;
-    }
-    const workspaceRoot = basename(appRoot).toLowerCase() === 'app' ? dirname(appRoot) : appRoot;
-    const recycleRoot = join(workspaceRoot, '.recycle_bin');
-    try {
-        mkdirSync(recycleRoot, { recursive: true });
-        const target = join(recycleRoot, `release-stage-${basename(stage)}`);
-        renameSync(stage, target);
-        return target;
-    } catch {
-        return null;
-    }
-}
-
 function archiveNameFor(spec, version, triple) {
     const extension = process.platform === 'win32' ? '.zip' : '.tar.gz';
     if (spec.platformArchive) {
@@ -597,97 +605,56 @@ function archiveNameFor(spec, version, triple) {
     return `${spec.archivePrefix}-${version}${extension}`;
 }
 
-async function mergeFeedIndex(feed, component, version) {
-    // One feed index lists every component. The service and web readers ignore the ide entry and
-    // the desktop launcher reads it; the release stays a single, coordinated feed.
-    const directory = feed;
-    const indexPath = join(directory, 'index.json');
-    let index = { schemaVersion: 1, components: {} };
-    if (existsSync(indexPath)) {
-        try {
-            index = JSON.parse(await readFile(indexPath, 'utf8'));
-        } catch (error) {
-            throw new Error(`Cannot read the feed index ${indexPath}: ${error.message}`);
-        }
-        if (index?.schemaVersion !== 1) {
-            throw new Error(`The feed index ${indexPath} schemaVersion must be 1, and got ${JSON.stringify(index?.schemaVersion)}.`);
-        }
-        if (!index.components || typeof index.components !== 'object' || Array.isArray(index.components)) {
-            throw new Error(`The feed index ${indexPath} components must be an object.`);
-        }
-    }
-    const versions = Array.isArray(index.components[component]) ? index.components[component].slice() : [];
-    for (const entry of versions) {
-        validateVersion(entry);
-    }
-    if (!versions.includes(version)) {
-        versions.push(version);
-    }
-    versions.sort(compareVersions);
-    index.components[component] = versions;
-    await mkdir(directory, { recursive: true });
-    await atomicJson(indexPath, index);
-    return indexPath;
-}
-
-async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest, feed, triple, direct = false }) {
+async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest, feed, triple, direct, work, managed }) {
     const artifactDirectory = join(feed, spec.directory, version);
-    const stage = join(feed, '.staging', `${spec.directory}-${version}-${process.pid}-${Date.now()}`);
-    const archive = join(artifactDirectory, archiveNameFor(spec, version, triple));
-    const tempArchive = join(artifactDirectory, `.tmp-${process.pid}-${Date.now()}-${basename(archive)}`);
+    if (managed) checkDirectory(dirname(resolve(appRoot)), artifactDirectory);
+    const index = join(feed, 'index.json');
+    const stage = join(work, 'payload');
+    const name = archiveNameFor(spec, version, triple);
+    const archive = join(artifactDirectory, name);
+    const tempArchive = join(work, name);
     const skillsSource = join(appRoot, 'skills');
     const needsStagedSkills = spec.component === 'agent-service'
         && !existsSync(join(sourceDirectory, 'skills'))
         && existsSync(skillsSource)
         && statSync(skillsSource).isDirectory();
     const useDirect = direct && !needsStagedSkills;
-    try {
-        const sourceRoot = realpathSync(sourceDirectory);
-        const feedPath = existsSync(feed) ? realpathSync(feed) : resolve(feed);
-        if (isInside(sourceRoot, feedPath)) {
-            throw new Error(`The release feed ${feed} must be outside the release directory ${sourceDirectory}.`);
-        }
-        let payloadDirectory;
-        if (useDirect) {
-            await readReleaseManifest(sourceRoot, manifestExpectation(spec, version, triple));
-            checkPayloadFiles(spec.component, sourceRoot, true);
-            validatePayloadLinks(sourceRoot);
-            payloadDirectory = sourceRoot;
-        } else {
-            mkdirSync(stage, { recursive: true });
-            copyPayload(sourceDirectory, stage);
-            stageServiceSkills(appRoot, spec.component, stage);
-            await writeManifest(stage, manifest);
-            validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
-            checkPayloadFiles(spec.component, stage, true);
-            payloadDirectory = stage;
-        }
-        mkdirSync(artifactDirectory, { recursive: true });
-        await archiveDirectory(payloadDirectory, tempArchive, useDirect ? { members: archiveMembers(payloadDirectory) } : {});
-        renameSync(tempArchive, archive);
-        const hash = await sha256File(archive);
-        const sums = await writeSha256Sums(artifactDirectory, [archive]);
-        const index = await mergeFeedIndex(feed, spec.component, version);
-        return {
-            artifactDirectory,
-            archive,
-            size: statSync(archive).size,
-            sha256: hash,
-            sums: sums.path,
-            index
-        };
-    } finally {
-        if (existsSync(tempArchive)) {
-            rmSync(tempArchive, { force: true });
-        }
-        moveStageToRecycle(stage, appRoot);
+    const sourceRoot = realpathSync(sourceDirectory);
+    const feedPath = existsSync(feed) ? realpathSync(feed) : resolve(feed);
+    if (isInside(sourceRoot, feedPath)) {
+        throw new Error(`The release feed ${feed} must be outside the release directory ${sourceDirectory}.`);
     }
+    let payloadDirectory;
+    if (useDirect) {
+        await readReleaseManifest(sourceRoot, manifestExpectation(spec, version, triple));
+        checkPayloadFiles(spec.component, sourceRoot, true);
+        validatePayloadLinks(sourceRoot);
+        payloadDirectory = sourceRoot;
+    } else {
+        mkdirSync(stage, { recursive: true });
+        if (spec.component === 'ide') copyIdeSnapshot(sourceDirectory, stage, appRoot);
+        else copyPayload(sourceDirectory, stage);
+        stageServiceSkills(appRoot, spec.component, stage);
+        await writeManifest(stage, manifest);
+        validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
+        checkPayloadFiles(spec.component, stage, true);
+        payloadDirectory = stage;
+    }
+    await archiveDirectory(payloadDirectory, tempArchive, useDirect ? { members: archiveMembers(payloadDirectory) } : {});
+    const sums = await writeSha256Sums(work, [tempArchive]);
+    const size = statSync(tempArchive).size;
+    const value = readFeedIndex(index);
+    const versions = value.components[spec.component] ??= [];
+    if (!versions.includes(version)) versions.push(version);
+    versions.sort(compareVersions);
+    const sumsPath = join(artifactDirectory, 'SHA256SUMS');
+    publishFiles(work, [[tempArchive, archive], [sums.path, sumsPath]], { path: index, value });
+    return { artifactDirectory, archive, size, sha256: sums.entries[0].hash, sums: sumsPath, index };
 }
 
 /**
  * Builds one component artifact, writes SHA256SUMS and merges the local feed index.
- * The version comes from the agent-service and agents-web package.json files, which must carry the
- * same version; the root IDE package version stays out of the comparison. Prerelease versions such
+ * The service and web versions must match. The IDE uses app/package.json. Prerelease versions such
  * as 0.5.0-dev.1 are accepted, because stability belongs to the formal release process.
  * The function writes local artifacts alone: a formal agent release runs through
  * `npm run release:prepare` and `npm run release:publish`.
@@ -706,31 +673,31 @@ export async function releaseComponent(options) {
     if (publish) {
         throw new Error('releaseComponent writes local artifacts alone. Run npm run release:prepare and then npm run release:publish for a formal agent release.');
     }
-    const releaseFeed = feed ? resolve(feed) : resolve(appRoot, '..', 'data', 'releases');
     const triple = platformTriple();
     const versions = await readVersionsForRelease(appRoot);
-    const version = coordinatedVersion(versions);
-    const prepared = await prepareReleaseSource({ appRoot, spec, component, from, build, version, triple });
-    const artifact = await writeArtifact({
-        appRoot,
-        spec,
-        version,
-        sourceDirectory: prepared.directory,
-        manifest: prepared.manifest,
-        feed: releaseFeed,
-        triple,
-        direct: Boolean(from)
+    const version = component === 'ide' ? versions.ide : coordinatedVersion(versions);
+    const paths = packagePaths(dirname(resolve(appRoot)), component, version);
+    const releaseFeed = feed ? resolve(feed) : paths.feed;
+    return withPackageWork(paths, 'feed', releaseFeed, async (work, managed) => {
+        const prepared = await prepareReleaseSource({ appRoot, spec, component, from, build, version, triple });
+        const artifact = await writeArtifact({
+            appRoot, spec, version, triple, work, managed,
+            sourceDirectory: prepared.directory,
+            manifest: prepared.manifest,
+            feed: releaseFeed,
+            direct: Boolean(from)
+        });
+        return {
+            component: spec.component,
+            version,
+            source: prepared.directory,
+            built: prepared.built,
+            ...artifact,
+            tag: `${spec.tagPrefix}${version}`,
+            title: `${spec.display} ${version}`,
+            notes: notes ?? `Ark Code ${spec.display} ${version}`
+        };
     });
-    return {
-        component: spec.component,
-        version,
-        source: prepared.directory,
-        built: prepared.built,
-        ...artifact,
-        tag: `${spec.tagPrefix}${version}`,
-        title: `${spec.display} ${version}`,
-        notes: notes ?? `Ark Code ${spec.display} ${version}`
-    };
 }
 
 // ---------------------------------------------------------------------------------------------

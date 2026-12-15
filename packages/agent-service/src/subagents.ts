@@ -38,7 +38,7 @@ async function applyDelegation(session: AgentSession, target: DelegationTarget):
   if (session.model?.provider !== target.model.provider || session.model?.id !== target.model.id) await session.setModel(target.model);
   if (session.thinkingLevel !== target.thinkingLevel) session.setThinkingLevel(target.thinkingLevel);
 }
-interface TaskControl { controller: AbortController; session?: AgentSession; pending?: { text: string }; done: Promise<void>; finish: () => void }
+interface TaskControl { controller: AbortController; session?: AgentSession; round?: Promise<void>; pending?: { text: string }; done: Promise<void>; finish: () => void }
 interface SlotWaiter { parent: string; signal: AbortSignal; resolve: (release: () => void) => void; reject: (reason: unknown) => void; abort: () => void }
 
 class SubagentSlots {
@@ -89,7 +89,7 @@ export class SubagentService {
   private readonly detached = new Map<string, "armed" | "delivered" | "cancelled">();
   private closing = false;
 
-  constructor(private readonly reader: SessionReader, private readonly createSession: (workspace: WorkspaceDefinition, manager: SessionManager, configuration: SubagentConfiguration) => Promise<AgentSession>, private readonly onChange: (workspace: WorkspaceDefinition, run: SubagentRun) => void, private readonly openSession: (workspace: WorkspaceDefinition, sessionId: string) => Promise<AgentSession>, private readonly resolveDelegation: (workspace: WorkspaceDefinition, parent: AgentSession, tierNames: Array<string | undefined>) => Promise<DelegationTarget[]>, limits = { global: 8, parent: 4 }) {
+  constructor(private readonly reader: SessionReader, private readonly createSession: (workspace: WorkspaceDefinition, manager: SessionManager, configuration: SubagentConfiguration) => Promise<AgentSession>, private readonly onChange: (workspace: WorkspaceDefinition, run: SubagentRun) => void, private readonly openSession: (workspace: WorkspaceDefinition, sessionId: string) => Promise<AgentSession>, private readonly resolveDelegation: (workspace: WorkspaceDefinition, parent: AgentSession, tierNames: Array<string | undefined>) => Promise<DelegationTarget[]>, limits = { global: 8, parent: 4 }, private readonly onRoundEnd?: (workspace: WorkspaceDefinition, session: AgentSession) => Promise<void>) {
     this.slots = new SubagentSlots(limits.global, limits.parent);
   }
 
@@ -267,7 +267,10 @@ export class SubagentService {
       if (source.task.state !== "running" || !control?.session) { results.push({ sessionId, status: "rejected", reason: "finished" }); continue; }
       if (mode === "interrupt") {
         control.pending = { text };
+        // Wait for this round's cleanup, even if the child starts the next prompt before abort returns.
+        const round = control.round;
         await control.session.abort();
+        await round?.catch(() => undefined);
         const current = this.controls.get(this.key(workspace, sessionId))?.control;
         results.push(current === control && source.task.state === "running" ? { sessionId, status: "interrupted" } : { sessionId, status: "rejected", reason: "finished" });
         continue;
@@ -340,10 +343,17 @@ export class SubagentService {
       let prompt = `[Delegated task]\n${task.task}\n\n[Expected result]\n${task.expectedResult}${referenceInstructions}`;
       const totals: SubagentUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
       while (true) {
+        signal.throwIfAborted();
         const beforeUsage = session.getSessionStats();
         const previousEntries = new Set(session.sessionManager.getEntries().map((entry) => entry.id));
         usage = totals;
-        await session.prompt(prompt, { images, expandPromptTemplates: false });
+        // A child owns its jobs through the entire prompt, including tool calls and automatic retries.
+        // Finish cleanup before publishing a result or accepting the next round on this Session.
+        control.round = session.prompt(prompt, { images, expandPromptTemplates: false }).finally(async () => {
+          try { await this.onRoundEnd?.(workspace, session); }
+          catch (error) { console.warn("[subagent] Round cleanup failed", error); }
+        });
+        await control.round;
         await lastProgress;
         const stats = session.getSessionStats();
         totals.input += stats.tokens.input - beforeUsage.tokens.input;
