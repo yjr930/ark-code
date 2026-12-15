@@ -805,12 +805,12 @@
 
 /*
  * A subagent task row is one button: the whole row opens the child Session, so the row never expands.
- * The bordered surface and the two-line height match the disclosure rows of the other tool calls.
+ * The bordered surface matches the disclosure rows of the other tool calls. The 40px height gives two text lines of the subagent task card.
  */
 .arkcode-agents-subagent-task {
     width: 100%;
     min-width: 0;
-    min-height: calc(var(--arkcode-agents-row-list) * 2);
+    min-height: 40px;
     padding: 0 var(--arkcode-agents-space-md) 0 5px;
     display: flex;
     align-items: center;
@@ -837,7 +837,7 @@
 .arkcode-agents-subagent-task .arkcode-agents-tool-title { min-width: 0; flex: 1; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; font-family: var(--arkcode-agents-mono-family); font-size: var(--arkcode-agents-font-dense); }
 .arkcode-agents-subagent-task .arkcode-agents-tool-status { flex: none; margin-left: auto; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-dense); }
 
-.arkcode-agents-tool-content { max-height: 520px; border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); overflow: auto; }
+.arkcode-agents-tool-content { border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); }
 .arkcode-agents-tool-content > .arkcode-agents-source-links { padding: var(--arkcode-agents-space-md) var(--arkcode-agents-card-padx); border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }
 .arkcode-agents-tool-content section { padding: var(--arkcode-agents-card-pady) var(--arkcode-agents-card-padx); }
 .arkcode-agents-tool-content section + section { border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }

@@ -12,11 +12,18 @@ export interface MarkdownBlock {
     source: string;
 }
 
+export type MarkdownEditKind = 'block' | 'list-item' | 'table-row' | 'table-cell';
+
 export interface ActiveMarkdownEdit {
     id: string;
+    kind: MarkdownEditKind;
     from: number;
     to: number;
     source: string;
+    /** Start offset of the parsed element that hosts the editor, stable while typing inside the range. */
+    anchorFrom: number;
+    /** Name shown in the editor toolbar. */
+    label: string;
 }
 
 const markdownParser = unified()
@@ -41,7 +48,7 @@ export function parseMarkdownBlocks(source: string, activeEdit?: ActiveMarkdownE
         }];
     });
 
-    if (activeEdit) {
+    if (activeEdit && activeEdit.kind === 'block') {
         const containingIndex = blocks.findIndex(block => block.from <= activeEdit.from && block.to >= activeEdit.from);
         const followingIndex = blocks.findIndex(block => block.from >= activeEdit.from && block.from <= activeEdit.to);
         const activeIndex = containingIndex >= 0 ? containingIndex : followingIndex;

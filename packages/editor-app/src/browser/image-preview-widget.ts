@@ -1,6 +1,7 @@
 import { Disposable, URI } from '@theia/core/lib/common';
-import { BaseWidget, Endpoint, Navigatable } from '@theia/core/lib/browser';
+import { BaseWidget, Navigatable } from '@theia/core/lib/browser';
 import { Message } from '@theia/core/shared/@lumino/messaging';
+import { imageEndpointUrl } from './image-preview-url';
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 32;
@@ -34,7 +35,7 @@ export class ImagePreviewWidget extends BaseWidget implements Navigatable {
         this.id = `arkcode-image-preview:${uri.toString()}`;
         this.addClass('arkcode-image-preview');
         this.node.tabIndex = 0;
-        this.imageUrl = buildImageUrl(uri);
+        this.imageUrl = imageEndpointUrl(uri);
 
         this.viewport = document.createElement('div');
         this.viewport.className = 'arkcode-image-preview-viewport';
@@ -305,11 +306,4 @@ export class ImagePreviewWidget extends BaseWidget implements Navigatable {
             this.image.removeAttribute('src');
         }
     }
-}
-
-function buildImageUrl(uri: URI): string {
-    const endpoint = new Endpoint();
-    const url = new URL('/arkcode-image', `${endpoint.origin}/`);
-    url.searchParams.set('uri', uri.toString());
-    return url.toString();
 }

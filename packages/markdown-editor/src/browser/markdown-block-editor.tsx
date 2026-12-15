@@ -14,6 +14,7 @@ export interface MarkdownBlockEditorCache {
 export interface MarkdownBlockEditorProps {
     editId: string;
     source: string;
+    label?: string;
     readOnly: boolean;
     stateCache: MarkdownBlockEditorCache;
     onChange(source: string): void;
@@ -187,7 +188,7 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
     return (
         <div className='arkcode-markdown-source-editor' onClick={event => event.stopPropagation()}>
             <div className='arkcode-markdown-source-toolbar'>
-                <span>Markdown source</span>
+                <span>{props.label || 'Markdown source'}</span>
                 <span className='arkcode-markdown-source-hint'>{isOSX ? '⌘Enter' : 'Ctrl+Enter'} to close</span>
                 <button type='button' className='theia-button secondary arkcode-markdown-icon-button' title='Close source editor' onClick={props.onClose}>
                     <span className='codicon codicon-chevron-up' />

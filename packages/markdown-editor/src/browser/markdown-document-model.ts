@@ -1,6 +1,6 @@
 import { Disposable, Emitter, Event, Resource } from '@theia/core/lib/common';
 import { Saveable } from '@theia/core/lib/browser';
-import { ActiveMarkdownEdit, MarkdownBlock, parseMarkdownBlocks } from './markdown-parser';
+import { ActiveMarkdownEdit, MarkdownBlock, MarkdownEditKind, parseMarkdownBlocks } from './markdown-parser';
 
 export class MarkdownDocumentModel implements Saveable, Disposable {
     protected sourceValue = '';
@@ -69,9 +69,12 @@ export class MarkdownDocumentModel implements Saveable, Disposable {
         }
         this.activeEditValue = {
             id: block.id,
+            kind: 'block',
             from: block.from,
             to: block.to,
-            source: block.source
+            source: block.source,
+            anchorFrom: block.from,
+            label: 'Markdown source'
         };
         this.onDidChangeEmitter.fire();
     }
@@ -82,9 +85,32 @@ export class MarkdownDocumentModel implements Saveable, Disposable {
         }
         this.activeEditValue = {
             id: 'markdown-block:empty',
+            kind: 'block',
             from: 0,
             to: 0,
-            source: ''
+            source: '',
+            anchorFrom: 0,
+            label: 'Markdown source'
+        };
+        this.onDidChangeEmitter.fire();
+    }
+
+    activateEntry(kind: Exclude<MarkdownEditKind, 'block'>, range: { from: number; to: number; anchorFrom: number }): void {
+        if (range.from < 0 || range.to < range.from || range.to > this.sourceValue.length) {
+            return;
+        }
+        if (this.activeEditValue?.kind === kind && this.activeEditValue.anchorFrom === range.anchorFrom) {
+            return;
+        }
+        const label = kind === 'list-item' ? 'List item source' : kind === 'table-row' ? 'Table row source' : 'Table cell source';
+        this.activeEditValue = {
+            id: `markdown-${kind}:${range.anchorFrom}:${range.from}`,
+            kind,
+            from: range.from,
+            to: range.to,
+            source: this.sourceValue.slice(range.from, range.to),
+            anchorFrom: range.anchorFrom,
+            label
         };
         this.onDidChangeEmitter.fire();
     }

@@ -6,6 +6,7 @@ import { ContainerModule } from '@theia/core/shared/inversify';
 import { TabIconActionContribution } from '@arkcode/editor-app/lib/browser/tab-icon-action';
 import { TabBarToolbarItemFilter } from '@arkcode/editor-app/lib/browser/ark-tab-bar-toolbar-registry';
 import { MarkdownEditorOpenHandler } from './markdown-editor-open-handler';
+import { MarkdownFindContribution } from './markdown-find-contribution';
 import { MarkdownEditorWidgetFactory } from './markdown-editor-widget-factory';
 import { MarkdownSwitchContribution } from './markdown-switch-contribution';
 import { MarkdownTabIconAction } from './markdown-tab-icon-action';
@@ -30,4 +31,7 @@ export default new ContainerModule(bind => {
     bind(TabBarToolbarContribution).toService(MarkdownSwitchContribution);
     bind(TabBarToolbarItemFilter).toService(MarkdownSwitchContribution);
     bind(FrontendApplicationContribution).toService(MarkdownSwitchContribution);
+
+    bind(MarkdownFindContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(MarkdownFindContribution);
 });
