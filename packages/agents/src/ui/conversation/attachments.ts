@@ -1,10 +1,7 @@
 import type { PromptAttachment } from '../../common/agents-api';
 import { bytesToBase64 } from './base64';
 
-export const MAX_ATTACHMENTS = 8;
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-export const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
 export interface PendingAttachment {
     id: string;
@@ -48,19 +45,6 @@ export interface AttachmentsResult {
 /** Validate and append files; rejected batches return the previous list plus a message. */
 export function appendAttachments(current: readonly PendingAttachment[], files: readonly File[]): AttachmentsResult {
     if (files.length === 0) return { attachments: [...current] };
-    if (current.length + files.length > MAX_ATTACHMENTS) {
-        return { attachments: [...current], error: `Attach no more than ${MAX_ATTACHMENTS} files at once.` };
-    }
-    if (files.some(file => file.size > MAX_ATTACHMENT_BYTES)) {
-        return { attachments: [...current], error: 'Each attachment must be 10 MB or smaller.' };
-    }
-    const total = [...current.map(attachment => attachment.size), ...files.map(file => file.size)].reduce((sum, size) => sum + size, 0);
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-        return { attachments: [...current], error: 'Attachments exceed the 20 MB message limit.' };
-    }
-    if (files.some(file => file.type.startsWith('image/') && !isSupportedImage(file.type))) {
-        return { attachments: [...current], error: 'Use PNG, JPEG, GIF, or WebP images.' };
-    }
     const added = files.map(file => {
         attachmentSequence += 1;
         const mimeType = file.type || 'application/octet-stream';

@@ -492,7 +492,7 @@ src/web/platform.ts                  浏览器平台服务
 
 - 输入：Enter 发送、Shift+Enter 换行、输入法合成期忽略回车。
 - 布局：composer 与 transcript 共用同一个内容列，宽度取两侧 `--arkcode-agents-gutter` 留白后的剩余宽度（内容列上限 1180px），与上方消息列左右对齐。
-- 附件：最多 8 个，单个 10 MB，总量 20 MB，图片限 PNG、JPEG、GIF、WebP；提交时转 base64 传给 `prompt`。
+- 附件：无数量限制、无大小限制、无类型限制，提交时转 base64 传给 `prompt`。
 - 建议面板：`/` 触发 skills 与 extensions 命令，`$` 触发 MCP server 与工具，`@` 触发工作区文件补全。
 - 模型与 thinking：下拉选择后调用 `setModel` 与 `setThinkingLevel`。
 - 队列：展示 steering 与 followUp，支持上移、下移、切换模式、合并 followUp、取回为草稿。

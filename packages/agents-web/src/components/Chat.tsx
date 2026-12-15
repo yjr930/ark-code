@@ -46,8 +46,6 @@ interface ToolApprovalUi {
 
 const ToolApprovalUiContext = createContext<ToolApprovalUi | undefined>(undefined);
 
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const SUPPORTED_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** After this many failed connects the header status turns into an error state and a notice names the unreachable service. */
 const connectFailureNoticeLimit = 3;
@@ -1046,10 +1044,6 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   function addFiles(files: FileList | File[] | null) {
     if (!files) return;
     const nextFiles = Array.from(files);
-    if (attachments.length + nextFiles.length > 8) { setStatus("Attach no more than 8 files at once"); return; }
-    if (nextFiles.some((file) => file.size > MAX_ATTACHMENT_BYTES)) { setStatus("Each attachment must be 10 MB or smaller"); return; }
-    if ([...attachments.map((item) => item.file), ...nextFiles].reduce((total, file) => total + file.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) { setStatus("Attachments exceed the 20 MB message limit"); return; }
-    if (nextFiles.some((file) => file.type.startsWith("image/") && !SUPPORTED_IMAGES.has(file.type))) { setStatus("Use PNG, JPEG, GIF, or WebP images"); return; }
     setAttachments((current) => [...current, ...nextFiles.map((file) => ({ id: crypto.randomUUID(), file, preview: SUPPORTED_IMAGES.has(file.type) ? URL.createObjectURL(file) : undefined }))]);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }

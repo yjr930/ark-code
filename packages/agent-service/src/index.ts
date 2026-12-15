@@ -132,7 +132,8 @@ function contentDispositionFilename(name: string): string {
 }
 
 await app.register(cookie);
-await app.register(websocket, { options: { maxPayload: 28 * 1024 * 1024 } });
+// maxPayload 0 disables the websocket message size limit, so large base64 attachments fit in one prompt frame.
+await app.register(websocket, { options: { maxPayload: 0 } });
 
 const sseSubscribers = new Set<ServerResponse>();
 function broadcast(event: string, data: unknown): void {

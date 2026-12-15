@@ -307,7 +307,6 @@ export class SubagentService {
         }
       }
       signal.throwIfAborted();
-      if (images.length > 8 || images.reduce((total, image) => total + Buffer.byteLength(image.data, "base64"), 0) > 20 * 1024 * 1024) throw new Error("Referenced images exceed the 8-image or 20 MB delegation limit");
       let session = control.session;
       if (!session) {
         const manager = SessionManager.create(workspace.path, await ensureWorkspaceState(workspace), { id: task.sessionId });

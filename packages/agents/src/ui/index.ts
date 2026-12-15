@@ -31,7 +31,7 @@ export { QuestionCard, type QuestionCardProps } from './conversation/question-ca
 export { SubagentBadge, SubagentList, subagentCounts, subagentListItems, type SubagentBadgeProps, type SubagentListItem, type SubagentListProps } from './conversation/subagent-badge';
 export { ComposerQueue, type ComposerQueueProps } from './conversation/composer-queue';
 export { Markdown, looksLikeFilePath, parseSessionLink, sessionLinkFor, type MarkdownProps, type ParsedSessionLink } from './conversation/markdown';
-export { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, SUPPORTED_IMAGE_TYPES, type PendingAttachment } from './conversation/attachments';
+export { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, type PendingAttachment } from './conversation/attachments';
 export { buildConversationSegments, buildToolCallGroups, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation/conversation-segments';
 export { SessionList, sessionDisplayTitle, type SessionListProps } from './session-list';
 export { AgentsDialog, AgentsNameDialog, type AgentsDialogProps, type AgentsNameDialogProps } from './dialog';
