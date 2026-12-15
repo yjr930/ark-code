@@ -1,4 +1,6 @@
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
+import { open, OpenerService } from '@theia/core/lib/browser';
+import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { StorageService } from '@theia/core/lib/browser/storage-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { inject, injectable } from '@theia/core/shared/inversify';
@@ -7,7 +9,7 @@ import { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentsFrame } from '../common/agents-api';
 import { TerminalPage } from '../ui/terminal/terminal-page';
 import { AgentsConnection } from './agents-connection';
-import { agentsStorageAdapter, AgentsService } from './agents-platform';
+import { agentsStorageAdapter, AgentsService, toFileUri } from './agents-platform';
 
 /**
  * Desktop entry of the Terminal app.
@@ -39,6 +41,12 @@ export class TerminalApp implements AppContribution {
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService;
 
+    @inject(ClipboardService)
+    protected readonly clipboardService: ClipboardService;
+
+    @inject(OpenerService)
+    protected readonly openerService: OpenerService;
+
     render(): React.ReactNode {
         return <TerminalShell
             service={this.service}
@@ -46,6 +54,8 @@ export class TerminalApp implements AppContribution {
             themeService={this.themeService}
             storageService={this.storageService}
             workspaceService={this.workspaceService}
+            clipboardService={this.clipboardService}
+            openerService={this.openerService}
         />;
     }
 }
@@ -56,6 +66,8 @@ interface TerminalShellProps {
     themeService: ThemeService;
     storageService: StorageService;
     workspaceService: WorkspaceService;
+    clipboardService: ClipboardService;
+    openerService: OpenerService;
 }
 
 function currentTheme(themeService: ThemeService): 'light' | 'dark' {
@@ -69,6 +81,34 @@ function TerminalShell(props: TerminalShellProps): React.ReactElement {
         (listener: (frame: AgentsFrame) => void) => props.connection.listen(listener),
         [props.connection]
     );
+    const readClipboard = React.useCallback(async (): Promise<string> => {
+        const text = await props.clipboardService.readText();
+        if (text) {
+            return text;
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+            try {
+                return await navigator.clipboard.readText();
+            } catch {
+                return text;
+            }
+        }
+        return text;
+    }, [props.clipboardService]);
+    const writeClipboard = React.useCallback(async (text: string): Promise<void> => {
+        try {
+            await props.clipboardService.writeText(text);
+        } catch (reason) {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+            throw reason;
+        }
+    }, [props.clipboardService]);
+    const openFile = React.useCallback(async (path: string): Promise<void> => {
+        await open(props.openerService, toFileUri(path));
+    }, [props.openerService]);
 
     React.useEffect(() => {
         const disposable = props.themeService.onDidColorThemeChange(() => setTheme(currentTheme(props.themeService)));
@@ -98,5 +138,8 @@ function TerminalShell(props: TerminalShellProps): React.ReactElement {
         subscribeFrame={subscribeFrame}
         theme={theme}
         storage={storage}
+        readClipboard={readClipboard}
+        writeClipboard={writeClipboard}
+        openFile={openFile}
     />;
 }

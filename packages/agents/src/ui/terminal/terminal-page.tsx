@@ -3,9 +3,28 @@ import type { AgentsFrame, AgentsService } from '../../common/agents-api';
 import type { TerminalInfo } from '../../common/agent-terminals';
 import type { AgentsUiPlatform } from '../platform';
 import { AgentsIcon } from '../icons';
-import { TERMINAL_COPY_SHORTCUT } from '../keyboard';
-import { TerminalClient, type TerminalClientState } from './terminal-client';
-import { DEFAULT_TERMINAL_APPEARANCE, normalizeAppearance, type TerminalAppearance } from './terminal-appearance';
+import {
+    TERMINAL_CLEAR_SHORTCUT,
+    TERMINAL_CLOSE_TAB_SHORTCUT,
+    TERMINAL_COPY_SHORTCUT,
+    TERMINAL_FIND_SHORTCUT,
+    TERMINAL_LINK_SHORTCUT,
+    TERMINAL_NEW_TAB_SHORTCUT,
+    TERMINAL_PASTE_SHORTCUT,
+    TERMINAL_SELECT_ALL_SHORTCUT
+} from '../keyboard';
+import { TerminalClient, type TerminalClientState, type TerminalPasteConfirmation, type TerminalShortcutAction } from './terminal-client';
+import {
+    DEFAULT_TERMINAL_APPEARANCE,
+    MAX_TERMINAL_ZOOM,
+    MIN_TERMINAL_ZOOM,
+    normalizeAppearance,
+    type NormalizedTerminalAppearance,
+    type TerminalAppearance
+} from './terminal-appearance';
+import { TerminalContextMenu, type TerminalContextMenuEntry } from './terminal-context-menu';
+import { TerminalCloseDialog, TerminalPasteDialog } from './terminal-dialogs';
+import { TerminalFindBar } from './terminal-find';
 import { TerminalSettingsDialog } from './terminal-settings';
 
 const SIDEBAR_WIDTH_KEY = 'terminal.sidebarWidth';
@@ -41,6 +60,25 @@ interface ClientMessage {
     connection: TerminalClientState['connection'];
 }
 
+interface PasteDialogState {
+    id: string;
+    title: string;
+    request: TerminalPasteConfirmation;
+    resolve(confirmed: boolean): void;
+}
+
+interface CloseDialogState {
+    id: string;
+    title: string;
+}
+
+interface ContextMenuState {
+    id: string;
+    x: number;
+    y: number;
+    link?: string;
+}
+
 export interface TerminalPageProps {
     service: AgentsService;
     /** Subscribes to host frames; the shell owns the connection. */
@@ -48,6 +86,9 @@ export interface TerminalPageProps {
     /** Palette of the surrounding host, used to refresh the xterm theme. */
     theme: 'light' | 'dark';
     storage?: AgentsUiPlatform['storage'];
+    readClipboard?(): Promise<string>;
+    writeClipboard?(text: string): Promise<void>;
+    openFile?(path: string): Promise<void>;
 }
 
 type TerminalStorage = AgentsUiPlatform['storage'];
@@ -124,12 +165,18 @@ interface TerminalPaneProps {
     active: boolean;
     closing: boolean;
     theme: 'light' | 'dark';
-    appearance: TerminalAppearance;
+    appearance: NormalizedTerminalAppearance;
+    readClipboard?: () => Promise<string>;
+    writeClipboard?: (text: string) => Promise<void>;
+    openFile?: (path: string) => Promise<void>;
     onClient(id: string, client: TerminalClient | null): void;
     onInfo(info: TerminalInfo): void;
     onState(id: string, state: TerminalClientState): void;
     onClosed(id: string): void;
     onNotice(message: string, error: boolean): void;
+    onAction(id: string, action: TerminalShortcutAction): void;
+    onConfirmPaste(id: string, title: string, request: TerminalPasteConfirmation): Promise<boolean>;
+    onContextMenu(id: string, clientX: number, clientY: number): void;
 }
 
 /** One xterm instance; panes stay mounted while hidden so their buffers survive tab switches. */
@@ -143,11 +190,28 @@ function TerminalPane(props: TerminalPaneProps): React.ReactElement {
         if (!hostRef.current) {
             return;
         }
+        const readClipboard = latest.current.readClipboard;
+        const writeClipboard = latest.current.writeClipboard;
+        const openFile = latest.current.openFile;
         const client = new TerminalClient(hostRef.current, props.service, latest.current.info, latest.current.appearance, latest.current.theme, {
             onState: state => latest.current.onState(props.info.id, state),
             onInfo: info => latest.current.onInfo(info),
             onClosed: () => latest.current.onClosed(props.info.id),
-            onNotice: (message, error) => latest.current.onNotice(message, error)
+            onNotice: (message, error) => latest.current.onNotice(message, error),
+            onAction: action => latest.current.onAction(props.info.id, action),
+            confirmPaste: request => latest.current.onConfirmPaste(props.info.id, latest.current.info.title, request),
+            readClipboard: readClipboard ? () => {
+                const reader = latest.current.readClipboard;
+                return reader ? reader() : Promise.reject(new Error('clipboard access is unavailable'));
+            } : undefined,
+            writeClipboard: writeClipboard ? text => {
+                const writer = latest.current.writeClipboard;
+                return writer ? writer(text) : Promise.reject(new Error('clipboard access is unavailable'));
+            } : undefined,
+            openFile: openFile ? path => {
+                const opener = latest.current.openFile;
+                return opener ? opener(path) : Promise.reject(new Error('the editor is unavailable'));
+            } : undefined
         });
         clientRef.current = client;
         latest.current.onClient(props.info.id, client);
@@ -174,11 +238,33 @@ function TerminalPane(props: TerminalPaneProps): React.ReactElement {
         clientRef.current?.refreshTheme(props.theme);
     }, [props.theme]);
 
+    const handleContextMenu = (event: React.MouseEvent<HTMLDivElement>): void => {
+        event.preventDefault();
+        const client = clientRef.current;
+        if (!client) {
+            return;
+        }
+        const behavior = latest.current.appearance.rightClickBehavior;
+        if (behavior === 'menu') {
+            latest.current.onContextMenu(props.info.id, event.clientX, event.clientY);
+        } else if (behavior === 'paste') {
+            void client.paste();
+        } else if (behavior === 'copyPaste') {
+            if (client.terminal.hasSelection()) {
+                void client.copy();
+                client.terminal.clearSelection();
+            } else {
+                void client.paste();
+            }
+        }
+    };
+
     return <div
         className="arkcode-terminal-pane"
         role="tabpanel"
         hidden={!props.active}
         data-terminal-id={props.info.id}
+        onContextMenu={handleContextMenu}
     >
         <div className="arkcode-terminal-host" ref={hostRef} />
     </div>;
@@ -202,9 +288,15 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     const [closing, setClosing] = React.useState<ReadonlySet<string>>(() => new Set());
     const [workspacePath, setWorkspacePath] = React.useState('');
     const [settingsOpen, setSettingsOpen] = React.useState(false);
-    const [appearance, setAppearance] = React.useState<TerminalAppearance>(DEFAULT_TERMINAL_APPEARANCE);
+    const [appearance, setAppearance] = React.useState<NormalizedTerminalAppearance>(() => ({ ...DEFAULT_TERMINAL_APPEARANCE }));
     const [sidebarWidth, setSidebarWidth] = React.useState(260);
     const [resizing, setResizing] = React.useState(false);
+    const [contextMenu, setContextMenu] = React.useState<ContextMenuState>();
+    const [pasteDialog, setPasteDialog] = React.useState<PasteDialogState>();
+    const [closeDialog, setCloseDialog] = React.useState<CloseDialogState>();
+    const [findOpen, setFindOpen] = React.useState(false);
+    const [findQuery, setFindQuery] = React.useState('');
+    const [findFocusToken, setFindFocusToken] = React.useState(0);
     const clients = React.useRef(new Map<string, TerminalClient>());
     const mounted = React.useRef(false);
     const workspaceKey = React.useRef('');
@@ -213,12 +305,30 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     activeIdRef.current = activeId;
     const tabsRef = React.useRef<TerminalInfo[]>([]);
     tabsRef.current = tabs;
+    const appearanceRef = React.useRef(appearance);
+    appearanceRef.current = appearance;
+    const contextMenuRef = React.useRef<ContextMenuState>();
+    contextMenuRef.current = contextMenu;
+    const pasteDialogRef = React.useRef<PasteDialogState>();
+    pasteDialogRef.current = pasteDialog;
+    const pendingFocusRef = React.useRef<string | undefined>(undefined);
+    const previousActiveRef = React.useRef('');
     const storageKey = React.useMemo(() => workspacePath ? `${ACTIVE_TAB_KEY}:${workspacePath}` : ACTIVE_TAB_KEY, [workspacePath]);
 
     const showNotice = React.useCallback((message: string, error: boolean): void => {
         if (mounted.current) {
             setNotice({ message, error });
         }
+    }, []);
+
+    const focusTerminal = React.useCallback((id?: string): void => {
+        const targetId = id ?? activeIdRef.current;
+        if (!targetId) {
+            return;
+        }
+        window.requestAnimationFrame(() => {
+            clients.current.get(targetId)?.focus();
+        });
     }, []);
 
     React.useEffect(() => {
@@ -248,7 +358,9 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         });
         void readValue(storage, APPEARANCE_KEY, DEFAULT_TERMINAL_APPEARANCE).then(value => {
             if (!cancelled) {
-                setAppearance(normalizeAppearance(value));
+                const normalized = normalizeAppearance(value);
+                appearanceRef.current = normalized;
+                setAppearance(normalized);
             }
         });
         return () => {
@@ -256,13 +368,21 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         };
     }, [storage]);
 
-    const changeAppearance = React.useCallback((next: TerminalAppearance): void => {
-        const normalized = normalizeAppearance(next);
+    const persistAppearance = React.useCallback((normalized: NormalizedTerminalAppearance): void => {
+        appearanceRef.current = normalized;
         setAppearance(normalized);
         if (storage) {
             void writeValue(storage, APPEARANCE_KEY, normalized);
         }
     }, [storage]);
+
+    const changeAppearance = React.useCallback((next: TerminalAppearance): void => {
+        persistAppearance(normalizeAppearance(next));
+    }, [persistAppearance]);
+
+    const updateAppearance = React.useCallback((update: (current: NormalizedTerminalAppearance) => TerminalAppearance): void => {
+        persistAppearance(normalizeAppearance(update(appearanceRef.current)));
+    }, [persistAppearance]);
 
     const removeTab = React.useCallback((id: string): void => {
         if (!mounted.current) {
@@ -294,11 +414,12 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         setCreating(true);
         setNotice(null);
         try {
-            const reference = [...clients.current.values()][0]?.terminal;
+            const reference = (clients.current.get(activeIdRef.current) ?? [...clients.current.values()][0])?.terminal;
             const info = await props.service.createTerminal(reference ? { cols: reference.cols, rows: reference.rows } : {});
             if (!mounted.current) {
                 return;
             }
+            pendingFocusRef.current = info.id;
             setTabs(current => current.some(tab => tab.id === info.id) ? current : [...current, info]);
             setActiveId(info.id);
         } catch (reason) {
@@ -384,6 +505,30 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         void writeValue(storage, storageKey, activeId);
     }, [activeId, storage, storageKey]);
 
+    // The find bar belongs to the active terminal, so switching tabs closes it.
+    React.useEffect(() => {
+        const previous = previousActiveRef.current;
+        if (previous && previous !== activeId) {
+            clients.current.get(previous)?.clearSearch();
+        }
+        previousActiveRef.current = activeId;
+        setFindOpen(false);
+        setFindQuery('');
+    }, [activeId]);
+
+    // Arrow-key tab changes return focus to the terminal pane selected by the shortcut.
+    React.useEffect(() => {
+        const target = pendingFocusRef.current;
+        if (!target || target !== activeId) {
+            return;
+        }
+        pendingFocusRef.current = undefined;
+        const frame = window.requestAnimationFrame(() => {
+            clients.current.get(target)?.focus();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [activeId]);
+
     const onClient = React.useCallback((id: string, client: TerminalClient | null): void => {
         if (client) {
             clients.current.set(id, client);
@@ -437,10 +582,168 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         }
     }, [props.service, removeTab, showNotice]);
 
+    const requestCloseTab = React.useCallback((id: string): void => {
+        if (closingRef.current.has(id)) {
+            return;
+        }
+        const tab = tabsRef.current.find(entry => entry.id === id);
+        if (!tab) {
+            return;
+        }
+        if (tab.status === 'running') {
+            setCloseDialog({ id: tab.id, title: tab.title });
+            return;
+        }
+        void closeTab(id);
+    }, [closeTab]);
+
+    const cancelCloseDialog = React.useCallback((): void => {
+        if (!closeDialog) {
+            return;
+        }
+        const target = closeDialog.id;
+        setCloseDialog(undefined);
+        focusTerminal(activeIdRef.current || target);
+    }, [closeDialog, focusTerminal]);
+
+    const confirmCloseDialog = React.useCallback((): void => {
+        if (!closeDialog) {
+            return;
+        }
+        const target = closeDialog.id;
+        setCloseDialog(undefined);
+        void closeTab(target);
+    }, [closeDialog, closeTab]);
+
+    const confirmPaste = React.useCallback((id: string, title: string, request: TerminalPasteConfirmation): Promise<boolean> => {
+        return new Promise<boolean>(resolve => {
+            const next: PasteDialogState = { id, title, request, resolve };
+            pasteDialogRef.current = next;
+            setPasteDialog(next);
+        });
+    }, []);
+
+    const resolvePasteDialog = React.useCallback((confirmed: boolean): void => {
+        const dialog = pasteDialogRef.current;
+        if (!dialog) {
+            return;
+        }
+        pasteDialogRef.current = undefined;
+        setPasteDialog(undefined);
+        dialog.resolve(confirmed);
+        focusTerminal(dialog.id);
+    }, [focusTerminal]);
+
     const selectTab = React.useCallback((id: string): void => {
         setActiveId(id);
         setNotice(null);
     }, []);
+
+    const cycleTab = React.useCallback((step: 1 | -1): void => {
+        const list = tabsRef.current;
+        if (list.length === 0) {
+            return;
+        }
+        const index = list.findIndex(tab => tab.id === activeIdRef.current);
+        const nextIndex = index < 0
+            ? (step > 0 ? 0 : list.length - 1)
+            : (index + step + list.length) % list.length;
+        const next = list[nextIndex];
+        if (!next) {
+            return;
+        }
+        pendingFocusRef.current = next.id;
+        selectTab(next.id);
+        focusTerminal(next.id);
+    }, [focusTerminal, selectTab]);
+
+    const openFind = React.useCallback((): void => {
+        if (!activeIdRef.current) {
+            return;
+        }
+        setFindOpen(true);
+        setFindFocusToken(token => token + 1);
+    }, []);
+
+    const changeFindQuery = React.useCallback((query: string): void => {
+        setFindQuery(query);
+        clients.current.get(activeIdRef.current)?.clearSearch();
+    }, []);
+
+    const findInTerminal = React.useCallback((backward: boolean): void => {
+        const query = findQuery;
+        if (!query) {
+            return;
+        }
+        clients.current.get(activeIdRef.current)?.findNext(query, backward);
+    }, [findQuery]);
+
+    const closeFind = React.useCallback((): void => {
+        const id = activeIdRef.current;
+        setFindOpen(false);
+        setFindQuery('');
+        clients.current.get(id)?.clearSearch();
+        focusTerminal(id);
+    }, [focusTerminal]);
+
+    const adjustZoom = React.useCallback((delta: number): void => {
+        updateAppearance(current => ({
+            ...current,
+            zoom: Math.min(MAX_TERMINAL_ZOOM, Math.max(MIN_TERMINAL_ZOOM, current.zoom + delta))
+        }));
+    }, [updateAppearance]);
+
+    const openContextMenu = React.useCallback((id: string, clientX: number, clientY: number): void => {
+        const client = clients.current.get(id);
+        if (!client) {
+            return;
+        }
+        setContextMenu({ id, x: clientX, y: clientY, link: client.linkAt(clientX, clientY) });
+    }, []);
+
+    const closeContextMenu = React.useCallback((restoreFocus = true): void => {
+        const current = contextMenuRef.current;
+        setContextMenu(undefined);
+        if (!restoreFocus || !current) {
+            return;
+        }
+        const target = current.id;
+        window.requestAnimationFrame(() => {
+            if (contextMenuRef.current) {
+                return;
+            }
+            clients.current.get(target)?.focus();
+        });
+    }, []);
+
+    const handleAction = React.useCallback((id: string, action: TerminalShortcutAction): void => {
+        switch (action) {
+            case 'newTab':
+                void createTab();
+                break;
+            case 'closeTab':
+                requestCloseTab(id);
+                break;
+            case 'nextTab':
+                cycleTab(1);
+                break;
+            case 'prevTab':
+                cycleTab(-1);
+                break;
+            case 'find':
+                openFind();
+                break;
+            case 'zoomIn':
+                adjustZoom(10);
+                break;
+            case 'zoomOut':
+                adjustZoom(-10);
+                break;
+            case 'zoomReset':
+                updateAppearance(current => ({ ...current, zoom: DEFAULT_TERMINAL_APPEARANCE.zoom }));
+                break;
+        }
+    }, [adjustZoom, createTab, cycleTab, openFind, requestCloseTab, updateAppearance]);
 
     const navigate = React.useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
         let next = index;
@@ -503,6 +806,127 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     const canPaste = selected?.status === 'running' && connection === 'connected' && !closing.has(activeId);
     const lastMessage = selected ? messages[selected.id] : undefined;
 
+    const contextEntries: TerminalContextMenuEntry[] = [];
+    if (contextMenu) {
+        const contextClient = clients.current.get(contextMenu.id);
+        const contextTab = tabs.find(tab => tab.id === contextMenu.id);
+        const contextState = states[contextMenu.id];
+        if (contextClient && contextTab) {
+            const id = contextMenu.id;
+            const hasSelection = contextClient.terminal.hasSelection();
+            const hasBuffer = contextClient.terminal.buffer.active.length > 0;
+            const canPasteHere = contextTab.status === 'running'
+                && contextState?.connection === 'connected'
+                && !closing.has(id);
+            const canClose = !closing.has(id);
+            if (contextMenu.link) {
+                const target = contextMenu.link;
+                contextEntries.push({
+                    kind: 'item',
+                    id: 'open-link',
+                    label: 'Open Link',
+                    shortcut: TERMINAL_LINK_SHORTCUT,
+                    onSelect: () => {
+                        closeContextMenu(true);
+                        void contextClient.openLink(target);
+                    }
+                });
+            }
+            contextEntries.push({
+                kind: 'item',
+                id: 'copy',
+                label: 'Copy',
+                shortcut: TERMINAL_COPY_SHORTCUT,
+                disabled: !hasSelection,
+                onSelect: () => {
+                    closeContextMenu(true);
+                    void contextClient.copy();
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
+                id: 'paste',
+                label: 'Paste',
+                shortcut: TERMINAL_PASTE_SHORTCUT,
+                disabled: !canPasteHere,
+                onSelect: () => {
+                    closeContextMenu(false);
+                    void contextClient.paste().finally(() => {
+                        if (document.activeElement === document.body) {
+                            contextClient.focus();
+                        }
+                    });
+                }
+            });
+            contextEntries.push({ kind: 'separator', id: 'separator-1' });
+            contextEntries.push({
+                kind: 'item',
+                id: 'select-all',
+                label: 'Select All',
+                shortcut: TERMINAL_SELECT_ALL_SHORTCUT || undefined,
+                disabled: !hasBuffer,
+                onSelect: () => {
+                    closeContextMenu(true);
+                    contextClient.selectAll();
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
+                id: 'select-word',
+                label: 'Select Word',
+                onSelect: () => {
+                    closeContextMenu(true);
+                    contextClient.selectWordAt(contextMenu.x, contextMenu.y);
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
+                id: 'find',
+                label: 'Find',
+                shortcut: TERMINAL_FIND_SHORTCUT,
+                onSelect: () => {
+                    closeContextMenu(false);
+                    openFind();
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
+                id: 'clear',
+                label: 'Clear',
+                shortcut: TERMINAL_CLEAR_SHORTCUT,
+                disabled: !hasBuffer,
+                onSelect: () => {
+                    closeContextMenu(true);
+                    contextClient.clear();
+                }
+            });
+            contextEntries.push({ kind: 'separator', id: 'separator-2' });
+            contextEntries.push({
+                kind: 'item',
+                id: 'new-terminal',
+                label: 'New Terminal',
+                shortcut: TERMINAL_NEW_TAB_SHORTCUT,
+                disabled: creating || loading,
+                onSelect: () => {
+                    closeContextMenu(false);
+                    void createTab();
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
+                id: 'close-terminal',
+                label: 'Close Terminal',
+                shortcut: TERMINAL_CLOSE_TAB_SHORTCUT,
+                disabled: !canClose,
+                danger: true,
+                onSelect: () => {
+                    closeContextMenu(false);
+                    requestCloseTab(id);
+                }
+            });
+        }
+    }
+
     return <div
         className={`arkcode-terminal-shell ${props.theme} ${resizing ? 'sidebar-resizing' : ''}`}
         data-arkcode-agents-theme={props.theme}
@@ -553,7 +977,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                             title={`Close ${tab.title}`}
                             aria-label={`Close ${tab.title}`}
                             disabled={closing.has(tab.id)}
-                            onClick={() => void closeTab(tab.id)}
+                            onClick={() => requestCloseTab(tab.id)}
                         >
                             <AgentsIcon name="x" size={12} />
                         </button>
@@ -575,6 +999,9 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                         <span className="arkcode-terminal-status-dot" aria-hidden="true" />
                         {statusText}
                     </span>}
+                    {selected && <span className="arkcode-terminal-zoom" title="Terminal zoom" aria-label={`Terminal zoom ${appearance.zoom} percent`}>
+                        {appearance.zoom}%
+                    </span>}
                     {workspacePath && <span className="arkcode-terminal-path" title={workspacePath}>{workspacePath}</span>}
                 </div>
                 <div className="arkcode-terminal-toolbar" role="toolbar" aria-label="Terminal actions">
@@ -586,7 +1013,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     ><AgentsIcon name="copy" size={14} /></TerminalToolbarTip>
                     <TerminalToolbarTip
                         label="Paste into terminal"
-                        hint="Paste from clipboard"
+                        hint={`Paste from clipboard (${TERMINAL_PASTE_SHORTCUT})`}
                         disabled={!canPaste}
                         onClick={() => void clients.current.get(activeId)?.paste()}
                     ><AgentsIcon name="clipboard" size={14} /></TerminalToolbarTip>
@@ -598,6 +1025,9 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     ><AgentsIcon name="expand" size={14} /></TerminalToolbarTip>
                 </div>
             </header>
+            {selected && selectedState?.mouseReporting && <div className="arkcode-terminal-mouse-hint" role="note">
+                Mouse reporting is on. Hold Shift to select text.
+            </div>}
             {selected && <div className={`arkcode-terminal-statusbar ${statusTone}`} role="status" aria-live="polite">
                 <span className="arkcode-terminal-statusbar-message">
                     {lastMessage
@@ -616,6 +1046,13 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     onClick={() => clients.current.get(selected.id)?.retry()}
                 ><AgentsIcon name="refresh" size={12} />Retry</button>
             </div>}
+            {findOpen && selected && <TerminalFindBar
+                query={findQuery}
+                focusToken={findFocusToken}
+                onQueryChange={changeFindQuery}
+                onFind={findInTerminal}
+                onClose={closeFind}
+            />}
             <div className="arkcode-terminal-panels">
                 {notice && <div className={`arkcode-terminal-notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>
                     <span>{notice.message}</span>
@@ -631,11 +1068,17 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     closing={closing.has(tab.id)}
                     theme={props.theme}
                     appearance={appearance}
+                    readClipboard={props.readClipboard}
+                    writeClipboard={props.writeClipboard}
+                    openFile={props.openFile}
                     onClient={onClient}
                     onInfo={onInfo}
                     onState={onState}
                     onClosed={removeTab}
                     onNotice={showNotice}
+                    onAction={handleAction}
+                    onConfirmPaste={confirmPaste}
+                    onContextMenu={openContextMenu}
                 />)}
                 {tabs.length === 0 && <div className="arkcode-terminal-empty">
                     <span className="arkcode-terminal-empty-mark"><AgentsIcon name="terminal" size={20} /></span>
@@ -653,6 +1096,24 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             appearance={appearance}
             onAppearanceChange={changeAppearance}
             onClose={() => setSettingsOpen(false)}
+        />}
+        {contextMenu && contextEntries.length > 0 && <TerminalContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            label="Terminal actions"
+            items={contextEntries}
+            onClose={() => closeContextMenu(true)}
+        />}
+        {pasteDialog && <TerminalPasteDialog
+            title={pasteDialog.title}
+            request={pasteDialog.request}
+            onCancel={() => resolvePasteDialog(false)}
+            onConfirm={() => resolvePasteDialog(true)}
+        />}
+        {closeDialog && <TerminalCloseDialog
+            title={closeDialog.title}
+            onCancel={cancelCloseDialog}
+            onConfirm={confirmCloseDialog}
         />}
     </div>;
 }

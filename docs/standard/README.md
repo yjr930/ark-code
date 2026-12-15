@@ -98,7 +98,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
   - Electron 主进程窗口与菜单：`packages/*/src/electron-main`
   - Electron 前端外壳：`packages/*/src/electron-browser`
   - 主机侧系统调用（shell、路径、外部程序）：`packages/agent-service/src` 中的 `terminal-shells.ts`、`terminal.ts`、`node-pty-spawn-helper.ts`、`file-links.ts`、`windows-bash-job.ts`，以及 `packages/agents/src/backend/agent-service/external-links.ts`
-  - 界面快捷键文字：`packages/agents/src/ui/keyboard.ts`，Theia 包使用 `@theia/core/lib/common/os` 的 `isOSX`
+  - 界面快捷键文字：`packages/agents/src/ui/keyboard.ts` 与 Web 辅助文件 `packages/agents-web/src/keyboard.ts` 都按客户端平台生成快捷键文字，Theia 包继续使用 `@theia/core/lib/common/os` 的 `isOSX`
   - 开发启动器：`scripts/arkcode-dev/arkcode.mjs` 顶部的平台常量与 `killProcessTree`、`activateWindow`
 - 快捷键使用 Theia 的 `ctrlcmd` 写法；界面上显示的快捷键文字按平台显示。
 - 主机平台与界面平台可能不同（Web 外壳可以连接另一台主机）：判断键盘习惯读取客户端平台，判断 shell 与路径读取主机平台。
@@ -114,7 +114,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 4. 窗口控件与拖动区：三个窗口按钮（最小化、最大化、还原）在右上角可见可点；菜单行空白与全区域应用的标题条带可以拖动窗口，可点击元素（菜单项与应用栏按钮）保持响应。
 5. Editor：打开文件、编辑保存、Markdown 编辑器打开与关闭源码编辑。
 6. Agent：新建会话，输入框粘贴文字与图片。
-7. Terminal：默认 shell 启动；粘贴；复制选区（macOS `Cmd+C`，Windows `Ctrl+Shift+C`）；`Ctrl+C` 中断正在运行的命令。
+7. Terminal：默认 shell 启动；粘贴；复制选区（macOS `Cmd+C`，Windows `Ctrl+Shift+C`）；`Ctrl+C` 中断正在运行的命令；右键打开终端上下文菜单并遵循右键行为设置；多行粘贴确认按粘贴确认设置出现。
 8. 开发启动器：`build`、`start`、`restart`、`stop` 后没有残留进程。
 
 ## 核心上游依赖管理

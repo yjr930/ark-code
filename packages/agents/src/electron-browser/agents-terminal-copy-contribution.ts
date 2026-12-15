@@ -24,7 +24,7 @@ export class AgentsTerminalCopyContribution implements CommandContribution {
                 if (!client) {
                     return;
                 }
-                if (isOSX) {
+                if (isOSX || client.terminal.hasSelection()) {
                     return client.copy();
                 }
                 client.interrupt();

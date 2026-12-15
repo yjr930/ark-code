@@ -695,3 +695,213 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+/* ----- terminal interactions ------------------------------------------- */
+
+.arkcode-terminal-zoom {
+    flex: none;
+    padding: 1px 6px;
+    color: var(--arkcode-agents-text-muted);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-pill);
+    background: var(--arkcode-agents-surface-raised);
+    font-size: var(--arkcode-agents-font-micro);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.arkcode-terminal-mouse-hint {
+    min-height: 28px;
+    padding: 0 var(--arkcode-agents-row-padx);
+    display: flex;
+    flex: none;
+    align-items: center;
+    color: var(--arkcode-agents-text-warning, var(--arkcode-agents-warning));
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    background: color-mix(in srgb, var(--arkcode-agents-warning, var(--theia-editorWarning-foreground)) 10%, var(--arkcode-agents-surface-2));
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-terminal-find {
+    min-height: 36px;
+    padding: 4px var(--arkcode-agents-row-padx);
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--arkcode-agents-space-xs);
+    border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    background: var(--arkcode-agents-surface-sidebar);
+}
+
+.arkcode-terminal-find-input {
+    min-width: 0;
+    height: 28px;
+    padding: 0 var(--arkcode-agents-space-md);
+    flex: 1;
+    color: var(--arkcode-agents-text);
+    border: 1px solid var(--arkcode-agents-line);
+    border-radius: var(--arkcode-agents-radius-input);
+    background: var(--arkcode-agents-input);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+}
+
+.arkcode-terminal-find-input:focus-visible {
+    outline: none;
+    border-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-find-button {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    flex: none;
+    place-items: center;
+    color: var(--arkcode-agents-text-muted);
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-terminal-find-button:hover {
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
+}
+
+.arkcode-terminal-find-button:focus-visible {
+    outline: var(--arkcode-agents-focus-ring-inset);
+    outline-offset: -1px;
+}
+
+.arkcode-terminal-context-menu {
+    position: fixed;
+    z-index: 100;
+    min-width: 210px;
+    max-width: min(300px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    padding: var(--arkcode-agents-space-xs);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    overflow-y: auto;
+    color: var(--arkcode-agents-text-soft);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
+    border-radius: var(--arkcode-agents-radius-menu);
+    background: var(--arkcode-agents-surface-menu);
+    box-shadow: var(--arkcode-agents-shadow-menu);
+    font-family: var(--arkcode-agents-font-family);
+    font-size: var(--arkcode-agents-font-body);
+    pointer-events: auto;
+}
+
+.arkcode-terminal-context-menu:focus {
+    outline: none;
+}
+
+.arkcode-terminal-context-menu-item {
+    min-height: 30px;
+    padding: 0 var(--arkcode-agents-space-md);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--arkcode-agents-space-xl);
+    color: inherit;
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    background: transparent;
+    font: inherit;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.arkcode-terminal-context-menu-item:hover:not(:disabled),
+.arkcode-terminal-context-menu-item:focus {
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
+    outline: none;
+}
+
+.arkcode-terminal-context-menu-item.danger:not(:disabled) {
+    color: var(--arkcode-agents-text-danger, var(--arkcode-agents-danger));
+}
+
+.arkcode-terminal-context-menu-item:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.arkcode-terminal-context-menu-shortcut {
+    flex: none;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-caption);
+    font-variant-numeric: tabular-nums;
+}
+
+.arkcode-terminal-context-menu-separator {
+    height: 1px;
+    margin: var(--arkcode-agents-space-xs) var(--arkcode-agents-space-xs);
+    background: var(--arkcode-agents-border-hairline);
+}
+
+.arkcode-terminal-paste-dialog {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--arkcode-agents-space-md);
+}
+
+.arkcode-terminal-dialog-meta {
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-terminal-paste-preview {
+    max-height: 180px;
+    margin: 0;
+    padding: var(--arkcode-agents-space-md);
+    overflow: auto;
+    color: var(--arkcode-agents-text);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-sunken);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.5;
+    white-space: pre;
+}
+
+.arkcode-terminal-dialog-more {
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-terminal-settings-check {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    column-gap: var(--arkcode-agents-space-md);
+    row-gap: 2px;
+    align-items: center;
+    color: var(--arkcode-agents-text-soft);
+    font-size: var(--arkcode-agents-font-body);
+    cursor: pointer;
+}
+
+.arkcode-terminal-settings-check > input {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--arkcode-agents-accent);
+}
+
+.arkcode-terminal-settings-check > span {
+    color: var(--arkcode-agents-text-soft);
+}
+
+.arkcode-terminal-settings-check > small {
+    grid-column: 2;
+    color: var(--arkcode-agents-muted-2);
+    font-size: var(--arkcode-agents-font-caption);
+    line-height: 1.5;
+}

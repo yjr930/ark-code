@@ -1,14 +1,26 @@
-import { Check, CircleAlert, Keyboard, LoaderCircle, Palette, RotateCcw, Save, TerminalSquare } from "lucide-react";
+import { Check, CircleAlert, Keyboard, LoaderCircle, MousePointer2, Palette, RotateCcw, Save, TerminalSquare } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { api } from "../api";
+import { TERMINAL_CLEAR_SHORTCUT, TERMINAL_CLOSE_TAB_SHORTCUT, TERMINAL_COPY_SHORTCUT, TERMINAL_FIND_SHORTCUT, TERMINAL_NEW_TAB_SHORTCUT, TERMINAL_PASTE_SHORTCUT, TERMINAL_ZOOM_IN_SHORTCUT, TERMINAL_ZOOM_OUT_SHORTCUT, TERMINAL_ZOOM_RESET_SHORTCUT } from "../keyboard";
 import { DEFAULT_TERMINAL_APPEARANCE, readTerminalAppearance, saveTerminalAppearance, subscribeTerminalAppearance } from "../terminal-preferences";
-import type { TerminalAppearance } from "../terminal-preferences";
+import type { PasteConfirmation, RightClickBehavior, TerminalAppearance } from "../terminal-preferences";
 import type { TerminalSettings as ShellSettings, TerminalSettingsResponse, TerminalShell } from "../types";
 import { Select } from "./Select";
 
 type ShellDraft = { shell: TerminalShell; executable: string; args: string; env: string };
 type Notice = { kind: "success" | "error"; text: string };
 export type TerminalSettingsHandle = { refresh: () => Promise<void> };
+const rightClickOptions = [
+  { value: "menu", label: "Show context menu", description: "Open the terminal context menu at the pointer" },
+  { value: "paste", label: "Paste", description: "Paste clipboard text on right click" },
+  { value: "copyPaste", label: "Copy or paste", description: "Copy the selection, or paste when nothing is selected" },
+  { value: "none", label: "No action", description: "Ignore right click in the terminal" },
+];
+const pasteConfirmationOptions = [
+  { value: "multiline", label: "Multiline pastes", description: "Ask when pasting multiple lines without bracketed paste" },
+  { value: "always", label: "Always ask for multiline", description: "Ask for every paste that contains a newline" },
+  { value: "off", label: "Never ask", description: "Paste without confirmation" },
+];
 
 function toDraft(settings: ShellSettings): ShellDraft {
   return { shell: settings.shell, executable: settings.executable, args: JSON.stringify(settings.args), env: Object.entries(settings.env).map(([key, value]) => `${key}=${value}`).join("\n") };
@@ -45,6 +57,7 @@ export const TerminalSettings = forwardRef<TerminalSettingsHandle, { active: boo
   const [appearance, setAppearance] = useState(readTerminalAppearance);
   const [fontFamily, setFontFamily] = useState(appearance.fontFamily);
   const [fontSize, setFontSize] = useState(String(appearance.fontSize));
+  const [zoom, setZoom] = useState(String(appearance.zoom));
   const [appearanceError, setAppearanceError] = useState("");
   const responseRef = useRef(response);
   const draftRef = useRef(draft);
@@ -80,7 +93,7 @@ export const TerminalSettings = forwardRef<TerminalSettingsHandle, { active: boo
   useImperativeHandle(ref, () => ({ refresh }), [refresh]);
   useEffect(() => { if (active && !requested.current) { requested.current = true; void refresh(); } }, [active, refresh]);
   useEffect(() => { onBusyChange(loading || saving); }, [loading, saving, onBusyChange]);
-  useEffect(() => subscribeTerminalAppearance((next) => { setAppearance(next); setFontFamily(next.fontFamily); setFontSize(String(next.fontSize)); setAppearanceError(""); }), []);
+  useEffect(() => subscribeTerminalAppearance((next) => { setAppearance(next); setFontFamily(next.fontFamily); setFontSize(String(next.fontSize)); setZoom(String(next.zoom)); setAppearanceError(""); }), []);
 
   function editDraft(next: ShellDraft) {
     ++editRevision.current; replaceDraft(next); setNotice(null);
@@ -149,12 +162,21 @@ export const TerminalSettings = forwardRef<TerminalSettingsHandle, { active: boo
       {appearanceError && <div className="settings-notice error" role="alert"><CircleAlert size={15} />{appearanceError}</div>}
       <div className="settings-grid">
         <label className="settings-field"><span>Font family</span><input aria-label="Terminal font family" value={fontFamily} spellCheck={false} onChange={(event) => { const value = event.target.value; setFontFamily(value); if (value.trim()) updateAppearance({ ...appearance, fontFamily: value }); else setAppearanceError("Enter at least one font family."); }} onBlur={() => { if (!fontFamily.trim()) { setFontFamily(appearance.fontFamily); setAppearanceError(""); } }} /><small>Use installed font names separated by commas, for example Consolas, monospace. Fonts with spaces can be quoted.</small></label>
-        <label className="settings-field"><span>Font size</span><input aria-label="Terminal font size" type="number" min={10} max={30} step={1} value={fontSize} onChange={(event) => { const value = event.target.value; setFontSize(value); const size = Number(value); if (value && Number.isFinite(size) && size >= 10 && size <= 30) updateAppearance({ ...appearance, fontSize: size }); else setAppearanceError("Font size must be between 10 and 30 pixels."); }} onBlur={() => { setFontSize(String(appearance.fontSize)); setAppearanceError(""); }} /><small>10–30 pixels. Default: 13 pixels.</small></label>
+        <label className="settings-field"><span>Font size</span><input aria-label="Terminal font size" type="number" min={10} max={30} step={1} value={fontSize} onChange={(event) => { const value = event.target.value; setFontSize(value); const size = Number(value); if (value && Number.isFinite(size) && size >= 10 && size <= 30) updateAppearance({ ...appearance, fontSize: size }); else setAppearanceError("Font size must be between 10 and 30 pixels."); }} onBlur={() => { setFontSize(String(appearance.fontSize)); if (appearanceError.startsWith("Font size")) setAppearanceError(""); }} /><small>10–30 pixels. Default: 14 pixels.</small></label>
+        <label className="settings-field"><span>Zoom</span><input aria-label="Terminal zoom" type="number" min={50} max={200} step={1} value={zoom} onChange={(event) => { const value = event.target.value; setZoom(value); const next = Number(value); if (value && Number.isFinite(next) && Number.isInteger(next) && next >= 50 && next <= 200) updateAppearance({ ...appearance, zoom: next }); else setAppearanceError("Zoom must be an integer between 50 and 200 percent."); }} onBlur={() => { setZoom(String(appearance.zoom)); if (appearanceError.startsWith("Zoom")) setAppearanceError(""); }} /><small>50–200 percent. Default: 100 percent. Shortcut steps change zoom by 10 percent.</small></label>
       </div>
-      <div className="inline-setting-actions"><button type="button" className="secondary-button" onClick={() => { updateAppearance({ ...DEFAULT_TERMINAL_APPEARANCE }); setFontFamily(DEFAULT_TERMINAL_APPEARANCE.fontFamily); setFontSize(String(DEFAULT_TERMINAL_APPEARANCE.fontSize)); }}><RotateCcw size={14} />Reset font defaults</button></div>
+      <div className="inline-setting-actions"><button type="button" className="secondary-button" onClick={() => { updateAppearance({ ...DEFAULT_TERMINAL_APPEARANCE, copyOnSelection: appearance.copyOnSelection, rightClickBehavior: appearance.rightClickBehavior, pasteConfirmation: appearance.pasteConfirmation }); setFontFamily(DEFAULT_TERMINAL_APPEARANCE.fontFamily); setFontSize(String(DEFAULT_TERMINAL_APPEARANCE.fontSize)); setZoom(String(DEFAULT_TERMINAL_APPEARANCE.zoom)); }}><RotateCcw size={14} />Reset font defaults</button></div>
+    </section>
+    <section className="settings-section" aria-label="Browser Terminal interaction">
+      <div className="settings-section-title"><MousePointer2 size={17} /><div><h3>Browser interaction</h3><p>Interaction preferences are saved in this browser and apply immediately to its open Terminal tabs.</p></div></div>
+      <div className="settings-grid">
+        <div className="settings-field"><span>Copy on selection</span><label className="terminal-check-row"><input type="checkbox" checked={appearance.copyOnSelection} onChange={(event) => updateAppearance({ ...appearance, copyOnSelection: event.target.checked })} /><span>Copy selected text after releasing the mouse</span></label><small>Automatic copy runs 100 milliseconds after a selection finishes. Clipboard failures show one notice.</small></div>
+        <label className="settings-field"><span>Right-click behavior</span><Select ariaLabel="Terminal right-click behavior" value={appearance.rightClickBehavior} options={rightClickOptions} onChange={(value) => updateAppearance({ ...appearance, rightClickBehavior: value as RightClickBehavior })} /><small>Controls the action for a right click inside the terminal.</small></label>
+        <label className="settings-field"><span>Paste confirmation</span><Select ariaLabel="Terminal paste confirmation" value={appearance.pasteConfirmation} options={pasteConfirmationOptions} onChange={(value) => updateAppearance({ ...appearance, pasteConfirmation: value as PasteConfirmation })} /><small>Controls when multi-line paste asks for confirmation.</small></label>
+      </div>
     </section>
     <section className="settings-section" aria-label="Terminal keyboard shortcuts">
-      <div className="settings-section-title"><Keyboard size={17} /><div><h3>Keyboard shortcuts</h3><p>Paste uses the default shortcuts provided by your operating system, browser, and terminal. The Terminal toolbar also provides Copy and Paste buttons. Ctrl+Shift+C / Cmd+C copies selected text. Ctrl+C interrupts the running terminal program.</p></div></div>
+      <div className="settings-section-title"><Keyboard size={17} /><div><h3>Keyboard shortcuts</h3><p>{`Copy ${TERMINAL_COPY_SHORTCUT}, paste ${TERMINAL_PASTE_SHORTCUT}, clear ${TERMINAL_CLEAR_SHORTCUT}, find ${TERMINAL_FIND_SHORTCUT}, zoom in ${TERMINAL_ZOOM_IN_SHORTCUT}, zoom out ${TERMINAL_ZOOM_OUT_SHORTCUT}, reset zoom ${TERMINAL_ZOOM_RESET_SHORTCUT}, new tab ${TERMINAL_NEW_TAB_SHORTCUT}, and close tab ${TERMINAL_CLOSE_TAB_SHORTCUT}.`}</p></div></div>
     </section>
   </>;
 });

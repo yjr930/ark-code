@@ -93,7 +93,7 @@ export class NavigationHistoryContribution implements FrontendApplicationContrib
 
     protected readonly onMouseDown = (event: MouseEvent): void => {
         if (isNavigationButton(event)) {
-            event.preventDefault();
+            stopNavigationEvent(event);
         }
     };
 
@@ -101,13 +101,13 @@ export class NavigationHistoryContribution implements FrontendApplicationContrib
         if (!isNavigationButton(event)) {
             return;
         }
-        event.preventDefault();
+        stopNavigationEvent(event);
         this.trigger(event.button === MOUSE_BACK_BUTTON ? 'back' : 'forward', 'dom');
     };
 
     protected readonly onAuxClick = (event: MouseEvent): void => {
         if (isNavigationButton(event)) {
-            event.preventDefault();
+            stopNavigationEvent(event);
         }
     };
 
@@ -128,4 +128,14 @@ export class NavigationHistoryContribution implements FrontendApplicationContrib
 
 function isNavigationButton(event: MouseEvent): boolean {
     return event.button === MOUSE_BACK_BUTTON || event.button === MOUSE_FORWARD_BUTTON;
+}
+
+/**
+ * Stop the side-button event in the window capture phase before it reaches Theia's document.body
+ * capture listener in EditorNavigationContribution, which would otherwise navigate the editor
+ * location stack in addition to the unified navigation history.
+ */
+function stopNavigationEvent(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopImmediatePropagation();
 }

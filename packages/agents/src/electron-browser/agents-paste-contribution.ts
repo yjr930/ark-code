@@ -3,6 +3,7 @@ import { CommonCommands } from '@theia/core/lib/browser/common-commands';
 import { CommandContribution, CommandRegistry } from '@theia/core/lib/common/command';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { activeComposerEditingTarget } from '../ui/conversation/composer-editing';
+import { focusedTerminalClient } from '../ui/terminal/terminal-client';
 
 /**
  * Routes the clipboard shortcut into the composer textarea.
@@ -21,7 +22,7 @@ export class AgentsPasteContribution implements CommandContribution {
 
     registerCommands(commands: CommandRegistry): void {
         commands.registerHandler(CommonCommands.PASTE.id, {
-            isEnabled: () => activeComposerEditingTarget() !== undefined,
+            isEnabled: () => focusedTerminalClient() !== undefined || activeComposerEditingTarget() !== undefined,
             execute: () => this.execute()
         });
     }
@@ -31,6 +32,10 @@ export class AgentsPasteContribution implements CommandContribution {
      * failure.
      */
     protected async execute(): Promise<void> {
+        const terminal = focusedTerminalClient();
+        if (terminal) {
+            return terminal.paste();
+        }
         const target = activeComposerEditingTarget();
         if (!target) {
             return;

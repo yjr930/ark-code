@@ -2,22 +2,43 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerminal } from '@xterm/xterm';
 import type { AgentsFrame, AgentsService } from '../../common/agents-api';
 import type { TerminalInfo } from '../../common/agent-terminals';
+import { fileLinkTokens } from '../../common/file-link-rules';
+import { IS_MAC_CLIENT, TERMINAL_PASTE_SHORTCUT } from '../keyboard';
 
-import type { TerminalAppearance } from './terminal-appearance';
+import {
+    effectiveFontSize,
+    normalizeAppearance,
+    type NormalizedTerminalAppearance,
+    type TerminalAppearance
+} from './terminal-appearance';
 
 export type TerminalConnection = 'connecting' | 'connected' | 'disconnected' | 'exited' | 'closed';
+
+export type TerminalShortcutAction = 'newTab' | 'closeTab' | 'nextTab' | 'prevTab' | 'find' | 'zoomIn' | 'zoomOut' | 'zoomReset';
+
+export interface TerminalPasteConfirmation {
+    text: string;
+    lineCount: number;
+    preview: string[];
+}
 
 export interface TerminalClientState {
     connection: TerminalConnection;
     hasSelection: boolean;
     message: string;
+    mouseReporting: boolean;
 }
 
-interface TerminalClientCallbacks {
+export interface TerminalClientCallbacks {
     onState(state: TerminalClientState): void;
     onInfo(info: TerminalInfo): void;
     onClosed(): void;
     onNotice(message: string, error: boolean): void;
+    onAction?(action: TerminalShortcutAction): void;
+    confirmPaste?(request: TerminalPasteConfirmation): Promise<boolean>;
+    readClipboard?(): Promise<string>;
+    writeClipboard?(text: string): Promise<void>;
+    openFile?(path: string): Promise<void>;
 }
 
 /** Palette xterm copies from the interface variables so the pane follows the active theme. */
@@ -55,6 +76,29 @@ const LIGHT_ANSI_COLORS: Record<string, string> = {
     brightWhite: '#a5a5a5'
 };
 
+/** Maximum pasted text length in UTF-16 code units. */
+const MAX_PASTE_LENGTH = 1048576;
+
+/** Number of UTF-16 code units sent per paste chunk. */
+const PASTE_CHUNK_SIZE = 8192;
+
+/** Bracketed paste markers defined by xterm. */
+const BRACKETED_PASTE_START = '\x1b[200~';
+const BRACKETED_PASTE_END = '\x1b[201~';
+
+const COPY_ON_SELECTION_DELAY = 100;
+
+const WORD_CHARACTER = /[\w./\\~:@%+-]/;
+
+const LINK_URL = /https?:\/\/[^\s<>"'\x60]+/gi;
+const LINK_TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
+
+interface TerminalLineLink {
+    start: number;
+    end: number;
+    text: string;
+}
+
 /** Live panes; the desktop shell looks up the pane whose xterm input owns the focus. */
 const liveClients = new Set<TerminalClient>();
 
@@ -74,6 +118,14 @@ export function focusedTerminalClient(): TerminalClient | undefined {
     return undefined;
 }
 
+function describeError(reason: unknown, fallback: string): string {
+    return reason instanceof Error && reason.message ? reason.message : fallback;
+}
+
+function isMacLike(event: MouseEvent): boolean {
+    return IS_MAC_CLIENT ? event.metaKey : event.ctrlKey;
+}
+
 /**
  * xterm pane connected to one host terminal.
  *
@@ -85,6 +137,7 @@ export class TerminalClient {
     readonly terminal: XTerminal;
     private readonly fitAddon = new FitAddon();
     private readonly disposers: Array<() => void> = [];
+    private appearance: NormalizedTerminalAppearance;
     private offset = 0;
     private ready = false;
     private disposed = false;
@@ -94,7 +147,10 @@ export class TerminalClient {
     private composing = false;
     private lastSize = '';
     private fitFrame: number | undefined;
-    private state: TerminalClientState = { connection: 'connecting', hasSelection: false, message: '' };
+    private copyOnSelectionTimer: number | undefined;
+    private lastAutoCopyError: string | undefined;
+    private search: { query: string; row: number; column: number } | undefined;
+    private state: TerminalClientState = { connection: 'connecting', hasSelection: false, message: '', mouseReporting: false };
 
     constructor(
         private readonly host: HTMLDivElement,
@@ -104,15 +160,26 @@ export class TerminalClient {
         private themeType: 'light' | 'dark',
         private readonly callbacks: TerminalClientCallbacks
     ) {
+        this.appearance = normalizeAppearance(appearance);
         this.terminal = new XTerminal({
             cols: info.cols,
             rows: info.rows,
             cursorBlink: true,
-            fontFamily: appearance.fontFamily,
-            fontSize: appearance.fontSize,
+            fontFamily: this.appearance.fontFamily,
+            fontSize: effectiveFontSize(this.appearance.fontSize, this.appearance.zoom),
             lineHeight: 1.35,
             scrollback: 100000,
             allowTransparency: true,
+            rightClickSelectsWord: false,
+            macOptionClickForcesSelection: false,
+            linkHandler: {
+                activate: (event, text) => {
+                    if (!isMacLike(event)) {
+                        return;
+                    }
+                    void this.openLink(text);
+                }
+            },
             theme: this.theme()
         });
         this.terminal.loadAddon(this.fitAddon);
@@ -120,8 +187,32 @@ export class TerminalClient {
         this.terminal.textarea?.setAttribute('aria-label', `Terminal input: ${info.title}`);
         this.terminal.attachCustomKeyEventHandler(event => this.handleKey(event));
 
-        const input = this.terminal.onData(data => this.sendInput(data));
-        const selection = this.terminal.onSelectionChange(() => this.updateState({ hasSelection: this.terminal.hasSelection() }));
+        const input = this.terminal.onData(data => { void this.sendInput(data); });
+        const selection = this.terminal.onSelectionChange(() => {
+            const hasSelection = this.terminal.hasSelection();
+            this.updateState({ hasSelection });
+            this.scheduleCopyOnSelection(hasSelection);
+        });
+        const writeParsed = this.terminal.onWriteParsed(() => this.updateMouseReporting());
+        const render = this.terminal.onRender(() => this.updateMouseReporting());
+        const linkProvider = this.terminal.registerLinkProvider({
+            provideLinks: (bufferLineNumber, callback) => {
+                const links = this.linksForLine(bufferLineNumber).map(link => ({
+                    range: {
+                        start: { x: link.start + 1, y: bufferLineNumber },
+                        end: { x: link.end, y: bufferLineNumber }
+                    },
+                    text: link.text,
+                    activate: (event: MouseEvent, text: string) => {
+                        if (!isMacLike(event)) {
+                            return;
+                        }
+                        void this.openLink(text);
+                    }
+                }));
+                callback(links.length > 0 ? links : undefined);
+            }
+        });
         const observer = new ResizeObserver(() => this.scheduleFit());
         observer.observe(host);
         const beginComposition = (): void => { this.composing = true; };
@@ -138,6 +229,9 @@ export class TerminalClient {
         this.disposers.push(
             () => input.dispose(),
             () => selection.dispose(),
+            () => writeParsed.dispose(),
+            () => render.dispose(),
+            () => linkProvider.dispose(),
             () => observer.disconnect(),
             () => host.removeEventListener('compositionstart', beginComposition, true),
             () => host.removeEventListener('compositionend', endComposition, true),
@@ -177,80 +271,557 @@ export class TerminalClient {
         this.callbacks.onState(this.state);
     }
 
+    private notify(message: string, error: boolean): void {
+        if (!this.disposed) {
+            this.callbacks.onNotice(message, error);
+        }
+    }
+
+    private updateMouseReporting(): void {
+        if (this.disposed) {
+            return;
+        }
+        const mouseReporting = this.terminal.modes.mouseTrackingMode !== 'none';
+        if (mouseReporting !== this.state.mouseReporting) {
+            this.updateState({ mouseReporting });
+        }
+    }
+
     private handleKey(event: KeyboardEvent): boolean {
         if (this.composing || event.isComposing || event.keyCode === 229) {
             return true;
         }
-        const key = event.key.toLowerCase();
-        const copy = key === 'c' && !event.altKey && ((event.ctrlKey && event.shiftKey && !event.metaKey) || (event.metaKey && !event.ctrlKey));
-        if (copy) {
-            event.preventDefault();
-            if (event.type === 'keydown') {
-                void this.copy();
-            }
-            return false;
+        // Alt combinations always reach the application.
+        if (event.altKey) {
+            return true;
         }
-        return true;
+        const key = event.key.toLowerCase();
+        const code = event.code;
+        let action: (() => void) | undefined;
+
+        if (IS_MAC_CLIENT) {
+            const metaOnly = event.metaKey && !event.ctrlKey;
+            const ctrlOnly = event.ctrlKey && !event.metaKey;
+            if (key === 'insert' && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                action = () => { void this.paste(); };
+            } else if (ctrlOnly && !event.shiftKey && key === 'c') {
+                action = () => this.interrupt();
+            } else if (ctrlOnly && event.shiftKey && key === 'tab') {
+                action = () => this.dispatchAction('prevTab');
+            } else if (ctrlOnly && !event.shiftKey && key === 'tab') {
+                action = () => this.dispatchAction('nextTab');
+            } else if (metaOnly && event.shiftKey && (key === ']' || key === '}' || code === 'BracketRight')) {
+                action = () => this.dispatchAction('nextTab');
+            } else if (metaOnly && event.shiftKey && (key === '[' || key === '{' || code === 'BracketLeft')) {
+                action = () => this.dispatchAction('prevTab');
+            } else if (metaOnly && !event.shiftKey && key === 'c') {
+                action = () => { void this.copy(); };
+            } else if (metaOnly && !event.shiftKey && key === 'v') {
+                action = () => { void this.paste(); };
+            } else if (metaOnly && !event.shiftKey && key === 'k') {
+                action = () => this.clear();
+            } else if (metaOnly && !event.shiftKey && key === 't') {
+                action = () => this.dispatchAction('newTab');
+            } else if (metaOnly && !event.shiftKey && key === 'w') {
+                action = () => this.dispatchAction('closeTab');
+            } else if (metaOnly && !event.shiftKey && key === 'f') {
+                action = () => this.dispatchAction('find');
+            } else if (metaOnly && !event.shiftKey && key === 'a') {
+                action = () => this.selectAll();
+            } else if (metaOnly && (key === '=' || key === '+' || code === 'Equal')) {
+                action = () => this.dispatchAction('zoomIn');
+            } else if (metaOnly && (key === '-' || key === '_' || code === 'Minus')) {
+                action = () => this.dispatchAction('zoomOut');
+            } else if (metaOnly && (key === '0' || code === 'Digit0')) {
+                action = () => this.dispatchAction('zoomReset');
+            }
+        } else {
+            const ctrlOnly = event.ctrlKey && !event.metaKey;
+            const ctrlShift = ctrlOnly && event.shiftKey;
+            if (key === 'insert' && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                action = () => { void this.paste(); };
+            } else if (ctrlOnly && key === 'insert' && !event.shiftKey) {
+                action = () => { void this.copy(); };
+            } else if (ctrlOnly && !event.shiftKey && key === 'tab') {
+                action = () => this.dispatchAction('nextTab');
+            } else if (ctrlShift && key === 'tab') {
+                action = () => this.dispatchAction('prevTab');
+            } else if (ctrlShift && key === 'c') {
+                action = () => { void this.copy(); };
+            } else if (ctrlOnly && !event.shiftKey && key === 'c') {
+                action = this.terminal.hasSelection() ? () => { void this.copy(); } : () => this.interrupt();
+            } else if (ctrlOnly && !event.shiftKey && key === 'v') {
+                action = () => { void this.paste(); };
+            } else if (ctrlShift && key === 'k') {
+                action = () => this.clear();
+            } else if (ctrlShift && key === 't') {
+                action = () => this.dispatchAction('newTab');
+            } else if (ctrlShift && key === 'w') {
+                action = () => this.dispatchAction('closeTab');
+            } else if (ctrlShift && key === 'f') {
+                action = () => this.dispatchAction('find');
+            } else if (ctrlShift && (key === '=' || key === '+' || code === 'Equal')) {
+                action = () => this.dispatchAction('zoomIn');
+            } else if (ctrlShift && (key === '-' || key === '_' || code === 'Minus')) {
+                action = () => this.dispatchAction('zoomOut');
+            } else if (ctrlShift && (key === '0' || code === 'Digit0')) {
+                action = () => this.dispatchAction('zoomReset');
+            }
+        }
+
+        if (!action) {
+            return true;
+        }
+        event.preventDefault();
+        if (event.type === 'keydown') {
+            action();
+        }
+        return false;
+    }
+
+    private dispatchAction(action: TerminalShortcutAction): void {
+        this.callbacks.onAction?.(action);
     }
 
     private canInput(): boolean {
         return !this.disposed && !this.closing && !this.remotelyClosed && this.ready && this.info.status === 'running';
     }
 
-    private sendInput(data: string): void {
+    private noticePasteUnavailable(): void {
+        this.notify(this.info.status === 'exited'
+            ? 'This terminal has exited. Create a new terminal to paste.'
+            : 'Reconnect a running terminal before pasting.', true);
+    }
+
+    private async sendInput(data: string, paste = false): Promise<boolean> {
         if (!this.canInput()) {
-            this.callbacks.onNotice(this.info.status === 'exited'
-                ? 'This terminal has exited. Create a new terminal to run commands.'
-                : 'Input was not sent. Reconnect the terminal before typing or pasting.', true);
+            if (paste) {
+                this.noticePasteUnavailable();
+            } else {
+                this.notify(this.info.status === 'exited'
+                    ? 'This terminal has exited. Create a new terminal to run commands.'
+                    : 'Input was not sent. Reconnect the terminal before typing or pasting.', true);
+            }
+            return false;
+        }
+        try {
+            await this.service.writeTerminal(this.info.id, data);
+            return true;
+        } catch {
+            this.notify('Input was not sent because the host rejected it. Reconnect and try again.', true);
+            return false;
+        }
+    }
+
+    private async writeClipboardText(text: string): Promise<void> {
+        let lastError: unknown;
+        if (this.callbacks.writeClipboard) {
+            try {
+                await this.callbacks.writeClipboard(text);
+                return;
+            } catch (reason) {
+                lastError = reason;
+            }
+        }
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+        } catch (reason) {
+            lastError = reason;
+        }
+        if (copyWithTextarea(text)) {
             return;
         }
-        void this.service.writeTerminal(this.info.id, data).catch(() => {
-            if (!this.disposed) {
-                this.callbacks.onNotice('Input was not sent because the host rejected it. Reconnect and try again.', true);
+        throw lastError instanceof Error ? lastError : new Error('clipboard access is unavailable');
+    }
+
+    private async readClipboardText(): Promise<string> {
+        let lastError: unknown;
+        if (this.callbacks.readClipboard) {
+            try {
+                return await this.callbacks.readClipboard();
+            } catch (reason) {
+                lastError = reason;
             }
-        });
+        }
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+                return await navigator.clipboard.readText();
+            }
+        } catch (reason) {
+            lastError = reason;
+        }
+        if (lastError instanceof Error) {
+            throw lastError;
+        }
+        throw new Error('clipboard access is unavailable');
+    }
+
+    private async copyText(text: string, automatic: boolean): Promise<void> {
+        try {
+            await this.writeClipboardText(text);
+            this.lastAutoCopyError = undefined;
+            if (!automatic) {
+                this.notify('Terminal selection copied.', false);
+            }
+        } catch (reason) {
+            const message = `Cannot copy terminal selection: ${describeError(reason, 'clipboard access is unavailable')}`;
+            if (automatic) {
+                const key = `${text}\n${message}`;
+                if (this.lastAutoCopyError === key) {
+                    return;
+                }
+                this.lastAutoCopyError = key;
+            }
+            this.notify(message, true);
+        }
     }
 
     async copy(): Promise<void> {
         const text = this.terminal.getSelection();
         if (!text) {
-            this.callbacks.onNotice('Select terminal text to copy.', true);
+            this.lastAutoCopyError = undefined;
+            this.notify('Select terminal text to copy.', true);
             return;
         }
-        try {
-            await navigator.clipboard.writeText(text);
-            if (!this.disposed) {
-                this.callbacks.onNotice('Terminal selection copied.', false);
+        await this.copyText(text, false);
+    }
+
+    private scheduleCopyOnSelection(hasSelection: boolean): void {
+        this.cancelCopyOnSelection();
+        if (!hasSelection) {
+            this.lastAutoCopyError = undefined;
+            return;
+        }
+        if (!this.appearance.copyOnSelection) {
+            return;
+        }
+        this.copyOnSelectionTimer = window.setTimeout(() => {
+            this.copyOnSelectionTimer = undefined;
+            if (this.disposed || !this.appearance.copyOnSelection) {
+                return;
             }
-        } catch (reason) {
-            if (!this.disposed) {
-                this.callbacks.onNotice(`Cannot copy terminal selection: ${reason instanceof Error ? reason.message : 'clipboard access is unavailable'}`, true);
+            const text = this.terminal.getSelection();
+            if (!text) {
+                return;
             }
+            void this.copyText(text, true);
+        }, COPY_ON_SELECTION_DELAY);
+    }
+
+    private cancelCopyOnSelection(): void {
+        if (this.copyOnSelectionTimer !== undefined) {
+            window.clearTimeout(this.copyOnSelectionTimer);
+            this.copyOnSelectionTimer = undefined;
         }
     }
 
     /** Sends Ctrl+C to the shell, which interrupts the running command. */
     interrupt(): void {
-        this.sendInput('\x03');
+        void this.sendInput('\x03');
     }
 
     async paste(): Promise<void> {
         if (!this.canInput()) {
-            this.callbacks.onNotice('Reconnect a running terminal before pasting.', true);
+            this.noticePasteUnavailable();
+            return;
+        }
+        let text: string;
+        try {
+            text = await this.readClipboardText();
+        } catch (reason) {
+            this.notify(`Cannot read the clipboard: ${describeError(reason, 'clipboard access is unavailable')}. Use ${TERMINAL_PASTE_SHORTCUT} or the system paste command.`, true);
+            return;
+        }
+        if (this.disposed) {
+            return;
+        }
+        if (!this.canInput()) {
+            this.noticePasteUnavailable();
+            return;
+        }
+        if (!text) {
+            return;
+        }
+        await this.pasteText(text);
+    }
+
+    async pasteText(text: string): Promise<void> {
+        if (!this.canInput()) {
+            this.noticePasteUnavailable();
+            return;
+        }
+        if (!text) {
+            return;
+        }
+        if (text.length > MAX_PASTE_LENGTH) {
+            this.notify(`Pasted text is too long. The maximum is ${MAX_PASTE_LENGTH} characters.`, true);
+            return;
+        }
+        const bracketedBeforeConfirm = this.terminal.modes.bracketedPasteMode;
+        const hasNewline = /\r|\n/.test(text);
+        const needsConfirmation = hasNewline && (
+            this.appearance.pasteConfirmation === 'always'
+            || (this.appearance.pasteConfirmation === 'multiline' && !bracketedBeforeConfirm)
+        );
+        if (needsConfirmation) {
+            const confirm = this.callbacks.confirmPaste;
+            if (!confirm) {
+                this.notify('Multi-line paste confirmation is required, but the confirmation dialog is unavailable.', true);
+                return;
+            }
+            const lines = text.split(/\r\n|\r|\n/);
+            const request: TerminalPasteConfirmation = {
+                text,
+                lineCount: lines.length,
+                preview: lines.slice(0, 5)
+            };
+            let confirmed = false;
+            try {
+                confirmed = await confirm.call(this.callbacks, request);
+            } catch (reason) {
+                this.notify(`Cannot confirm the paste: ${describeError(reason, 'the confirmation failed')}`, true);
+                return;
+            }
+            if (this.disposed) {
+                return;
+            }
+            if (!confirmed) {
+                this.terminal.focus();
+                return;
+            }
+        }
+        if (!this.canInput()) {
+            this.noticePasteUnavailable();
+            return;
+        }
+        const chunks = pasteChunks(text, this.terminal.modes.bracketedPasteMode);
+        for (const chunk of chunks) {
+            if (!this.canInput()) {
+                this.noticePasteUnavailable();
+                return;
+            }
+            const sent = await this.sendInput(chunk, true);
+            if (!sent) {
+                return;
+            }
+        }
+        if (!this.disposed) {
+            this.terminal.focus();
+        }
+    }
+
+    clear(): void {
+        if (!this.disposed) {
+            this.terminal.clear();
+        }
+    }
+
+    selectAll(): void {
+        if (!this.disposed) {
+            this.terminal.selectAll();
+        }
+    }
+
+    focus(): void {
+        if (!this.disposed) {
+            this.terminal.focus();
+        }
+    }
+
+    private cellAt(clientX: number, clientY: number): { column: number; row: number } | undefined {
+        const element = this.terminal.element;
+        if (!element) {
+            return undefined;
+        }
+        const screen = element.querySelector<HTMLElement>('.xterm-screen') ?? element;
+        const rect = screen.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || this.terminal.cols <= 0 || this.terminal.rows <= 0) {
+            return undefined;
+        }
+        const column = Math.max(0, Math.min(this.terminal.cols - 1, Math.floor((clientX - rect.left) / (rect.width / this.terminal.cols))));
+        const viewportRow = Math.max(0, Math.min(this.terminal.rows - 1, Math.floor((clientY - rect.top) / (rect.height / this.terminal.rows))));
+        return { column, row: this.terminal.buffer.active.viewportY + viewportRow };
+    }
+
+    selectWordAt(clientX: number, clientY: number): void {
+        if (this.disposed) {
+            return;
+        }
+        const cell = this.cellAt(clientX, clientY);
+        if (!cell) {
+            return;
+        }
+        const line = this.terminal.buffer.active.getLine(cell.row);
+        if (!line) {
+            return;
+        }
+        const text = line.translateToString(true);
+        const index = Math.min(cell.column, text.length - 1);
+        if (index < 0 || !WORD_CHARACTER.test(text[index])) {
+            return;
+        }
+        let start = index;
+        while (start > 0 && WORD_CHARACTER.test(text[start - 1])) {
+            start -= 1;
+        }
+        let end = index + 1;
+        while (end < text.length && WORD_CHARACTER.test(text[end])) {
+            end += 1;
+        }
+        this.terminal.select(start, cell.row, end - start);
+    }
+
+    private linksForLine(lineNumber: number): TerminalLineLink[] {
+        const line = this.terminal.buffer.active.getLine(lineNumber - 1);
+        if (!line) {
+            return [];
+        }
+        const text = line.translateToString(true);
+        if (!text) {
+            return [];
+        }
+        const links: TerminalLineLink[] = [];
+        const urlRanges: Array<{ start: number; end: number }> = [];
+        LINK_URL.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = LINK_URL.exec(text)) !== null) {
+            const raw = match[0];
+            const trimmed = raw.replace(LINK_TRAILING_PUNCTUATION, '');
+            if (!trimmed) {
+                continue;
+            }
+            const start = match.index;
+            const end = start + trimmed.length;
+            urlRanges.push({ start, end });
+            links.push({ start, end, text: trimmed });
+        }
+        for (const token of fileLinkTokens(text)) {
+            if (urlRanges.some(range => token.start < range.end && token.end > range.start)) {
+                continue;
+            }
+            links.push({ start: token.start, end: token.end, text: token.input });
+        }
+        links.sort((left, right) => left.start - right.start);
+        return links;
+    }
+
+    linkAt(clientX: number, clientY: number): string | undefined {
+        if (this.disposed) {
+            return undefined;
+        }
+        const cell = this.cellAt(clientX, clientY);
+        if (!cell) {
+            return undefined;
+        }
+        const link = this.linksForLine(cell.row + 1).find(entry => cell.column >= entry.start && cell.column < entry.end);
+        return link?.text;
+    }
+
+    async openLink(target: string): Promise<void> {
+        const value = target.trim();
+        if (!value) {
+            return;
+        }
+        if (/^https?:\/\//i.test(value)) {
+            try {
+                await this.service.openExternal(value);
+            } catch (reason) {
+                this.notify(`Cannot open link ${value}: ${describeError(reason, 'the browser could not be opened')}`, true);
+            }
+            return;
+        }
+        if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) {
+            this.notify(`Cannot open link ${value}: the link scheme is not supported.`, true);
             return;
         }
         try {
-            const text = await navigator.clipboard.readText();
-            if (this.disposed || !text) {
+            const result = await this.service.resolveFileLinks([value]);
+            const resolved = result.links[0];
+            if (!resolved) {
+                this.notify(`Cannot resolve the file link ${value}.`, true);
                 return;
             }
-            this.terminal.paste(text);
-            this.terminal.focus();
+            const path = resolved.absolutePath ?? resolved.path;
+            if (!this.callbacks.openFile) {
+                this.notify('Cannot open the file link because the editor is unavailable.', true);
+                return;
+            }
+            await this.callbacks.openFile(path);
         } catch (reason) {
-            if (!this.disposed) {
-                this.callbacks.onNotice(`Cannot read the clipboard: ${reason instanceof Error ? reason.message : 'clipboard access is unavailable'}.`, true);
+            this.notify(`Cannot open the file link ${value}: ${describeError(reason, 'the file could not be opened')}`, true);
+        }
+    }
+
+    private scrollBufferRowIntoView(row: number): void {
+        const buffer = this.terminal.buffer.active;
+        const viewport = buffer.viewportY;
+        const rows = this.terminal.rows;
+        if (row < viewport) {
+            this.terminal.scrollToLine(row);
+        } else if (row >= viewport + rows) {
+            this.terminal.scrollToLine(Math.max(0, row - rows + 1));
+        }
+    }
+
+    findNext(query: string, backward = false): boolean {
+        if (!query || this.disposed) {
+            return false;
+        }
+        const needle = query.toLowerCase();
+        const buffer = this.terminal.buffer.active;
+        const lineCount = buffer.length;
+        if (lineCount <= 0) {
+            return false;
+        }
+        if (!this.search || this.search.query !== query) {
+            const position = this.terminal.getSelectionPosition();
+            if (position) {
+                this.search = {
+                    query,
+                    row: backward ? position.end.y : position.start.y,
+                    column: backward ? position.end.x : position.start.x
+                };
+            } else {
+                this.search = backward
+                    ? { query, row: Math.min(lineCount - 1, buffer.viewportY + this.terminal.rows - 1), column: this.terminal.cols }
+                    : { query, row: buffer.viewportY, column: 0 };
             }
         }
+        const startRow = Math.max(0, Math.min(lineCount - 1, this.search.row));
+        for (let step = 0; step < lineCount; step += 1) {
+            const row = backward
+                ? (startRow - step + lineCount * 2) % lineCount
+                : (startRow + step) % lineCount;
+            const line = buffer.getLine(row);
+            if (!line) {
+                continue;
+            }
+            const text = line.translateToString(true).toLowerCase();
+            let index = -1;
+            if (backward) {
+                const to = step === 0 ? Math.max(0, Math.min(text.length, this.search.column)) : text.length;
+                index = text.slice(0, to).lastIndexOf(needle);
+            } else {
+                const from = step === 0 ? Math.max(0, Math.min(text.length, this.search.column)) : 0;
+                index = text.indexOf(needle, from);
+            }
+            if (index >= 0) {
+                this.terminal.select(index, row, query.length);
+                this.scrollBufferRowIntoView(row);
+                this.search = backward
+                    ? { query, row, column: index }
+                    : { query, row, column: index + query.length };
+                return true;
+            }
+        }
+        return false;
+    }
+
+    clearSearch(): void {
+        this.search = undefined;
     }
 
     setActive(active: boolean): void {
@@ -267,12 +838,20 @@ export class TerminalClient {
     }
 
     setAppearance(appearance: TerminalAppearance): void {
-        if (this.terminal.options.fontFamily === appearance.fontFamily && this.terminal.options.fontSize === appearance.fontSize) {
-            return;
+        const normalized = normalizeAppearance(appearance);
+        const previous = this.appearance;
+        this.appearance = normalized;
+        const fontSize = effectiveFontSize(normalized.fontSize, normalized.zoom);
+        if (this.terminal.options.fontFamily !== normalized.fontFamily || this.terminal.options.fontSize !== fontSize) {
+            this.terminal.options.fontFamily = normalized.fontFamily;
+            this.terminal.options.fontSize = fontSize;
+            this.scheduleFit();
         }
-        this.terminal.options.fontFamily = appearance.fontFamily;
-        this.terminal.options.fontSize = appearance.fontSize;
-        this.scheduleFit();
+        if (!previous.copyOnSelection && normalized.copyOnSelection && this.terminal.hasSelection()) {
+            this.scheduleCopyOnSelection(true);
+        } else if (previous.copyOnSelection && !normalized.copyOnSelection) {
+            this.cancelCopyOnSelection();
+        }
     }
 
     setClosing(closing: boolean): void {
@@ -350,7 +929,7 @@ export class TerminalClient {
         if (offset <= this.offset) {
             return;
         }
-        this.terminal.write(data.slice(Math.max(0, this.offset - start)));
+        this.terminal.write(data.slice(Math.max(0, this.offset - start)), () => this.updateMouseReporting());
         this.offset = offset;
     }
 
@@ -385,6 +964,7 @@ export class TerminalClient {
 
     dispose(): void {
         this.disposed = true;
+        this.cancelCopyOnSelection();
         if (this.fitFrame !== undefined) {
             window.cancelAnimationFrame(this.fitFrame);
         }
@@ -393,4 +973,50 @@ export class TerminalClient {
         }
         this.terminal.dispose();
     }
+}
+
+/** Wraps the clipboard write in a temporary textarea when the async clipboard API is unavailable. */
+function copyWithTextarea(text: string): boolean {
+    if (typeof document === 'undefined') {
+        return false;
+    }
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
+    textarea.style.width = '1px';
+    textarea.style.height = '1px';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    try {
+        textarea.select();
+        return document.execCommand('copy');
+    } catch {
+        return false;
+    } finally {
+        textarea.remove();
+        if (previous?.isConnected) {
+            previous.focus({ preventScroll: true });
+        }
+    }
+}
+
+/** Splits pasted text into chunks, keeping bracketed paste markers at the first and last chunk. */
+function pasteChunks(text: string, bracketed: boolean): string[] {
+    const chunks: string[] = [];
+    for (let offset = 0; offset < text.length; offset += PASTE_CHUNK_SIZE) {
+        chunks.push(text.slice(offset, offset + PASTE_CHUNK_SIZE));
+    }
+    if (chunks.length === 0) {
+        chunks.push('');
+    }
+    if (bracketed) {
+        chunks[0] = BRACKETED_PASTE_START + chunks[0];
+        chunks[chunks.length - 1] = chunks[chunks.length - 1] + BRACKETED_PASTE_END;
+    }
+    return chunks;
 }
