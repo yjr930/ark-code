@@ -271,8 +271,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const followRef = React.useRef(true);
     const initialScrollRef = React.useRef(false);
     const scrollFrameRef = React.useRef<number>();
-    /** Time of the last wheel, touch or key input, in milliseconds, used for one scroll event. */
-    const scrollInputAtRef = React.useRef(0);
+    /** Direction and time of the last wheel, touch, key or scrollbar drag input, in milliseconds. */
+    const userScrollIntentRef = React.useRef<{ direction: 'up' | 'down'; at: number } | null>(null);
+    /** Offset reported by the last scroll event, used to read the movement direction of a drag. */
+    const lastScrollTopRef = React.useRef(0);
+    /** Last touch and scrollbar pointer positions, used to detect the direction of a drag. */
+    const touchYRef = React.useRef<number>();
+    const pointerYRef = React.useRef<number>();
     /** Set while the pointer holds the transcript scrollbar, so a drag keeps owning the scroll. */
     const scrollPointerRef = React.useRef(false);
     /**
@@ -374,7 +379,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setRailBusy(false);
         followRef.current = true;
         initialScrollRef.current = false;
-        scrollInputAtRef.current = 0;
+        userScrollIntentRef.current = null;
+        lastScrollTopRef.current = 0;
+        touchYRef.current = undefined;
+        pointerYRef.current = undefined;
         scrollPointerRef.current = false;
         scrolledTargetRef.current = undefined;
         earlierAnchorRef.current = null;
@@ -395,7 +403,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         scrollFrameRef.current = requestAnimationFrame(() => {
             scrollFrameRef.current = undefined;
             const element = scrollRef.current;
-            if (!element || !followRef.current) return;
+            if (!element || !followRef.current || scrollPointerRef.current) return;
             // Skip the write while the transcript already sits at the bottom, so growth of a followed
             // transcript does not emit a scroll event for every frame that only changes layout.
             if (element.scrollHeight - element.clientHeight - element.scrollTop <= 1) return;
@@ -485,51 +493,82 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         };
     }, [updateStickyUser, snapshot, messages, railOpen, chatWidth, sessionId, targetMessageId, loadingEarlier]);
 
+    /** Stops the follow of new output and cancels a scheduled bottom write or a send pin. */
+    const stopFollowing = React.useCallback(() => {
+        followRef.current = false;
+        if (pinScrollFrameRef.current !== undefined) {
+            cancelAnimationFrame(pinScrollFrameRef.current);
+            pinScrollFrameRef.current = undefined;
+        }
+        pinScrollRef.current = false;
+        if (scrollFrameRef.current !== undefined) {
+            cancelAnimationFrame(scrollFrameRef.current);
+            scrollFrameRef.current = undefined;
+        }
+        setAtBottom(false);
+    }, []);
+
     /**
-     * Decides whether a scroll event moves the transcript away from the bottom on purpose. Only
-     * reader input stops the follow: wheel, touch, key and a scrollbar drag. Layout changes, browser
-     * scroll clamping and scripted writes report positions too, and a transcript that moved without
-     * reader input re-pins itself instead of stranding the view above the newest output.
+     * Records an explicit reader scroll direction and stops following an upward scroll at once,
+     * before the browser reports the position and before a pending frame can write the bottom.
+     */
+    const noteUserScroll = React.useCallback((direction: 'up' | 'down', element: HTMLDivElement | null) => {
+        if (direction === 'up' && (!element || element.scrollTop <= 0.5)) return;
+        userScrollIntentRef.current = { direction, at: performance.now() };
+        if (direction === 'up') stopFollowing();
+    }, [stopFollowing]);
+
+    /**
+     * Follow mode changes only on reader input or an explicit action. A following transcript
+     * re-pins itself on layout or scripted scroll reports, and a reader scroll upward always wins
+     * over a pending bottom write, even while content grows or within the bottom threshold. A
+     * reader who scrolls back down near the bottom resumes following.
      */
     const handleTranscriptScroll = React.useCallback((element: HTMLDivElement) => {
         updateStickyUser(element);
+        const previousTop = lastScrollTopRef.current;
+        const currentTop = element.scrollTop;
+        lastScrollTopRef.current = currentTop;
+        const now = performance.now();
+        const intent = userScrollIntentRef.current;
+        if (intent && now - intent.at >= 400) userScrollIntentRef.current = null;
+        const activeIntent = userScrollIntentRef.current;
+        const movedUp = currentTop < previousTop - 0.5;
+        const movedDown = currentTop > previousTop + 0.5;
         if (pinScrollRef.current) {
             // A send pins the transcript; a scroll report from before its frame cannot cancel it.
             followRef.current = true;
-            scrollInputAtRef.current = 0;
+            userScrollIntentRef.current = null;
             setAtBottom(true);
             return;
         }
-        const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+        const distance = element.scrollHeight - currentTop - element.clientHeight;
         const nearBottom = distance <= bottomThreshold;
-        const userInput = scrollPointerRef.current
-            || (scrollInputAtRef.current > 0 && performance.now() - scrollInputAtRef.current < 400);
-        scrollInputAtRef.current = 0;
-        if (nearBottom) {
-            followRef.current = true;
-            setAtBottom(true);
-            return;
-        }
-        if (userInput) {
-            followRef.current = false;
-            setAtBottom(false);
-            return;
-        }
         if (followRef.current) {
-            // The transcript moved without reader input: content growth, reflow or scroll clamping.
+            if (movedUp && (scrollPointerRef.current || activeIntent?.direction === 'up')) {
+                stopFollowing();
+                return;
+            }
+            setAtBottom(true);
+            // Content growth, reflow or scroll clamping can report a position without reader input;
+            // a following transcript returns to the bottom instead of leaving the follow mode.
             scheduleScrollToBottom();
             return;
         }
+        if (movedDown && nearBottom && (scrollPointerRef.current || activeIntent?.direction === 'down')) {
+            // The reader scrolled back to the latest output; resume following from here.
+            followRef.current = true;
+            userScrollIntentRef.current = null;
+            setAtBottom(true);
+            return;
+        }
         setAtBottom(false);
-    }, [scheduleScrollToBottom, updateStickyUser]);
-
-    const markScrollInput = React.useCallback(() => {
-        scrollInputAtRef.current = performance.now();
-    }, []);
+    }, [scheduleScrollToBottom, stopFollowing, updateStickyUser]);
 
     React.useEffect(() => {
         const release = (): void => {
             scrollPointerRef.current = false;
+            pointerYRef.current = undefined;
         };
         window.addEventListener('pointerup', release);
         window.addEventListener('pointercancel', release);
@@ -585,6 +624,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         if (!target) return;
         scrolledTargetRef.current = key;
         followRef.current = false;
+        userScrollIntentRef.current = null;
         setAtBottom(false);
         target.scrollIntoView({ block: 'center' });
     }, [sessionId, snapshot, targetMessageId]);
@@ -719,6 +759,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             ? { height: element.scrollHeight, top: element.scrollTop, offset: snapshot.messageNumberOffset, messages: snapshot.messages }
             : null;
         followRef.current = false;
+        userScrollIntentRef.current = null;
         setLoadingEarlier(true);
         void client.loadEarlier(sessionId)
             .catch(() => {
@@ -805,7 +846,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
      */
     const followNewPrompt = React.useCallback(() => {
         followRef.current = true;
-        scrollInputAtRef.current = 0;
+        userScrollIntentRef.current = null;
         setAtBottom(true);
         const element = scrollRef.current;
         if (element) {
@@ -865,6 +906,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             .find(item => item.dataset.messageId === stickyUserId);
         if (!node) return;
         followRef.current = false;
+        userScrollIntentRef.current = null;
         setAtBottom(false);
         const containerTop = element.getBoundingClientRect().top;
         const barHeight = element.querySelector<HTMLElement>('.arkcode-agents-sticky-user')?.getBoundingClientRect().height ?? 0;
@@ -878,6 +920,42 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         () => platform.openProviderSettings ? () => platform.openProviderSettings?.() : undefined,
         [platform]
     );
+    const handleTranscriptPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+        // The scrollbar shares the container as its event target.
+        if (event.target !== event.currentTarget) return;
+        scrollPointerRef.current = true;
+        pointerYRef.current = event.clientY;
+    };
+    const handleTranscriptPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (!scrollPointerRef.current) return;
+        const previousY = pointerYRef.current;
+        pointerYRef.current = event.clientY;
+        if (previousY === undefined || event.clientY === previousY) return;
+        noteUserScroll(event.clientY < previousY ? 'up' : 'down', event.currentTarget);
+    };
+    const handleTranscriptWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+        if (event.deltaY < 0) noteUserScroll('up', event.currentTarget);
+        else if (event.deltaY > 0) noteUserScroll('down', event.currentTarget);
+    };
+    const handleTranscriptTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+        touchYRef.current = event.touches[0]?.clientY;
+    };
+    const handleTranscriptTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+        const currentY = event.touches[0]?.clientY;
+        if (currentY === undefined) return;
+        const previousY = touchYRef.current;
+        touchYRef.current = currentY;
+        if (previousY === undefined || currentY === previousY) return;
+        // Dragging the content down reveals earlier output; dragging it up reveals later output.
+        noteUserScroll(currentY > previousY ? 'up' : 'down', event.currentTarget);
+    };
+    const handleTranscriptKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.target !== event.currentTarget || !scrollKeys.has(event.key)) return;
+        const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
+            || (event.key === ' ' && event.shiftKey);
+        noteUserScroll(upward ? 'up' : 'down', event.currentTarget);
+    };
+
     const viewingBranch = Boolean(snapshot?.leafEntryId);
     const railControlsDisabled = !snapshot || !snapshot.isIdle || Boolean(viewingBranch) || readOnly;
     const hasSnapshot = Boolean(snapshot);
@@ -958,20 +1036,12 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     ref={scrollRef}
                     className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
                     onScroll={event => handleTranscriptScroll(event.currentTarget)}
-                    onPointerDown={event => {
-                        // The scrollbar shares the container as its event target.
-                        if (event.target === event.currentTarget) {
-                            scrollPointerRef.current = true;
-                            markScrollInput();
-                        }
-                    }}
-                    onWheel={event => {
-                        if (event.deltaY < 0) markScrollInput();
-                    }}
-                    onTouchMove={markScrollInput}
-                    onKeyDown={event => {
-                        if (event.target === event.currentTarget && scrollKeys.has(event.key)) markScrollInput();
-                    }}
+                    onPointerDown={handleTranscriptPointerDown}
+                    onPointerMove={handleTranscriptPointerMove}
+                    onWheel={handleTranscriptWheel}
+                    onTouchStart={handleTranscriptTouchStart}
+                    onTouchMove={handleTranscriptTouchMove}
+                    onKeyDown={handleTranscriptKeyDown}
                 >
                     {stickyUserId && stickyUserText && <div className="arkcode-agents-sticky-user" data-message-id={stickyUserId}>
                         <button type="button" title="Go to this user message" aria-label={`Go to ${roles.user} message ${stickyUserId}`} onClick={scrollToStickyUser}>
@@ -1045,7 +1115,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         const element = scrollRef.current;
                         if (!element) return;
                         followRef.current = true;
-                        scrollInputAtRef.current = 0;
+                        userScrollIntentRef.current = null;
                         setAtBottom(true);
                         element.scrollTop = element.scrollHeight;
                     }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}

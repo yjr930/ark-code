@@ -45,7 +45,7 @@ export function parseMarkdownBlocks(source: string, activeEdit?: ActiveMarkdownE
         const containingIndex = blocks.findIndex(block => block.from <= activeEdit.from && block.to >= activeEdit.from);
         const followingIndex = blocks.findIndex(block => block.from >= activeEdit.from && block.from <= activeEdit.to);
         const activeIndex = containingIndex >= 0 ? containingIndex : followingIndex;
-        if (activeIndex >= 0) {
+        if (activeIndex >= 0 && activeEdit.id !== 'markdown-block:empty') {
             blocks[activeIndex] = { ...blocks[activeIndex], id: activeEdit.id };
         }
     }

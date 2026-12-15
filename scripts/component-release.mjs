@@ -22,7 +22,7 @@
  * `npm run release:prepare` and `npm run release:publish`.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -113,33 +113,43 @@ export function gitState(appRoot) {
     return { commit, dirty, error: errors.length > 0 ? errors.join('\n') : null };
 }
 
+function tarExecutable() {
+    if (process.platform === 'win32') {
+        const candidate = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return 'tar';
+}
+
 /**
  * Archives the contents of sourceDir at the archive root.
- * Windows uses PowerShell Compress-Archive; other platforms use tar -czf.
+ * Windows uses the system tar.exe to write a zip archive and other platforms use tar -czf. The Linux
+ * and macOS archives and the Windows archive dereference links and use the same explicit top-level
+ * member layout that build-release.mjs writes.
  */
-export async function archiveDirectory(sourceDir, targetFile) {
+export async function archiveDirectory(sourceDir, targetFile, options = {}) {
     const source = resolve(sourceDir);
     if (!existsSync(source)) {
         throw new Error(`Cannot archive missing directory: ${source}`);
     }
+    const members = Array.isArray(options.members) && options.members.length > 0 ? options.members : readdirSync(source).sort();
+    if (members.length === 0) {
+        throw new Error(`Cannot archive an empty directory: ${source}`);
+    }
     const target = resolve(targetFile);
     await mkdir(dirname(target), { recursive: true });
-    let result;
-    if (process.platform === 'win32') {
-        const literal = value => `'${String(value).replaceAll("'", "''")}'`;
-        const script = `$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Compress-Archive -Path ${literal(join(source, '*'))} -DestinationPath ${literal(target)} -Force`;
-        result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-            encoding: 'utf8',
-            maxBuffer: 16 * 1024 * 1024,
-            timeout: 600000,
-            windowsHide: true
-        });
-    } else {
-        result = spawnSync('tar', ['-czf', target, '-C', source, '.'], {
-            encoding: 'utf8',
-            timeout: 120000
-        });
-    }
+    const tar = tarExecutable();
+    const args = process.platform === 'win32'
+        ? ['-a', '-h', '-cf', target, '-C', source, ...members]
+        : ['-h', '-czf', target, '-C', source, ...members];
+    const result = spawnSync(tar, args, {
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 30 * 60 * 1000,
+        windowsHide: true
+    });
     if (result.error) {
         throw new Error(`Cannot create ${target}: ${result.error.message}`);
     }
@@ -147,8 +157,8 @@ export async function archiveDirectory(sourceDir, targetFile) {
         const detail = (result.stderr || result.stdout || '').trim();
         throw new Error(`Cannot create ${target}: archive command exited with ${result.status}${detail ? `: ${detail}` : ''}`);
     }
-    if (!existsSync(target)) {
-        throw new Error(`Archive command reported success but ${target} does not exist.`);
+    if (!existsSync(target) || statSync(target).size <= 0) {
+        throw new Error(`Archive command reported success but ${target} is missing or empty.`);
     }
     return target;
 }
@@ -512,6 +522,42 @@ function copyPayload(source, target) {
     });
 }
 
+/** Validates every symbolic link of a payload that is archived in place. */
+function validatePayloadLinks(source) {
+    const root = realpathSync(source);
+    const pending = [''];
+    while (pending.length > 0) {
+        const prefix = pending.pop();
+        const directory = prefix ? join(root, prefix) : root;
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name);
+            if (entry.isSymbolicLink()) {
+                let real;
+                try {
+                    real = realpathSync(path);
+                } catch (error) {
+                    throw new Error(`Cannot resolve the symlink ${path}: ${error.message}`);
+                }
+                if (!isInside(root, real)) {
+                    throw new Error(`Refusing to archive ${path}: it links outside the payload (${real}).`);
+                }
+                if (real === root || root.startsWith(`${real}${sep}`)) {
+                    throw new Error(`Refusing to archive ${path}: it links to an ancestor of the payload (${real}).`);
+                }
+            } else if (entry.isDirectory()) {
+                pending.push(prefix ? join(prefix, entry.name) : entry.name);
+            }
+        }
+    }
+}
+
+/** Top-level archive members, with the names that copyPayload excludes. */
+function archiveMembers(source) {
+    return readdirSync(source)
+        .filter(name => name !== '.tmp' && name !== '.staging' && name !== 'SHA256SUMS' && !/^update-.*\.log$/i.test(name))
+        .sort();
+}
+
 // The service reads its builtin skills from its own release root, so every service payload carries
 // the app skill directory as `skills/`. A release directory built by build-release.mjs already holds
 // the directory; a source tree build adds it here. Releases published before the skill existed have
@@ -584,24 +630,41 @@ async function mergeFeedIndex(feed, component, version) {
     return indexPath;
 }
 
-async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest, feed, triple }) {
+async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest, feed, triple, direct = false }) {
     const artifactDirectory = join(feed, spec.directory, version);
     const stage = join(feed, '.staging', `${spec.directory}-${version}-${process.pid}-${Date.now()}`);
+    const archive = join(artifactDirectory, archiveNameFor(spec, version, triple));
+    const tempArchive = join(artifactDirectory, `.tmp-${process.pid}-${Date.now()}-${basename(archive)}`);
+    const skillsSource = join(appRoot, 'skills');
+    const needsStagedSkills = spec.component === 'agent-service'
+        && !existsSync(join(sourceDirectory, 'skills'))
+        && existsSync(skillsSource)
+        && statSync(skillsSource).isDirectory();
+    const useDirect = direct && !needsStagedSkills;
     try {
         const sourceRoot = realpathSync(sourceDirectory);
         const feedPath = existsSync(feed) ? realpathSync(feed) : resolve(feed);
         if (isInside(sourceRoot, feedPath)) {
             throw new Error(`The release feed ${feed} must be outside the release directory ${sourceDirectory}.`);
         }
-        mkdirSync(stage, { recursive: true });
-        copyPayload(sourceDirectory, stage);
-        stageServiceSkills(appRoot, spec.component, stage);
-        await writeManifest(stage, manifest);
-        validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
-        checkPayloadFiles(spec.component, stage, true);
+        let payloadDirectory;
+        if (useDirect) {
+            await readReleaseManifest(sourceRoot, manifestExpectation(spec, version, triple));
+            checkPayloadFiles(spec.component, sourceRoot, true);
+            validatePayloadLinks(sourceRoot);
+            payloadDirectory = sourceRoot;
+        } else {
+            mkdirSync(stage, { recursive: true });
+            copyPayload(sourceDirectory, stage);
+            stageServiceSkills(appRoot, spec.component, stage);
+            await writeManifest(stage, manifest);
+            validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
+            checkPayloadFiles(spec.component, stage, true);
+            payloadDirectory = stage;
+        }
         mkdirSync(artifactDirectory, { recursive: true });
-        const archive = join(artifactDirectory, archiveNameFor(spec, version, triple));
-        await archiveDirectory(stage, archive);
+        await archiveDirectory(payloadDirectory, tempArchive, useDirect ? { members: archiveMembers(payloadDirectory) } : {});
+        renameSync(tempArchive, archive);
         const hash = await sha256File(archive);
         const sums = await writeSha256Sums(artifactDirectory, [archive]);
         const index = await mergeFeedIndex(feed, spec.component, version);
@@ -614,6 +677,9 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
             index
         };
     } finally {
+        if (existsSync(tempArchive)) {
+            rmSync(tempArchive, { force: true });
+        }
         moveStageToRecycle(stage, appRoot);
     }
 }
@@ -652,7 +718,8 @@ export async function releaseComponent(options) {
         sourceDirectory: prepared.directory,
         manifest: prepared.manifest,
         feed: releaseFeed,
-        triple
+        triple,
+        direct: Boolean(from)
     });
     return {
         component: spec.component,

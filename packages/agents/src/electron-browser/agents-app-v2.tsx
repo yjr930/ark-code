@@ -1,5 +1,6 @@
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
 import { AppBarService } from '@arkcode/app-bar/lib/browser/app-bar-service';
+import { NavigationHistoryService } from '@arkcode/app-bar/lib/browser/navigation-history-service';
 import { ContributionProvider } from '@theia/core';
 import { OpenerService } from '@theia/core/lib/browser';
 import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
@@ -39,7 +40,56 @@ import './agents-shell.css';
 export { AgentsService };
 
 /** Page the main column of the shell renders; the session pane keeps the state of the shell. */
-type AgentsShellPage = 'session' | 'settings' | 'memory';
+export type AgentsShellPage = 'session' | 'settings' | 'memory';
+
+/** Navigation state of the Agents app stored in one history entry. */
+export interface AgentsNavigationState {
+    workspaceId?: string;
+    workspacePath?: string;
+    sessionId?: string;
+    message?: string;
+    leafEntryId?: string;
+    page?: AgentsShellPage;
+    settingsSection?: AgentsSettingsSection;
+    memoryProposalId?: string;
+}
+
+/** Shell state that stays in the Agents app contribution while the React tree is unmounted. */
+interface AgentsShellNavigationState {
+    page: AgentsShellPage;
+    settingsSection: AgentsSettingsSection;
+    memoryProposalId?: string;
+    message?: string;
+    leafEntryId?: string;
+}
+
+interface AgentsShellNavigationApi {
+    applyNavigationState(state: AgentsNavigationState): Promise<void>;
+}
+
+interface AgentsNavigationBridge {
+    reportState(state: AgentsShellNavigationState): void;
+    register(api: AgentsShellNavigationApi): () => void;
+}
+
+/** Reads the state of an Agents history entry and drops malformed fields. */
+export function readAgentsNavigationState(value: unknown): AgentsNavigationState | undefined {
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+    const source = value as Record<string, unknown>;
+    const page = source.page === 'settings' || source.page === 'memory' ? source.page : source.page === 'session' ? 'session' : undefined;
+    const result: AgentsNavigationState = {};
+    if (typeof source.workspaceId === 'string' && source.workspaceId) result.workspaceId = source.workspaceId;
+    if (typeof source.workspacePath === 'string' && source.workspacePath) result.workspacePath = source.workspacePath;
+    if (typeof source.sessionId === 'string' && source.sessionId) result.sessionId = source.sessionId;
+    if (typeof source.message === 'string' && source.message) result.message = source.message;
+    if (typeof source.leafEntryId === 'string' && source.leafEntryId) result.leafEntryId = source.leafEntryId;
+    if (page) result.page = page;
+    if (typeof source.settingsSection === 'string' && source.settingsSection) result.settingsSection = source.settingsSection as AgentsSettingsSection;
+    if (typeof source.memoryProposalId === 'string' && source.memoryProposalId) result.memoryProposalId = source.memoryProposalId;
+    return result;
+}
 
 function describeError(reason: unknown): string {
     if (reason instanceof Error && reason.message) {
@@ -139,6 +189,9 @@ export class AgentsAppV2 implements AppContribution {
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
 
+    @inject(NavigationHistoryService)
+    protected readonly navigationHistory: NavigationHistoryService;
+
     @inject(ContributionProvider) @named(AppContribution)
     protected readonly apps: ContributionProvider<AppContribution>;
 
@@ -153,6 +206,68 @@ export class AgentsAppV2 implements AppContribution {
 
     /** Store holder that outlives the React tree, because an app switch unmounts that tree. */
     protected shellSession: AgentsShellSession | undefined;
+
+    /** Shell page state that outlives the React tree, so app switches and history entries keep it. */
+    protected shellNavigationState: AgentsShellNavigationState = { page: 'session', settingsSection: 'providers' };
+
+    /** Navigation API of the mounted AgentsShell, or undefined while another app is current. */
+    protected mountedShellNavigation: AgentsShellNavigationApi | undefined;
+
+    /** Restore request that arrived before the AgentsShell mounted or became ready. */
+    protected pendingNavigationRestore: {
+        state: AgentsNavigationState;
+        resolve: () => void;
+        reject: (reason?: unknown) => void;
+    } | undefined;
+
+    protected readonly navigationBridge: AgentsNavigationBridge = {
+        reportState: state => {
+            this.shellNavigationState = { ...state };
+        },
+        register: api => {
+            this.mountedShellNavigation = api;
+            const pending = this.pendingNavigationRestore;
+            if (pending) {
+                this.pendingNavigationRestore = undefined;
+                void api.applyNavigationState(pending.state).then(pending.resolve, pending.reject);
+            }
+            return () => {
+                if (this.mountedShellNavigation === api) {
+                    this.mountedShellNavigation = undefined;
+                }
+            };
+        }
+    };
+
+    /** Captures the current workspace, session, link target and page of the Agents app. */
+    captureNavigationState(): AgentsNavigationState {
+        const storeState = this.shellSession?.store.getState();
+        const workspace = storeState?.workspace;
+        const shell = this.shellNavigationState;
+        return {
+            ...(workspace ? { workspaceId: workspace.id, workspacePath: workspace.path } : {}),
+            ...(storeState?.activeSessionId ? { sessionId: storeState.activeSessionId } : {}),
+            ...(shell.message ? { message: shell.message } : {}),
+            ...(shell.leafEntryId ? { leafEntryId: shell.leafEntryId } : {}),
+            page: shell.page,
+            settingsSection: shell.settingsSection,
+            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {})
+        };
+    }
+
+    /** Applies a history entry after the React shell is ready, or waits for the shell to mount. */
+    restoreNavigationState(state: unknown): Promise<void> | void {
+        const request = readAgentsNavigationState(state);
+        if (!request) {
+            return;
+        }
+        if (this.mountedShellNavigation) {
+            return this.mountedShellNavigation.applyNavigationState(request);
+        }
+        return new Promise<void>((resolve, reject) => {
+            this.pendingNavigationRestore = { state: request, resolve, reject };
+        });
+    }
 
     /**
      * Shows the editor tab that the opener just created. The workbench shell is hidden while a
@@ -199,6 +314,9 @@ export class AgentsAppV2 implements AppContribution {
             workspaceService={this.workspaceService}
             serviceStatus={this.serviceStatus}
             commandService={this.commandService}
+            navigationHistory={this.navigationHistory}
+            navigationBridge={this.navigationBridge}
+            initialShellState={this.shellNavigationState}
         />;
     }
 }
@@ -214,6 +332,9 @@ interface AgentsShellProps {
     serviceStatus: AgentServiceFrontendStatus;
     commandService: CommandService;
     showEditor: () => void;
+    navigationHistory: NavigationHistoryService;
+    navigationBridge: AgentsNavigationBridge;
+    initialShellState: AgentsShellNavigationState;
 }
 
 function AgentsShell(props: AgentsShellProps): React.ReactElement {
@@ -222,10 +343,25 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const activeSessionId = clientState.activeSessionId;
     const [shellError, setShellError] = React.useState<string>();
     const [busy, setBusy] = React.useState(false);
-    const [page, setPage] = React.useState<AgentsShellPage>('session');
-    const [settingsSection, setSettingsSection] = React.useState<AgentsSettingsSection>('providers');
-    /** Proposal the Memory page reviews; set by a `memory_propose` result or by the page itself. */
-    const [memoryProposalId, setMemoryProposalId] = React.useState<string>();
+    const [shellState, setShellState] = React.useState<AgentsShellNavigationState>(() => ({
+        page: props.initialShellState?.page ?? 'session',
+        settingsSection: props.initialShellState?.settingsSection ?? 'providers',
+        memoryProposalId: props.initialShellState?.memoryProposalId,
+        message: props.initialShellState?.message,
+        leafEntryId: props.initialShellState?.leafEntryId
+    }));
+    const shellStateRef = React.useRef(shellState);
+    shellStateRef.current = shellState;
+    const updateShellState = React.useCallback((patch: Partial<AgentsShellNavigationState>): void => {
+        const next = { ...shellStateRef.current, ...patch };
+        shellStateRef.current = next;
+        setShellState(next);
+    }, []);
+    const page = shellState.page;
+    const settingsSection = shellState.settingsSection;
+    const memoryProposalId = shellState.memoryProposalId;
+    const navigationMutationRef = React.useRef(0);
+    const syncReadyRef = React.useRef<Promise<void> | undefined>(undefined);
     const [sessionLinkOpen, setSessionLinkOpen] = React.useState(false);
     const [groupOpen, setGroupOpen] = React.useState(false);
     const [sidebarWidth, setSidebarWidth] = React.useState(() => {
@@ -259,36 +395,84 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         }
     }, [store]);
 
+    const buildAgentNavigationState = React.useCallback((): AgentsNavigationState => {
+        const storeState = store.getState();
+        const shell = shellStateRef.current;
+        const workspace = storeState.workspace;
+        return {
+            ...(workspace ? { workspaceId: workspace.id, workspacePath: workspace.path } : {}),
+            ...(storeState.activeSessionId ? { sessionId: storeState.activeSessionId } : {}),
+            ...(shell.message ? { message: shell.message } : {}),
+            ...(shell.leafEntryId ? { leafEntryId: shell.leafEntryId } : {}),
+            page: shell.page,
+            settingsSection: shell.settingsSection,
+            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {})
+        };
+    }, [store]);
+
+    const pushAgentHistory = React.useCallback((): void => {
+        const history = props.navigationHistory;
+        if (!history || history.isRestoring) {
+            return;
+        }
+        props.navigationBridge.reportState({ ...shellStateRef.current });
+        history.push({ appId: 'agents', state: buildAgentNavigationState() });
+    }, [props.navigationHistory, props.navigationBridge, buildAgentNavigationState]);
+
     // A session row is a navigation to the session pane, so the page state follows the click.
     const selectSessionFromList = React.useCallback((sessionId: string): void => {
-        setPage('session');
-        void selectSession(sessionId);
-    }, [selectSession]);
+        const changed = store.getState().activeSessionId !== sessionId;
+        updateShellState({ page: 'session', message: undefined, leafEntryId: undefined });
+        const selection = selectSession(sessionId);
+        if (changed) {
+            pushAgentHistory();
+        }
+        void selection;
+    }, [selectSession, store, updateShellState, pushAgentHistory]);
 
     // Session links arrive from rendered messages, so the platform callback reads the latest store.
     const selectSessionRef = React.useRef(selectSession);
     selectSessionRef.current = selectSession;
     const openSessionLink = React.useCallback(async (link: ParsedSessionLink): Promise<void> => {
-        let state = await props.service.getState();
-        if (link.workspaceId && state.runtime.workspace?.id !== link.workspaceId) {
-            const target = state.workspaces.find(workspace => workspace.id === link.workspaceId);
-            if (!target) {
-                throw new Error('The linked workspace is not registered in this runtime. Open that folder first.');
+        navigationMutationRef.current += 1;
+        try {
+            let state = await props.service.getState();
+            if (link.workspaceId && state.runtime.workspace?.id !== link.workspaceId) {
+                const target = state.workspaces.find(workspace => workspace.id === link.workspaceId);
+                if (!target) {
+                    throw new Error('The linked workspace is not registered in this runtime. Open that folder first.');
+                }
+                state = await props.service.selectWorkspace(target.path);
+                await store.loadInitialState();
             }
-            state = await props.service.selectWorkspace(target.path);
-            await store.loadInitialState();
+            if (!state.sessions.some(session => session.id === link.sessionId)) {
+                throw new Error('The linked session is not present in this workspace.');
+            }
+            updateShellState({ page: 'session', message: link.message, leafEntryId: link.leafEntryId });
+            await selectSession(link.sessionId, {
+                ...(link.message ? { message: link.message } : {}),
+                ...(link.leafEntryId ? { leafEntryId: link.leafEntryId } : {})
+            });
+            pushAgentHistory();
+        } finally {
+            navigationMutationRef.current -= 1;
         }
-        if (!state.sessions.some(session => session.id === link.sessionId)) {
-            throw new Error('The linked session is not present in this workspace.');
-        }
-        await selectSession(link.sessionId, {
-            ...(link.message ? { message: link.message } : {}),
-            ...(link.leafEntryId ? { leafEntryId: link.leafEntryId } : {})
-        });
-        setPage('session');
-    }, [props.service, selectSession, store]);
+    }, [props.service, selectSession, store, updateShellState, pushAgentHistory]);
     const openSessionLinkRef = React.useRef(openSessionLink);
     openSessionLinkRef.current = openSessionLink;
+
+    const openSessionFromPlatform = React.useCallback(async (sessionId: string, options?: AgentsSessionOpenOptions): Promise<void> => {
+        navigationMutationRef.current += 1;
+        try {
+            updateShellState({ page: 'session', message: options?.message, leafEntryId: options?.leafEntryId });
+            await selectSession(sessionId, options);
+            pushAgentHistory();
+        } finally {
+            navigationMutationRef.current -= 1;
+        }
+    }, [selectSession, updateShellState, pushAgentHistory]);
+    const openSessionFromPlatformRef = React.useRef(openSessionFromPlatform);
+    openSessionFromPlatformRef.current = openSessionFromPlatform;
 
     const platform = React.useMemo(() => new AgentsPlatform({
         service: props.service,
@@ -297,23 +481,19 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         clipboardService: props.clipboardService,
         themeService: props.themeService,
         showEditor: props.showEditor,
+        navigationHistory: props.navigationHistory,
         openProviderSettings: () => {
-            setSettingsSection('providers');
-            setPage('settings');
+            updateShellState({ settingsSection: 'providers', page: 'settings' });
         },
-        openSession: (sessionId, options, workspaceId) => {
-            // Opening a session always shows the session pane, whatever page was current.
-            setPage('session');
-            return workspaceId
-                ? openSessionLinkRef.current({
-                    sessionId,
-                    workspaceId,
-                    ...(options?.message ? { message: options.message } : {}),
-                    ...(options?.leafEntryId ? { leafEntryId: options.leafEntryId } : {})
-                })
-                : selectSessionRef.current(sessionId, options);
-        }
-    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService, props.showEditor]);
+        openSession: (sessionId, options, workspaceId) => workspaceId
+            ? openSessionLinkRef.current({
+                sessionId,
+                workspaceId,
+                ...(options?.message ? { message: options.message } : {}),
+                ...(options?.leafEntryId ? { leafEntryId: options.leafEntryId } : {})
+            })
+            : openSessionFromPlatformRef.current(sessionId, options)
+    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService, props.showEditor, props.navigationHistory, updateShellState]);
 
     /**
      * Reopens the session the workspace held before.
@@ -349,10 +529,24 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     React.useEffect(() => {
         if (!serviceConnected) {
             props.session.workspacePath = undefined;
+            syncReadyRef.current = undefined;
             return;
         }
         setShellError(undefined);
         store.dismissConnectionError();
+        let resolveReady: (() => void) | undefined;
+        let readyResolved = false;
+        const ready = new Promise<void>(resolve => {
+            resolveReady = resolve;
+        });
+        const markReady = (): void => {
+            if (readyResolved) {
+                return;
+            }
+            readyResolved = true;
+            resolveReady?.();
+        };
+        syncReadyRef.current = ready;
         let chain: Promise<void> = Promise.resolve();
         const sync = (): void => {
             chain = chain.then(async () => {
@@ -373,9 +567,118 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             }).catch(reason => setShellError(describeError(reason)));
         };
         sync();
+        void chain.then(markReady, markReady);
         const disposable = props.workspaceService.onWorkspaceChanged(() => sync());
-        return () => disposable.dispose();
+        return () => {
+            disposable.dispose();
+            markReady();
+        };
     }, [serviceConnected, props.service, props.session, props.workspaceService, restoreSelection, store]);
+
+    // Every shell state change updates the current Agents history entry and the retained shell state.
+    React.useEffect(() => {
+        props.navigationBridge.reportState({ ...shellStateRef.current });
+        if (navigationMutationRef.current > 0) {
+            return;
+        }
+        const history = props.navigationHistory;
+        if (!history || history.isRestoring) {
+            return;
+        }
+        history.replaceCurrentState('agents', buildAgentNavigationState());
+    }, [
+        shellState,
+        activeSessionId,
+        clientState.workspace?.id,
+        clientState.workspace?.path,
+        props.navigationBridge,
+        props.navigationHistory,
+        buildAgentNavigationState
+    ]);
+
+    const applyNavigationStateRef = React.useRef<(state: AgentsNavigationState) => Promise<void>>(async () => undefined);
+    applyNavigationStateRef.current = async (state: AgentsNavigationState): Promise<void> => {
+        navigationMutationRef.current += 1;
+        try {
+            const applyLocalState = (): void => {
+                const nextPage = state.page === 'settings' || state.page === 'memory' ? state.page : 'session';
+                updateShellState({
+                    page: nextPage,
+                    ...(state.settingsSection ? { settingsSection: state.settingsSection } : {}),
+                    memoryProposalId: state.memoryProposalId,
+                    message: state.message,
+                    leafEntryId: state.leafEntryId
+                });
+            };
+            if (props.serviceStatus.current.phase !== 'connected') {
+                applyLocalState();
+                return;
+            }
+            const ready = syncReadyRef.current;
+            if (ready) {
+                await ready;
+            }
+            if (props.serviceStatus.current.phase !== 'connected') {
+                applyLocalState();
+                return;
+            }
+            try {
+                if (state.workspaceId || state.workspacePath) {
+                    const current = store.getState().workspace;
+                    const sameWorkspace = Boolean(current && (
+                        (state.workspaceId && current.id === state.workspaceId && (!state.workspacePath || current.path === state.workspacePath)) ||
+                        (!state.workspaceId && state.workspacePath && current.path === state.workspacePath)
+                    ));
+                    if (!sameWorkspace) {
+                        let path = state.workspacePath;
+                        if (!path && state.workspaceId) {
+                            const serviceState = await props.service.getState();
+                            const target = serviceState.workspaces.find(workspace => workspace.id === state.workspaceId);
+                            if (!target) {
+                                throw new Error('The workspace of the history entry is not registered in this runtime. Open that folder first.');
+                            }
+                            path = target.path;
+                            if (serviceState.runtime.workspace?.id === target.id) {
+                                await store.loadInitialState();
+                                path = undefined;
+                            }
+                        }
+                        if (path) {
+                            await props.service.selectWorkspace(path);
+                            await store.loadInitialState();
+                        }
+                    }
+                }
+                if (state.sessionId) {
+                    const currentStore = store.getState();
+                    let known = currentStore.sessions.some(session => session.id === state.sessionId) || currentStore.activeSessionId === state.sessionId;
+                    if (!known) {
+                        const draft = await store.getDraftSession(currentStore.workspace?.id).catch(() => undefined);
+                        known = draft === state.sessionId;
+                    }
+                    if (!known) {
+                        setShellError('The session of the history entry is no longer present in this workspace.');
+                    } else {
+                        const options = state.message || state.leafEntryId ? {
+                            ...(state.message ? { message: state.message } : {}),
+                            ...(state.leafEntryId ? { leafEntryId: state.leafEntryId } : {})
+                        } : undefined;
+                        await selectSessionRef.current(state.sessionId, options);
+                    }
+                }
+                applyLocalState();
+            } catch (reason) {
+                setShellError(describeError(reason));
+            }
+        } finally {
+            navigationMutationRef.current -= 1;
+            props.navigationBridge.reportState({ ...shellStateRef.current });
+        }
+    };
+
+    React.useEffect(() => props.navigationBridge.register({
+        applyNavigationState: state => applyNavigationStateRef.current(state)
+    }), [props.navigationBridge]);
 
     React.useEffect(() => {
         const disposable = props.themeService.onDidColorThemeChange(() => setTheme(currentTheme(props.themeService)));
@@ -388,13 +691,17 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
 
     const createSession = React.useCallback(() => {
         setShellError(undefined);
-        setPage('session');
+        updateShellState({ page: 'session', message: undefined, leafEntryId: undefined });
         setBusy(true);
         void store.createSession()
-            .then(sessionId => selectSessionRef.current(sessionId))
+            .then(sessionId => {
+                const selection = selectSessionRef.current(sessionId);
+                pushAgentHistory();
+                return selection;
+            })
             .catch(reason => setShellError(describeError(reason)))
             .finally(() => setBusy(false));
-    }, [store]);
+    }, [store, updateShellState, pushAgentHistory]);
 
     const beginSidebarResize = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
         event.preventDefault();
@@ -439,9 +746,8 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     }, [serviceConnected, store, workspaceId]);
 
     const openMemoryProposal = React.useCallback((proposalId: string): void => {
-        setMemoryProposalId(proposalId);
-        setPage('memory');
-    }, []);
+        updateShellState({ memoryProposalId: proposalId, page: 'memory' });
+    }, [updateShellState]);
 
     const hasSessions = clientState.sessions.length > 0;
     const emptyTitle = !clientState.sessionsLoaded ? 'Loading sessions' : hasSessions ? 'Select a session' : 'No sessions yet';
@@ -496,10 +802,11 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         aria-current={page === 'memory' ? 'page' : undefined}
                         onClick={() => {
                             // Entering the page from another one shows the entries, not an old review.
-                            if (page !== 'memory') {
-                                setMemoryProposalId(undefined);
-                            }
-                            setPage('memory');
+                            const currentPage = shellStateRef.current.page;
+                            updateShellState({
+                                page: 'memory',
+                                ...(currentPage !== 'memory' ? { memoryProposalId: undefined } : {})
+                            });
                         }}
                     >
                         <AgentsIcon name="sparkles" size={14} />
@@ -510,7 +817,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         type="button"
                         className={`arkcode-agents-shell-page ${page === 'settings' ? 'active' : ''}`}
                         aria-current={page === 'settings' ? 'page' : undefined}
-                        onClick={() => setPage(current => current === 'settings' ? 'session' : 'settings')}
+                        onClick={() => updateShellState({ page: shellStateRef.current.page === 'settings' ? 'session' : 'settings' })}
                     >
                         <AgentsIcon name="wrench" size={14} />
                         <span>Settings</span>
@@ -530,16 +837,16 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         platform={platform}
                         client={store}
                         section={settingsSection}
-                        onSectionChange={setSettingsSection}
-                        onClose={() => setPage('session')}
+                        onSectionChange={section => updateShellState({ settingsSection: section })}
+                        onClose={() => updateShellState({ page: 'session' })}
                         mode="page"
                     />
                     : page === 'memory'
                         ? <AgentsMemoryPage
                             client={store}
                             proposalId={memoryProposalId}
-                            onReviewProposal={setMemoryProposalId}
-                            onShowSession={() => setPage('session')}
+                            onReviewProposal={proposalId => updateShellState({ memoryProposalId: proposalId })}
+                            onShowSession={() => updateShellState({ page: 'session' })}
                         />
                         : activeSessionId
                             ? <AgentsSessionPane

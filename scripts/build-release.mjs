@@ -13,16 +13,17 @@
  * installed `arkcode` command afterwards.
  *
  * CLI (run from the app repository):
- *   node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke]
+ *   node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke] [--no-archive]
  *
  * The native service build needs ARKCODE_TARGET_PLATFORM and ARKCODE_TARGET_ARCH to match the host
- * when they are set. The web archive always uses the tar.gz format.
+ * when they are set. The web archive always uses the tar.gz format. With --no-archive the script
+ * writes only the staging directory and prints that directory as its final stdout line.
  */
 import { execFile } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readBuildSource, verifyBuildSource } from "./release-source.mjs";
@@ -40,12 +41,13 @@ const installerFiles = ["install.mjs", "install.sh", "install.ps1", "install.cmd
 const help = `Ark Code agent release build
 
 Usage:
-  node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke]
+  node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke] [--no-archive]
 
 Options:
   --component <name>    Build the service or the web archive
   --output <dir>        Output directory (default: dist/release)
   --no-smoke            Skip the release smoke check
+  --no-archive          Skip the archive and print the staging directory
   --help                Show this help
 
 Run npm run build:agent-service and npm run build:agents-web before building an archive.
@@ -56,7 +58,7 @@ function readJson(path) {
 }
 
 function parseArgs(argv) {
-  const options = { output: join(root, "dist/release"), smoke: true };
+  const options = { output: join(root, "dist/release"), smoke: true, archive: true };
   // The defaults above must not count as explicit arguments, so a flag is rejected only when the
   // same name appears twice on the command line.
   const given = new Set();
@@ -69,6 +71,12 @@ function parseArgs(argv) {
       options.smoke = false;
       continue;
     }
+    if (name === "--no-archive") {
+      if (given.has("archive")) throw new Error("Duplicate argument: --no-archive");
+      given.add("archive");
+      options.archive = false;
+      continue;
+    }
     if (!["--component", "--output"].includes(name)) throw new Error(`Unknown argument: ${name}`);
     const key = name.slice(2);
     if (given.has(key)) throw new Error(`Duplicate argument: ${name}`);
@@ -79,6 +87,7 @@ function parseArgs(argv) {
     index += 1;
   }
   if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");
+  if (!options.archive && options.smoke) throw new Error("--no-archive requires --no-smoke");
   options.output = resolve(root, options.output);
   return options;
 }
@@ -248,46 +257,98 @@ export function assertNoSymbolicLinks(directory) {
 
 /**
  * Copies one directory tree and replaces every symbolic link, nested ones included, with a copy of
- * its target content. The copy resolves each link itself instead of trusting `cpSync` with
- * `dereference: true`, which kept the nested `.bin/marked` link of `@earendil-works/pi-tui` in the
- * released 0.7.0 archive while the link target was an absolute path of the build host.
- * A link whose target does not exist fails with the link path and the target path.
+ * its target content. The bulk of the tree is copied with one recursive `cpSync` call while every
+ * link is collected, checked and materialized separately. The old per-entry copy took minutes for
+ * the dependency trees, and `cpSync` with `dereference: true` alone kept the nested `.bin/marked`
+ * link of `@earendil-works/pi-tui` in the released 0.7.0 archive while the link target was an
+ * absolute path of the build host.
+ * A link whose target does not exist or falls outside the allowed roots fails the build.
  */
-export function copyTreeResolvingLinks(source, destination) {
-  copyEntryResolvingLinks(resolve(source), resolve(destination), new Set());
-}
-
-function copyEntryResolvingLinks(source, destination, followedTargets) {
-  const info = lstatSync(source);
-  if (info.isSymbolicLink()) {
-    const target = readlinkSync(source);
-    const absolute = isAbsolute(target) ? target : resolve(dirname(source), target);
-    let real;
-    try {
-      real = realpathSync(absolute);
-    } catch (error) {
-      throw new Error(`The symbolic link ${source} points to the missing target ${target}: ${error.message}`, { cause: error });
-    }
-    if (followedTargets.has(real)) {
-      throw new Error(`The symbolic link ${source} points to ${target}, and the copy already follows that target`);
-    }
-    copyEntryResolvingLinks(real, destination, new Set([...followedTargets, real]));
-    return;
-  }
-  if (info.isDirectory()) {
-    mkdirSync(destination, { recursive: true });
-    for (const entry of readdirSync(source)) copyEntryResolvingLinks(join(source, entry), join(destination, entry), followedTargets);
-    return;
-  }
-  if (!info.isFile()) throw new Error(`The copied dependency holds ${source} with the type ${info.type || "unknown"}, so the copy cannot replace it`);
-  mkdirSync(dirname(destination), { recursive: true });
-  cpSync(source, destination, { force: true });
-  // The copy keeps the executable bits and gives the owner write access, so staging removal works.
-  chmodSync(destination, 0o644 | (info.mode & 0o111));
+export function copyTreeResolvingLinks(source, destination, options = {}) {
+  copyTreeDereferenced(
+    resolve(source),
+    resolve(destination),
+    {
+      allowedRoots: options.allowedRoots ?? [resolve(source)],
+      prefix: options.prefix ?? "",
+      keep: options.keep ?? (() => true),
+    },
+    new Set(),
+  );
 }
 
 function isEscaping(relativePath) {
   return !relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
+}
+
+function isInside(directory, candidate) {
+  return !isEscaping(relative(directory, candidate));
+}
+
+function validateAllowedLink(linkPath, allowedRoots) {
+  const target = readlinkSync(linkPath);
+  const absolute = isAbsolute(target) ? target : resolve(dirname(linkPath), target);
+  let real;
+  try {
+    real = realpathSync(absolute);
+  } catch (error) {
+    throw new Error(`The symbolic link ${linkPath} points to the missing target ${target}: ${error.message}`, { cause: error });
+  }
+  if (!allowedRoots.some((allowed) => isInside(allowed, real))) {
+    throw new Error(`The symbolic link ${linkPath} points to ${real}, which is outside the allowed roots ${allowedRoots.join(", ")}`);
+  }
+  return { target, real };
+}
+
+function collectSymbolicLinks(directory, found = []) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isSymbolicLink()) found.push(path);
+    else if (entry.isDirectory()) collectSymbolicLinks(path, found);
+  }
+  return found;
+}
+
+function copyTreeDereferenced(source, destination, options, followedTargets) {
+  const sourceRoot = resolve(source);
+  if (options.prefix && !options.keep(options.prefix)) return;
+  const info = statSync(sourceRoot);
+  if (info.isFile()) {
+    mkdirSync(dirname(destination), { recursive: true });
+    cpSync(sourceRoot, destination, { force: true });
+    return;
+  }
+  if (!info.isDirectory()) {
+    throw new Error(`The copied dependency holds ${sourceRoot} with the type ${info.type || "unknown"}, so the copy cannot replace it`);
+  }
+  const links = collectSymbolicLinks(sourceRoot);
+  const linkTargets = new Map();
+  for (const linkPath of links) linkTargets.set(linkPath, validateAllowedLink(linkPath, options.allowedRoots));
+  const linkSet = new Set(links.map((linkPath) => resolve(linkPath)));
+  cpSync(sourceRoot, destination, {
+    recursive: true,
+    dereference: true,
+    force: true,
+    filter: (sourcePath) => {
+      const absolute = resolve(sourcePath);
+      if (linkSet.has(absolute)) return false;
+      const relSource = relative(sourceRoot, absolute);
+      const relDestination = relSource ? join(options.prefix, relSource) : options.prefix;
+      return !relDestination || options.keep(relDestination);
+    },
+  });
+  for (const linkPath of links) {
+    const { target, real } = linkTargets.get(linkPath);
+    if (followedTargets.has(real)) {
+      throw new Error(`The symbolic link ${linkPath} points to ${target}, and the copy already follows that target`);
+    }
+    const relLink = relative(sourceRoot, linkPath);
+    const childPrefix = join(options.prefix, relLink);
+    if (!options.keep(childPrefix)) continue;
+    const linkDestination = join(destination, relLink);
+    mkdirSync(dirname(linkDestination), { recursive: true });
+    copyTreeDereferenced(real, linkDestination, { ...options, prefix: childPrefix }, new Set([...followedTargets, real]));
+  }
 }
 
 function targetFor(real, serviceDirectory, appRoot) {
@@ -298,9 +359,36 @@ function targetFor(real, serviceDirectory, appRoot) {
   throw new Error(`The installed dependency ${real} is outside the app checkout and the service package`);
 }
 
+/** Builds the destination-path filter that prunes payload files the service never reads. */
+function dependencyKeeper(triple) {
+  const nodePtyRoot = join("node_modules", "node-pty");
+  const targetPrebuild = `${triple.platform}-${triple.architecture}`;
+  return (relativePath) => {
+    const inNodeModules = relativePath === "node_modules" || relativePath.startsWith(`node_modules${sep}`);
+    if (!inNodeModules) return true;
+    if (/\.(?:pdb|map)$/i.test(basename(relativePath))) return false;
+    const inNodePty = relativePath === nodePtyRoot || relativePath.startsWith(`${nodePtyRoot}${sep}`);
+    if (!inNodePty) return true;
+    const fromNodePty = relative(nodePtyRoot, relativePath);
+    if (!fromNodePty) return true;
+    const parts = fromNodePty.split(sep);
+    if (parts[0] === "prebuilds") {
+      if (parts.length > 1 && parts[1] !== targetPrebuild) return false;
+      return true;
+    }
+    if (parts[0] === "lib") {
+      const rest = parts.slice(1);
+      if (rest.some((segment) => ["test", "tests", "__tests__"].includes(segment.toLowerCase()))) return false;
+      if (/\.(?:test|spec)\.[^./\\]+$/i.test(basename(relativePath))) return false;
+    }
+    return true;
+  };
+}
+
 /** Copies the reachable production dependencies into <staging>/node_modules. */
-async function copyServiceModules(staging) {
+async function copyServiceModules(staging, triple) {
   const reachable = reachableNodes(await readProductionGraph());
+  const allowedRoots = [realpathSync(root), realpathSync(serviceDir)];
   const entries = [];
   for (const node of reachable) {
     if (node.location === "packages/agent-service") continue;
@@ -320,7 +408,11 @@ async function copyServiceModules(staging) {
     if (copied.some((prefix) => entry.target === prefix || entry.target.startsWith(`${prefix}${sep}`))) continue;
     const destination = join(staging, entry.target);
     mkdirSync(dirname(destination), { recursive: true });
-    copyTreeResolvingLinks(entry.real, destination);
+    copyTreeResolvingLinks(entry.real, destination, {
+      allowedRoots,
+      prefix: entry.target,
+      keep: dependencyKeeper(triple),
+    });
     copied.push(entry.target);
   }
   for (const required of [
@@ -393,7 +485,7 @@ async function buildService(options) {
     if (process.platform !== "win32") throw new Error(`Cannot make install.sh executable in the staging directory: ${error.message}`, { cause: error });
     console.warn(`Cannot set the install.sh mode on Windows: ${error.message}`);
   }
-  const moduleCount = await copyServiceModules(staging);
+  const moduleCount = await copyServiceModules(staging, triple);
   if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
   assertNoSymbolicLinks(join(staging, "node_modules"));
   // node-pty publishes the macOS spawn helper without an execute bit and the copy keeps that mode.
@@ -419,6 +511,10 @@ async function buildService(options) {
     repository,
   });
 
+  if (!options.archive) {
+    console.log(`Staged ${moduleCount} dependency trees in ${staging}`);
+    return staging;
+  }
   const archiveName = `${name}.${triple.platform === "win32" ? "zip" : "tar.gz"}`;
   const archive = join(options.output, archiveName);
   await createArchive({
@@ -463,6 +559,10 @@ async function buildWeb(options) {
     sourceDirty: source.sourceDirty,
     repository,
   });
+  if (!options.archive) {
+    console.log(`Staged the web payload in ${staging}`);
+    return staging;
+  }
   const archive = join(options.output, `${name}.tar.gz`);
   await createArchive({ staging, archive, members: ["index.html", "arkcode.svg", "assets", "RELEASE.json"], zip: false });
   console.log(`Wrote ${archive}`);
@@ -476,8 +576,8 @@ async function main() {
     console.log(help);
     return;
   }
-  const archive = options.component === "service" ? await buildService(options) : await buildWeb(options);
-  console.log(archive);
+  const output = options.component === "service" ? await buildService(options) : await buildWeb(options);
+  console.log(output);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -4,13 +4,13 @@ import * as React from '@theia/core/shared/react';
 import { Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@theia/core/lib/browser';
 import { PreferenceScope } from '@theia/core/lib/common/preferences/preference-scope';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
-import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
 import ReactMarkdown, { Components, defaultUrlTransform, ExtraProps } from 'react-markdown';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
-import { MarkdownBlockEditor } from './markdown-block-editor';
+import { MarkdownBlockEditor, MarkdownBlockEditorCache } from './markdown-block-editor';
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownBlock } from './markdown-parser';
+import type { MarkdownViewSwitcher } from './markdown-view-switcher';
 import {
     DEFAULT_MARKDOWN_WIDTH_MODE,
     MARKDOWN_WIDTH_LABELS,
@@ -22,13 +22,20 @@ import {
 
 type ElementProps = React.HTMLAttributes<HTMLElement> & ExtraProps & { children?: React.ReactNode };
 
+interface MarkdownEditorCacheEntry {
+    id: string;
+    cache: MarkdownBlockEditorCache;
+}
+
+type EditorCacheProvider = (editId: string) => MarkdownBlockEditorCache;
+
 export class MarkdownEditorWidget extends ReactWidget implements SaveableSource, Navigatable {
     constructor(
         readonly uri: URI,
         readonly model: MarkdownDocumentModel,
-        protected readonly editorManager: EditorManager,
         protected readonly openerService: OpenerService,
-        protected readonly preferenceService: PreferenceService
+        protected readonly preferenceService: PreferenceService,
+        protected readonly viewSwitcher: MarkdownViewSwitcher
     ) {
         super();
         this.addClass('arkcode-markdown-editor');
@@ -111,10 +118,8 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         );
     }
 
-    protected openSource(): Promise<unknown> {
-        return this.editorManager.open(this.uri, {
-            widgetOptions: { mode: 'split-right' }
-        });
+    protected openSource(): Promise<void> {
+        return this.viewSwitcher.switchToSource(this);
     }
 
     addDisposable(disposable: Disposable): void {
@@ -125,20 +130,60 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 function MarkdownDocumentView({ model, openerService }: { model: MarkdownDocumentModel; openerService: OpenerService }): React.ReactElement {
     const activeEdit = model.activeEdit;
     const frontmatterBlock = model.blocks.find(block => block.type === 'yaml');
+    const editorCacheRef = React.useRef<MarkdownEditorCacheEntry>();
+    const getEditorCache = React.useCallback<EditorCacheProvider>(editId => {
+        if (!editorCacheRef.current || editorCacheRef.current.id !== editId) {
+            editorCacheRef.current = { id: editId, cache: {} };
+        }
+        return editorCacheRef.current.cache;
+    }, []);
+    const components = React.useMemo(
+        () => createComponents(model, openerService, getEditorCache),
+        [model, openerService, getEditorCache]
+    );
+
+    if (!model.source && !activeEdit) {
+        return (
+            <section className='arkcode-markdown-empty' onClick={event => activateEmptyDocumentFromEvent(event, model)}>
+                <span className='codicon codicon-markdown' />
+                <h2>Start writing</h2>
+                <p>This Markdown file is empty.</p>
+                <button type='button' className='theia-button' disabled={model.readOnly} onClick={() => model.activateEmptyDocument()}>Edit Markdown</button>
+            </section>
+        );
+    }
+
+    const activeBlock = activeEdit && activeEdit.id !== 'markdown-block:empty'
+        ? model.blocks.find(block => block.id === activeEdit.id)
+        : undefined;
+    const activeBlockRendered = Boolean(activeBlock && activeBlock.type !== 'definition');
+
+    return (
+        <div className='arkcode-markdown-content'>
+            {frontmatterBlock && renderFrontmatter(model, frontmatterBlock, getEditorCache)}
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} components={components} urlTransform={transformMarkdownUrl}>
+                {model.source}
+            </ReactMarkdown>
+            {activeEdit && !activeBlockRendered && (
+                <section className='arkcode-markdown-block active arkcode-markdown-block-fallback'>
+                    {renderEditor(model, activeEdit.id, activeEdit.source, getEditorCache(activeEdit.id))}
+                </section>
+            )}
+        </div>
+    );
+}
+
+function createComponents(model: MarkdownDocumentModel, openerService: OpenerService, getEditorCache: EditorCacheProvider): Components {
     const createBlockElement = (tagName: keyof React.JSX.IntrinsicElements) => {
         const Component = ({ node, children, ...props }: ElementProps): React.ReactElement => {
             const content = React.createElement(tagName, props, children);
-            const start = node?.position?.start.offset;
-            const end = node?.position?.end.offset;
-            const block = start === undefined || end === undefined
-                ? undefined
-                : model.blocks.find(candidate => candidate.from === start && candidate.to === end && candidate.type !== 'yaml');
-            return block ? renderBlock(model, block, content) : content;
+            const block = findBlockForNode(model, node);
+            return block ? renderBlock(model, block, content, getEditorCache) : content;
         };
         return Component;
     };
 
-    const components: Components = {
+    return {
         p: createBlockElement('p') as Components['p'],
         h1: createBlockElement('h1') as Components['h1'],
         h2: createBlockElement('h2') as Components['h2'],
@@ -172,63 +217,54 @@ function MarkdownDocumentView({ model, openerService }: { model: MarkdownDocumen
             );
         }
     };
+}
 
-    if (!model.source && !activeEdit) {
-        return (
-            <section className='arkcode-markdown-empty'>
-                <span className='codicon codicon-markdown' />
-                <h2>Start writing</h2>
-                <p>This Markdown file is empty.</p>
-                <button type='button' className='theia-button' disabled={model.readOnly} onClick={() => model.activateEmptyDocument()}>Edit Markdown</button>
-            </section>
-        );
+function findBlockForNode(model: MarkdownDocumentModel, node: ElementProps['node']): MarkdownBlock | undefined {
+    const start = node?.position?.start.offset;
+    const end = node?.position?.end.offset;
+    if (start === undefined || end === undefined) {
+        return undefined;
     }
-
-    return (
-        <div className='arkcode-markdown-content'>
-            {frontmatterBlock && renderFrontmatter(model, frontmatterBlock)}
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} components={components} urlTransform={transformMarkdownUrl}>
-                {model.source}
-            </ReactMarkdown>
-            {activeEdit?.id === 'markdown-block:empty' && renderEditor(model, activeEdit.id, activeEdit.source)}
-        </div>
-    );
+    const blocks = model.blocks;
+    return blocks.find(candidate => candidate.from === start && candidate.to === end && candidate.type !== 'yaml')
+        ?? blocks.find(candidate => candidate.from === start && candidate.type !== 'yaml');
 }
 
 function transformMarkdownUrl(url: string): string {
     return url.startsWith('agent:') ? url : defaultUrlTransform(url);
 }
 
-function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock): React.ReactElement {
+function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.id === block.id;
     return (
         <section key={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
             <div className='arkcode-markdown-frontmatter-label'>Properties</div>
             <pre>{block.source}</pre>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
-            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source)}
+            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source, getEditorCache(block.id))}
         </section>
     );
 }
 
-function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode): React.ReactElement {
+function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.id === block.id;
     return (
         <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`} onClick={event => activateBlockFromEvent(event, model, block)}>
             <div className='arkcode-markdown-rendered-block'>{content}</div>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
-            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source)}
+            {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source, getEditorCache(block.id))}
         </section>
     );
 }
 
-function renderEditor(model: MarkdownDocumentModel, editId: string, source: string): React.ReactElement {
+function renderEditor(model: MarkdownDocumentModel, editId: string, source: string, stateCache: MarkdownBlockEditorCache): React.ReactElement {
     return (
         <MarkdownBlockEditor
             key={editId}
             editId={editId}
             source={source}
             readOnly={model.readOnly}
+            stateCache={stateCache}
             onChange={nextSource => model.updateActiveSource(nextSource)}
             onClose={() => model.deactivateBlock()}
             onSave={() => void model.save()}
@@ -236,16 +272,38 @@ function renderEditor(model: MarkdownDocumentModel, editId: string, source: stri
     );
 }
 
-function activateBlockFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel, block: MarkdownBlock): void {
-    const target = event.target as HTMLElement;
-    if (target.closest('a, button, input, textarea, .cm-editor')) {
-        return;
+function shouldIgnoreActivationClick(event: React.MouseEvent<HTMLElement>): boolean {
+    if (event.defaultPrevented) {
+        return true;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest('a, button, input, textarea, select, label, summary, [contenteditable="true"], [role="button"], .cm-editor, .arkcode-markdown-source-editor')) {
+        return true;
     }
     const selection = window.getSelection();
-    if (selection && !selection.isCollapsed) {
+    if (selection && !selection.isCollapsed && selection.toString().length > 0) {
+        const container = event.currentTarget;
+        const anchorNode = selection.anchorNode;
+        const focusNode = selection.focusNode;
+        if ((anchorNode && container.contains(anchorNode)) || (focusNode && container.contains(focusNode))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function activateBlockFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel, block: MarkdownBlock): void {
+    if (shouldIgnoreActivationClick(event)) {
         return;
     }
     model.activateBlock(block.id);
+}
+
+function activateEmptyDocumentFromEvent(event: React.MouseEvent<HTMLElement>, model: MarkdownDocumentModel): void {
+    if (model.readOnly || shouldIgnoreActivationClick(event)) {
+        return;
+    }
+    model.activateEmptyDocument();
 }
 
 function BlockEditButton({ active, onClick }: { active: boolean; onClick(): void }): React.ReactElement {

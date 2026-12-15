@@ -23,6 +23,7 @@ import { ModelSpeedTracker } from "./model-speed.js";
 import { createSubagentTool, SUBAGENT } from "./agent-tools/subagent.js";
 import { createSubagentMessageTool, SUBAGENT_MESSAGE } from "./agent-tools/subagent-message.js";
 import { createWebfetchTool, WEBFETCH } from "./agent-tools/webfetch.js";
+import { createHostBashTools } from "./windows-bash-job.js";
 import { createQuestionTools } from "./agent-tools/question.js";
 import { createDeleteApprovalExtension, type DeleteApprovalInput } from "./agent-tools/tool-approval.js";
 import { loadEffectiveApprovalSettings } from "./approval-settings.js";
@@ -1200,7 +1201,8 @@ export class AgentService {
     const resourceLoader = await createWorkspaceResourceLoader({ workspace, globalAppend: preferences.agent.systemPrompt.append, settingsManager, contextFilesInSystemPrompt: preferences.agent.projectInstructions.mode === "system" });
     const extensionTools = extensionToolNames(resourceLoader);
     const tools = [...new Set([...FILE_TOOLS, READ_LINK, WEBFETCH, SUBAGENT, SUBAGENT_MESSAGE, ...QUESTION_TOOLS, ...extensionTools])];
-    const { session } = await createAgentSession({ cwd: workspace.path, settingsManager, sessionManager: SessionManager.inMemory(), tools, customTools: [createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), await this.subagentTool(workspace, "preview"), createSubagentMessageTool(() => Promise.reject(new Error("Subagent messages are unavailable in the system prompt preview"))), ...createQuestionTools(() => Promise.reject(new Error("Questions are unavailable in the system prompt preview")), () => Promise.reject(new Error("Questions are unavailable in the system prompt preview")))], resourceLoader });
+    const hostBashTools = await createHostBashTools(workspace.path);
+    const { session } = await createAgentSession({ cwd: workspace.path, settingsManager, sessionManager: SessionManager.inMemory(), tools, customTools: [...hostBashTools, createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), await this.subagentTool(workspace, "preview"), createSubagentMessageTool(() => Promise.reject(new Error("Subagent messages are unavailable in the system prompt preview"))), ...createQuestionTools(() => Promise.reject(new Error("Questions are unavailable in the system prompt preview")), () => Promise.reject(new Error("Questions are unavailable in the system prompt preview")))], resourceLoader });
     try { return { content: session.systemPrompt, systemPromptPath, appendSystemPromptPath }; }
     finally { session.dispose(); }
   }
@@ -1260,7 +1262,7 @@ export class AgentService {
     const tools = [...new Set([...activeTools, "codemode", ...(memory ? MEMORY_TOOLS : [])])];
     const subagentTool = origin ? undefined : await this.subagentTool(workspace, manager.getSessionId());
     const subagentMessageTool = origin ? undefined : createSubagentMessageTool((sessionIds, message, mode) => this.subagents.message(workspace, manager.getSessionId(), sessionIds, message, mode));
-    const customTools = [createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), ...(subagentTool ? [subagentTool] : []), ...(subagentMessageTool ? [subagentMessageTool] : []), ...questionTools, ...(memory ? createMemoryTools(workspace, memory, memoryStoreId, ensureMemoryStore) : [])];
+    const customTools = [...(await createHostBashTools(workspace.path)), createReadPiArkLinkTool(this.sessionReader), createWebfetchTool(), ...(subagentTool ? [subagentTool] : []), ...(subagentMessageTool ? [subagentMessageTool] : []), ...questionTools, ...(memory ? createMemoryTools(workspace, memory, memoryStoreId, ensureMemoryStore) : [])];
     const { session, modelFallbackMessage } = await createAgentSession({
       cwd: workspace.path, modelRuntime: this.settings.modelRuntime, sessionManager: manager, settingsManager, tools, customTools, resourceLoader,
       model: previous?.model ?? configuration?.model ?? (hasExistingSession ? undefined : modelConfiguration.model),

@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.13",
+  "version": "0.8.0-dev.15",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -114,6 +114,10 @@
     "typescript": "~5.9.3"
   },
   "theiaPluginsDir": "plugins",
+  "theiaPluginsExcludeIds": [
+    "vscode.markdown-language-features",
+    "vscode.extension-editing"
+  ],
   "theiaPlugins": {
     "vscode-builtin-extensions": "https://github.com/eclipse-theia/vscode-builtin-extensions/releases/download/1.108.2/vscode-builtin-extensions-1.108.2.tar.gz",
     "janisdd.vscode-edit-csv": "https://open-vsx.org/api/janisdd/vscode-edit-csv/0.11.10/file/janisdd.vscode-edit-csv-0.11.10.vsix"

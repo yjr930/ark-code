@@ -1,25 +1,60 @@
 import { markdown } from '@codemirror/lang-markdown';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
+import type { EditorSelection } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
 import { isOSX } from '@theia/core/lib/common/os';
 import * as React from '@theia/core/shared/react';
 
+export interface MarkdownBlockEditorCache {
+    doc?: string;
+    selection?: EditorSelection;
+}
+
 export interface MarkdownBlockEditorProps {
     editId: string;
     source: string;
     readOnly: boolean;
+    stateCache: MarkdownBlockEditorCache;
     onChange(source: string): void;
     onClose(): void;
     onSave(): void;
 }
 
+function computeDocumentChange(previous: string, next: string): { from: number; to: number; insert: string } | undefined {
+    if (previous === next) {
+        return undefined;
+    }
+    const previousLength = previous.length;
+    const nextLength = next.length;
+    const shortest = Math.min(previousLength, nextLength);
+    let from = 0;
+    while (from < shortest && previous.charCodeAt(from) === next.charCodeAt(from)) {
+        from++;
+    }
+    let previousEnd = previousLength;
+    let nextEnd = nextLength;
+    while (previousEnd > from && nextEnd > from && previous.charCodeAt(previousEnd - 1) === next.charCodeAt(nextEnd - 1)) {
+        previousEnd--;
+        nextEnd--;
+    }
+    return {
+        from,
+        to: previousEnd,
+        insert: next.slice(from, nextEnd)
+    };
+}
+
 export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.ReactElement {
     const hostRef = React.useRef<HTMLDivElement>(null);
     const editorRef = React.useRef<EditorView>();
+    const readOnlyCompartmentRef = React.useRef<Compartment>();
+    const syncingRef = React.useRef(false);
+    const stateCacheRef = React.useRef(props.stateCache);
     const onChangeRef = React.useRef(props.onChange);
     const onCloseRef = React.useRef(props.onClose);
     const onSaveRef = React.useRef(props.onSave);
+    stateCacheRef.current = props.stateCache;
     onChangeRef.current = props.onChange;
     onCloseRef.current = props.onClose;
     onSaveRef.current = props.onSave;
@@ -29,75 +64,107 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
         if (!host) {
             return undefined;
         }
-        const view = new EditorView({
-            state: EditorState.create({
-                doc: props.source,
-                extensions: [
-                    basicSetup,
-                    markdown(),
-                    EditorState.readOnly.of(props.readOnly),
-                    EditorView.lineWrapping,
-                    EditorView.updateListener.of(update => {
-                        if (update.docChanged) {
-                            onChangeRef.current(update.state.doc.toString());
-                        }
-                    }),
-                    keymap.of([
-                        {
-                            key: 'Escape',
-                            run: () => {
-                                onCloseRef.current();
-                                return true;
-                            }
-                        },
-                        {
-                            key: 'Mod-Enter',
-                            run: () => {
-                                onCloseRef.current();
-                                return true;
-                            }
-                        },
-                        {
-                            key: 'Mod-s',
-                            preventDefault: true,
-                            run: () => {
-                                onSaveRef.current();
-                                return true;
-                            }
-                        }
-                    ]),
-                    EditorView.theme({
-                        '&': {
-                            backgroundColor: 'transparent',
-                            fontSize: '13px'
-                        },
-                        '.cm-content': {
-                            padding: '14px 16px',
-                            caretColor: 'var(--theia-editorCursor-foreground)'
-                        },
-                        '.cm-gutters': {
-                            backgroundColor: 'transparent',
-                            border: 'none',
-                            color: 'var(--theia-descriptionForeground)'
-                        },
-                        '.cm-activeLine, .cm-activeLineGutter': {
-                            backgroundColor: 'color-mix(in srgb, var(--theia-editor-selectionBackground) 28%, transparent)'
-                        },
-                        '&.cm-focused': {
-                            outline: 'none'
-                        }
-                    })
-                ]
+        const readOnlyCompartment = new Compartment();
+        readOnlyCompartmentRef.current = readOnlyCompartment;
+        const cache = stateCacheRef.current;
+        const cachedSelection = cache.doc === props.source ? cache.selection : undefined;
+        const extensions = [
+            basicSetup,
+            markdown(),
+            readOnlyCompartment.of(EditorState.readOnly.of(props.readOnly)),
+            EditorView.lineWrapping,
+            EditorView.updateListener.of(update => {
+                if (update.docChanged || update.selectionSet) {
+                    const currentCache = stateCacheRef.current;
+                    currentCache.doc = update.state.doc.toString();
+                    currentCache.selection = update.state.selection;
+                }
+                if (update.docChanged && !syncingRef.current) {
+                    onChangeRef.current(update.state.doc.toString());
+                }
             }),
-            parent: host
-        });
+            keymap.of([
+                {
+                    key: 'Escape',
+                    run: () => {
+                        onCloseRef.current();
+                        return true;
+                    }
+                },
+                {
+                    key: 'Mod-Enter',
+                    run: () => {
+                        onCloseRef.current();
+                        return true;
+                    }
+                },
+                {
+                    key: 'Mod-s',
+                    preventDefault: true,
+                    run: () => {
+                        onSaveRef.current();
+                        return true;
+                    }
+                }
+            ]),
+            EditorView.theme({
+                '&': {
+                    backgroundColor: 'transparent',
+                    fontSize: '13px'
+                },
+                '.cm-content': {
+                    padding: '14px 16px',
+                    caretColor: 'var(--theia-editorCursor-foreground)'
+                },
+                '.cm-gutters': {
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    color: 'var(--theia-descriptionForeground)'
+                },
+                '.cm-activeLine, .cm-activeLineGutter': {
+                    backgroundColor: 'color-mix(in srgb, var(--theia-editor-selectionBackground) 28%, transparent)'
+                },
+                '&.cm-focused': {
+                    outline: 'none'
+                }
+            })
+        ];
+        const state = cachedSelection
+            ? EditorState.create({
+                doc: props.source,
+                selection: cachedSelection,
+                extensions
+            })
+            : EditorState.create({
+                doc: props.source,
+                extensions
+            });
+        const view = new EditorView({ state, parent: host });
         editorRef.current = view;
-        requestAnimationFrame(() => view.focus());
+        cache.doc = view.state.doc.toString();
+        cache.selection = view.state.selection;
+        view.focus();
         return () => {
-            editorRef.current = undefined;
+            if (editorRef.current === view) {
+                editorRef.current = undefined;
+            }
+            if (readOnlyCompartmentRef.current === readOnlyCompartment) {
+                readOnlyCompartmentRef.current = undefined;
+            }
             view.destroy();
         };
-    }, [props.editId, props.readOnly]);
+    }, [props.editId]);
+
+    React.useEffect(() => {
+        const view = editorRef.current;
+        const readOnlyCompartment = readOnlyCompartmentRef.current;
+        if (!view || !readOnlyCompartment) {
+            return;
+        }
+        view.dispatch({
+            effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(props.readOnly))
+        });
+    }, [props.readOnly]);
 
     React.useEffect(() => {
         const view = editorRef.current;
@@ -105,8 +172,15 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
             return;
         }
         const currentSource = view.state.doc.toString();
-        if (currentSource !== props.source) {
-            view.dispatch({ changes: { from: 0, to: currentSource.length, insert: props.source } });
+        const change = computeDocumentChange(currentSource, props.source);
+        if (!change) {
+            return;
+        }
+        syncingRef.current = true;
+        try {
+            view.dispatch({ changes: change });
+        } finally {
+            syncingRef.current = false;
         }
     }, [props.source]);
 

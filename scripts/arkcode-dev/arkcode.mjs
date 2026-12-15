@@ -1170,10 +1170,9 @@ async function prereleaseIde(label) {
  * the staged directory and the release directory from packages/agent-service/package.json.
  *
  * The staging directory is <workspace>/data/release-stage, passed to the builder with --output so the
- * staged payload and its archive land in the workspace data directory and the app build directory
- * keeps no release staging. The builder stages the payload in a directory beside the archive with
- * the same name minus the archive suffix, and this branch reads the staged directory from the
- * printed archive path instead of guessing it.
+ * staged payload lands in the workspace data directory and the app build directory keeps no release
+ * staging. The builder runs with --no-archive, so it skips the staged zip that this branch never
+ * reads, and prints the staged directory as its final stdout line.
  *
  * The builder runs with --no-smoke: the smoke check installs into a temporary prefix and starts a
  * service, which belongs to verification and not to a prerelease run.
@@ -1192,7 +1191,7 @@ async function prereleaseService(label) {
     const feed = join(workspaceRoot, 'data', 'releases');
     const stageRoot = join(workspaceRoot, 'data', 'release-stage');
     const releaseBuilder = join(appRoot, 'scripts', 'build-release.mjs');
-    const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke'], {
+    const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke', '--no-archive'], {
         cwd: appRoot,
         encoding: 'utf8'
     });
@@ -1208,12 +1207,11 @@ async function prereleaseService(label) {
     if (staging.status !== 0) {
         fail(`node scripts/build-release.mjs --component service failed with ${staging.status === null ? 'a signal' : `exit code ${staging.status}`}.`);
     }
-    const printedArchive = (staging.stdout ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).pop() ?? '';
-    if (!printedArchive) {
-        fail('node scripts/build-release.mjs printed no archive path, so the staged release directory is unknown.');
+    const printedStage = (staging.stdout ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).pop() ?? '';
+    if (!printedStage) {
+        fail('node scripts/build-release.mjs printed no staged directory path, so the staged release directory is unknown.');
     }
-    const archivePath = isAbsolute(printedArchive) ? printedArchive : resolve(appRoot, printedArchive);
-    const stageDirectory = join(dirname(archivePath), basename(archivePath).replace(/\.(tar\.gz|zip)$/, ''));
+    const stageDirectory = isAbsolute(printedStage) ? printedStage : resolve(appRoot, printedStage);
     if (!existsSync(join(stageDirectory, 'RELEASE.json'))) {
         fail(`The staged release directory ${stageDirectory} has no RELEASE.json.`);
     }

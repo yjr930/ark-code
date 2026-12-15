@@ -116,6 +116,22 @@ export class MarkdownDocumentModel implements Saveable, Disposable {
         this.onDidChangeEmitter.fire();
     }
 
+    adoptSource(source: string): void {
+        if (source === this.sourceValue && !this.activeEditValue) {
+            return;
+        }
+        const wasDirty = this.dirty;
+        this.sourceValue = source;
+        this.activeEditValue = undefined;
+        this.externalChangeValue = false;
+        this.rebuildBlocks();
+        this.onContentChangedEmitter.fire();
+        if (wasDirty !== this.dirty) {
+            this.onDirtyChangedEmitter.fire();
+        }
+        this.onDidChangeEmitter.fire();
+    }
+
     async save(): Promise<void> {
         if (!this.dirty || this.readOnly) {
             return;

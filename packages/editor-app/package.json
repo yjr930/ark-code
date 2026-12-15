@@ -20,6 +20,7 @@
   "dependencies": {
     "@arkcode/app-bar": "0.0.0",
     "@theia/core": "1.74.0",
+    "@theia/file-search": "1.74.0",
     "@theia/filesystem": "1.74.0"
   },
   "devDependencies": {

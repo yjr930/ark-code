@@ -12,8 +12,28 @@ export {
     isEditorViewBlocked
 } from '../common/workbench-mode';
 export { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
+export {
+    EditorNavigationState,
+    NAVIGATION_HISTORY_MAX_DEPTH,
+    NavigationHistoryService,
+    readEditorNavigationState
+} from './navigation-history-service';
+export {
+    NavigationHistoryEntry,
+    NavigationHistoryStack,
+    serializeNavigationEntry,
+    sameNavigationEntry
+} from '../common/navigation-history-stack';
+export {
+    NAVIGATION_BACK_COMMAND_ID,
+    NAVIGATION_BACK_WINDOW_EVENT,
+    NAVIGATION_FORWARD_COMMAND_ID,
+    NAVIGATION_FORWARD_WINDOW_EVENT,
+    NavigationDirection
+} from '../common/navigation-events';
 export { ApplicationShellWithAppBar } from './application-shell-with-app-bar';
 export { AppBarService } from './app-bar-service';
+export { NavigationHistoryContribution } from './navigation-history-contribution';
 export { AppHostWidget } from './app-host-widget';
 export { ArkAboutDialog, ArkAboutDialogProps, ARK_ABOUT_DIALOG_CLASS } from './ark-about-dialog';
 export {

@@ -1,3 +1,4 @@
+import type { NavigationHistoryService } from '@arkcode/app-bar/lib/browser/navigation-history-service';
 import { open, OpenerService } from '@theia/core/lib/browser';
 import type { WidgetOpenerOptions } from '@theia/core/lib/browser';
 import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
@@ -63,6 +64,8 @@ export interface AgentsPlatformServices {
      * so the editor tab of the opened file would stay behind the agents view.
      */
     showEditor?(): void;
+    /** Unified navigation history of the desktop shell. */
+    navigationHistory?: NavigationHistoryService;
 }
 
 /** Desktop implementation of the platform interface used by `src/ui`. */
@@ -92,7 +95,19 @@ export class AgentsPlatform implements AgentsUiPlatform {
         // show the editor app, then activate on the visible layout so focus lands in the editor.
         const reveal: WidgetOpenerOptions = { mode: 'reveal' };
         await open(this.services.openerService, uri, reveal);
-        showEditor();
+        const navigationHistory = this.services.navigationHistory;
+        if (navigationHistory) {
+            // Record the exact Agent state that back returns to, and let the Editor switch below
+            // record the single Editor entry with the opened file URI instead of a duplicate.
+            navigationHistory.refreshCurrentEntryState();
+            navigationHistory.runWithoutRecording(showEditor);
+            navigationHistory.push({
+                appId: 'editor',
+                state: { fileUri: uri.toString(), path }
+            });
+        } else {
+            showEditor();
+        }
         await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
         const activate: WidgetOpenerOptions = { mode: 'activate' };
         await open(this.services.openerService, uri, activate);
