@@ -10,7 +10,6 @@ import remarkGfm from 'remark-gfm';
 import { MarkdownBlockEditor, MarkdownBlockEditorCache } from './markdown-block-editor';
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownBlock } from './markdown-parser';
-import type { MarkdownViewSwitcher } from './markdown-view-switcher';
 import {
     DEFAULT_MARKDOWN_WIDTH_MODE,
     MARKDOWN_WIDTH_LABELS,
@@ -34,8 +33,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         readonly uri: URI,
         readonly model: MarkdownDocumentModel,
         protected readonly openerService: OpenerService,
-        protected readonly preferenceService: PreferenceService,
-        protected readonly viewSwitcher: MarkdownViewSwitcher
+        protected readonly preferenceService: PreferenceService
     ) {
         super();
         this.addClass('arkcode-markdown-editor');
@@ -101,10 +99,6 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
                             ))}
                         </div>
                         {this.model.externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
-                        <button type='button' className='theia-button secondary' onClick={() => void this.openSource()}>
-                            <span className='codicon codicon-code' />
-                            Open source
-                        </button>
                         <button type='button' className='theia-button' disabled={!this.model.dirty || this.model.readOnly} onClick={() => void this.model.save()}>
                             <span className='codicon codicon-save' />
                             Save
@@ -116,10 +110,6 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
                 </main>
             </div>
         );
-    }
-
-    protected openSource(): Promise<void> {
-        return this.viewSwitcher.switchToSource(this);
     }
 
     addDisposable(disposable: Disposable): void {

@@ -133,6 +133,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentServiceRange, writeManifest } from '../component-release.mjs';
+import { excludedPluginDirectories, pruneExcludedPlugins, readPluginExcludeIds } from '../plugin-excludes.mjs';
 import {
     MAX_LOCK_AGE_MS,
     compareVersions,
@@ -268,6 +269,14 @@ function installedPluginDirectories() {
     return directories.sort();
 }
 
+function versionPluginExcludeIds(versionDirectory) {
+    const versionIds = readPluginExcludeIds(join(versionDirectory, 'package.json'));
+    if (versionIds.length > 0) {
+        return versionIds;
+    }
+    return readPluginExcludeIds(join(appRoot, 'package.json'));
+}
+
 function pluginPackage(directory) {
     for (const candidate of [join(directory, 'extension', 'package.json'), join(directory, 'package.json')]) {
         const value = readJson(candidate, null);
@@ -367,12 +376,16 @@ function samePath(left, right) {
  * Rebuild <version>/plugins-enabled as a directory of directory junctions to the enabled
  * plugins in app/plugins. Only the links are replaced; every plugin folder stays in app/plugins.
  */
-function prepareEnabledPlugins(versionDirectory, set) {
+function prepareEnabledPlugins(versionDirectory, set, excludeDirectories = []) {
     const enabledDirectory = join(versionDirectory, 'plugins-enabled');
     mkdirSync(enabledDirectory, { recursive: true });
+    const excluded = new Set(excludeDirectories.map(name => String(name).toLowerCase()));
     const enabled = [];
     const missing = [];
     for (const directory of enabledPluginDirectories(set)) {
+        if (excluded.has(directory.toLowerCase())) {
+            continue;
+        }
         if (existsSync(join(pluginsRoot, directory))) {
             enabled.push(directory);
         } else {
@@ -847,6 +860,18 @@ async function snapshotVersion(name, metadataOverrides = {}) {
     process.stdout.write(`Copying ${libSource} -> ${versionDirectory}/lib\n`);
     await cp(libSource, join(versionDirectory, 'lib'), { recursive: true });
     await cp(join(appRoot, 'package.json'), join(versionDirectory, 'package.json'));
+    try {
+        const pruned = pruneExcludedPlugins({
+            pluginsRoot,
+            packageJsonPath: join(versionDirectory, 'package.json'),
+            recycleRoot: join(ideRoot, '.recycle_bin')
+        });
+        for (const moved of pruned.moved) {
+            process.stdout.write(`Moved excluded plugin ${moved.directory} to ${moved.to}\n`);
+        }
+    } catch (error) {
+        process.stderr.write(`Pruning excluded plugins failed: ${error.message}\n`);
+    }
     symlinkSync(join(appRoot, 'node_modules'), join(versionDirectory, 'node_modules'), 'junction');
     const enabledDirectory = join(versionDirectory, 'plugins-enabled');
     mkdirSync(enabledDirectory, { recursive: true });
@@ -1721,6 +1746,28 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         abort(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.`);
     }
     const layout = ensurePluginLayout(versionDirectory);
+    // Excluded plugin directories are pruned before the enabled links are regenerated, so a
+    // version package.json that excludes a plugin never links it into plugins-enabled.
+    const excludeIds = versionPluginExcludeIds(versionDirectory);
+    const excludedDirectories = excludedPluginDirectories(pluginsRoot, excludeIds);
+    let movedExcludedPlugins = [];
+    try {
+        const pruned = pruneExcludedPlugins({
+            pluginsRoot,
+            packageJsonPath: join(versionDirectory, 'package.json'),
+            recycleRoot: join(ideRoot, '.recycle_bin')
+        });
+        movedExcludedPlugins = pruned.moved;
+    } catch (error) {
+        process.stderr.write(`Pruning excluded plugins failed: ${error.message}\n`);
+    }
+    for (const moved of movedExcludedPlugins) {
+        process.stderr.write(`Moved excluded plugin ${moved.directory} to ${moved.to}\n`);
+        if (!excludedDirectories.includes(moved.directory)) {
+            excludedDirectories.push(moved.directory);
+        }
+    }
+    const excludedSet = new Set(excludedDirectories.map(name => String(name).toLowerCase()));
     // All 93 plugins stay installed in app/plugins. plugins-enabled holds one junction per
     // enabled plugin to app/plugins/<plugin> and is regenerated on every start so plugin-set
     // changes take effect.
@@ -1729,11 +1776,13 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         process.stderr.write(`Plugin set not found at ${pluginSetPath}; enabling every installed plugin.\n`);
     }
     const pluginState = prepareEnabledPlugins(versionDirectory, pluginSet ?? {
-        default: installedPluginDirectories().map(directory => ({ dir: directory })),
+        default: installedPluginDirectories()
+            .filter(directory => !excludedSet.has(directory.toLowerCase()))
+            .map(directory => ({ dir: directory })),
         optional: [],
         enabledExtras: [],
         disabled: []
-    });
+    }, excludedDirectories);
     if (pluginState.missing.length > 0) {
         process.stderr.write(`Plugin set entries without an installed folder: ${pluginState.missing.join(', ')}\n`);
     }
@@ -1778,7 +1827,9 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
             created: pluginState.created,
             reused: pluginState.reused,
             missing: pluginState.missing,
-            conflicts: pluginState.conflicts
+            conflicts: pluginState.conflicts,
+            excludedIds: excludeIds,
+            excludedDirectories
         },
         pluginsLayout: layout
     };

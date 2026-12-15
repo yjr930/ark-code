@@ -1,4 +1,4 @@
-import { CommandContribution } from '@theia/core/lib/common';
+import { bindRootContributionProvider, CommandContribution } from '@theia/core/lib/common';
 import { OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
 import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
@@ -8,7 +8,13 @@ import { EditorQuickFileSelectService } from './editor-quick-file-select-service
 import { ImagePreviewCommandContribution } from './image-preview-command-contribution';
 import { ImagePreviewOpenHandler } from './image-preview-open-handler';
 import { ImagePreviewWidgetFactory } from './image-preview-widget-factory';
+import { TabIconActionContribution, TabIconActionService, TabIconActionServiceImpl } from './tab-icon-action';
+import { createArkTabBarRenderer } from './ark-tab-bar-renderer';
+import { ArkTabBarToolbarRegistry, TabBarToolbarItemFilter } from './ark-tab-bar-toolbar-registry';
+import { TabBarToolbarRegistry } from '@theia/core/lib/browser/shell/tab-bar-toolbar';
+import { TabBarRendererFactory } from '@theia/core/lib/browser/shell/tab-bars';
 import '../../src/browser/style/image-preview.css';
+import '../../src/browser/style/tab-icon-action.css';
 
 export default new ContainerModule((
     bind: interfaces.Bind,
@@ -29,4 +35,12 @@ export default new ContainerModule((
 
     bind(ImagePreviewCommandContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(ImagePreviewCommandContribution);
+
+    bindRootContributionProvider(bind, TabIconActionContribution);
+    bind(TabIconActionService).to(TabIconActionServiceImpl).inSingletonScope();
+
+    bindRootContributionProvider(bind, TabBarToolbarItemFilter);
+    rebind(TabBarToolbarRegistry).to(ArkTabBarToolbarRegistry).inSingletonScope();
+
+    rebind(TabBarRendererFactory).toFactory(({ container }) => () => createArkTabBarRenderer(container));
 });

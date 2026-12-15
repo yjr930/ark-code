@@ -79,6 +79,12 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --label <version>` 构建快照，再创建 `ide-<version>` tag。IDE 归档当前没有 CI 作业，归档在本地构建。
 - 正式版本号只在本阶段修改。
 
+### 插件排除列表
+
+- `app/package.json` 的 `theiaPluginsExcludeIds` 是排除插件的唯一来源。
+- 全量构建在 `theia download:plugins` 之后执行 `scripts/prune-plugins.mjs`，该脚本把匹配排除列表的插件目录移动到 `.recycle_bin`，所以全量构建不会留下被排除的插件目录。
+- 快照创建与实例启动读取对应版本的 `package.json` 排除列表，清理失效的插件链接，并把被排除的插件目录移动到 `.recycle_bin`，所以在其他机器上执行 prerelease 以及在用户安装新版本后执行更新时，排除列表都会生效。
+
 ## 开发测试环境
 
 Web UI 由 `packages/agents-web` 提供，由 `packages/agent-service` 托管，IDE 连接该服务。

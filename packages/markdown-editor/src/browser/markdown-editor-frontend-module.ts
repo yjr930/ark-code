@@ -1,11 +1,14 @@
-import { OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
+import { FrontendApplicationContribution, OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
 import { TabBarToolbarContribution } from '@theia/core/lib/browser/shell/tab-bar-toolbar';
 import { CommandContribution } from '@theia/core/lib/common';
 import { PreferenceContribution } from '@theia/core/lib/common/preferences/preference-schema';
 import { ContainerModule } from '@theia/core/shared/inversify';
+import { TabIconActionContribution } from '@arkcode/editor-app/lib/browser/tab-icon-action';
+import { TabBarToolbarItemFilter } from '@arkcode/editor-app/lib/browser/ark-tab-bar-toolbar-registry';
 import { MarkdownEditorOpenHandler } from './markdown-editor-open-handler';
 import { MarkdownEditorWidgetFactory } from './markdown-editor-widget-factory';
 import { MarkdownSwitchContribution } from './markdown-switch-contribution';
+import { MarkdownTabIconAction } from './markdown-tab-icon-action';
 import { MarkdownViewSwitcher, MarkdownViewSwitcherImpl } from './markdown-view-switcher';
 import { markdownWidthPreferenceSchema } from './markdown-width';
 import '../../src/browser/style/markdown-editor.css';
@@ -19,7 +22,12 @@ export default new ContainerModule(bind => {
     bind(MarkdownEditorOpenHandler).toSelf().inSingletonScope();
     bind(OpenHandler).toService(MarkdownEditorOpenHandler);
 
+    bind(MarkdownTabIconAction).toSelf().inSingletonScope();
+    bind(TabIconActionContribution).toService(MarkdownTabIconAction);
+
     bind(MarkdownSwitchContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(MarkdownSwitchContribution);
     bind(TabBarToolbarContribution).toService(MarkdownSwitchContribution);
+    bind(TabBarToolbarItemFilter).toService(MarkdownSwitchContribution);
+    bind(FrontendApplicationContribution).toService(MarkdownSwitchContribution);
 });

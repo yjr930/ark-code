@@ -4,11 +4,10 @@ import { LabelProvider, NavigatableWidgetOptions, OpenerService, WidgetFactory }
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownEditorWidget } from './markdown-editor-widget';
-import { MarkdownViewSwitcher } from './markdown-view-switcher';
 import { MARKDOWN_EDITOR_WIDGET_ID } from './markdown-uri';
 
-export interface MarkdownEditorWidgetOptions extends NavigatableWidgetOptions {
-    counter?: number;
+export interface MarkdownEditorWidgetOptions extends Omit<NavigatableWidgetOptions, 'counter'> {
+    counter?: number | string;
 }
 
 @injectable()
@@ -28,15 +27,12 @@ export class MarkdownEditorWidgetFactory implements WidgetFactory {
     @inject(PreferenceService)
     protected readonly preferenceService: PreferenceService;
 
-    @inject(MarkdownViewSwitcher)
-    protected readonly viewSwitcher: MarkdownViewSwitcher;
-
     async createWidget(options: MarkdownEditorWidgetOptions): Promise<MarkdownEditorWidget> {
         const uri = new URI(options.uri);
         const resource = await this.resourceProvider(uri);
         const model = new MarkdownDocumentModel(resource);
         await model.load();
-        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService, this.viewSwitcher);
+        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService);
         widget.id = options.counter === undefined
             ? `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}`
             : `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}:${options.counter}`;

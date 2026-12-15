@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.17",
+  "version": "0.8.0-dev.18",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && theia build --mode development && node scripts/copy-electron-start.mjs",
+    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && node scripts/prune-plugins.mjs && theia build --mode development && node scripts/copy-electron-start.mjs",
     "build:palette": "npm run build --workspace @arkcode/palette && node scripts/generate-palette-css.mjs",
     "palette:check": "node scripts/generate-palette-css.mjs --check",
     "build:app-bar": "npm run build --workspace @arkcode/app-bar",

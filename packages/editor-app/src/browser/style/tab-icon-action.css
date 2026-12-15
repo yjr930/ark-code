@@ -1,0 +1,16 @@
+.arkcode-tab-icon-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+.arkcode-tab-icon-action:hover {
+    background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-tab-icon-action:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}

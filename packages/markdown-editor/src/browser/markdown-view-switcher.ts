@@ -1,4 +1,5 @@
 import { ApplicationShell, SaveableWidget, Widget, WidgetManager } from '@theia/core/lib/browser';
+import { Disposable, DisposableCollection } from '@theia/core/lib/common';
 import { EditorManager, EditorWidget } from '@theia/editor/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import type { MarkdownEditorWidget } from './markdown-editor-widget';
@@ -9,6 +10,7 @@ export const MarkdownViewSwitcher = Symbol('MarkdownViewSwitcher');
 export interface MarkdownViewSwitcher {
     switchToSource(preview: MarkdownEditorWidget): Promise<void>;
     switchToPreview(editor: EditorWidget): Promise<void>;
+    previewToSide(editor: EditorWidget): Promise<void>;
 }
 
 @injectable()
@@ -23,6 +25,8 @@ export class MarkdownViewSwitcherImpl implements MarkdownViewSwitcher {
     protected readonly widgetManager: WidgetManager;
 
     protected counter = 0;
+
+    protected readonly contentSubscriptions = new Map<string, DisposableCollection>();
 
     async switchToSource(preview: MarkdownEditorWidget): Promise<void> {
         if (preview.isDisposed) {
@@ -65,6 +69,63 @@ export class MarkdownViewSwitcherImpl implements MarkdownViewSwitcher {
             previewWidget.model.adoptSource(editor.editor.document.getText());
         }
         await this.replaceWidget(editor, previewWidget);
+    }
+
+    async previewToSide(editor: EditorWidget): Promise<void> {
+        if (editor.isDisposed) {
+            return;
+        }
+        const uri = editor.getResourceUri();
+        if (!uri) {
+            return;
+        }
+        const widgetOptions = {
+            kind: 'navigatable',
+            uri: uri.toString(),
+            counter: 'side'
+        };
+        const previewWidget = await this.widgetManager.getOrCreateWidget<MarkdownEditorWidget>(MARKDOWN_EDITOR_WIDGET_ID, widgetOptions);
+        if (editor.isDisposed) {
+            return;
+        }
+        previewWidget.model.adoptSource(editor.editor.document.getText());
+        if (!editor.editor.document.dirty) {
+            previewWidget.model.markClean();
+        }
+        this.subscribeToSource(previewWidget, editor);
+        if (!this.shell.getAreaFor(previewWidget)) {
+            if (editor.isDisposed) {
+                return;
+            }
+            await this.shell.addWidget(previewWidget, { area: 'main', mode: 'open-to-right', ref: editor });
+        }
+        await this.shell.activateWidget(previewWidget.id);
+    }
+
+    protected subscribeToSource(previewWidget: MarkdownEditorWidget, editor: EditorWidget): void {
+        const key = previewWidget.id;
+        this.contentSubscriptions.get(key)?.dispose();
+        const subscriptions = new DisposableCollection();
+        const dispose = (): void => {
+            if (this.contentSubscriptions.get(key) === subscriptions) {
+                this.contentSubscriptions.delete(key);
+            }
+            subscriptions.dispose();
+        };
+        const sync = (): void => {
+            if (previewWidget.isDisposed) {
+                return;
+            }
+            previewWidget.model.adoptSource(editor.editor.document.getText());
+            if (!editor.editor.document.dirty) {
+                previewWidget.model.markClean();
+            }
+        };
+        subscriptions.push(editor.editor.onDocumentContentChanged(sync));
+        subscriptions.push(editor.editor.document.onDirtyChanged(sync));
+        subscriptions.push(editor.onDidDispose(dispose));
+        previewWidget.addDisposable(Disposable.create(dispose));
+        this.contentSubscriptions.set(key, subscriptions);
     }
 
     protected nextCounter(): number {
