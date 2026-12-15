@@ -145,6 +145,7 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
         cache.doc = view.state.doc.toString();
         cache.selection = view.state.selection;
         view.focus();
+        host.scrollIntoView({ block: 'nearest' });
         return () => {
             if (editorRef.current === view) {
                 editorRef.current = undefined;

@@ -12,6 +12,7 @@ import { MarkdownBlockEditor, MarkdownBlockEditorCache } from './markdown-block-
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownFindBar } from './markdown-find-bar';
 import { resolveMarkdownLink, revealMarkdownFragment } from './markdown-links';
+import { MermaidDiagram, mermaidCodeFromNode } from './markdown-mermaid';
 import { MarkdownBlock } from './markdown-parser';
 import {
     DEFAULT_MARKDOWN_WIDTH_MODE,
@@ -237,6 +238,16 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         };
         return Component;
     };
+    const Pre = ({ node, children, ...props }: ElementProps): React.ReactElement => {
+        const mermaidCode = mermaidCodeFromNode(node);
+        const block = findBlockForNode(model, node);
+        if (mermaidCode !== undefined) {
+            const content = <MermaidDiagram code={mermaidCode} />;
+            return block ? renderBlock(model, block, content, getEditorCache) : content;
+        }
+        const content = React.createElement('pre', props, children);
+        return block ? renderBlock(model, block, content, getEditorCache) : content;
+    };
     const ListItem = ({ node, children, ...props }: ElementProps): React.ReactElement => {
         const range = nodeSourceRange(node);
         const activeEdit = model.activeEdit;
@@ -267,6 +278,8 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         const range = nodeSourceRange(node);
         const activeEdit = model.activeEdit;
         const active = Boolean(range && activeEdit?.kind === 'table-row' && activeEdit.anchorFrom === range.from);
+        const cellActiveInRow = Boolean(range && activeEdit?.kind === 'table-cell' && activeEdit.anchorFrom >= range.from && activeEdit.anchorFrom <= range.to);
+        const activeEditor = (active || cellActiveInRow) && activeEdit ? renderEditor(model, activeEdit.id, activeEdit.source, getEditorCache(activeEdit.id), activeEdit.label) : undefined;
         const editButton = range ? (
             <EntryEditButton
                 className='arkcode-markdown-row-edit'
@@ -286,6 +299,13 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
                 <tr {...props} className={joinClasses('arkcode-markdown-table-row', active && 'arkcode-markdown-entry-active', props.className)}>
                     {children}
                 </tr>
+                {activeEditor && (
+                    <tr className='arkcode-markdown-table-editor-row'>
+                        <td className='arkcode-markdown-table-editor-cell' colSpan={Math.max(1, React.Children.toArray(children).length)}>
+                            {activeEditor}
+                        </td>
+                    </tr>
+                )}
             </TableRowContext.Provider>
         );
     };
@@ -321,19 +341,6 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         };
         return Component;
     };
-    const Table = ({ node, children, ...props }: ElementProps): React.ReactElement => {
-        const content = React.createElement('table', props, children);
-        const block = findBlockForNode(model, node);
-        const nodeRange = nodeSourceRange(node);
-        const activeEdit = model.activeEdit;
-        const entryEdit = activeEdit && (activeEdit.kind === 'table-row' || activeEdit.kind === 'table-cell') && nodeRange && activeEdit.anchorFrom >= nodeRange.from && activeEdit.anchorFrom <= nodeRange.to ? activeEdit : undefined;
-        const extra = entryEdit ? renderEditor(model, entryEdit.id, entryEdit.source, getEditorCache(entryEdit.id), entryEdit.label) : undefined;
-        if (block) {
-            return renderBlock(model, block, content, getEditorCache, extra);
-        }
-        return React.createElement(React.Fragment, null, content, extra);
-    };
-
     return {
         p: createBlockElement('p') as Components['p'],
         h1: createBlockElement('h1') as Components['h1'],
@@ -345,8 +352,8 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         blockquote: createBlockElement('blockquote') as Components['blockquote'],
         ul: createBlockElement('ul') as Components['ul'],
         ol: createBlockElement('ol') as Components['ol'],
-        pre: createBlockElement('pre') as Components['pre'],
-        table: Table as Components['table'],
+        pre: Pre as Components['pre'],
+        table: createBlockElement('table') as Components['table'],
         li: ListItem as Components['li'],
         tr: TableRow as Components['tr'],
         td: createTableCell('td') as Components['td'],
@@ -493,14 +500,13 @@ function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, g
     );
 }
 
-function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode, getEditorCache: EditorCacheProvider, extra?: React.ReactNode): React.ReactElement {
+function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.kind === 'block' && model.activeEdit.id === block.id;
     return (
         <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`}>
             <div className='arkcode-markdown-rendered-block'>{content}</div>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
             {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source, getEditorCache(block.id), model.activeEdit?.label)}
-            {extra}
         </section>
     );
 }

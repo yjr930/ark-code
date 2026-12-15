@@ -22,6 +22,7 @@
     "@theia/core": "1.74.0",
     "@theia/editor": "1.74.0",
     "codemirror": "6.0.2",
+    "mermaid": "12.4.1",
     "react-markdown": "10.1.0",
     "remark-frontmatter": "5.0.0",
     "remark-gfm": "4.0.1",

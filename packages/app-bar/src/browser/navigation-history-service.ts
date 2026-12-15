@@ -146,6 +146,25 @@ export class NavigationHistoryService implements FrontendApplicationContribution
         return changed;
     }
 
+    /**
+     * Records an editor file visit while the Editor app is current. Restoring and suppression are
+     * ignored. Consecutive deduplication is handled by the stack.
+     */
+    recordEditorFile(state: EditorNavigationState): boolean {
+        if (this.restoring || this.suppressionDepth > 0) {
+            return false;
+        }
+        if (this.appBarService.currentApp?.id !== 'editor') {
+            return false;
+        }
+        this.ensureInitialized();
+        const entries = this.stack.entries;
+        if (entries.length === 1 && entries[0].appId === 'editor' && entries[0].state === undefined) {
+            return this.replaceCurrentState('editor', state);
+        }
+        return this.push({ appId: 'editor', state });
+    }
+
     /** Refreshes the current entry from the current app state, for example before opening a file link. */
     refreshCurrentEntryState(): boolean {
         if (this.restoring) {

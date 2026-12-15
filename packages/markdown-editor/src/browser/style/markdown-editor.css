@@ -616,3 +616,68 @@
 .arkcode-markdown-table-cell.arkcode-markdown-entry-active {
     box-shadow: inset 0 0 0 1px var(--theia-focusBorder);
 }
+
+.arkcode-markdown-table-editor-row > .arkcode-markdown-table-editor-cell {
+    padding: 6px 0 10px;
+    border: 0;
+    background: transparent;
+}
+
+.arkcode-markdown-table-editor-cell > .arkcode-markdown-source-editor {
+    margin: 0;
+}
+
+.arkcode-markdown-mermaid {
+    margin: 10px 0;
+    padding: 14px 16px;
+    border: 1px solid var(--theia-editorWidget-border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--theia-editor-background) 88%, var(--theia-sideBar-background));
+    overflow-x: auto;
+}
+
+.arkcode-markdown-mermaid-diagram {
+    display: flex;
+    justify-content: center;
+}
+
+.arkcode-markdown-mermaid-diagram svg {
+    max-width: 100%;
+    height: auto;
+}
+
+.arkcode-markdown-mermaid-loading {
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+}
+
+.arkcode-markdown-mermaid-error-title {
+    margin-bottom: 4px;
+    color: var(--theia-errorForeground);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.arkcode-markdown-mermaid-error-message {
+    margin-bottom: 8px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-markdown-mermaid-error pre {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--theia-editorWidget-border);
+    border-radius: 6px;
+    background: var(--theia-textCodeBlock-background);
+    font-family: var(--theia-code-font-family);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-x: auto;
+}
+
+.arkcode-markdown-mermaid-error pre code {
+    font-family: inherit;
+}

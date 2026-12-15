@@ -1,10 +1,11 @@
 import { bindRootContributionProvider, CommandContribution } from '@theia/core/lib/common';
-import { OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
+import { FrontendApplicationContribution, OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
 import { KeybindingContribution } from '@theia/core/lib/browser/keybinding';
 import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
 import { QuickFileSelectService } from '@theia/file-search/lib/browser/quick-file-select-service';
 import { EditorApp } from './editor-app';
+import { EditorNavigationHistoryContribution } from './editor-navigation-history-contribution';
 import { EditorQuickFileSelectService } from './editor-quick-file-select-service';
 import { ImagePreviewCommandContribution } from './image-preview-command-contribution';
 import { ImagePreviewOpenHandler } from './image-preview-open-handler';
@@ -26,6 +27,9 @@ export default new ContainerModule((
 ) => {
     bind(EditorApp).toSelf().inSingletonScope();
     bind(AppContribution).toService(EditorApp);
+
+    bind(EditorNavigationHistoryContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(EditorNavigationHistoryContribution);
 
     rebind(QuickFileSelectService).to(EditorQuickFileSelectService).inSingletonScope();
 

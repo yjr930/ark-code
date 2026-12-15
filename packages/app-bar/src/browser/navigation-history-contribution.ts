@@ -131,9 +131,9 @@ function isNavigationButton(event: MouseEvent): boolean {
 }
 
 /**
- * Stop the side-button event in the window capture phase before it reaches Theia's document.body
- * capture listener in EditorNavigationContribution, which would otherwise navigate the editor
- * location stack in addition to the unified navigation history.
+ * Stop the side-button event in the window capture phase so Theia's EditorNavigationContribution body
+ * listener does not navigate a second, separate editor location history. The unified history itself
+ * records editor file changes.
  */
 function stopNavigationEvent(event: MouseEvent): void {
     event.preventDefault();
