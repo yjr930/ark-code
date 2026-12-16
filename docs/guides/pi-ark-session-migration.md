@@ -80,7 +80,7 @@ Pi-Ark 与 Ark Code 的会话文件使用同一个 SDK 的 `SessionManager`。
 
 安装版执行 `arkcode stop`。
 该命令只处理 `arkcode start` 启动的服务，服务记录位于 `<ARKCODE_HOME>/run/arkcode.json`。
-用 `start-arkcode.cmd` 启动的实例由启动器管理，关闭该窗口，或者执行 `node app/scripts/arkcode-dev/arkcode.mjs stop <name|pid>`。
+开发启动器启动的实例由启动器管理，关闭该窗口，或者执行 `node app/scripts/arkcode-dev/arkcode.mjs stop <name|pid>`。已安装 IDE 通过关闭窗口退出。
 停止之后，安装版用 `arkcode status` 查看服务状态，开发版用 `node app/scripts/arkcode-dev/arkcode.mjs list` 查看实例状态。
 
 ### 关闭 Pi-Ark

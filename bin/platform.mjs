@@ -16,9 +16,10 @@
  *   logs/update-<jobId>.log
  *   releases/agent-service/<version>/
  *   releases/agents-web/<version>/
+ *   releases/ide/<version>/
+ *   feed/<component>/<version>/
  *
- * The registry is the authority for the installed service and web versions. The IDE keeps its
- * own versions/index.json under the IDE root.
+ * The registry is the authority for the installed service, web and IDE versions.
  *
  * JSON helpers are asynchronous. Version, path, prefix and quoting helpers are synchronous and
  * pure apart from the Linux writability probe in defaultPrefix.
@@ -38,12 +39,13 @@ import { pipeline } from 'node:stream/promises';
 export const SCHEMA_VERSION = 1;
 
 /** Component names used by manifests, the registry and the CLI. */
-export const COMPONENTS = Object.freeze(['agent-service', 'agent-web']);
+export const COMPONENTS = Object.freeze(['agent-service', 'agent-web', 'ide']);
 
 /** Release directory names under <prefix>/releases. Web keeps the package directory name. */
 export const COMPONENT_DIRECTORIES = Object.freeze({
     'agent-service': 'agent-service',
-    'agent-web': 'agents-web'
+    'agent-web': 'agents-web',
+    'ide': 'ide'
 });
 
 /** Supported manifests platforms and architectures. Web manifests use "any". */
@@ -262,7 +264,7 @@ export function componentReleaseDir(prefix, component, version) {
     requirePathText(prefix, 'componentReleaseDir prefix');
     const directory = COMPONENT_DIRECTORIES[component];
     if (!directory) {
-        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service or agent-web.`);
+        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
     }
     validateVersion(version);
     return join(prefix, 'releases', directory, version);
@@ -415,6 +417,14 @@ export function emptyComponents(prefix, serviceApi = 1) {
                 previous: null,
                 installedAt: null,
                 failed: null
+            },
+            'ide': {
+                version: null,
+                serviceApi: null,
+                current: null,
+                previous: null,
+                installedAt: null,
+                failed: null
             }
         },
         pending: null
@@ -427,7 +437,7 @@ function validateRegistryPending(pending, prefix) {
         throw new Error('pending.jobId must be a non-empty string.');
     }
     if (!COMPONENTS.includes(value.component)) {
-        throw new Error(`pending.component must be agent-service or agent-web, and got ${JSON.stringify(value.component)}.`);
+        throw new Error(`pending.component must be agent-service, agent-web or ide, and got ${JSON.stringify(value.component)}.`);
     }
     if (typeof value.action !== 'string' || value.action.length === 0) {
         throw new Error('pending.action must be a non-empty string.');
@@ -501,6 +511,9 @@ export function validateRegistry(registry, prefix = registry?.servicePrefix) {
         }
     }
     for (const name of COMPONENTS) {
+        if (components[name] === undefined && name === 'ide') {
+            continue;
+        }
         const entry = requireObject(components[name], `components.${name}`);
         if (entry.version !== undefined && entry.version !== null) {
             validateVersion(entry.version);
@@ -533,10 +546,25 @@ export function validateRegistry(registry, prefix = registry?.servicePrefix) {
     return registry;
 }
 
+/** Adds missing component entries from the empty registry so older prefixes keep loading. */
+function fillMissingComponents(prefix, registry) {
+    if (!isPlainObject(registry) || !isPlainObject(registry.components)) {
+        return registry;
+    }
+    const defaults = emptyComponents(prefix, 1);
+    const components = { ...registry.components };
+    for (const name of COMPONENTS) {
+        if (components[name] === undefined) {
+            components[name] = { ...defaults.components[name] };
+        }
+    }
+    return { ...registry, components };
+}
+
 /** Reads components.json. A missing or corrupt registry yields the empty default. */
 export async function readComponents(prefix) {
     try {
-        const registry = await readJson(registryPath(prefix));
+        const registry = fillMissingComponents(prefix, await readJson(registryPath(prefix)));
         return validateRegistry(registry, prefix);
     } catch {
         return emptyComponents(prefix, 1);
@@ -547,14 +575,14 @@ export async function readComponents(prefix) {
 export async function writeComponents(prefix, state) {
     requirePathText(prefix, 'writeComponents prefix');
     requireObject(state, 'components.json');
-    const normalized = {
+    const normalized = fillMissingComponents(prefix, {
         ...state,
         schemaVersion: SCHEMA_VERSION,
         servicePrefix: resolve(prefix),
         updatedAt: new Date().toISOString(),
         components: { ...(state.components ?? {}) },
         pending: state.pending ?? null
-    };
+    });
     validateRegistry(normalized, prefix);
     await atomicJson(registryPath(prefix), normalized);
     return normalized;
@@ -574,7 +602,7 @@ export function validateManifest(manifest, expectation = {}) {
     if (manifest.schemaVersion !== SCHEMA_VERSION) {
         throw new Error(`RELEASE.json schemaVersion must be ${SCHEMA_VERSION}, and got ${JSON.stringify(manifest.schemaVersion)}.`);
     }
-    if (!COMPONENTS.includes(manifest.component) && manifest.component !== 'ide') {
+    if (!COMPONENTS.includes(manifest.component)) {
         throw new Error(`Unknown RELEASE.json component: ${JSON.stringify(manifest.component)}.`);
     }
     if (expectation.component && manifest.component !== expectation.component) {
@@ -818,7 +846,7 @@ export async function releaseRestartLock(prefix, jobId) {
 export async function createJob(prefix, job = {}) {
     const component = job.component ?? 'agent-service';
     if (!COMPONENTS.includes(component)) {
-        throw new Error(`Invalid job component: ${JSON.stringify(component)}. Expected agent-service or agent-web.`);
+        throw new Error(`Invalid job component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
     }
     const action = job.action ?? 'update';
     if (typeof action !== 'string' || action.length === 0) {
@@ -990,7 +1018,7 @@ function normalizeFeedIndex(value, origin) {
     // The IDE release shares the feed index with the service and web components. Service and web
     // readers ignore the ide entry; the desktop launcher reads it. Keeping one index means a
     // coordinated release writes every component version in one place.
-    const knownComponents = [...COMPONENTS, 'ide'];
+    const knownComponents = [...COMPONENTS];
     for (const name of Object.keys(components)) {
         if (!knownComponents.includes(name)) {
             throw new Error(`Unknown component in feed index ${origin}: ${JSON.stringify(name)}.`);
@@ -1016,6 +1044,113 @@ function normalizeFeedIndex(value, origin) {
         result[name] ??= [];
     }
     return result;
+}
+
+/** Installed local release feed directory: <prefix>/feed. */
+export function feedDirectory(prefix) {
+    return join(requirePathText(prefix, 'feedDirectory prefix'), 'feed');
+}
+
+/** Returns the installed local feed when <prefix>/feed/index.json exists, or null. */
+export function localFeed(prefix, env = process.env) {
+    const directory = feedDirectory(prefix);
+    if (!existsSync(join(directory, 'index.json'))) {
+        return null;
+    }
+    const token = typeof env.ARKCODE_RELEASE_TOKEN === 'string' && env.ARKCODE_RELEASE_TOKEN.trim() ? env.ARKCODE_RELEASE_TOKEN.trim() : null;
+    return { source: 'local', location: directory, repository: null, token };
+}
+
+async function copyDirectoryOverwrite(source, destination) {
+    await mkdir(destination, { recursive: true });
+    const entries = await readdir(source, { withFileTypes: true });
+    for (const entry of entries) {
+        const from = join(source, entry.name);
+        const to = join(destination, entry.name);
+        const info = await lstat(from);
+        if (info.isSymbolicLink()) {
+            const target = await readlink(from);
+            await rm(to, { recursive: true, force: true });
+            await symlink(target, to);
+            continue;
+        }
+        if (info.isDirectory()) {
+            await copyDirectoryOverwrite(from, to);
+            continue;
+        }
+        if (info.isFile()) {
+            await rm(to, { recursive: true, force: true });
+            await copyFile(from, to);
+            continue;
+        }
+        throw new Error(`Cannot copy ${from}: only files, directories and symbolic links are supported.`);
+    }
+}
+
+/**
+ * Copies one built release directory into the installed local feed under
+ * <prefix>/feed/<component>/<version>/ and merges the version into <prefix>/feed/index.json.
+ */
+export async function injectReleaseDirectory({ prefix, component, version, sourceDirectory }) {
+    requirePathText(prefix, 'injectReleaseDirectory prefix');
+    if (!COMPONENTS.includes(component)) {
+        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
+    }
+    validateVersion(version);
+    const source = resolve(requirePathText(sourceDirectory, 'injectReleaseDirectory sourceDirectory'));
+    let sourceInfo;
+    try {
+        sourceInfo = await lstat(source);
+    } catch (error) {
+        throw new Error(`Cannot read the release directory ${source}: ${error.message}`);
+    }
+    if (!sourceInfo.isDirectory()) {
+        throw new Error(`The release directory ${source} is not a directory.`);
+    }
+    const sumsPath = join(source, 'SHA256SUMS');
+    try {
+        const sumsInfo = await lstat(sumsPath);
+        if (!sumsInfo.isFile()) {
+            throw new Error('not a regular file');
+        }
+    } catch (error) {
+        throw new Error(`The release directory ${source} has no SHA256SUMS: ${error.message}`);
+    }
+    const entries = await readdir(source, { withFileTypes: true });
+    if (!entries.some(entry => entry.isFile() && /\.(zip|tar\.gz)$/i.test(entry.name))) {
+        throw new Error(`The release directory ${source} has no .zip or .tar.gz archive.`);
+    }
+    const feed = feedDirectory(prefix);
+    const versionDirectory = join(feed, component, version);
+    if (resolve(source) !== resolve(versionDirectory)) {
+        await copyDirectoryOverwrite(source, versionDirectory);
+    }
+    const indexPath = join(feed, 'index.json');
+    let rawIndex = null;
+    try {
+        rawIndex = await readJson(indexPath);
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+    const normalized = normalizeFeedIndex(rawIndex ?? { schemaVersion: FEED_INDEX_SCHEMA_VERSION, components: {} }, indexPath);
+    const components = {};
+    for (const [name, versions] of Object.entries(normalized)) {
+        components[name] = versions.slice();
+    }
+    components[component] ??= [];
+    if (!components[component].includes(version)) {
+        components[component].push(version);
+    }
+    components[component].sort(compareVersions);
+    const index = {
+        ...(rawIndex ?? {}),
+        schemaVersion: FEED_INDEX_SCHEMA_VERSION,
+        components
+    };
+    await atomicJson(indexPath, index);
+    return { feed, versionDirectory, index: indexPath };
 }
 
 async function readLocalFeedIndex(directory) {
@@ -1141,6 +1276,12 @@ function archiveNameCandidates(component, version, platform, architecture) {
         return [
             `arkcode-service-${version}-${platform}-${architecture}.zip`,
             `arkcode-service-${version}-${platform}-${architecture}.tar.gz`
+        ];
+    }
+    if (component === 'ide') {
+        return [
+            `arkcode-ide-${version}-${platform}-${architecture}.zip`,
+            `arkcode-ide-${version}-${platform}-${architecture}.tar.gz`
         ];
     }
     return [`arkcode-web-${version}.zip`, `arkcode-web-${version}.tar.gz`];
@@ -1386,7 +1527,7 @@ function validateCandidateManifest(candidate, expectation, options) {
     const manifest = validateManifest(candidate.manifest, expectation);
     if (options.allowPlatformMismatch !== true) {
         const triple = platformTriple(options.platform, options.architecture);
-        if (manifest.component === 'agent-service' && (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture)) {
+        if ((manifest.component === 'agent-service' || manifest.component === 'ide') && (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture)) {
             throw new Error(`RELEASE.json for ${candidate.component} ${candidate.version} targets ${manifest.platform}-${manifest.architecture}, and this host is ${triple.name}.`);
         }
     }
@@ -1844,8 +1985,12 @@ async function copyDirectorySafe(source, destination) {
                 throw new Error(`The feed payload contains a symbolic link that escapes the payload: ${from} -> ${target}.`);
             }
             const targetInfo = lstatSync(resolvedTarget);
-            const type = targetInfo.isDirectory() ? (process.platform === 'win32' ? 'junction' : 'dir') : (process.platform === 'win32' ? 'file' : 'file');
-            await symlink(resolvedTarget, to, type);
+            const directoryTarget = targetInfo.isDirectory();
+            const linkTarget = isAbsolute(target) ? relative(dirname(from), resolvedTarget) || '.' : target;
+            const type = process.platform === 'win32'
+                ? (directoryTarget ? (isAbsolute(linkTarget) ? 'junction' : 'dir') : 'file')
+                : (directoryTarget ? 'dir' : 'file');
+            await symlink(linkTarget, to, type);
             continue;
         }
         if (info.isDirectory()) {
@@ -1867,10 +2012,37 @@ const SERVICE_REQUIRED_FILES = Object.freeze([
     'node_modules/node-pty'
 ]);
 const WEB_REQUIRED_FILES = Object.freeze(['index.html', 'arkcode.svg', 'assets', 'RELEASE.json']);
+const IDE_REQUIRED_FILES = Object.freeze([
+    'package.json',
+    'RELEASE.json',
+    'lib/backend/electron-main.js',
+    'lib/backend/start.js',
+    'plugins',
+    'node_modules/electron/package.json'
+]);
+
+function ideElectronRelativePath(platform = process.platform) {
+    if (platform === 'darwin') {
+        return join('node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron');
+    }
+    if (platform === 'win32') {
+        return join('node_modules', 'electron', 'dist', 'electron.exe');
+    }
+    if (platform === 'linux') {
+        return join('node_modules', 'electron', 'dist', 'electron');
+    }
+    throw new Error(`Unsupported platform: ${JSON.stringify(platform)}. Expected win32, linux or darwin.`);
+}
 
 /** Checks the files a release needs at runtime. */
 export async function checkRequiredFiles(component, directory) {
-    const required = component === 'agent-service' ? SERVICE_REQUIRED_FILES : component === 'agent-web' ? WEB_REQUIRED_FILES : null;
+    const required = component === 'agent-service'
+        ? SERVICE_REQUIRED_FILES
+        : component === 'agent-web'
+            ? WEB_REQUIRED_FILES
+            : component === 'ide'
+                ? [...IDE_REQUIRED_FILES, ideElectronRelativePath()]
+                : null;
     if (!required) {
         throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
     }
@@ -1890,6 +2062,22 @@ export async function checkRequiredFiles(component, directory) {
         const info = await lstat(assets);
         if (!info.isDirectory() && !info.isSymbolicLink()) {
             throw new Error(`The agent-web release ${directory} has no assets directory.`);
+        }
+    }
+    if (component === 'ide') {
+        const plugins = join(directory, 'plugins');
+        const info = await lstat(plugins);
+        if (!info.isDirectory() && !info.isSymbolicLink()) {
+            throw new Error(`The ide release ${directory} has no plugins directory.`);
+        }
+        let entries;
+        try {
+            entries = await readdir(plugins);
+        } catch (error) {
+            throw new Error(`The ide release ${directory} plugins directory cannot be read: ${error.message}`);
+        }
+        if (entries.length === 0) {
+            throw new Error(`The ide release ${directory} has an empty plugins directory.`);
         }
     }
     return true;
@@ -1948,7 +2136,7 @@ export async function stageReleasePayload(options) {
 
     const staged = await readManifest(payload);
     const expectation = { component, version };
-    if (component === 'agent-service') {
+    if (component === 'agent-service' || component === 'ide') {
         const triple = platformTriple();
         expectation.platform = triple.platform;
         expectation.architecture = triple.architecture;

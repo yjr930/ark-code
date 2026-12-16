@@ -22,11 +22,12 @@
  * `npm run release:prepare` and `npm run release:publish`.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkDirectory, packagePaths, publishFiles, readFeedIndex, withPackageWork } from './feed-retention.mjs';
+import { excludedPluginDirectories, readPluginExcludeIds } from './plugin-excludes.mjs';
 import {
     atomicJson,
     compareVersions,
@@ -126,9 +127,9 @@ function tarExecutable() {
 
 /**
  * Archives the contents of sourceDir at the archive root.
- * Windows uses the system tar.exe to write a zip archive and other platforms use tar -czf. The Linux
- * and macOS archives and the Windows archive dereference links and use the same explicit top-level
- * member layout that build-release.mjs writes.
+ * Windows uses the system tar.exe to write a zip archive and other platforms use tar -czf. Links are
+ * dereferenced by default; pass { dereference: false } to store symbolic links as links. The explicit
+ * top-level member layout matches what build-release.mjs writes.
  */
 export async function archiveDirectory(sourceDir, targetFile, options = {}) {
     const source = resolve(sourceDir);
@@ -142,9 +143,10 @@ export async function archiveDirectory(sourceDir, targetFile, options = {}) {
     const target = resolve(targetFile);
     await mkdir(dirname(target), { recursive: true });
     const tar = tarExecutable();
+    const dereference = options.dereference !== false;
     const args = process.platform === 'win32'
-        ? ['-a', '-h', '-cf', target, '-C', source, ...members]
-        : ['-h', '-czf', target, '-C', source, ...members];
+        ? ['-a', ...(dereference ? ['-h'] : []), '-cf', target, '-C', source, ...members]
+        : [...(dereference ? ['-h'] : []), '-czf', target, '-C', source, ...members];
     const result = spawnSync(tar, args, {
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,
@@ -323,6 +325,7 @@ function checkPayloadFiles(component, directory, requireManifestFile = true) {
         requireFile(join(directory, 'lib', 'backend', 'electron-main.js'), 'IDE main entry');
         requireFile(join(directory, 'package.json'), 'IDE package');
         requireDirectory(join(directory, 'node_modules', 'electron'), 'IDE Electron runtime');
+        requireDirectory(join(directory, 'plugins'), 'IDE plugins');
     } else {
         throw new Error(`Unknown release component ${JSON.stringify(component)}.`);
     }
@@ -546,6 +549,117 @@ function copyPayload(source, target, allowExternal = null) {
     });
 }
 
+/** Copies a directory tree and keeps every symbolic link target exactly as written in the source. */
+function copyTreePreservingSymlinks(source, destination) {
+    const info = lstatSync(source);
+    if (info.isSymbolicLink()) {
+        const target = readlinkSync(source);
+        if (process.platform === 'win32') {
+            const targetInfo = lstatSync(resolve(dirname(source), target));
+            const type = targetInfo.isDirectory() ? (isAbsolute(target) ? 'junction' : 'dir') : 'file';
+            symlinkSync(target, destination, type);
+        } else {
+            symlinkSync(target, destination);
+        }
+        return;
+    }
+    if (info.isDirectory()) {
+        mkdirSync(destination, { recursive: true });
+        for (const name of readdirSync(source)) {
+            copyTreePreservingSymlinks(join(source, name), join(destination, name));
+        }
+        try {
+            chmodSync(destination, info.mode & 0o7777);
+        } catch {
+            // Preserve the contents even when the host filesystem rejects the mode change.
+        }
+        return;
+    }
+    if (info.isFile()) {
+        copyFileSync(source, destination);
+        try {
+            chmodSync(destination, info.mode & 0o7777);
+        } catch {
+            // Preserve the contents even when the host filesystem rejects the mode change.
+        }
+        return;
+    }
+    throw new Error(`Cannot copy the IDE Electron application entry ${source}: only files, directories and symlinks are supported.`);
+}
+
+function requirePreservedSymlink(sourceRoot, targetRoot, relativePath) {
+    const sourcePath = join(sourceRoot, relativePath);
+    let sourceInfo;
+    try {
+        sourceInfo = lstatSync(sourcePath);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return;
+        }
+        throw error;
+    }
+    if (!sourceInfo.isSymbolicLink()) {
+        return;
+    }
+    const targetPath = join(targetRoot, relativePath);
+    let targetInfo;
+    try {
+        targetInfo = lstatSync(targetPath);
+    } catch (error) {
+        throw new Error(`The staged Electron.app is missing the symlink ${relativePath}: ${error.message}`);
+    }
+    if (!targetInfo.isSymbolicLink()) {
+        throw new Error(`The staged Electron.app replaced the symlink ${relativePath} with a real entry.`);
+    }
+    const expected = readlinkSync(sourcePath);
+    const actual = readlinkSync(targetPath);
+    if (actual !== expected) {
+        throw new Error(`The staged Electron.app symlink ${relativePath} points to ${JSON.stringify(actual)}, and ${JSON.stringify(expected)} was expected.`);
+    }
+    if (isAbsolute(actual)) {
+        throw new Error(`The staged Electron.app symlink ${relativePath} points to the absolute path ${actual}.`);
+    }
+}
+
+/** Replaces the flattened Electron.app copy with a symlink-preserving copy of the shared runtime. */
+function stageIdeElectronApp(sourceDirectory, stage) {
+    let modules;
+    try {
+        modules = realpathSync(join(sourceDirectory, 'node_modules'));
+    } catch {
+        return;
+    }
+    let sourceApp = join(modules, 'electron', 'dist', 'Electron.app');
+    let sourceInfo;
+    try {
+        sourceInfo = lstatSync(sourceApp);
+    } catch (error) {
+        if (error.code === 'ENOENT') {
+            return;
+        }
+        throw error;
+    }
+    if (sourceInfo.isSymbolicLink()) {
+        sourceApp = realpathSync(sourceApp);
+        sourceInfo = lstatSync(sourceApp);
+    }
+    if (!sourceInfo.isDirectory()) {
+        throw new Error(`The IDE Electron application is not a directory: ${sourceApp}`);
+    }
+    const targetApp = join(stage, 'node_modules', 'electron', 'dist', 'Electron.app');
+    mkdirSync(dirname(targetApp), { recursive: true });
+    rmSync(targetApp, { recursive: true, force: true });
+    copyTreePreservingSymlinks(sourceApp, targetApp);
+    for (const relativePath of [
+        join('Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'Current'),
+        join('Contents', 'Frameworks', 'Electron Framework.framework', 'Electron Framework'),
+        join('Contents', 'Frameworks', 'Electron Framework.framework', 'Resources'),
+        join('Contents', 'Frameworks', 'Electron Framework.framework', 'Helpers')
+    ]) {
+        requirePreservedSymlink(sourceApp, targetApp, relativePath);
+    }
+}
+
 /** Validates every symbolic link of a payload that is archived in place. */
 function validatePayloadLinks(source) {
     const root = realpathSync(source);
@@ -597,6 +711,142 @@ function stageServiceSkills(appRoot, component, stage) {
     copyPayload(source, join(stage, 'skills'));
 }
 
+// The archived IDE payload carries its bootstrap CLI so an installed IDE release can run
+// `bin/arkcode-ide.mjs` without the source checkout.
+const ideBinFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
+// The installer entry files let an extracted IDE archive run install.sh, install.ps1 or install.mjs.
+// They are copied from appRoot even when the source directory already holds installer scripts, for
+// example a release directory passed with --from, so the archive carries the current app entries.
+const ideInstallerFiles = ['install.mjs', 'install.sh', 'install.ps1', 'install.cmd'];
+
+function stageIdeBin(appRoot, stage) {
+    const source = join(appRoot, 'bin');
+    for (const name of ideBinFiles) {
+        if (!existsSync(join(source, name))) {
+            throw new Error(`The IDE bootstrap CLI source is missing bin/${name}: ${join(source, name)}`);
+        }
+    }
+    copyPayload(source, join(stage, 'bin'));
+    const target = join(stage, 'bin');
+    for (const name of ideBinFiles) {
+        const path = join(target, name);
+        if (!existsSync(path) || !statSync(path).isFile()) {
+            throw new Error(`The staged IDE payload is missing bin/${name}: ${path}`);
+        }
+    }
+    for (const name of ideInstallerFiles) {
+        const path = join(appRoot, name);
+        if (existsSync(path) && statSync(path).isFile()) {
+            cpSync(path, join(stage, name));
+        }
+    }
+    const installerRequired = join(stage, 'install.mjs');
+    if (!existsSync(installerRequired) || !statSync(installerRequired).isFile()) {
+        throw new Error(`The IDE installer source is missing install.mjs: ${join(appRoot, 'install.mjs')}`);
+    }
+    for (const name of ideInstallerFiles) {
+        const path = join(stage, name);
+        if (!existsSync(path) || !statSync(path).isFile()) {
+            throw new Error(`The staged IDE payload is missing installer file ${name}: ${path}`);
+        }
+    }
+}
+
+// The build snapshot keeps plugins/ and plugins-enabled/ empty, because the launcher links enabled
+// plugins into a snapshot only when it starts an instance. The archived IDE still needs its real
+// plugin directories, since the runtime sets THEIA_DEFAULT_PLUGINS=local-dir:plugins and loads
+// plugins/<name> from the release directory. release/state/plugin-set.json selects the enabled set
+// when it exists, and every appRoot/plugins directory outside theiaPluginsExcludeIds is the fallback.
+// The runtime reads plugins/, so plugins-enabled stays as copied.
+function ideSourcePluginDirectories(appRoot) {
+    const source = join(appRoot, 'plugins');
+    let entries;
+    try {
+        entries = readdirSync(source, { withFileTypes: true });
+    } catch {
+        return [];
+    }
+    return entries
+        .map(entry => entry.name)
+        .filter(name => {
+            try {
+                return statSync(join(source, name)).isDirectory();
+            } catch {
+                return false;
+            }
+        })
+        .sort();
+}
+
+function pluginSetPluginDirectories(appRoot, available) {
+    const pluginSetPath = join(dirname(resolve(appRoot)), 'release', 'state', 'plugin-set.json');
+    let value;
+    try {
+        value = JSON.parse(readFileSync(pluginSetPath, 'utf8'));
+    } catch {
+        return null;
+    }
+    if (!value || !Array.isArray(value.default)) return null;
+    const availableSet = new Set(available);
+    const lower = list => new Set((Array.isArray(list) ? list : [])
+        .filter(name => typeof name === 'string')
+        .map(name => name.toLowerCase()));
+    const disabled = lower(value.disabled);
+    const enabledExtras = lower(value.enabledExtras);
+    const selected = [];
+    for (const entry of value.default) {
+        if (entry && typeof entry.dir === 'string' && availableSet.has(entry.dir) && !disabled.has(entry.dir.toLowerCase())) {
+            selected.push(entry.dir);
+        }
+    }
+    for (const entry of Array.isArray(value.optional) ? value.optional : []) {
+        if (entry && typeof entry.dir === 'string' && availableSet.has(entry.dir) && enabledExtras.has(entry.dir.toLowerCase())) {
+            selected.push(entry.dir);
+        }
+    }
+    const unique = [...new Set(selected)].sort();
+    return unique.length > 0 ? unique : null;
+}
+
+function stageIdePlugins(appRoot, stage) {
+    const target = join(stage, 'plugins');
+    let staged = [];
+    try {
+        staged = readdirSync(target);
+    } catch {
+        staged = [];
+    }
+    if (staged.length === 0) {
+        const available = ideSourcePluginDirectories(appRoot);
+        if (available.length > 0) {
+            const source = join(appRoot, 'plugins');
+            const excluded = new Set(
+                excludedPluginDirectories(source, readPluginExcludeIds(join(appRoot, 'package.json')))
+                    .map(name => name.toLowerCase())
+            );
+            const fallback = available.filter(name => !excluded.has(name.toLowerCase()));
+            const selected = pluginSetPluginDirectories(appRoot, fallback) ?? fallback;
+            rmSync(target, { recursive: true, force: true });
+            mkdirSync(target, { recursive: true });
+            for (const name of selected) {
+                cpSync(join(source, name), join(target, name), { recursive: true, dereference: true });
+            }
+        }
+    }
+    let info;
+    try {
+        info = statSync(target);
+    } catch (error) {
+        throw new Error(`The IDE payload is missing its plugins directory ${target}: ${error.message}`);
+    }
+    if (!info.isDirectory()) {
+        throw new Error(`The IDE payload plugins path is not a directory: ${target}`);
+    }
+    if (readdirSync(target).length === 0) {
+        throw new Error(`The IDE payload has an empty plugins directory: ${target}. The runtime loads plugins from plugins/ through THEIA_DEFAULT_PLUGINS=local-dir:plugins.`);
+    }
+}
+
 function archiveNameFor(spec, version, triple) {
     const extension = process.platform === 'win32' ? '.zip' : '.tar.gz';
     if (spec.platformArchive) {
@@ -618,7 +868,9 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         && !existsSync(join(sourceDirectory, 'skills'))
         && existsSync(skillsSource)
         && statSync(skillsSource).isDirectory();
-    const useDirect = direct && !needsStagedSkills;
+    // The IDE payload needs the bootstrap CLI inside bin/, so it always goes through the staged
+    // copy path even when --from points at an explicit release directory.
+    const useDirect = direct && !needsStagedSkills && spec.component !== 'ide';
     const sourceRoot = realpathSync(sourceDirectory);
     const feedPath = existsSync(feed) ? realpathSync(feed) : resolve(feed);
     if (isInside(sourceRoot, feedPath)) {
@@ -632,15 +884,26 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         payloadDirectory = sourceRoot;
     } else {
         mkdirSync(stage, { recursive: true });
-        if (spec.component === 'ide') copyIdeSnapshot(sourceDirectory, stage, appRoot);
-        else copyPayload(sourceDirectory, stage);
+        if (spec.component === 'ide') {
+            copyIdeSnapshot(sourceDirectory, stage, appRoot);
+            stageIdeElectronApp(sourceDirectory, stage);
+            stageIdeBin(appRoot, stage);
+            stageIdePlugins(appRoot, stage);
+            validatePayloadLinks(stage);
+        } else {
+            copyPayload(sourceDirectory, stage);
+        }
         stageServiceSkills(appRoot, spec.component, stage);
         await writeManifest(stage, manifest);
         validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
         checkPayloadFiles(spec.component, stage, true);
         payloadDirectory = stage;
     }
-    await archiveDirectory(payloadDirectory, tempArchive, useDirect ? { members: archiveMembers(payloadDirectory) } : {});
+    const archiveOptions = useDirect ? { members: archiveMembers(payloadDirectory) } : {};
+    if (spec.component === 'ide') {
+        archiveOptions.dereference = false;
+    }
+    await archiveDirectory(payloadDirectory, tempArchive, archiveOptions);
     const sums = await writeSha256Sums(work, [tempArchive]);
     const size = statSync(tempArchive).size;
     const value = readFeedIndex(index);

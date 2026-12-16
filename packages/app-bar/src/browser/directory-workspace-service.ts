@@ -67,6 +67,35 @@ export class DirectoryWorkspaceService extends WorkspaceService {
         return path.isAbsolute ? URI.fromFilePath(path.toString()).toString() : undefined;
     }
 
+    /**
+     * Keeps the recent workspace when the window has no workspace.
+     *
+     * The base implementation writes an empty string as the most recently used workspace, so opening an empty
+     * window would remove the workspace that its reload restores. The previous value is written back and the empty
+     * entry is dropped. The fragment is set to the empty window hash so a reload of the empty window stays empty.
+     */
+    protected override async setWorkspace(workspaceStat: FileStat | undefined): Promise<void> {
+        if (workspaceStat || this.isRemoteSession()) {
+            return super.setWorkspace(workspaceStat);
+        }
+        let previous: string | undefined;
+        try {
+            previous = await this.server.getMostRecentlyUsedWorkspace();
+        } catch (error) {
+            console.warn('Could not read the recent workspace.', error);
+        }
+        await super.setWorkspace(workspaceStat);
+        this.setURLFragment(DEFAULT_WINDOW_HASH);
+        if (previous) {
+            try {
+                await this.server.setMostRecentlyUsedWorkspace(previous);
+                await this.removeRecentWorkspace('');
+            } catch (error) {
+                console.warn('Could not keep the recent workspace.', error);
+            }
+        }
+    }
+
     private async resolveDirectory(uri: URI): Promise<FileStat | undefined> {
         const normalized = uri.withoutQuery().withoutFragment().normalizePath();
         // Directory URIs also key workspace storage. Treat a trailing slash consistently.

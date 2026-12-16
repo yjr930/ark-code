@@ -20,6 +20,7 @@ import { ArkGettingStartedWidget } from './ark-getting-started-widget';
 import { ArkGlobalMenusContribution } from './ark-global-menus-contribution';
 import { bindDirectoryWorkspace } from './directory-workspace-service';
 import { EditorModeCommandRegistry } from './editor-mode-command-registry';
+import { IdeUpdateService, IdeUpdateServiceToken, ideUpdateServicePath } from '../common/ide-update-api';
 import { RemoteConnectContribution } from './remote-connect-contribution';
 import { RemoteSshConfigContribution } from './remote-ssh-config-contribution';
 import { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
@@ -81,6 +82,11 @@ export default new ContainerModule((
     bind(ArkGlobalMenusContribution).toSelf().inSingletonScope();
     bind(TitleBarMenuContribution).toService(ArkGlobalMenusContribution);
     bind(CommandContribution).toService(ArkGlobalMenusContribution);
+
+    bind(IdeUpdateServiceToken).toDynamicValue(context => WebSocketConnectionProvider.createProxy<IdeUpdateService>(
+        context.container,
+        ideUpdateServicePath
+    )).inSingletonScope();
 
     // Menus, the command palette and keybindings read visibility from the command registry.
     bind(EditorModeCommandRegistry).toSelf().inSingletonScope().onActivation(({ container }, registry) => {

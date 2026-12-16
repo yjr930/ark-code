@@ -11,8 +11,10 @@
  *
  * When GITHUB_OUTPUT is set, the CLI writes `run-id` and `artifact-ids` for later workflow steps.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** The tag prefix shared by the merged agent-service and agent-web release, used as service-<version>. */
@@ -49,13 +51,28 @@ export function releaseArchiveNames(version) {
 }
 
 /**
+ * Resolves the GitHub token from the environment or from the credentials file.
+ * The lookup order is GH_TOKEN, GITHUB_TOKEN and <ARKCODE_HOME>/credentials/github-token.
+ * Empty values are treated as absent.
+ */
+export function githubToken(env = process.env, homeDir = homedir()) {
+  const environmentToken = env.GH_TOKEN || env.GITHUB_TOKEN;
+  if (environmentToken) return environmentToken;
+  const arkcodeHome = env.ARKCODE_HOME || join(homeDir, ".arkcode");
+  const tokenPath = join(resolve(arkcodeHome), "credentials", "github-token");
+  if (!existsSync(tokenPath)) return undefined;
+  const content = readFileSync(tokenPath, "utf8").trim();
+  return content || undefined;
+}
+
+/**
  * Requests a GitHub REST API path. Relative paths are resolved against the public API for the
  * repository; absolute API URLs are accepted for pagination links and check run URLs.
  */
 export async function githubJson(path, { repository = AGENT_REPOSITORY, token, fetchImpl = fetch } = {}) {
   const url = new URL(path.startsWith("/") ? `https://api.github.com/repos/${repository}${path}` : path);
   if (url.origin !== "https://api.github.com") throw new Error(`Expected a GitHub API URL, received ${url.href}`);
-  token ??= process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  token ??= githubToken();
   let response;
   try {
     response = await fetchImpl(url.href, {

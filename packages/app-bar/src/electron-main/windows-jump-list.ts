@@ -4,6 +4,7 @@ import { injectable } from '@theia/core/shared/inversify';
 import { app, ipcMain } from '@theia/electron/shared/electron';
 import type { IpcMainEvent, JumpListCategory, JumpListItem } from '@theia/electron/shared/electron';
 import { basename } from 'node:path';
+import { NEW_WINDOW_ARGUMENT } from './ark-main-application';
 import { DEFAULT_CATEGORY_NAME, resolveRecentWorkspacePaths } from './recent-workspaces-dock-menu';
 
 /** Title of the task that opens an empty window. */
@@ -24,9 +25,14 @@ function quotePath(path: string): string {
     return `"${path}"`;
 }
 
-/** Builds the arguments of the task that opens an empty window. */
+/**
+ * Builds the arguments of the task that opens an empty window.
+ *
+ * The new window argument makes the launch open an empty window. A launch without arguments takes the
+ * start path that restores the recent workspace instead.
+ */
 export function buildNewWindowArgs(options: WindowsJumpListLaunchOptions): string {
-    return options.isPackaged ? '' : quotePath(options.appPath);
+    return options.isPackaged ? NEW_WINDOW_ARGUMENT : `${quotePath(options.appPath)} ${NEW_WINDOW_ARGUMENT}`;
 }
 
 /** Builds the arguments of the task that opens the given workspace directory. */

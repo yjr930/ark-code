@@ -747,7 +747,7 @@
 .arkcode-agents-markdown a { color: var(--arkcode-agents-text-accent); text-decoration: none; }
 .arkcode-agents-markdown .arkcode-agents-markdown-link { cursor: pointer; }
 .arkcode-agents-markdown a:hover { text-decoration: underline; }
-.arkcode-agents-markdown blockquote { margin: 12px 0; padding: 4px 12px; color: var(--arkcode-agents-text-muted); border-left: 2px solid var(--arkcode-agents-text-accent); border-radius: 0 var(--arkcode-agents-radius-small) var(--arkcode-agents-radius-small) 0; background: var(--arkcode-agents-surface-accent-soft); }
+.arkcode-agents-markdown blockquote { margin: 12px 0; padding: 4px 12px; color: var(--arkcode-agents-text-muted); border-left: 2px solid var(--arkcode-agents-text-accent); border-radius: 0 var(--arkcode-agents-radius-small) var(--arkcode-agents-radius-small) 0; background: var(--arkcode-agents-surface-2); }
 .arkcode-agents-markdown code { padding: 1px 4px; border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); border-radius: var(--arkcode-agents-radius-badge); color: var(--arkcode-agents-text-accent); background: var(--arkcode-agents-markdown-code-surface); font: 1em var(--arkcode-agents-mono-family); }
 .arkcode-agents-markdown pre { margin: 8px 0; padding: 10px 12px; border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); border-radius: var(--arkcode-agents-radius-card); background: var(--arkcode-agents-markdown-code-surface); overflow: auto; }
 .arkcode-agents-markdown pre code { padding: 0; border: 0; color: var(--arkcode-agents-text-body); background: none; }

@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { archiveCandidate, formalBatch, formalPaths, pruneFormal } from "./formal-retention.mjs";
-import { AGENT_WORKFLOW, SERVICE_TAG_PREFIX, findVerifiedCandidate, githubJson, releaseArchiveNames } from "./release-candidate.mjs";
+import { AGENT_WORKFLOW, SERVICE_TAG_PREFIX, findVerifiedCandidate, githubJson, githubToken, releaseArchiveNames } from "./release-candidate.mjs";
 
 const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,10 +52,10 @@ Options:
 
 Candidate worktrees and state live in <workspace>/release/stable/service/process/<version>.
 Set ARKCODE_RELEASE_WORKSPACE to override the workspace.
-The GitHub API reads GH_TOKEN or GITHUB_TOKEN; git push uses the existing git configuration.
+The GitHub API reads GH_TOKEN, GITHUB_TOKEN or <ARKCODE_HOME>/credentials/github-token in that order; git push uses the existing git configuration.
 `;
 
-const rawToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+const rawToken = githubToken();
 let temporaryDirectory;
 let repository = defaultRepository;
 let workflow = AGENT_WORKFLOW;

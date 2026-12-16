@@ -1,9 +1,11 @@
-import { DisposableCollection } from '@theia/core/lib/common/disposable';
+import { Command, CommandContribution, CommandRegistry, DisposableCollection } from '@theia/core';
 import { FrontendApplicationContribution, isRemote } from '@theia/core/lib/browser';
 import { StatusBar, StatusBarAlignment } from '@theia/core/lib/browser/status-bar/status-bar-types';
+import { MarkdownStringImpl } from '@theia/core/lib/common/markdown-rendering/markdown-string';
 import { getCurrentPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
 import { RemoteStatusService } from '@theia/remote/lib/electron-common/remote-status-service';
 import { inject, injectable } from '@theia/core/shared/inversify';
+import type { IdeMetrics, IdeMetricsGroup } from '../common/ide-metrics';
 import { AppBarService } from './app-bar-service';
 
 const REMOTE_STATUS_ELEMENT_ID = 'remoteStatus';
@@ -11,16 +13,32 @@ const EDITOR_APP_CLASS = 'arkcode-editor-app-active';
 const IDE_METRICS_ELEMENT_ID = 'arkcode-ide-metrics';
 const IDE_METRICS_PRIORITY = -1100;
 const IDE_METRICS_REFRESH_MS = 2000;
+const IDE_METRICS_SCOPE_STORAGE_KEY = 'arkcode.ide-metrics.scope';
+
+type IdeMetricsScope = 'ide' | 'agentService';
+
+const IDE_METRICS_SCOPE_PREFIX: Record<IdeMetricsScope, string> = {
+    ide: 'IDE',
+    agentService: 'AS'
+};
+
+const IDE_METRICS_TOGGLE_COMMAND: Command = {
+    id: 'arkcode.ide-metrics.toggle',
+    label: 'Switch Resource Usage Scope'
+};
 
 /**
- * Keeps the body class of the Editor app current and replaces the remote status bar entry with a
- * readout that has no click command.
+ * Keeps the body class of the Editor app current, writes the remote status bar entry and shows the
+ * resource usage of the IDE or agent-service process tree on the right side.
  */
 @injectable()
-export class ArkStatusBarContribution implements FrontendApplicationContribution {
+export class ArkStatusBarContribution implements FrontendApplicationContribution, CommandContribution {
 
     @inject(StatusBar)
     protected readonly statusBar: StatusBar;
+
+    @inject(CommandRegistry)
+    protected readonly commandRegistry: CommandRegistry;
 
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
@@ -30,9 +48,17 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
 
     protected readonly toDispose = new DisposableCollection();
     protected metricsTimer: number | undefined;
+    protected lastMetrics: IdeMetrics | undefined;
     protected lastMetricsText: string | undefined;
+    protected lastMetricsTooltip: string | undefined;
+    protected metricsScope: IdeMetricsScope = loadMetricsScope();
+
+    registerCommands(commands: CommandRegistry): void {
+        this.registerIdeMetricsCommand(commands);
+    }
 
     onStart(): void {
+        this.registerIdeMetricsCommand(this.commandRegistry);
         const sync = (): void => {
             document.body.classList.toggle(EDITOR_APP_CLASS, this.appBarService.currentApp?.id === 'editor');
         };
@@ -58,6 +84,19 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
         } catch {
             // Startup continues when the status bar entry cannot be written.
         }
+    }
+
+    /**
+     * Registers the status bar click command once, whether the command registry calls
+     * registerCommands or the contribution reaches the registry through its injected reference.
+     */
+    protected registerIdeMetricsCommand(commands: CommandRegistry): void {
+        if (commands.getCommand(IDE_METRICS_TOGGLE_COMMAND.id)) {
+            return;
+        }
+        this.toDispose.push(commands.registerCommand(IDE_METRICS_TOGGLE_COMMAND, {
+            execute: () => this.toggleMetricsScope()
+        }));
     }
 
     protected async updateRemoteStatus(): Promise<void> {
@@ -95,8 +134,9 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
     }
 
     /**
-     * Reads the CPU and memory usage of the IDE processes and writes them to the far right of the
-     * status bar. The entry keeps the last text when the main process bridge is unavailable.
+     * Reads the resource usage of the IDE and agent-service process trees and writes the selected
+     * scope to the far right of the status bar. The entry keeps the last text when the main process
+     * bridge is unavailable or the metrics are invalid.
      */
     protected async updateIdeMetrics(): Promise<void> {
         const api = window.arkIdeMetrics;
@@ -105,25 +145,104 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
         }
         try {
             const metrics = await api.read();
-            if (!metrics || !Number.isFinite(metrics.cpuPercent) || !Number.isFinite(metrics.memoryBytes)) {
+            if (!metrics || !isValidMetricsGroup(metrics.ide) || (metrics.agentService !== undefined && !isValidMetricsGroup(metrics.agentService))) {
                 return;
             }
-            const memory = metrics.memoryBytes >= 1024 ** 3
-                ? `${(metrics.memoryBytes / 1024 ** 3).toFixed(1)}G`
-                : `${Math.round(metrics.memoryBytes / 1024 ** 2)}M`;
-            const text = `${metrics.cpuPercent.toFixed(1)}% / ${memory}`;
-            if (text === this.lastMetricsText) {
-                return;
-            }
-            this.lastMetricsText = text;
-            await this.statusBar.setElement(IDE_METRICS_ELEMENT_ID, {
-                text,
-                alignment: StatusBarAlignment.RIGHT,
-                priority: IDE_METRICS_PRIORITY,
-                tooltip: 'Ark Code IDE process resource usage'
-            });
+            this.lastMetrics = metrics;
+            await this.renderIdeMetrics(metrics);
         } catch {
             // The next poll retries when the status bar entry cannot be written.
         }
     }
+
+    /** Switches the displayed process tree and re-renders from the last polled values. */
+    protected toggleMetricsScope(): void {
+        this.metricsScope = this.metricsScope === 'ide' ? 'agentService' : 'ide';
+        saveMetricsScope(this.metricsScope);
+        if (this.lastMetrics) {
+            void this.renderIdeMetrics(this.lastMetrics);
+        }
+    }
+
+    /** Recomputes the status bar text and tooltip from the supplied metrics for the selected scope. */
+    protected async renderIdeMetrics(metrics: IdeMetrics): Promise<void> {
+        const prefix = IDE_METRICS_SCOPE_PREFIX[this.metricsScope];
+        const group = metrics[this.metricsScope];
+        const text = group
+            ? `${prefix} ${formatCpu(group)} / ${formatMemory(group)}`
+            : `${prefix} --`;
+        const tooltip = buildMetricsTooltip(metrics, this.metricsScope);
+        // Skip the status bar update when neither the text nor the tooltip changed.
+        if (text === this.lastMetricsText && tooltip === this.lastMetricsTooltip) {
+            return;
+        }
+        this.lastMetricsText = text;
+        this.lastMetricsTooltip = tooltip;
+        await this.statusBar.setElement(IDE_METRICS_ELEMENT_ID, {
+            text,
+            alignment: StatusBarAlignment.RIGHT,
+            priority: IDE_METRICS_PRIORITY,
+            command: IDE_METRICS_TOGGLE_COMMAND.id,
+            tooltip: new MarkdownStringImpl(tooltip)
+        });
+    }
+}
+
+function loadMetricsScope(): IdeMetricsScope {
+    try {
+        const stored = window.localStorage.getItem(IDE_METRICS_SCOPE_STORAGE_KEY);
+        return stored === 'ide' || stored === 'agentService' ? stored : 'ide';
+    } catch {
+        return 'ide';
+    }
+}
+
+function saveMetricsScope(scope: IdeMetricsScope): void {
+    try {
+        window.localStorage.setItem(IDE_METRICS_SCOPE_STORAGE_KEY, scope);
+    } catch {
+        // The selected scope stays for this session when storage is unavailable.
+    }
+}
+
+function isValidMetricsGroup(group: IdeMetricsGroup | undefined): group is IdeMetricsGroup {
+    return group !== undefined
+        && Number.isFinite(group.cpuPercent)
+        && Number.isFinite(group.memoryBytes)
+        && Number.isFinite(group.processCount);
+}
+
+function formatCpu(group: IdeMetricsGroup): string {
+    return `${group.cpuPercent.toFixed(1)}%`;
+}
+
+function formatMemory(group: IdeMetricsGroup): string {
+    return group.memoryBytes >= 1024 ** 3
+        ? `${(group.memoryBytes / 1024 ** 3).toFixed(1)}G`
+        : `${Math.round(group.memoryBytes / 1024 ** 2)}M`;
+}
+
+/** Builds a markdown tooltip with both process trees, the shown marker and the click hint. */
+function buildMetricsTooltip(metrics: IdeMetrics, scope: IdeMetricsScope): string {
+    const lines = [
+        `- ${formatMetricsLine('IDE', 'ide', metrics.ide, scope)}`,
+        `- ${formatMetricsLine('Agent service', 'agentService', metrics.agentService, scope)}`,
+        '',
+        'Click to switch the displayed resource usage.'
+    ];
+    return lines.join('\n');
+}
+
+function formatMetricsLine(
+    label: string,
+    groupScope: IdeMetricsScope,
+    group: IdeMetricsGroup | undefined,
+    selectedScope: IdeMetricsScope
+): string {
+    const shownLabel = groupScope === selectedScope ? `**${label} (shown)**` : label;
+    if (!group) {
+        return `${shownLabel}: process tree was not found`;
+    }
+    const processCount = group.processCount === 1 ? '1 process' : `${group.processCount} processes`;
+    return `${shownLabel}: ${formatCpu(group)} CPU, ${formatMemory(group)} memory, ${processCount}`;
 }

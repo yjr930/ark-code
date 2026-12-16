@@ -434,12 +434,39 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   color: var(--theia-descriptionForeground);
 }
 
-/* The about dialog of the global menu: product name, version and the button of the repository page. */
+/* The about dialog of the global menu: identity, IDE updates and the read-only agent service line. */
 .arkcode-about-dialog {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-width: 240px;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 560px;
+  max-width: 100%;
+  max-height: 72vh;
+  overflow-y: auto;
+  padding-right: 4px;
+  color: var(--theia-foreground);
+  font-size: var(--theia-ui-font-size1);
+}
+
+.arkcode-about-dialog .arkcode-about-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.arkcode-about-dialog .arkcode-about-section:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.arkcode-about-dialog .arkcode-about-heading {
+  margin: 0;
+  font-size: var(--theia-ui-font-size1);
+  font-weight: 600;
+  text-transform: none;
 }
 
 .arkcode-about-dialog .arkcode-about-dialog-name {
@@ -451,9 +478,240 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   color: var(--theia-descriptionForeground);
 }
 
+.arkcode-about-dialog .arkcode-about-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.arkcode-about-dialog .arkcode-about-label {
+  flex: none;
+  min-width: 108px;
+  color: var(--theia-descriptionForeground);
+}
+
+.arkcode-about-dialog .arkcode-about-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--theia-code-font-family, monospace);
+  font-size: var(--theia-code-font-size, var(--theia-ui-font-size1));
+}
+
 .arkcode-about-dialog .arkcode-about-dialog-repository {
   align-self: flex-start;
-  margin-top: 8px;
+  margin-top: 4px;
+}
+
+.arkcode-about-dialog .arkcode-about-update-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.arkcode-about-dialog .arkcode-about-prerelease {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--theia-descriptionForeground);
+  cursor: pointer;
+}
+
+.arkcode-about-dialog .arkcode-about-prerelease input {
+  margin: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
+  border-radius: 3px;
+  background: var(--theia-editorWidget-background, var(--theia-editor-background, transparent));
+}
+
+.arkcode-about-dialog .arkcode-about-candidate-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: baseline;
+}
+
+.arkcode-about-dialog .arkcode-about-badge {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: calc(var(--theia-ui-font-size1) * 0.9);
+}
+
+.arkcode-about-dialog .arkcode-about-badge.incompatible {
+  color: var(--theia-errorForeground);
+  border: 1px solid var(--theia-errorForeground);
+}
+
+.arkcode-about-dialog .arkcode-about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.arkcode-about-dialog .arkcode-about-actions .theia-button {
+  margin: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-job {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
+  border-radius: 3px;
+}
+
+.arkcode-about-dialog .arkcode-about-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.arkcode-about-dialog .arkcode-about-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.arkcode-about-dialog .arkcode-about-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--theia-descriptionForeground);
+}
+
+.arkcode-about-dialog .arkcode-about-step.active {
+  color: var(--theia-foreground);
+  font-weight: 600;
+}
+
+.arkcode-about-dialog .arkcode-about-step.done .arkcode-about-step-state {
+  color: var(--theia-successForeground, var(--theia-terminal-ansiGreen, var(--theia-foreground)));
+}
+
+.arkcode-about-dialog .arkcode-about-step.active .arkcode-about-step-state {
+  color: var(--theia-focusBorder, var(--theia-foreground));
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-state {
+  color: var(--theia-errorForeground);
+}
+
+.arkcode-about-dialog .arkcode-about-step-name {
+  min-width: 112px;
+}
+
+.arkcode-about-dialog .arkcode-about-step-state {
+  min-width: 56px;
+  font-size: calc(var(--theia-ui-font-size1) * 0.9);
+}
+
+.arkcode-about-dialog .arkcode-about-step-message {
+  flex: 1 1 100%;
+  color: var(--theia-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.arkcode-about-dialog .arkcode-about-progress-track {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--theia-input-background, var(--theia-widget-border, rgba(128, 128, 128, 0.35)));
+}
+
+.arkcode-about-dialog .arkcode-about-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--theia-progressBar-background, var(--theia-button-background, var(--theia-focusBorder)));
+}
+
+.arkcode-about-dialog .arkcode-about-progress-text {
+  flex: none;
+  color: var(--theia-descriptionForeground);
+  font-size: calc(var(--theia-ui-font-size1) * 0.9);
+}
+
+.arkcode-about-dialog .arkcode-about-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--theia-errorForeground);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--theia-errorForeground) 8%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-actions .theia-button {
+  margin: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-restart,
+.arkcode-about-dialog .arkcode-about-confirm-rollback {
+  color: var(--theia-button-foreground, #fff);
+  background: var(--theia-errorForeground, #a93649);
+  border-color: transparent;
+}
+
+.arkcode-about-dialog .arkcode-about-cancel,
+.arkcode-about-dialog .arkcode-about-rollback {
+  color: var(--theia-button-secondaryForeground, var(--theia-foreground));
+  background: var(--theia-button-secondaryBackground, transparent);
+  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
+}
+
+.arkcode-about-dialog .arkcode-about-error {
+  color: var(--theia-errorForeground);
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-log {
+  color: var(--theia-descriptionForeground);
+  font-family: var(--theia-code-font-family, monospace);
+  font-size: var(--theia-code-font-size, var(--theia-ui-font-size1));
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-note {
+  color: var(--theia-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-agent-versions {
+  font-family: var(--theia-code-font-family, monospace);
+  font-size: var(--theia-code-font-size, var(--theia-ui-font-size1));
+}
+
+.arkcode-about-dialog .theia-button[disabled] {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Editor mode keeps only the file explorer, the search view and the source control view in the left activity bar. */

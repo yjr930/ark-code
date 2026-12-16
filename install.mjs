@@ -1,32 +1,43 @@
 #!/usr/bin/env node
 /**
- * Installs an extracted Ark Code agent release into a service prefix.
+ * Installs an extracted Ark Code release into a service prefix.
  *
- * The release root holds the service payload (dist/, node_modules/, package.json,
- * scripts/setup.mjs, RELEASE.json and, when the archive carries it, skills/), the Web UI build
- * (dist/agents-web/ with index.html, arkcode.svg, assets/ and its RELEASE.json), the stable
- * bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and this installer.
+ * Two release layouts are supported, selected by the component in <releaseRoot>/RELEASE.json:
+ *
+ *   - agent-service: the extracted agent-service release root holds the service payload (dist/,
+ *     node_modules/, package.json, scripts/setup.mjs, RELEASE.json and, when the archive carries
+ *     it, skills/), the Web UI build (dist/agents-web/ with index.html, arkcode.svg, assets/ and
+ *     its RELEASE.json), the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and
+ *     bin/arkcode-ide.mjs) and this installer. When <releaseRoot>/ide holds an IDE payload, the
+ *     same run also stages and registers the ide component.
+ *   - ide: the extracted arkcode-ide release root holds package.json, RELEASE.json, lib/, plugins/,
+ *     node_modules/ and the bootstrap CLI in bin/.
+ *
  * The installer:
  *
- *   1. reads both release manifests and checks the version, the serviceApi, the platform and the
+ *   1. reads the release manifests and checks the version, the serviceApi, the platform and the
  *      host Node version;
- *   2. stages the service payload into <prefix>/releases/agent-service/<version> and the Web payload
- *      into the agent-web release directory;
+ *   2. stages the service payload into <prefix>/releases/agent-service/<version>, the Web payload
+ *      into the agent-web release directory and the IDE payload into <prefix>/releases/ide/<version>;
  *   3. copies the bootstrap CLI into <prefix>/bin and writes the arkcode and arkcode-ide launchers;
- *   4. writes <prefix>/components.json and <ARKCODE_HOME>/install.json.
+ *   4. creates the user-level launch entry for the IDE (a macOS application bundle or a Windows
+ *      Start Menu shortcut);
+ *   5. writes <prefix>/components.json and <ARKCODE_HOME>/install.json, merging existing component
+ *      entries.
  *
  * Daily use is `<prefix>/bin/arkcode setup|start|stop|status|logs|restart`. The installer never
  * starts the service and never deletes an older release directory.
  *
  * CLI (run from the extracted release root):
- *   node install.mjs [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]
+ *   node install.mjs [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force] [--no-system-entry]
  *
  * install.sh, install.ps1 and install.cmd forward their own directory to this module.
  */
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, rm } from 'node:fs/promises';
+import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     checkRequiredFiles,
@@ -58,8 +69,8 @@ const optionalServicePayloadEntries = ['skills'];
 const webPayloadEntries = ['index.html', 'arkcode.svg', 'assets', 'RELEASE.json'];
 /** Bootstrap files copied from bin/ into <prefix>/bin. */
 const bootstrapFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
-/** Files the installer needs before it can stage anything. */
-const requiredEntries = [
+/** Files an agent-service installer needs before it can stage anything. */
+const serviceRequiredEntries = [
     'RELEASE.json',
     'package.json',
     'dist/index.js',
@@ -73,17 +84,29 @@ const requiredEntries = [
     'bin/platform.mjs',
     'bin/arkcode-ide.mjs'
 ];
+/** Files an extracted arkcode-ide release root needs before it can stage anything. */
+const ideRequiredEntries = [
+    'RELEASE.json',
+    'package.json',
+    'node_modules',
+    'lib/backend/electron-main.js',
+    'lib/backend/start.js',
+    'plugins',
+    'bin/arkcode.mjs',
+    'bin/platform.mjs',
+    'bin/arkcode-ide.mjs'
+];
 
 const usageLine = 'Usage: install.sh [options] on Linux and macOS, or install.ps1 [options] on Windows.';
 const usageText = `Usage:
-  install.sh [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]   Linux and macOS
-  install.ps1 [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]  Windows PowerShell
-  install.cmd [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force]  Windows Command Prompt`;
+  install.sh [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force] [--no-system-entry]   Linux and macOS
+  install.ps1 [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force] [--no-system-entry]  Windows PowerShell
+  install.cmd [--prefix <path>] [--bin-dir <dir>] [--no-link] [--force] [--no-system-entry]  Windows Command Prompt`;
 
-const helpText = `Ark Code agent install
+const helpText = `Ark Code install
 
-Installs the extracted agent-service release into a service prefix. Both the agent-service and the
-agent-web payload come from this archive.
+Installs an extracted agent-service or ide release into a service prefix. An agent-service archive
+carries the agent-service and agent-web payloads, and may also carry an ide payload in ide/.
 
 ${usageText}
 
@@ -94,6 +117,8 @@ Options:
                     on PATH. The directory is created when it does not exist.
   --no-link         Skip the --bin-dir entries. Passing it together with --bin-dir is an error.
   --force           Replace a --bin-dir entry that does not belong to Ark Code.
+  --no-system-entry Skip creating the user-level IDE launch entry (a macOS application bundle or a
+                    Windows Start Menu shortcut).
   --help            Print this help.
 
 Files:
@@ -101,6 +126,7 @@ Files:
   <prefix>/bin/arkcode.mjs, platform.mjs, arkcode-ide.mjs
   <prefix>/releases/agent-service/<version>
   <prefix>/releases/agents-web/<version>
+  <prefix>/releases/ide/<version>
   <prefix>/components.json
   <ARKCODE_HOME>/install.json
 `;
@@ -111,7 +137,7 @@ function fail(message) {
 
 /** Parses the installer arguments. An unknown argument is an error, so typos cannot silently pass. */
 function parseArguments(argv) {
-    const options = { prefix: null, binDir: null, noLink: false, force: false, help: false };
+    const options = { prefix: null, binDir: null, noLink: false, force: false, systemEntry: true, help: false };
     for (let index = 0; index < argv.length; index += 1) {
         const argument = argv[index];
         if (argument === '--help' || argument === '-h') {
@@ -124,6 +150,10 @@ function parseArguments(argv) {
         }
         if (argument === '--force') {
             options.force = true;
+            continue;
+        }
+        if (argument === '--no-system-entry') {
+            options.systemEntry = false;
             continue;
         }
         if (argument === '--prefix' || argument.startsWith('--prefix=')) {
@@ -197,11 +227,11 @@ function arkcodeHome() {
     return resolve(configured || join(homedir(), '.arkcode'));
 }
 
-/** Requires every entry the installer reads or copies. */
-function assertReleaseLayout() {
-    const missing = requiredEntries.filter(entry => !existsSync(join(releaseRoot, entry)));
+/** Requires the listed entries under rootDirectory and reports every missing entry. */
+function assertEntries(rootDirectory, entries, label) {
+    const missing = entries.filter(entry => !existsSync(join(rootDirectory, entry)));
     if (missing.length > 0) {
-        fail(`Run the installer from the extracted release root: this directory has no ${missing.join(', ')}.`);
+        fail(`${label}: this directory has no ${missing.join(', ')}.`);
     }
 }
 
@@ -213,37 +243,75 @@ async function readDirectoryManifest(directory, label) {
     }
 }
 
+function hostTriple() {
+    try {
+        return platformTriple();
+    } catch (error) {
+        fail(`This host cannot run Ark Code: ${error.message}`);
+    }
+}
+
+function assertManifestHost(manifest, triple, label) {
+    if (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture) {
+        const archive = label === 'ide'
+            ? `arkcode-ide-${manifest.version}-${triple.name}`
+            : `arkcode-service-${manifest.version}-${triple.name}`;
+        fail(`This archive targets ${manifest.platform}-${manifest.architecture}, and this host is ${triple.name}. Download the ${archive} archive.`);
+    }
+}
+
 /**
- * Reads and checks both release manifests.
- * The service and Web versions must match, the service must provide an integer serviceApi, and the
- * archive platform and architecture must match this host.
+ * Reads and checks the release manifests for the layout at the release root.
+ * An agent-service root also carries the Web manifest and may carry an IDE manifest in ide/.
  */
 async function readAndCheckManifests() {
-    const service = await readDirectoryManifest(releaseRoot, 'The archive root is not an agent-service release');
-    if (service.component !== 'agent-service') {
-        fail(`The archive root RELEASE.json declares ${service.component}; an agent-service release is required.`);
+    const root = await readDirectoryManifest(releaseRoot, 'The archive root is not a valid Ark Code release');
+    if (root.component === 'agent-web') {
+        fail('The archive root RELEASE.json declares agent-web, which installs only together with an agent-service release.');
     }
+    const triple = hostTriple();
+    if (root.component === 'ide') {
+        assertEntries(releaseRoot, ideRequiredEntries, 'Run the installer from the extracted arkcode-ide release root');
+        assertManifestHost(root, triple, 'ide');
+        return { kind: 'ide', ide: root, triple };
+    }
+    if (root.component !== 'agent-service') {
+        fail(`The archive root RELEASE.json declares ${root.component}; an agent-service or ide release is required.`);
+    }
+    assertEntries(releaseRoot, serviceRequiredEntries, 'Run the installer from the extracted release root');
     const web = await readDirectoryManifest(join(releaseRoot, 'dist', 'agents-web'), 'The archive has no agent-web release manifest');
     if (web.component !== 'agent-web') {
         fail(`dist/agents-web/RELEASE.json declares ${web.component}; an agent-web release is required.`);
     }
-    if (service.version !== web.version) {
-        fail(`The service version ${service.version} and the Web version ${web.version} must match. Download the archive again.`);
+    if (root.version !== web.version) {
+        fail(`The service version ${root.version} and the Web version ${web.version} must match. Download the archive again.`);
     }
-    const serviceApi = service.provides?.serviceApi;
+    const serviceApi = root.provides?.serviceApi;
     if (!Number.isInteger(serviceApi) || serviceApi < 1) {
         fail(`RELEASE.json provides.serviceApi must be a whole number from 1, and got ${JSON.stringify(serviceApi)}.`);
     }
-    let triple;
+    assertManifestHost(root, triple, 'agent-service');
+    let ide = null;
+    const ideDirectory = join(releaseRoot, 'ide');
+    let ideInfo = null;
     try {
-        triple = platformTriple();
+        ideInfo = await lstat(ideDirectory);
     } catch (error) {
-        fail(`This host cannot run Ark Code: ${error.message}`);
+        if (error.code !== 'ENOENT') {
+            fail(`Cannot inspect ${ideDirectory}: ${error.message}`);
+        }
     }
-    if (service.platform !== triple.platform || service.architecture !== triple.architecture) {
-        fail(`This archive targets ${service.platform}-${service.architecture}, and this host is ${triple.name}. Download the arkcode-service-${service.version}-${triple.name} archive.`);
+    if (ideInfo) {
+        if (!ideInfo.isDirectory()) {
+            fail(`The release root ide entry ${ideDirectory} is not a directory.`);
+        }
+        ide = await readDirectoryManifest(ideDirectory, 'The combined release ide directory has no IDE release manifest');
+        if (ide.component !== 'ide') {
+            fail(`ide/RELEASE.json declares ${ide.component}; an ide release is required.`);
+        }
+        assertManifestHost(ide, triple, 'ide');
     }
-    return { service, web, serviceApi, triple };
+    return { kind: 'service', service: root, web, serviceApi, triple, ide };
 }
 
 /** Copies one payload entry, following symbolic links so the staged release holds real files. */
@@ -252,6 +320,37 @@ async function copyPayloadEntry(source, destination) {
         fail(`The release archive is missing ${source}.`);
     }
     await cp(source, destination, { recursive: true, force: true, dereference: true });
+}
+
+/** Copies a payload tree and keeps symbolic links as links with their original target text. */
+async function copyPayloadTreePreservingSymlinks(source, destination) {
+    const info = await lstat(source);
+    if (info.isSymbolicLink()) {
+        const target = await readlink(source);
+        let type = 'file';
+        if (process.platform === 'win32') {
+            const targetInfo = await lstat(resolve(dirname(source), target));
+            if (targetInfo.isDirectory()) {
+                type = isAbsolute(target) ? 'junction' : 'dir';
+            }
+        }
+        await symlink(target, destination, type);
+        return;
+    }
+    if (info.isDirectory()) {
+        await mkdir(destination, { recursive: true });
+        for (const name of await readdir(source)) {
+            await copyPayloadTreePreservingSymlinks(join(source, name), join(destination, name));
+        }
+        await chmod(destination, info.mode & 0o7777).catch(() => {});
+        return;
+    }
+    if (info.isFile()) {
+        await copyFile(source, destination);
+        await chmod(destination, info.mode & 0o7777).catch(() => {});
+        return;
+    }
+    fail(`The release archive contains an unsupported entry at ${source}.`);
 }
 
 /** Identity of a release payload, used to decide whether a release directory can be reused. */
@@ -346,6 +445,25 @@ function stageWebRelease(prefix, manifest, scratchRoot) {
     });
 }
 
+/** Stages the IDE payload into <prefix>/releases/ide/<version>, leaving bin/ out of the payload. */
+function stageIdeRelease(prefix, manifest, scratchRoot, sourceRoot) {
+    return stageComponent({
+        prefix,
+        component: 'ide',
+        manifest,
+        scratchRoot,
+        buildPayload: async payload => {
+            const entries = await readdir(sourceRoot, { withFileTypes: true });
+            for (const entry of entries) {
+                if (entry.name === 'bin') {
+                    continue;
+                }
+                await copyPayloadTreePreservingSymlinks(join(sourceRoot, entry.name), join(payload, entry.name));
+            }
+        }
+    });
+}
+
 /**
  * Copies the bootstrap CLI into <prefix>/bin and writes both launchers.
  * Returns the launcher paths.
@@ -378,13 +496,34 @@ function componentEntry(existing, { version, serviceApi, current }) {
     };
 }
 
-/** Writes <prefix>/components.json after both releases are staged. */
-async function writeRegistry(prefix, { serviceVersion, serviceApi, serviceRelease, webVersion, webRelease }) {
+/**
+ * Writes <prefix>/components.json, merging the installed components into the existing entries.
+ * Components that this run did not install keep their recorded entries.
+ */
+async function writeRegistry(prefix, updates) {
     const existing = await readComponents(prefix);
-    const components = {
-        'agent-service': componentEntry(existing.components?.['agent-service'], { version: serviceVersion, serviceApi, current: serviceRelease }),
-        'agent-web': componentEntry(existing.components?.['agent-web'], { version: webVersion, serviceApi: null, current: webRelease })
-    };
+    const components = { ...(existing.components ?? {}) };
+    if (updates.service) {
+        components['agent-service'] = componentEntry(existing.components?.['agent-service'], {
+            version: updates.service.version,
+            serviceApi: updates.service.serviceApi,
+            current: updates.service.release
+        });
+    }
+    if (updates.web) {
+        components['agent-web'] = componentEntry(existing.components?.['agent-web'], {
+            version: updates.web.version,
+            serviceApi: null,
+            current: updates.web.release
+        });
+    }
+    if (updates.ide) {
+        components.ide = componentEntry(existing.components?.ide, {
+            version: updates.ide.version,
+            serviceApi: null,
+            current: updates.ide.release
+        });
+    }
     const now = new Date().toISOString();
     await writeComponents(prefix, {
         schemaVersion: SCHEMA_VERSION,
@@ -412,21 +551,30 @@ async function installShims(binDirectory, { arkcode, ide }, force) {
     return results;
 }
 
-function printSummary({ prefix, version, serviceApi, serviceRelease, webRelease, bootstrap, installRecord, binDirectory, shims }) {
+function printSummary({ prefix, service, ide, bootstrap, installRecord, binDirectory, shims }) {
     // With --bin-dir the commands are on PATH, so the next steps use the bare command name.
     const linkCommand = binDirectory ? 'arkcode' : bootstrap.arkcode;
-    const lines = [
-        'Ark Code installed.',
-        `version      ${version} (serviceApi ${serviceApi})`,
-        `prefix       ${prefix}`,
-        `service      ${serviceRelease}`,
-        `web          ${webRelease}`,
-        `registry     ${join(prefix, 'components.json')}`,
-        `install      ${installRecord}`,
-        'commands',
-        `  ${bootstrap.arkcode}`,
-        `  ${bootstrap.ide}`
-    ];
+    const lines = ['Ark Code installed.'];
+    if (service) {
+        lines.push(`version      ${service.version} (serviceApi ${service.serviceApi})`);
+    }
+    lines.push(`prefix       ${prefix}`);
+    if (service) {
+        lines.push(`service      ${service.release}`);
+        lines.push(`web          ${service.webRelease}`);
+    }
+    if (ide) {
+        lines.push(`ide          ${ide.version}`);
+        lines.push(`ide release  ${ide.release}`);
+        if (ide.launcher) {
+            lines.push(`ide launcher ${ide.launcher}`);
+        }
+    }
+    lines.push(`registry     ${join(prefix, 'components.json')}`);
+    lines.push(`install      ${installRecord}`);
+    lines.push('commands');
+    lines.push(`  ${bootstrap.arkcode}`);
+    lines.push(`  ${bootstrap.ide}`);
     if (binDirectory) {
         lines.push(`bin-dir      ${binDirectory}`);
         for (const shim of shims) {
@@ -434,9 +582,377 @@ function printSummary({ prefix, version, serviceApi, serviceRelease, webRelease,
         }
     }
     lines.push('next');
-    lines.push(`  ${linkCommand} setup --username <name> --password <password> --workspace <path>`);
-    lines.push(`  ${linkCommand} start`);
+    if (service) {
+        lines.push(`  ${linkCommand} setup --username <name> --password <password> --workspace <path>`);
+        lines.push(`  ${linkCommand} start`);
+    } else {
+        lines.push(`  ${bootstrap.ide} launch`);
+    }
     process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+function isPathInside(parent, candidate) {
+    const nested = relative(resolve(parent), resolve(candidate));
+    return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`);
+}
+
+function warn(message) {
+    process.stderr.write(`install: warning: ${message}\n`);
+}
+
+/** Reads one string value from an application bundle Info.plist, or returns null. */
+async function readBundlePlistValue(bundle, key) {
+    const plistPath = join(bundle, 'Contents', 'Info.plist');
+    let text;
+    try {
+        text = await readFile(plistPath, 'utf8');
+    } catch {
+        return null;
+    }
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`<key>\\s*${escaped}\\s*</key>\\s*<string>([^<]*)</string>`).exec(text);
+    if (match) {
+        return match[1].trim();
+    }
+    if (process.platform === 'darwin' && existsSync('/usr/libexec/PlistBuddy')) {
+        const result = spawnSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, plistPath], { encoding: 'utf8' });
+        if (!result.error && result.status === 0) {
+            return result.stdout.trim();
+        }
+    }
+    return null;
+}
+
+/**
+ * Checks the macOS bundle path before the install changes anything.
+ * Returns the bundle path, and fails when the existing path is not an Ark Code bundle.
+ */
+async function assertMacBundleTarget(homeDirectory) {
+    const applications = join(homeDirectory, 'Applications');
+    const bundle = join(applications, 'Ark Code.app');
+    if (!isPathInside(applications, bundle)) {
+        fail(`Refusing to manage the launcher bundle ${bundle}: it is outside ${applications}.`);
+    }
+    let info = null;
+    try {
+        info = await lstat(bundle);
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            fail(`Cannot inspect the launcher bundle ${bundle}: ${error.message}`);
+        }
+    }
+    if (!info) {
+        return bundle;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+        fail(`Refusing to replace ${bundle}: the path exists and is not an Ark Code application bundle.`);
+    }
+    if (!existsSync(join(bundle, 'Contents', 'Info.plist'))) {
+        fail(`Refusing to replace ${bundle}: it exists and has no Contents/Info.plist, so it is not an Ark Code application bundle.`);
+    }
+    const identifier = await readBundlePlistValue(bundle, 'CFBundleIdentifier');
+    if (identifier !== 'com.arkcode.ide') {
+        fail(`Refusing to replace ${bundle}: it exists and is not an Ark Code application bundle (CFBundleIdentifier is ${JSON.stringify(identifier)}).`);
+    }
+    const name = await readBundlePlistValue(bundle, 'CFBundleName');
+    if (name !== 'Ark Code') {
+        fail(`Refusing to replace ${bundle}: it exists and is not an Ark Code application bundle (CFBundleName is ${JSON.stringify(name)}).`);
+    }
+    return bundle;
+}
+
+function runTool(command, args) {
+    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 300000 });
+    if (result.error) {
+        return { ok: false, detail: result.error.message };
+    }
+    if (result.status !== 0) {
+        const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim();
+        return { ok: false, detail: detail || `exit ${result.status}` };
+    }
+    return { ok: true, detail: '' };
+}
+
+function runCodesign(args) {
+    return runTool('/usr/bin/codesign', args);
+}
+
+function plistBuddyValue(value) {
+    return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function runPlistBuddy(args) {
+    const result = spawnSync('/usr/libexec/PlistBuddy', args, { encoding: 'utf8', timeout: 60000 });
+    if (result.error) {
+        return { ok: false, detail: result.error.message };
+    }
+    if (result.status !== 0) {
+        const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim();
+        return { ok: false, detail: detail || `exit ${result.status}` };
+    }
+    return { ok: true, detail: '', stdout: result.stdout };
+}
+
+function readPlistString(plistPath, key) {
+    const result = runPlistBuddy(['-c', `Print :${key}`, plistPath]);
+    return result.ok ? result.stdout.trim() : null;
+}
+
+function writePlistString(plistPath, key, value) {
+    const exists = readPlistString(plistPath, key) !== null;
+    const command = exists
+        ? `Set :${key} ${plistBuddyValue(value)}`
+        : `Add :${key} string ${plistBuddyValue(value)}`;
+    const result = runPlistBuddy(['-c', command, plistPath]);
+    if (!result.ok) {
+        throw new Error(`PlistBuddy failed to set ${key} in ${plistPath}: ${result.detail}`);
+    }
+}
+
+async function copyMacApplicationBundle(source, destination) {
+    if (process.platform === 'darwin' && existsSync('/usr/bin/ditto')) {
+        const result = runTool('/usr/bin/ditto', [source, destination]);
+        if (result.ok) {
+            return;
+        }
+        warn(`ditto could not copy ${source} to ${destination}: ${result.detail}; falling back to cp`);
+        await rm(destination, { recursive: true, force: true }).catch(() => {});
+    }
+    await cp(source, destination, {
+        recursive: true,
+        force: true,
+        dereference: false,
+        verbatimSymlinks: true
+    });
+}
+
+async function pathIsSymlink(path) {
+    try {
+        return (await lstat(path)).isSymbolicLink();
+    } catch {
+        return false;
+    }
+}
+
+async function pathIsDirectory(path) {
+    try {
+        return (await lstat(path)).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Restores the canonical framework symlinks when a staged release stored dereferenced copies.
+ * An intact copy keeps its symlinks, so this pass changes nothing for a real Electron.app.
+ */
+async function repairFrameworkSymlinks(framework) {
+    const versions = join(framework, 'Versions');
+    if (!(await pathIsDirectory(versions))) {
+        return;
+    }
+    const versionEntries = await readdir(versions, { withFileTypes: true });
+    const actual = versionEntries.find(entry => entry.name !== 'Current' && entry.isDirectory());
+    if (!actual) {
+        return;
+    }
+    const currentPath = join(versions, 'Current');
+    if (!(await pathIsSymlink(currentPath))) {
+        await rm(currentPath, { recursive: true, force: true });
+        await symlink(actual.name, currentPath);
+    }
+    const actualContents = new Set(await readdir(join(versions, actual.name)));
+    for (const name of await readdir(framework)) {
+        if (name === 'Versions' || !actualContents.has(name)) {
+            continue;
+        }
+        const path = join(framework, name);
+        if (await pathIsSymlink(path)) {
+            continue;
+        }
+        await rm(path, { recursive: true, force: true });
+        await symlink(`Versions/Current/${name}`, path);
+    }
+}
+
+async function repairDereferencedFrameworkSymlinks(directory) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+        const path = join(directory, entry.name);
+        if (entry.name.endsWith('.framework')) {
+            await repairFrameworkSymlinks(path);
+        }
+        if (entry.isDirectory()) {
+            await repairDereferencedFrameworkSymlinks(path);
+        }
+    }
+}
+
+/** Sets the Ark Code identity and icon on the copied Electron bundle and keeps its signature valid. */
+async function configureMacApplicationBundle(bundle) {
+    const plistPath = join(bundle, 'Contents', 'Info.plist');
+    if (!existsSync(plistPath)) {
+        throw new Error(`The copied application bundle ${bundle} has no Contents/Info.plist.`);
+    }
+    let changed = false;
+    const desiredValues = [
+        ['CFBundleName', 'Ark Code'],
+        ['CFBundleDisplayName', 'Ark Code'],
+        ['CFBundleIdentifier', 'com.arkcode.ide']
+    ];
+    for (const [key, value] of desiredValues) {
+        if (readPlistString(plistPath, key) !== value) {
+            writePlistString(plistPath, key, value);
+            changed = true;
+        }
+    }
+    const resources = join(bundle, 'Contents', 'Resources');
+    const currentIcon = readPlistString(plistPath, 'CFBundleIconFile');
+    const iconExists = name => typeof name === 'string' && name.length > 0 && existsSync(join(resources, name));
+    if (!iconExists(currentIcon)) {
+        let icon = null;
+        if (existsSync(join(resources, 'electron.icns'))) {
+            icon = 'electron.icns';
+        } else if (existsSync(join(resources, 'ArkCode.icns'))) {
+            icon = 'ArkCode.icns';
+        } else {
+            try {
+                const entries = await readdir(resources);
+                const match = entries.find(name => name.toLowerCase().endsWith('.icns'));
+                if (match) {
+                    icon = match;
+                }
+            } catch {
+                // A bundle without Resources keeps the existing plist value.
+            }
+        }
+        if (icon && icon !== currentIcon) {
+            writePlistString(plistPath, 'CFBundleIconFile', icon);
+            changed = true;
+        }
+    }
+    if (changed) {
+        const sign = runCodesign(['--force', '--sign', '-', bundle]);
+        if (!sign.ok) {
+            warn(`cannot sign the application bundle ${bundle}: ${sign.detail}`);
+        }
+        const verify = runCodesign(['--verify', '--strict', bundle]);
+        if (!verify.ok) {
+            warn(`cannot verify the signature of the application bundle ${bundle}: ${verify.detail}`);
+        }
+        return;
+    }
+    const verify = runCodesign(['--verify', '--strict', bundle]);
+    if (!verify.ok) {
+        const sign = runCodesign(['--force', '--sign', '-', bundle]);
+        if (!sign.ok) {
+            warn(`cannot sign the application bundle ${bundle}: ${sign.detail}`);
+        }
+        const afterSign = runCodesign(['--verify', '--strict', bundle]);
+        if (!afterSign.ok) {
+            warn(`cannot verify the signature of the application bundle ${bundle}: ${afterSign.detail}`);
+        }
+    }
+}
+
+async function replaceMacApplicationBundle({ bundle, temporaryBundle }) {
+    const applications = dirname(bundle);
+    const previousBundle = join(applications, `.Ark Code.app.old-${process.pid}-${Date.now().toString(36)}`);
+    let movedPrevious = false;
+    try {
+        if (existsSync(bundle)) {
+            await rename(bundle, previousBundle);
+            movedPrevious = true;
+        }
+        await rename(temporaryBundle, bundle);
+    } catch (error) {
+        if (movedPrevious && !existsSync(bundle)) {
+            await rename(previousBundle, bundle).catch(() => {});
+        }
+        throw error;
+    }
+    if (movedPrevious) {
+        await rm(previousBundle, { recursive: true, force: true, maxRetries: 3 }).catch(error => {
+            warn(`cannot remove the replaced application bundle ${previousBundle}: ${error.message}`);
+        });
+    }
+    return bundle;
+}
+
+/** Creates or updates the real Electron application bundle that launches the installed IDE. */
+async function createMacBundle({ homeDirectory, prefix, version, releaseDirectory }) {
+    const bundle = await assertMacBundleTarget(homeDirectory);
+    const sourceBundle = join(releaseDirectory, 'node_modules', 'electron', 'dist', 'Electron.app');
+    if (!existsSync(sourceBundle)) {
+        warn(`cannot create the macOS application bundle ${bundle}: the IDE release has no Electron.app at ${sourceBundle}; skipping the system entry.`);
+        return null;
+    }
+    const applications = dirname(bundle);
+    await mkdir(applications, { recursive: true });
+    const temporaryBundle = join(applications, `.Ark Code.tmp-${process.pid}-${Date.now().toString(36)}.app`);
+    await rm(temporaryBundle, { recursive: true, force: true }).catch(() => {});
+    try {
+        await copyMacApplicationBundle(sourceBundle, temporaryBundle);
+        await repairDereferencedFrameworkSymlinks(temporaryBundle);
+        await configureMacApplicationBundle(temporaryBundle);
+        const identifier = await readBundlePlistValue(temporaryBundle, 'CFBundleIdentifier');
+        const name = await readBundlePlistValue(temporaryBundle, 'CFBundleName');
+        if (identifier !== 'com.arkcode.ide' || name !== 'Ark Code') {
+            throw new Error(`The copied application bundle ${temporaryBundle} did not record the Ark Code identity.`);
+        }
+        const verify = runCodesign(['--verify', '--strict', temporaryBundle]);
+        if (!verify.ok) {
+            throw new Error(`the copied application bundle cannot pass codesign verification: ${verify.detail}`);
+        }
+        return await replaceMacApplicationBundle({ bundle, temporaryBundle });
+    } catch (error) {
+        await rm(temporaryBundle, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+        throw error;
+    }
+}
+
+function windowsLiteral(value) {
+    return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+/** Creates the Windows Start Menu shortcut that launches the installed IDE. */
+async function createWindowsShortcut({ prefix, env = process.env, homeDirectory = homedir() }) {
+    const appData = typeof env.APPDATA === 'string' && env.APPDATA.trim() ? env.APPDATA.trim() : join(homeDirectory, 'AppData', 'Roaming');
+    const programs = join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+    const shortcut = join(programs, 'Ark Code.lnk');
+    const target = join(prefix, 'bin', 'arkcode-ide.cmd');
+    await mkdir(programs, { recursive: true });
+    const script = [
+        "$ErrorActionPreference = 'Stop'",
+        '$shell = New-Object -ComObject WScript.Shell',
+        `$shortcut = $shell.CreateShortcut(${windowsLiteral(shortcut)})`,
+        `$shortcut.TargetPath = ${windowsLiteral(target)}`,
+        "$shortcut.Arguments = 'launch'",
+        `$shortcut.WorkingDirectory = ${windowsLiteral(prefix)}`,
+        '$shortcut.Save()'
+    ].join('\n');
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        encoding: 'utf8',
+        timeout: 120000,
+        windowsHide: true
+    });
+    if (result.error || result.status !== 0) {
+        const detail = result.error ? result.error.message : `${result.stderr ?? ''}${result.stdout ?? ''}`.trim() || `exit ${result.status}`;
+        warn(`cannot create the Start Menu shortcut ${shortcut}: ${detail}`);
+        return null;
+    }
+    return shortcut;
+}
+
+async function installIdeSystemEntry({ platform = process.platform, homeDirectory = homedir(), prefix, version, releaseDirectory }) {
+    if (platform === 'darwin') {
+        return await createMacBundle({ homeDirectory, prefix, version, releaseDirectory });
+    }
+    if (platform === 'win32') {
+        return await createWindowsShortcut({ prefix, env: process.env, homeDirectory });
+    }
+    return null;
 }
 
 /** Ensures the prefix is a directory and returns the scratch directory for staging. */
@@ -462,34 +978,91 @@ async function install(options) {
     const binDirectory = options.binDir === null ? null : resolve(options.binDir);
     const home = arkcodeHome();
     const manifests = await readAndCheckManifests();
+    const ideManifest = manifests.ide ?? null;
+    const systemEntryPlatform = process.platform === 'darwin' || process.platform === 'win32';
+    const createSystemEntry = options.systemEntry && systemEntryPlatform && ideManifest !== null;
+    if (createSystemEntry && process.platform === 'darwin') {
+        await assertMacBundleTarget(homedir());
+    }
     // The IDE root belongs to the desktop launcher install. Keep a recorded value when it exists.
     const existingRecord = await readInstallRecord(home);
     const scratchRoot = await preparePrefix(prefix);
     try {
-        // Stage both components before the registry changes, so a failed stage leaves the installed
-        // prefix untouched.
-        const serviceRelease = await stageServiceRelease(prefix, manifests.service, scratchRoot);
-        const webRelease = await stageWebRelease(prefix, manifests.web, scratchRoot);
+        if (manifests.kind === 'service') {
+            // Stage both components before the registry changes, so a failed stage leaves the
+            // installed prefix untouched.
+            const serviceRelease = await stageServiceRelease(prefix, manifests.service, scratchRoot);
+            const webRelease = await stageWebRelease(prefix, manifests.web, scratchRoot);
+            const ideRelease = manifests.ide
+                ? await stageIdeRelease(prefix, manifests.ide, scratchRoot, join(releaseRoot, 'ide'))
+                : null;
+            const bootstrap = await installBootstrap(prefix);
+            const shims = binDirectory === null ? [] : await installShims(binDirectory, bootstrap, options.force);
+            const launcher = ideRelease && createSystemEntry
+                ? await installIdeSystemEntry({
+                    platform: process.platform,
+                    homeDirectory: homedir(),
+                    prefix,
+                    version: manifests.ide.version,
+                    releaseDirectory: ideRelease
+                })
+                : null;
+            await writeRegistry(prefix, {
+                service: {
+                    version: manifests.service.version,
+                    serviceApi: manifests.serviceApi,
+                    release: serviceRelease
+                },
+                web: { version: manifests.web.version, release: webRelease },
+                ide: ideRelease ? { version: manifests.ide.version, release: ideRelease } : null
+            });
+            await writeInstallRecord(home, {
+                servicePrefix: prefix,
+                ideRoot: existingRecord?.ideRoot ?? null,
+                writtenBy: 'install.sh'
+            });
+            printSummary({
+                prefix,
+                service: {
+                    version: manifests.service.version,
+                    serviceApi: manifests.serviceApi,
+                    release: serviceRelease,
+                    webRelease
+                },
+                ide: ideRelease
+                    ? { version: manifests.ide.version, release: ideRelease, launcher }
+                    : null,
+                bootstrap,
+                installRecord: join(home, 'install.json'),
+                binDirectory,
+                shims
+            });
+            return;
+        }
+        const ideRelease = await stageIdeRelease(prefix, manifests.ide, scratchRoot, releaseRoot);
         const bootstrap = await installBootstrap(prefix);
         const shims = binDirectory === null ? [] : await installShims(binDirectory, bootstrap, options.force);
+        const launcher = createSystemEntry
+            ? await installIdeSystemEntry({
+                platform: process.platform,
+                homeDirectory: homedir(),
+                prefix,
+                version: manifests.ide.version,
+                releaseDirectory: ideRelease
+            })
+            : null;
         await writeRegistry(prefix, {
-            serviceVersion: manifests.service.version,
-            serviceApi: manifests.serviceApi,
-            serviceRelease,
-            webVersion: manifests.web.version,
-            webRelease
+            ide: { version: manifests.ide.version, release: ideRelease }
         });
         await writeInstallRecord(home, {
-            servicePrefix: prefix,
+            servicePrefix: existingRecord?.servicePrefix ?? prefix,
             ideRoot: existingRecord?.ideRoot ?? null,
             writtenBy: 'install.sh'
         });
         printSummary({
             prefix,
-            version: manifests.service.version,
-            serviceApi: manifests.serviceApi,
-            serviceRelease,
-            webRelease,
+            service: null,
+            ide: { version: manifests.ide.version, release: ideRelease, launcher },
             bootstrap,
             installRecord: join(home, 'install.json'),
             binDirectory,
@@ -506,7 +1079,6 @@ try {
         process.stdout.write(helpText);
     } else {
         assertNodeVersion();
-        assertReleaseLayout();
         await install(options);
     }
 } catch (error) {

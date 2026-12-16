@@ -4,14 +4,12 @@
 
 ## 适用范围
 
-本指南适用于 `agent-service` 与随服务一起发布的 Web UI。
+本指南适用于 `agent-service`、随服务一起发布的 Web UI（`agent-web`）与桌面 IDE。服务与 IDE 安装到同一个安装目录，共享组件注册表与本地更新源。
 
 发行归档通过安装脚本提供以下命令：
 
-- `arkcode`：管理 `agent-service` 与 Web UI。
-- `arkcode-ide`：为后续 IDE 发行通道保留的命令，当前是占位入口。
-
-桌面 IDE 不在本次发行范围内。
+- `arkcode`：管理 `agent-service` 与 Web UI，并提供组件发布与注入命令。
+- `arkcode-ide`：启动已安装的 IDE 发行版本，并把组件管理命令转发给 `arkcode`。
 
 ## 前置条件
 
@@ -53,6 +51,17 @@ https://github.com/yjr930/ark-code/releases
 - `arkcode-service-<version>-win32-x64.zip`
 
 服务归档已经包含 Web UI，首次安装使用服务归档即可。Web 归档 `arkcode-web-<version>.tar.gz` 用于组件更新源。
+
+IDE 归档的名称如下，用于单独安装 IDE 或者放入更新源：
+
+- `arkcode-ide-<version>-linux-x64.tar.gz`
+- `arkcode-ide-<version>-linux-arm64.tar.gz`
+- `arkcode-ide-<version>-darwin-x64.tar.gz`
+- `arkcode-ide-<version>-darwin-arm64.tar.gz`
+- `arkcode-ide-<version>-win32-x64.zip`
+
+服务归档的根目录带有 `ide/` 目录时，该归档是组合归档，安装时同时安装服务、Web UI 与 IDE。
+单独下载 IDE 归档时，解压后运行其中的安装脚本，安装器只安装 IDE 组件与启动入口。
 
 同一个 Release 提供 `SHA256SUMS` 校验文件。下载 `SHA256SUMS` 后，计算所下载归档的 SHA-256，并与 `SHA256SUMS` 中对应文件名前的摘要比对。
 
@@ -130,6 +139,9 @@ Windows 在 `install.ps1` 或 `install.cmd` 后使用相同的选项：
 install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 ```
 
+安装器把服务写入 `<prefix>/releases/agent-service/<version>/`，把 Web UI 写入 `<prefix>/releases/agents-web/<version>/`，把 IDE 写入 `<prefix>/releases/ide/<version>/`，并合并 `<prefix>/components.json` 中已有的组件条目。
+重复运行同一个归档的安装器会复用已经暂存的相同发行目录，只刷新注册表与启动入口。
+
 ### 命令目录与 PATH
 
 安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
@@ -151,6 +163,16 @@ Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin
 ```
 
 `--no-link` 跳过额外命令入口的创建。
+`--force` 允许 `--bin-dir` 中不属于 Ark Code 的同名入口被替换；不加 `--force` 时安装器拒绝覆盖其他程序。
+`--no-system-entry` 跳过用户级 IDE 启动入口的创建。
+
+### 桌面启动入口
+
+归档包含 IDE 时，安装器创建用户级启动入口。
+
+- macOS：安装器在 `<home>/Applications/Ark Code.app` 创建精简的应用 bundle。bundle 的可执行文件是一个 shell 脚本，它优先使用 `ARKCODE_NODE` 指定的 node，未设置时依次尝试 `/opt/homebrew/opt/node@24/bin/node`、`/usr/local/opt/node@24/bin/node` 与 `PATH` 上的 `node`，都找不到时提示设置 `ARKCODE_NODE`。脚本调用 `<prefix>/bin/arkcode-ide.mjs launch`。安装器对 bundle 做 ad-hoc 签名并校验签名，失败时打印警告并继续安装。已有的 `Ark Code.app` 不是 Ark Code bundle 时，安装器拒绝替换。
+- Windows：安装器在开始菜单的 Programs 目录创建 `Ark Code.lnk`，目标为 `<prefix>\bin\arkcode-ide.cmd`，参数为 `launch`，工作目录为安装目录。快捷方式创建失败时安装器打印警告并继续安装。
+- Linux：安装器不创建桌面入口。
 
 安装完成后，用户执行下面的命令确认 `arkcode` 可用：
 
@@ -258,37 +280,44 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
     arkcode-ide.mjs
     platform.mjs
   components.json
+  feed/
+    index.json
+    <component>/<version>/
   releases/
     agent-service/<version>/
     agents-web/<version>/
+    ide/<version>/
   run/
   logs/
 ```
 
-`run/` 与 `logs/` 在服务启动后出现。Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
+`run/` 与 `logs/` 在服务或 IDE 启动后出现。Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
 
-`components.json` 记录组件管理数据（当前版本、上一版本、服务接口版本与待处理事务）。
+`components.json` 记录三个组件的管理数据（当前版本、上一版本、服务接口版本与待处理事务）。`feed/` 是安装目录下的本地更新源，`feed/index.json` 按组件列出可用版本。
 
 `<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
 
-安装方式提供服务更新与回滚命令：
+安装方式提供组件更新与回滚命令：
 
 ```sh
 arkcode update service
 arkcode update service --no-restart
 arkcode restart
 arkcode rollback service
+arkcode update ide
+arkcode update ide --no-restart
+arkcode rollback ide
 ```
 
 这些命令属于安装方式的管理命令。
 首次安装不执行这些命令。
-命令从更新源读取服务归档，校验清单与 SHA-256 后安装目标版本。
-更新源由 `ARKCODE_RELEASE_FEED` 指定为本地目录或 HTTP 地址，或者由 `ARKCODE_RELEASE_REPOSITORY` 指定为 GitHub 仓库。
-默认仓库为 `yjr930/ark-code`。
+命令从更新源读取组件归档，校验清单与 SHA-256 后安装目标版本。
+`update ide` 与 `rollback ide` 的参数与 `service` 命令相同，同样分安装与重启两个步骤。
+更新源的选择顺序如下：优先使用 `ARKCODE_RELEASE_FEED` 指定的本地目录或 HTTP 地址；未设置 `ARKCODE_RELEASE_FEED` 时使用 `<prefix>/feed/index.json` 存在时的本地更新源 `<prefix>/feed`；两者都不存在时使用 GitHub Releases，仓库由 `ARKCODE_RELEASE_REPOSITORY` 指定，默认仓库为 `yjr930/ark-code`。
 使用前先确认目标版本已经出现在更新源中。
 
 agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切换跟随服务一起完成。
-服务更新命令只接受 `service` 组件，更新源内同版本的服务归档与 Web 归档在同一个事务里安装。
+`update` 与 `rollback` 命令接受 `service` 与 `ide` 两个组件，更新源内同版本的服务归档与 Web 归档在同一个事务里安装。
 
 服务更新分两个步骤。
 `arkcode update service [--to <version>] [--wait]` 下载并安装目标版本，同时在 `<prefix>/components.json` 写入等待重启的事务；不加 `--no-restart` 时，这条命令安装完成后接着执行第二步的切换。
@@ -303,22 +332,56 @@ agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切
 接管进程记录接管之后，服务结束自己的进程。
 接管进程没有在时限内记录接管时，服务继续运行。
 
+IDE 的更新同样分两个步骤。
+`arkcode update ide [--to <version>] [--allow-prerelease] [--no-restart]` 下载、校验并暂存目标版本，同时把等待重启的事务写入 `<prefix>/components.json`。
+事务处于等待重启状态时，IDE 继续运行当前版本。
+`arkcode __switch --job <jobId>` 执行 IDE 的切换：它停止 `<prefix>/run/ide.json` 记录的旧 IDE 进程，启动目标版本并沿用记录中的工作区，新进程存活 3 秒后提交注册表。
+目标版本在 3 秒内退出时，切换进程启动回滚版本，撤回事务并把任务标记为 `rolled-back`。
+回滚版本也无法启动时，切换进程保留 `pending` 事务并把任务标记为 `failed`，日志路径写入任务记录。
+`arkcode update ide --cancel` 不受支持，只有 `service` 组件可以取消等待重启的任务。
+Ark Code IDE 的 About 对话框在本地取消等待重启的 IDE 任务：它清空 `<prefix>/components.json` 的 `pending`，并把任务标记为 `cancelled`。
+
 被打断的重启会在 `<prefix>/components.json` 留下等待中的事务。
 `arkcode start` 与 `arkcode serve` 在提供服务之前解析这个事务：启动目标版本并检查健康状态，通过后提交注册表；目标版本不能启动时，启动上一版本并把失败写入任务记录。
 
 0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。已有安装记录时，源码检出中的 `arkcode build` 会按已安装模式运行并拒绝构建；需要源码安装时，先使用独立的 `ARKCODE_HOME` 或移走 `<ARKCODE_HOME>/install.json`。
 
 本地更新源使用 `<更新源>/<component>/<version>/` 目录与 `<更新源>/index.json` 索引。
+安装目录下的本地更新源是 `<prefix>/feed`，`<component>` 取值为 `agent-service`、`agent-web` 或 `ide`，每个版本目录放置归档与 `SHA256SUMS` 文件。
+`arkcode release <service|web|ide> [--from <releaseDir>] [--feed <dir>] [--no-inject]` 在源码检出中生成一个组件的归档与 `SHA256SUMS`，并合并本地更新源。
+`arkcode release` 在 `<prefix>/components.json` 列出该组件时，自动把产物注入 `<prefix>/feed/<component>/<version>/` 并合并 `<prefix>/feed/index.json`，`--no-inject` 跳过注入。
+`arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]` 把更新源里的一个组件版本目录复制到 `<prefix>/feed/<component>/<version>/`，并合并 `<prefix>/feed/index.json`。
 
 在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component service` 时，启动器将服务归档和合并后的 `index.json` 写入工作区的 `release/prerelease/service/feed`。
-安装方式使用该更新源时，先将 `ARKCODE_RELEASE_FEED` 设为该目录的绝对路径，再执行 `arkcode update service --to <version> --allow-prerelease`。
+执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component ide` 时，非旧版布局的启动器在创建快照后把 IDE 归档和 `index.json` 写入 `release/prerelease/ide/feed/ide/<version>/`，旧版布局只创建快照。
+安装方式使用该更新源时，先将 `ARKCODE_RELEASE_FEED` 设为该目录的绝对路径，再执行 `arkcode update service --to <version> --allow-prerelease` 或 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`。
 开发与发布流程见 [项目管理规范](../standard/README.md)。
 
 ## IDE
 
-`arkcode-ide` 是为后续 IDE 发行通道保留的命令。当前发行版安装这个命令的占位入口。执行 `arkcode-ide help` 或 `arkcode-ide version` 可以查看保留状态，其他子命令会提示 IDE 尚未打包。
+`arkcode-ide` 启动已安装的 IDE 发行版本，并提供组件命令的转发入口：
 
-桌面 IDE 不在本次发行范围内。IDE 的正式发行通道使用 `ide-<version>` tag，当前没有对应的 Release 资产。
+```sh
+arkcode-ide launch [workspace]
+arkcode-ide version
+arkcode-ide help
+```
+
+`arkcode-ide launch [workspace]` 读取 `<prefix>/components.json` 中 `ide` 组件的当前版本目录并启动其中的 Electron。省略 `workspace` 参数时，启动器从 Theia 配置目录（默认 `<ARKCODE_HOME>/theia`，可用 `THEIA_CONFIG_DIR` 覆盖）的 `recentworkspace.json` 选择第一个仍然存在的最近工作区。`launch` 忽略以 `-` 开头的参数，因此 macOS 传入的 `-psn_*` 参数不会影响启动。
+
+启动器把运行中的 IDE 记录在 `<prefix>/run/ide.json`，字段包括 `pid`、`version`、`releasePath`、`workspace` 与 `startedAt`。记录中的进程仍然存活时，`launch` 不启动第二个进程，它在 macOS 上用 `open -a` 激活已运行 IDE 的 Electron 应用 bundle，并输出 `action: already-running` 与已有记录。
+
+`arkcode-ide` 的其他子命令转发给 `<prefix>/bin/arkcode.mjs`，包括 `update`、`rollback`、`inject`、`components` 与 `status`。
+
+在 Ark Code 的 Ark 菜单中打开 About Ark Code 对话框更新 IDE。
+对话框显示运行中的 IDE 版本、发行目录或 Source checkout、安装前缀、候选版本检查（Include pre-releases 默认勾选）、更新进度与五个步骤，以及 Cancel update、Restart to Update 与 Roll back 操作和各自的确认区。
+五个步骤依次是 Check for updates、Download、Verify、Install 与 Restart。
+失败或回滚的任务显示错误文本与日志路径。
+源码检出运行时，对话框在 Release 行显示 `Source checkout`，检查更新与操作按钮不可用，命令行与后端返回 `Ark Code updates require an installed release.`。
+agent-service 与 agent-web 的版本在对话框中只读显示，服务与 Web 的更新与回滚入口位于 Agent > Settings > Maintenance。
+
+macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，Windows 上是指向 `<prefix>\bin\arkcode-ide.cmd launch` 的开始菜单快捷方式。
+源码检出的 IDE 使用仓库内的开发启动器 `app/scripts/arkcode-dev/arkcode.mjs` 启动，常用命令有 `build --label <label>`、`start <label>`、`preview` 与 `stop <name|pid>`。
 
 ## 故障排查
 

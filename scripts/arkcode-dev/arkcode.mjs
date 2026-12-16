@@ -28,9 +28,9 @@
  *                                git add -A covers the whole run, and the command prints the
  *                                replacement commands for the operator. --dry-run prints
  *                                { current, label } per component and changes nothing. Running
- *                                instances keep running; the operator switches versions with
- *                                start-arkcode-update (.cmd on Windows, .command on macOS) and
- *                                restarts the service with `arkcode service restart`. Retention
+ *                                instances keep running; an installed IDE updates through
+ *                                Ark menu > About Ark Code or `arkcode update ide`, and the
+ *                                service restarts with `arkcode service restart`. Retention
  *                                preserves live instances and the latest and backup roles.
  *   restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]
  *                                Stop every live instance, wait (default 5 seconds, skipped when
@@ -88,8 +88,8 @@
  * `start`, `restart`, `switch` or `rollback`, the launcher appends
  * `--remote-debugging-port=<port>` after the version directory and the workspace, and records
  * cdpPort in release/state/running.json so `list` shows it. Screenshots, DOM reads and key injection
- * then work over CDP. A missing option keeps the two-argument launch unchanged. The user start
- * scripts never pass it.
+ * then work over CDP. A missing option keeps the two-argument launch unchanged. The installed
+ * launch path never passes it.
  *
  * The IDE root defaults to the workspace root. ARKCODE_IDE_ROOT points the launcher at another IDE
  * directory. External installations with versions/index.json retain their existing layout.
@@ -105,11 +105,10 @@
  * release/state/index.json. ARKCODE_IDE_SKIP_NATIVE_CHECK=1 skips the node-pty load check for fake
  * payload tests alone.
  *
- * The three user scripts sit side by side in the workspace root: start-arkcode starts the latest
- * role, start-arkcode-backup starts the backup role, and start-arkcode-update runs
- * `restart latest <workspace>`, which stops the running instance, waits 5 seconds and starts the
- * new latest. Windows uses .cmd scripts; macOS uses .command scripts, whose templates live in
- * scripts/arkcode-dev/macos.
+ * An installed IDE launches from ~/Applications/Ark Code.app on macOS or the Start menu shortcut
+ * on Windows, which runs `arkcode-ide launch`. Its update path is Ark menu > About Ark Code, or
+ * `arkcode update ide`, `arkcode rollback ide` and `arkcode __switch --job <jobId>`. Source
+ * checkouts keep using the development launcher commands in this script.
  *
  * Platform specifics: Windows builds through a .cmd script, stops process trees with taskkill and
  * raises the window through user32. macOS and Linux build through a POSIX shell script and stop
@@ -135,6 +134,8 @@ import { fileURLToPath } from 'node:url';
 import { agentServiceRange, writeManifest } from '../component-release.mjs';
 import { excludedPluginDirectories, pruneExcludedPlugins, readPluginExcludeIds } from '../plugin-excludes.mjs';
 import { patchElectronAppName } from '../patch-electron-app-name.mjs';
+import { patchElectronDefaultApp } from '../patch-electron-default-app.mjs';
+import { patchElectronIcon } from '../patch-electron-icon.mjs';
 import { checkDirectory } from '../feed-retention.mjs';
 import { layoutFor } from './workspace-layout.mjs';
 import {
@@ -159,9 +160,6 @@ import {
 
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
-/** Extension of the user start scripts in the workspace root. */
-const userScriptExtension = isWindows ? '.cmd' : '.command';
-const updateScriptName = `start-arkcode-update${userScriptExtension}`;
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDirectory, '..', '..');
@@ -1224,7 +1222,13 @@ function prereleaseCommands({ ideLabel, serviceLabel, feed }) {
         });
     }
     if (ideLabel) {
-        commands.push({ component: 'ide', scope: 'installed', command: updateScriptName });
+        // The installed IDE takes the prerelease from its local feed through the in-app update
+        // path, which the About dialog also offers.
+        commands.push({
+            component: 'ide',
+            scope: 'installed',
+            command: `arkcode update ide --to ${ideLabel} --allow-prerelease --no-restart --wait`
+        });
     }
     return commands;
 }
@@ -1270,12 +1274,62 @@ async function prereleaseIde(label) {
     }
     index.roles = { latest: label, backup, archived: [] };
     writeJson(indexPath, index);
+    let packaging = { packaged: false };
+    if (!releaseLayout.legacy) {
+        const feed = join(ideRoot, 'release', 'prerelease', 'ide', 'feed');
+        const ideCli = join(appRoot, 'bin', 'arkcode.mjs');
+        // `arkcode release ide` packs the snapshot with its bootstrap CLI, writes the archive and
+        // SHA256SUMS into <feed>/ide/<label>/ and merges the feed index. It also injects the
+        // artifact into an installed prefix whose components.json lists ide.
+        const release = spawnSync(process.execPath, [ideCli, 'release', 'ide', '--from', versionDirectory, '--feed', feed], {
+            cwd: appRoot,
+            stdio: 'inherit'
+        });
+        if (release.error) {
+            fail(`arkcode release ide failed: ${release.error.message}`);
+        }
+        if (release.status !== 0) {
+            fail(`arkcode release ide failed with ${release.status === null ? 'a signal' : `exit code ${release.status}`}.`);
+        }
+        const releaseDirectory = join(feed, 'ide', label);
+        const sumsPath = join(releaseDirectory, 'SHA256SUMS');
+        if (!existsSync(sumsPath)) {
+            fail(`arkcode release ide did not write ${sumsPath}.`);
+        }
+        const archiveName = readdirSync(releaseDirectory).find(name => /\.(tar\.gz|zip)$/.test(name)) ?? null;
+        if (!archiveName) {
+            fail(`arkcode release ide wrote no archive into ${releaseDirectory}.`);
+        }
+        const sums = parseSha256Sums(readFileSync(sumsPath, 'utf8'), sumsPath);
+        const recordedHash = sums.get(archiveName) ?? null;
+        if (recordedHash === null) {
+            fail(`${sumsPath} lists no entry for ${archiveName}.`);
+        }
+        const actualHash = await sha256File(join(releaseDirectory, archiveName));
+        if (actualHash !== recordedHash) {
+            fail(`${archiveName} hashes to ${actualHash}, and ${sumsPath} records ${recordedHash}.`);
+        }
+        const feedIndexPath = join(feed, 'index.json');
+        const feedIndex = readJson(feedIndexPath, null);
+        if (!(feedIndex?.components?.ide ?? []).includes(label)) {
+            fail(`The feed index ${feedIndexPath} does not list ide ${label}.`);
+        }
+        packaging = {
+            packaged: true,
+            feed,
+            release: releaseDirectory,
+            archive: join(releaseDirectory, archiveName),
+            sha256Sums: sumsPath,
+            index: feedIndexPath
+        };
+    }
     return {
         snapshot: versionDirectory,
         manifest: join(versionDirectory, 'RELEASE.json'),
         roles: index.roles,
         archived,
-        archiveSkipped
+        archiveSkipped,
+        ...packaging
     };
 }
 
@@ -1811,6 +1865,55 @@ function requireWorkspaceDirectory(workspaceDirectory, abort = fail) {
     return workspace;
 }
 
+/** Returns the Theia configuration directory, honoring a trimmed THEIA_CONFIG_DIR override. */
+function theiaConfigDirectory() {
+    const override = typeof process.env.THEIA_CONFIG_DIR === 'string' ? process.env.THEIA_CONFIG_DIR.trim() : '';
+    return override || join(arkHomeDirectory(), 'theia');
+}
+
+/**
+ * Reads recentworkspace.json and returns the first recorded file URI whose path is an existing
+ * directory, or undefined when no recorded workspace is usable. A read or parse failure counts
+ * as no usable workspace.
+ */
+function lastRecentWorkspaceDirectory() {
+    let entries;
+    try {
+        const parsed = JSON.parse(readFileSync(join(theiaConfigDirectory(), 'recentworkspace.json'), 'utf8'));
+        entries = Array.isArray(parsed?.recentRoots) ? parsed.recentRoots : [];
+    } catch {
+        return undefined;
+    }
+    for (const entry of entries) {
+        if (typeof entry !== 'string') {
+            continue;
+        }
+        let url;
+        try {
+            url = new URL(entry);
+        } catch {
+            continue;
+        }
+        if (url.protocol !== 'file:') {
+            continue;
+        }
+        let directory;
+        try {
+            directory = fileURLToPath(url);
+        } catch {
+            continue;
+        }
+        try {
+            if (statSync(directory, { throwIfNoEntry: false })?.isDirectory() === true) {
+                return directory;
+            }
+        } catch {
+            // A path the process cannot inspect is skipped.
+        }
+    }
+    return undefined;
+}
+
 async function startUserVersion(target, workspaceDirectory, cdpPort, settings = {}) {
     const exitOnFailure = settings.exitOnFailure !== false;
     const allowOtherInstances = settings.allowOtherInstances === true;
@@ -1822,7 +1925,10 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         }
         throw new Error(message);
     };
-    const workspace = requireWorkspaceDirectory(workspaceDirectory, abort);
+    const requestedWorkspace = workspaceDirectory === undefined
+        ? (lastRecentWorkspaceDirectory() ?? workspaceRoot)
+        : workspaceDirectory;
+    const workspace = requireWorkspaceDirectory(requestedWorkspace, abort);
     const name = resolveVersionTarget(target);
     const versionDirectory = releaseLayout.dir(name);
     const entryPoint = join(versionDirectory, 'lib', 'backend', 'electron-main.js');
@@ -1846,7 +1952,7 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         const running = live.map(instanceSummary);
         if (exitOnFailure) {
             process.stdout.write(`${JSON.stringify({ action: 'blocked', target: name, running }, null, 2)}\n`);
-            fail(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, run ${updateScriptName} to switch to ${name}, or run preview to start a second instance.`);
+            fail(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it, run \`arkcode update ide --to ${name}\` to switch to ${name}, or run preview to start a second instance.`);
         }
         abort(`Version ${running.map(entry => entry.name).join(', ')} is running. Close it before starting ${name}.`);
     }
@@ -1917,10 +2023,9 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
     retainRunLogs(versionDirectory, logDirectory, logName);
     // Theia keeps its configuration under ARKCODE_HOME/theia. A caller-provided
     // THEIA_CONFIG_DIR wins, so an explicit override keeps working.
-    const theiaConfigOverride = typeof process.env.THEIA_CONFIG_DIR === 'string' ? process.env.THEIA_CONFIG_DIR.trim() : '';
-    const theiaConfigDirectory = theiaConfigOverride || join(arkHomeDirectory(), 'theia');
-    if (!theiaConfigOverride) {
-        mkdirSync(theiaConfigDirectory, { recursive: true });
+    const theiaConfig = theiaConfigDirectory();
+    if (typeof process.env.THEIA_CONFIG_DIR !== 'string' || process.env.THEIA_CONFIG_DIR.trim() === '') {
+        mkdirSync(theiaConfig, { recursive: true });
     }
     // macOS takes the application menu title from the CFBundleName of the bundle Electron runs
     // from. The version directory shares the app node_modules tree, so patching the Electron
@@ -1934,12 +2039,31 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         } catch (error) {
             appendFileSync(logHandle, `Electron.app app name patch failed: ${error.message}\n`);
         }
+        try {
+            const patched = patchElectronDefaultApp(versionDirectory);
+            if (patched.changed) {
+                appendFileSync(logHandle, `Patched Electron.app default app in ${patched.bundle}\n`);
+            }
+        } catch (error) {
+            appendFileSync(logHandle, `Electron.app default app patch failed: ${error.message}\n`);
+        }
+    }
+    // The Electron dist resources hold the window icon on Windows and Linux, and the macOS bundle
+    // icon lives inside Electron.app, so the icon patch runs on every platform. A failure stays in
+    // the launch log and the launch goes on.
+    try {
+        const patched = patchElectronIcon(versionDirectory);
+        if (patched.changed) {
+            appendFileSync(logHandle, `Patched Electron icon in ${patched.bundle}\n`);
+        }
+    } catch (error) {
+        appendFileSync(logHandle, `Electron icon patch failed: ${error.message}\n`);
     }
     const child = spawn(process.execPath, [cliPath, ...argumentsForElectron], {
         cwd: versionDirectory,
         detached: true,
         stdio: ['ignore', logHandle, logHandle],
-        env: { ...process.env, THEIA_CONFIG_DIR: theiaConfigDirectory }
+        env: { ...process.env, THEIA_CONFIG_DIR: theiaConfig }
     });
     child.unref();
     closeSync(logHandle);
@@ -2204,12 +2328,19 @@ async function restartVersion(options, positional) {
         fail('Usage: arkcode.mjs restart [<latest|backup|name>] [workspace] [--wait <seconds>] [--cdp <port>]');
     }
     const target = positional[0] ?? 'latest';
-    const workspace = requireWorkspaceDirectory(positional[1]);
     const waitSeconds = parseWaitSeconds(options.wait);
     // The port check runs before the stop step, so a bad value leaves the live instance alone.
     const cdpPort = parseCdpPort(options.cdp);
     const name = resolveVersionTarget(target);
+    // The live instances are known before the workspace is resolved, so a restart without an
+    // explicit workspace reopens the workspace a running instance already uses.
     const live = aliveInstances();
+    let requestedWorkspace = positional[1];
+    if (requestedWorkspace === undefined) {
+        const liveWithWorkspace = live.find(entry => typeof entry.workspace === 'string' && entry.workspace !== '');
+        requestedWorkspace = liveWithWorkspace?.workspace ?? lastRecentWorkspaceDirectory() ?? workspaceRoot;
+    }
+    const workspace = requireWorkspaceDirectory(requestedWorkspace);
     const stopped = live.length > 0 ? stopInstances(live.map(entry => entry.name)) : [];
     if (stopped.length > 0) {
         process.stdout.write(`Stopped ${stopped.map(entry => `${entry.name} (pid ${entry.pid})`).join(', ')}. Waiting ${waitSeconds}s before starting ${name}.\n`);

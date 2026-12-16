@@ -48,7 +48,7 @@
  * The script uses Node built-ins only.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import https from 'node:https';
 import { homedir } from 'node:os';
@@ -68,8 +68,10 @@ import {
     componentReleaseDir,
     createJob,
     emptyComponents,
+    injectReleaseDirectory,
     installRecordPath,
     jobLogPath,
+    localFeed,
     listReleaseVersions,
     materializeReleaseArchive,
     platformTriple,
@@ -139,21 +141,27 @@ Commands:
                         Install the built service and Web into a service prefix.
   components [--prefix <path>] [--json]
                         Print component versions and the installed registry.
-  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]
-                        Archive one component and merge the local release feed. Writes local
-                        artifacts alone; formal releases use npm run release:prepare and
-                        npm run release:publish, and --no-publish stays accepted.
-  update service [--to <version>] [--check] [--json] [--allow-prerelease]
+  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
+                        Archive one component and merge the local release feed. When an installed
+                        prefix exists, inject the artifact into <prefix>/feed unless --no-inject
+                        is passed. Writes local artifacts alone; formal releases use
+                        npm run release:prepare and npm run release:publish, and --no-publish
+                        stays accepted.
+  inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
+                        Copy one component release from a release feed directory into the
+                        installed local feed at <prefix>/feed and merge its index.
+  update service|ide [--to <version>] [--check] [--json] [--allow-prerelease]
          [--no-restart] [--wait]
-                        Update the installed agent service from the release feed. --no-restart
-                        installs the release and ends the job at ready, so the service keeps
-                        running. The agent web bundle ships inside the service release.
+                        Update the installed agent service or Ark Code IDE from the release feed.
+                        --no-restart installs the release and ends the job at ready, so the
+                        running process keeps serving. The agent web bundle ships inside the
+                        service release.
   update service --cancel [--job <id>]
                         Cancel a staged agent service update that waits for its restart.
-  rollback service [--to <version>] [--no-restart] [--wait]
-                        Roll the installed agent service back to the previous version.
-                        --no-restart installs the release and ends the job at ready, so the
-                        service keeps running.
+  rollback service|ide [--to <version>] [--no-restart] [--wait]
+                        Roll the installed agent service or Ark Code IDE back to the previous
+                        version. --no-restart installs the release and ends the job at ready, so
+                        the running process keeps serving.
   desktop <args...>     Delegate to the desktop development launcher.
   version               Print the app, service, web and pi SDK versions.
   help                  Print this help.
@@ -195,18 +203,26 @@ Commands:
   serve                 Run the service in the foreground with inherited stdio.
   setup [args...]       Forward to the setup script of the installed service release.
   components [--json]   Print the installed component versions and registry.
-  update service [--to <version>] [--check] [--json] [--allow-prerelease]
+  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
+                        Archive one component and merge the local release feed. When an installed
+                        prefix exists, inject the artifact into <prefix>/feed unless --no-inject
+                        is passed.
+  inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
+                        Copy one component release from a release feed directory into the
+                        installed local feed at <prefix>/feed and merge its index.
+  update service|ide [--to <version>] [--check] [--json] [--allow-prerelease]
          [--no-restart] [--wait]
-                        Update the installed agent service from the release feed. The agent service
-                        installs while it runs and waits for its restart, and the agent web bundle
-                        ships inside the same release. --no-restart installs the release and ends
-                        the job at ready, so the service keeps running.
+                        Update the installed agent service or Ark Code IDE from the release feed.
+                        The agent service installs while it runs and waits for its restart, and
+                        the agent web bundle ships inside the same release. --no-restart installs
+                        the release and ends the job at ready, so the running process keeps
+                        serving.
   update service --cancel [--job <id>]
                         Cancel a staged agent service update that waits for its restart.
-  rollback service [--to <version>] [--no-restart] [--wait]
-                        Roll the installed agent service back to the previous version.
-                        --no-restart installs the release and ends the job at ready, so the
-                        service keeps running.
+  rollback service|ide [--to <version>] [--no-restart] [--wait]
+                        Roll the installed agent service or Ark Code IDE back to the previous
+                        version. --no-restart installs the release and ends the job at ready, so
+                        the running process keeps serving.
   version               Print the app, service, web and pi SDK versions.
   help                  Print this help.
 
@@ -223,6 +239,7 @@ Files:
   state                 ${statePath}
   log                   ${logPath}
   component registry    <prefix>/components.json
+  local feed            <prefix>/feed
   install record        ${installRecordPath(home)}
 
 Startup errors:
@@ -743,6 +760,46 @@ async function installedWebRelease(context) {
     } catch {
         return null;
     }
+}
+
+/** Picks the release feed: explicit environment setting, installed local feed, then GitHub. */
+function resolveComponentFeed(prefix) {
+    const configured = typeof process.env.ARKCODE_RELEASE_FEED === 'string' ? process.env.ARKCODE_RELEASE_FEED.trim() : '';
+    if (configured) {
+        return releaseFeedSettings(process.env);
+    }
+    const local = localFeed(prefix, process.env);
+    if (local) {
+        return local;
+    }
+    return releaseFeedSettings(process.env);
+}
+
+/** Reads the installed agent-service manifest. Returns null when the registry has no service release. */
+async function installedAgentServiceRelease(context) {
+    const entry = context.registry?.components?.['agent-service'];
+    if (!entry || !entry.current) {
+        return null;
+    }
+    try {
+        const manifest = await readManifest(entry.current);
+        return { version: entry.version ?? manifest.version, directory: entry.current, manifest, serviceApi: manifest.provides.serviceApi };
+    } catch {
+        return null;
+    }
+}
+
+/** Returns the compatibility rejection for an Ark Code IDE candidate, or null. */
+async function ideCompatibilityRejection(context, manifest) {
+    const service = await installedAgentServiceRelease(context);
+    if (!service) {
+        return null;
+    }
+    const requires = manifest.requires?.serviceApi ?? [];
+    if (!requires.includes(service.serviceApi)) {
+        return `Ark Code IDE ${manifest.version} requires serviceApi ${formatServiceApiList(requires)}, but the installed agent service provides serviceApi ${service.serviceApi}. Update the agent service first.`;
+    }
+    return null;
 }
 
 /** Returns the compatibility rejection for an agent-service candidate, or null. */
@@ -1424,7 +1481,7 @@ async function printComponents(argumentsList) {
     process.stdout.write(`${header.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join('\n')}\n\n`);
     const rows = [
         ['component', 'version', 'serviceApi', 'current', 'previous'],
-        ...['agent-service', 'agent-web'].map((name) => {
+        ...['agent-service', 'agent-web', 'ide'].map((name) => {
             const entry = registry.components[name] ?? {};
             return [
                 name,
@@ -1445,9 +1502,9 @@ async function printComponents(argumentsList) {
 // Component updates
 // ---------------------------------------------------------------------------------------------
 
-const TERMINAL_JOB_STATUSES = new Set(['succeeded', 'rolled-back', 'failed', 'cancelled']);
+const TERMINAL_JOB_STATUSES = new Set(['succeeded', 'done', 'rolled-back', 'failed', 'cancelled']);
 /** Statuses that end an updater with a useful result, where `ready` waits for the confirmed restart. */
-const SUCCESS_JOB_STATUSES = new Set(['succeeded', 'rolled-back', 'ready']);
+const SUCCESS_JOB_STATUSES = new Set(['succeeded', 'done', 'rolled-back', 'ready']);
 /**
  * Statuses where a waiter stops polling: the terminal ones plus `ready`, which ends an install-only
  * updater while the staged release waits for its restart. A `ready` job is a finished result, so the
@@ -1509,7 +1566,7 @@ function jobProgressReporter(prefix, jobId) {
  */
 async function finishJob(prefix, jobId, status, phase, extra = {}) {
     const log = jobLogPath(prefix, jobId);
-    const closesSteps = status === 'succeeded' || status === 'rolled-back' || status === 'cancelled' || status === 'ready';
+    const closesSteps = status === 'succeeded' || status === 'done' || status === 'rolled-back' || status === 'cancelled' || status === 'ready';
     let steps;
     if (closesSteps) {
         const current = await readJob(prefix, jobId).catch(() => null);
@@ -1835,6 +1892,227 @@ async function switchPendingService(context, { jobId, pending, log }) {
     }
 }
 
+/** <prefix>/run/ide.json, the record of the running installed Ark Code IDE. */
+function ideRunRecordPath(prefix) {
+    return join(prefix, 'run', 'ide.json');
+}
+
+function readIdeRunRecord(prefix) {
+    const path = ideRunRecordPath(prefix);
+    if (!existsSync(path)) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(readFileSync(path, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Resolves the Electron executable inside one installed IDE release directory. */
+function ideElectronExecutable(releasePath) {
+    const relativePath = process.platform === 'darwin'
+        ? join('node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron')
+        : process.platform === 'win32'
+            ? join('node_modules', 'electron', 'dist', 'electron.exe')
+            : join('node_modules', 'electron', 'dist', 'electron');
+    const executable = join(releasePath, relativePath);
+    if (!existsSync(executable)) {
+        throw new Error(`The Ark Code IDE release ${releasePath} has no Electron executable at ${executable}.`);
+    }
+    return executable;
+}
+
+/** Spawns one installed IDE release detached and records it in <prefix>/run/ide.json. */
+async function launchIdeRelease(prefix, { version, releasePath, workspace, log }) {
+    const directory = resolve(releasePath);
+    const workspaceValue = typeof workspace === 'string' && workspace.trim().length > 0 ? workspace : null;
+    const stableBundle = join(homedir(), 'Applications', 'Ark Code.app');
+    const stableExecutable = join(stableBundle, 'Contents', 'MacOS', 'Electron');
+    let executable;
+    let argumentsList;
+    if (process.platform === 'darwin' && existsSync(stableExecutable)) {
+        executable = stableExecutable;
+        argumentsList = [];
+    } else {
+        executable = ideElectronExecutable(directory);
+        argumentsList = [directory];
+        if (workspaceValue) {
+            argumentsList.push(workspaceValue);
+        }
+        if (process.platform === 'darwin') {
+            const warning = `The system app entry ${stableBundle} is missing; launching the release Electron executable directly. Reinstall the IDE to refresh the system app entry.`;
+            if (typeof log === 'function') {
+                await log(warning);
+            } else {
+                process.stderr.write(`arkcode: warning: ${warning}\n`);
+            }
+        }
+    }
+    const logDirectory = join(prefix, 'logs');
+    mkdirSync(logDirectory, { recursive: true });
+    const ideLogPath = join(logDirectory, `ide-${version}.log`);
+    const existingConfig = typeof process.env.THEIA_CONFIG_DIR === 'string' ? process.env.THEIA_CONFIG_DIR.trim() : '';
+    const theiaConfig = existingConfig || join(home, 'theia');
+    if (!existingConfig) {
+        mkdirSync(theiaConfig, { recursive: true });
+    }
+    const environment = {
+        ...process.env,
+        ARKCODE_INSTALL_PREFIX: prefix,
+        ARKCODE_IDE_VERSION: version,
+        ARKCODE_IDE_RELEASE: directory,
+        ARKCODE_IDE_INSTALLED: '1',
+        ARKCODE_WORKSPACE: workspaceValue ?? '',
+        THEIA_CONFIG_DIR: theiaConfig
+    };
+    const logHandle = openSync(ideLogPath, 'a');
+    let child;
+    try {
+        child = spawn(executable, argumentsList, {
+            cwd: directory,
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', logHandle, logHandle],
+            env: environment
+        });
+    } finally {
+        closeSync(logHandle);
+    }
+    child.on('error', () => {});
+    child.unref();
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+        throw new Error(`Failed to start Ark Code IDE ${version} from ${directory}. See ${ideLogPath}`);
+    }
+    const startedAt = new Date().toISOString();
+    await atomicJson(ideRunRecordPath(prefix), {
+        pid,
+        version,
+        releasePath: directory,
+        workspace: workspaceValue,
+        startedAt
+    });
+    if (log) {
+        await log(`Launched Ark Code IDE ${version} (pid ${pid}, release ${directory}, log ${ideLogPath}).`);
+    }
+    return pid;
+}
+
+/**
+ * Switches the running Ark Code IDE to a pending target. The recorded process tree stops, the
+ * target release starts, and the pending transaction commits when the new pid stays alive.
+ * A target that exits starts the rollback release, abandons pending and marks the job rolled-back.
+ */
+async function switchPendingIde(context, { jobId, pending, log }) {
+    const prefix = context.prefix;
+    const targetVersion = pending.targetVersion;
+    const rollbackVersion = pending.rollbackVersion;
+    const rollbackPath = pending.rollbackPath;
+    const record = readIdeRunRecord(prefix);
+    const workspace = record && typeof record.workspace === 'string' && record.workspace.trim().length > 0 ? record.workspace : undefined;
+    if (record) {
+        const runningPid = Number(record.pid);
+        if (isAlive(runningPid)) {
+            await log(`Stopping Ark Code IDE ${record.version ?? 'unknown'} (pid ${runningPid}) before switching to ${targetVersion}.`);
+            try {
+                await stopProcess(runningPid, `Ark Code IDE ${record.version ?? 'unknown'}`, 10000);
+            } catch (error) {
+                const message = `Cannot stop the running Ark Code IDE process ${runningPid}: ${error.message}`;
+                await finishJob(prefix, jobId, 'failed', 'failed', { error: message, message });
+                await log(message);
+                return { status: 'failed', message };
+            }
+            await log(`Stopped Ark Code IDE process ${runningPid}.`);
+        } else {
+            await log(`Ignoring the dead Ark Code IDE record for pid ${runningPid}.`);
+        }
+    } else {
+        await log('No running Ark Code IDE process was recorded; starting the staged release directly.');
+    }
+
+    let startedPid = null;
+    let switchError = null;
+    try {
+        startedPid = await launchIdeRelease(prefix, { version: targetVersion, releasePath: pending.targetPath, workspace, log });
+        await log(`Started Ark Code IDE ${targetVersion} (pid ${startedPid}).`);
+        await setJobPhase(prefix, jobId, 'health-check');
+        await delay(3000);
+        if (!isAlive(startedPid)) {
+            throw new Error(`Ark Code IDE ${targetVersion} exited after launch (pid ${startedPid}).`);
+        }
+        await log(`Ark Code IDE ${targetVersion} is running (pid ${startedPid}).`);
+        try {
+            await commitPending(prefix, { jobId });
+        } catch (commitError) {
+            const after = await readComponents(prefix);
+            const current = after.components.ide?.current;
+            if (!after.pending && current && resolve(current) === resolve(pending.targetPath)) {
+                await log(`The registry commit reported ${commitError.message}, but the registry already points at ${pending.targetPath}.`);
+            } else {
+                throw new Error(`Cannot commit the registry: ${commitError.message}`);
+            }
+        }
+        context.registry = await readComponents(prefix);
+        const message = `Ark Code IDE ${targetVersion} is running and committed.`;
+        await finishJob(prefix, jobId, 'done', 'health-check', { message });
+        await log(message);
+        return { status: 'done', message };
+    } catch (error) {
+        switchError = error;
+        await log(`Ark Code IDE switch to ${targetVersion} failed: ${error.message}`);
+        if (startedPid !== null && isAlive(startedPid)) {
+            try {
+                await stopProcess(startedPid, `Ark Code IDE ${targetVersion}`, 10000);
+                await log(`Stopped the failed Ark Code IDE process ${startedPid}.`);
+            } catch (stopError) {
+                await log(`Cannot stop the failed Ark Code IDE process ${startedPid}: ${stopError.message}`);
+            }
+        }
+    }
+
+    let rollbackError = null;
+    let rollbackPid = null;
+    try {
+        rollbackPid = await launchIdeRelease(prefix, { version: rollbackVersion, releasePath: rollbackPath, workspace, log });
+        await log(`Started rollback Ark Code IDE ${rollbackVersion} (pid ${rollbackPid}).`);
+        await delay(3000);
+        if (!isAlive(rollbackPid)) {
+            throw new Error(`Ark Code IDE ${rollbackVersion} exited after launch (pid ${rollbackPid}).`);
+        }
+        await log(`Rollback Ark Code IDE ${rollbackVersion} is running (pid ${rollbackPid}).`);
+    } catch (error) {
+        rollbackError = error;
+        await log(`Ark Code IDE rollback failed: ${error.message}`);
+        if (rollbackPid !== null && isAlive(rollbackPid)) {
+            await stopProcess(rollbackPid, `rollback Ark Code IDE ${rollbackVersion}`, 10000).catch(() => {});
+        }
+    }
+    if (!rollbackError) {
+        try {
+            await abandonPending(prefix, { jobId, error: switchError.message });
+            context.registry = await readComponents(prefix);
+            const message = `Ark Code IDE ${targetVersion} failed to start; rolled back to ${rollbackVersion}.`;
+            await finishJob(prefix, jobId, 'rolled-back', 'rolled-back', { error: switchError.message, message });
+            await log(message);
+            return { status: 'rolled-back', message };
+        } catch (registryError) {
+            const message = `Ark Code IDE ${targetVersion} failed and the registry cannot be restored: ${registryError.message}`;
+            await finishJob(prefix, jobId, 'failed', 'failed', { error: `${switchError.message} ${registryError.message}`, message });
+            await log(message);
+            return { status: 'failed', message };
+        }
+    }
+    const message = `Ark Code IDE ${targetVersion} did not stay running and ${rollbackVersion} did not start; the pending transaction is kept. Log: ${jobLogPath(prefix, jobId)}.`;
+    await finishJob(prefix, jobId, 'failed', 'failed', {
+        error: `${switchError.message} The rollback to ${rollbackVersion} also failed: ${rollbackError.message}`,
+        message
+    });
+    await log(message);
+    return { status: 'failed', message };
+}
+
 async function selectServiceCandidate(context, job) {
     const prefix = context.prefix;
     const registry = await readComponents(prefix);
@@ -1843,7 +2121,7 @@ async function selectServiceCandidate(context, job) {
     if (!entry.version || !entry.current) {
         throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
     }
-    const feed = releaseFeedSettings(process.env);
+    const feed = resolveComponentFeed(prefix);
     const tmpDir = join(prefix, '.tmp', job.jobId);
     const candidate = await selectReleaseCandidate({
         feed,
@@ -2046,7 +2324,7 @@ async function runServiceRollback(context, job, log, until) {
     await checkRequiredFiles('agent-service', targetPath);
     await log(`Validated the rollback agent-service release at ${targetPath}.`);
 
-    const feed = releaseFeedSettings(process.env);
+    const feed = resolveComponentFeed(prefix);
     const webPayload = await stageCompanionWebPayload(context, {
         job,
         targetVersion,
@@ -2067,20 +2345,179 @@ async function runServiceRollback(context, job, log, until) {
     });
 }
 
+async function selectIdeCandidate(context, job) {
+    const prefix = context.prefix;
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['ide'];
+    if (!entry || !entry.version || !entry.current) {
+        throw new Error(`The registry has no current ide release in ${registryPath(prefix)}.`);
+    }
+    const feed = resolveComponentFeed(prefix);
+    const tmpDir = join(prefix, '.tmp', job.jobId);
+    const candidate = await selectReleaseCandidate({
+        feed,
+        component: 'ide',
+        currentVersion: entry.version,
+        explicitVersion: job.targetVersion ?? null,
+        allowPrerelease: job.allowPrerelease === true,
+        platform: process.platform,
+        architecture: process.arch,
+        tmpDir,
+        compatibility: manifest => ideCompatibilityRejection(context, manifest)
+    });
+    return { candidate, entry, feed, tmpDir };
+}
+
+/** Writes the pending transaction of one Ark Code IDE update or rollback. */
+async function writeIdePending(context, { jobId, action, targetVersion, targetPath }) {
+    const prefix = context.prefix;
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['ide'];
+    if (!entry || !entry.version || !entry.current) {
+        throw new Error(`The registry has no current ide release in ${registryPath(prefix)}.`);
+    }
+    const previousVersion = entry.previous ? (await readManifest(entry.previous).catch(() => null))?.version ?? null : null;
+    const pending = await writePending(prefix, {
+        jobId,
+        component: 'ide',
+        action,
+        targetVersion,
+        targetPath,
+        rollbackVersion: entry.version,
+        rollbackPath: entry.current,
+        previousVersion,
+        previousPath: entry.previous ?? null,
+        startedAt: new Date().toISOString(),
+        pid: process.pid,
+        log: jobLogPath(prefix, jobId)
+    });
+    return { pending, entry };
+}
+
+/** Ends one IDE install: `all` switches in this process, and `install` leaves the job ready. */
+async function finishIdeInstall(context, { job, action, targetVersion, targetPath, until, log }) {
+    const prefix = context.prefix;
+    const { pending } = await writeIdePending(context, { jobId: job.jobId, action, targetVersion, targetPath });
+    await log(`Wrote pending ide ${action} ${targetVersion} (rollback ${pending.rollbackVersion}).`);
+    if (until === 'all') {
+        await setJobPhase(prefix, job.jobId, 'switching', { message: `Restarting into Ark Code IDE ${targetVersion}.` });
+        await switchPendingIde(context, { jobId: job.jobId, pending, log });
+        return;
+    }
+    const message = `Ark Code IDE ${targetVersion} is installed and waits for its restart.`;
+    await setJobPhase(prefix, job.jobId, 'ready', {
+        status: 'ready',
+        restartRequired: true,
+        finishedAt: null,
+        message
+    });
+    await log(`${message} The IDE keeps running ${pending.rollbackVersion}; run: arkcode __switch --job ${job.jobId}`);
+}
+
+async function runIdeUpdate(context, job, log, until) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const { candidate, entry, tmpDir } = await selectIdeCandidate(context, job);
+    if (candidate.version === entry.version) {
+        throw new Error(`Ark Code IDE is already at ${candidate.version}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'ide', candidate.version);
+    await updateJob(prefix, job.jobId, { targetVersion: candidate.version, targetPath });
+    await log(`Selected Ark Code IDE ${candidate.version} from ${candidate.source === 'github' ? 'GitHub Releases' : candidate.source === 'http' ? 'the HTTP feed' : 'the local feed'} for ${entry.version}.`);
+
+    const progress = jobProgressReporter(prefix, job.jobId);
+    await setJobPhase(prefix, job.jobId, 'downloading');
+    const archivePath = await materializeReleaseArchive(candidate, tmpDir, progress);
+    await log(`Downloaded ${candidate.archiveName} to ${archivePath}.`);
+
+    await setJobPhase(prefix, job.jobId, 'verifying');
+    await log(`Verified SHA-256 ${candidate.sha256} and ${candidate.size ?? 'the recorded'} bytes for ${candidate.archiveName}.`);
+
+    await setJobPhase(prefix, job.jobId, 'staging');
+    const staged = await stageReleasePayload({
+        prefix,
+        component: 'ide',
+        version: candidate.version,
+        manifest: candidate.manifest,
+        archivePath,
+        tmpDir,
+        currentReleasePath: entry.current,
+        log
+    });
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('ide', staged.directory);
+    const targetManifest = await readManifest(staged.directory);
+    if (targetManifest.component !== 'ide' || targetManifest.version !== candidate.version) {
+        throw new Error(`The staged ide ${candidate.version} manifest does not match the selected release.`);
+    }
+    await log(`Validated ${staged.reused ? 'the existing' : 'the staged'} Ark Code IDE release at ${staged.directory}.`);
+
+    await finishIdeInstall(context, { job, action: 'update', targetVersion: candidate.version, targetPath: staged.directory, until, log });
+}
+
+async function runIdeRollback(context, job, log, until) {
+    const prefix = context.prefix;
+    await setJobPhase(prefix, job.jobId, 'resolving');
+    const registry = await readComponents(prefix);
+    context.registry = registry;
+    const entry = registry.components['ide'];
+    if (!entry || !entry.version || !entry.current) {
+        throw new Error(`The registry has no current ide release in ${registryPath(prefix)}.`);
+    }
+    let targetVersion = job.targetVersion ?? null;
+    if (!targetVersion) {
+        if (!entry.previous) {
+            throw new Error('The registry has no previous ide release to roll back to.');
+        }
+        targetVersion = (await readManifest(entry.previous)).version;
+    }
+    validateVersion(targetVersion);
+    if (targetVersion === entry.version) {
+        throw new Error(`Ark Code IDE is already at ${targetVersion}.`);
+    }
+    const targetPath = componentReleaseDir(prefix, 'ide', targetVersion);
+    if (!existsSync(targetPath)) {
+        throw new Error(`The ide release ${targetVersion} does not exist at ${targetPath}.`);
+    }
+    const targetManifest = await readManifest(targetPath);
+    const rejection = await ideCompatibilityRejection(context, targetManifest);
+    if (rejection) {
+        throw new Error(rejection);
+    }
+    await updateJob(prefix, job.jobId, { targetVersion, targetPath });
+    await log(`Selected Ark Code IDE ${targetVersion} for rollback from ${entry.version}.`);
+
+    await setJobPhase(prefix, job.jobId, 'validating');
+    await checkRequiredFiles('ide', targetPath);
+    await log(`Validated the rollback Ark Code IDE release at ${targetPath}.`);
+
+    await finishIdeInstall(context, { job, action: 'rollback', targetVersion, targetPath, until, log });
+}
+
 /** Runs one job to its end and returns the recorded job, or null after a failure. */
 async function runComponentJob(context, job, until) {
     const prefix = context.prefix;
     const log = jobLogger(prefix, job.jobId);
     try {
-        // The agent web bundle ships inside the agent service release, so every job that still runs
-        // is an agent service job. A job record of the removed standalone web flow fails here.
-        if (job.component !== 'agent-service') {
-            throw new Error(`The ${job.component} component no longer installs on its own; its payload ships inside the agent service release. Run: arkcode update service`);
-        }
-        if (job.action === 'rollback') {
-            await runServiceRollback(context, job, log, until);
+        // The agent web bundle ships inside the agent service release, so a job record of the
+        // removed standalone web flow fails here.
+        if (job.component === 'agent-service') {
+            if (job.action === 'rollback') {
+                await runServiceRollback(context, job, log, until);
+            } else {
+                await runServiceUpdate(context, job, log, until);
+            }
+        } else if (job.component === 'ide') {
+            if (job.action === 'rollback') {
+                await runIdeRollback(context, job, log, until);
+            } else {
+                await runIdeUpdate(context, job, log, until);
+            }
         } else {
-            await runServiceUpdate(context, job, log, until);
+            throw new Error(`The ${job.component} component no longer installs on its own; its payload ships inside the agent service release. Run: arkcode update service`);
         }
     } catch (error) {
         await failActiveJob(prefix, job.jobId, error.message, log);
@@ -2139,9 +2576,9 @@ async function runUpdater(jobId, until) {
 
 function componentActionUsage(action) {
     if (action === 'update') {
-        return 'arkcode update service [--to <version>] [--check [--json]] [--allow-prerelease] [--no-restart] [--wait] | arkcode update service --cancel [--job <id>]';
+        return 'arkcode update <service|ide> [--to <version>] [--check [--json]] [--allow-prerelease] [--no-restart] [--wait] | arkcode update service --cancel [--job <id>]';
     }
-    return 'arkcode rollback service [--to <version>] [--no-restart] [--wait]';
+    return 'arkcode rollback <service|ide> [--to <version>] [--no-restart] [--wait]';
 }
 
 /**
@@ -2234,13 +2671,13 @@ function parseComponentActionArguments(action, argumentsList) {
         if (argument === 'web') {
             fail(webComponentRemovalMessage(action));
         }
-        if (argument !== 'service') {
-            fail(`${action} expects the service component, and got ${JSON.stringify(argument)}. Usage: ${componentActionUsage(action)}`);
+        if (argument !== 'service' && argument !== 'ide') {
+            fail(`${action} expects service or ide, and got ${JSON.stringify(argument)}. Usage: ${componentActionUsage(action)}`);
         }
         if (component) {
             fail(`${action} expects one component, and got a second one: ${JSON.stringify(argument)}. Usage: ${componentActionUsage(action)}`);
         }
-        component = 'agent-service';
+        component = argument === 'ide' ? 'ide' : 'agent-service';
     }
     if (!component) {
         fail(`Usage: ${componentActionUsage(action)}`);
@@ -2253,12 +2690,13 @@ function parseComponentActionArguments(action, argumentsList) {
     }
     if (cancel) {
         if (component !== 'agent-service') {
-            fail('update --cancel works on the agent service, whose restart the staged release waits for.');
+            fail('update --cancel only supports the agent service; an Ark Code IDE install waits for its restart through arkcode restart.');
         }
         if (to) {
             fail('update --cancel does not take --to.');
         }
-    }    if (job && !cancel) {
+    }
+    if (job && !cancel) {
         fail('update --job works with --cancel. Usage: arkcode update service --cancel [--job <id>]');
     }
     return { action, component, to, check, allowPrerelease, noRestart, wait, json, cancel, job };
@@ -2271,9 +2709,9 @@ function requireInstalledContext(context) {
     return context.prefix;
 }
 
-function readFeedSettingsOrFail() {
+function readFeedSettingsOrFail(prefix) {
     try {
-        return releaseFeedSettings(process.env);
+        return resolveComponentFeed(prefix);
     } catch (error) {
         fail(error.message);
     }
@@ -2293,25 +2731,26 @@ async function checkComponentUpdate(context, options) {
         return 0;
     }
     const prefix = context.prefix;
-    const feed = readFeedSettingsOrFail();
+    const feed = readFeedSettingsOrFail(prefix);
     const registry = await readComponents(prefix);
     context.registry = registry;
     const tmpDir = join(prefix, '.tmp', `check-${process.pid}-${Date.now()}`);
     try {
-        // The update check resolves the agent service alone. The agent web bundle travels with the
-        // agent service release, so there is no separate web candidate.
-        const entry = registry.components['agent-service'];
-        const currentVersion = entry.version;
-        const serviceApi = entry.serviceApi;
-        if (!currentVersion) {
-            throw new Error(`The registry has no current agent-service release in ${registryPath(prefix)}.`);
+        const component = options.component;
+        const entry = registry.components[component];
+        if (!entry || !entry.version) {
+            throw new Error(`The registry has no current ${component} release in ${registryPath(prefix)}.`);
         }
-        const compatibility = manifest => serviceCompatibilityRejection(context, manifest);
+        const currentVersion = entry.version;
+        const serviceApi = component === 'agent-service' ? entry.serviceApi : null;
+        const compatibility = component === 'ide'
+            ? manifest => ideCompatibilityRejection(context, manifest)
+            : manifest => serviceCompatibilityRejection(context, manifest);
         let candidate = null;
         try {
             candidate = await selectReleaseCandidate({
                 feed,
-                component: options.component,
+                component,
                 currentVersion,
                 explicitVersion: options.to,
                 allowPrerelease: options.allowPrerelease,
@@ -2325,7 +2764,7 @@ async function checkComponentUpdate(context, options) {
             if (options.json) {
                 const output = {
                     installed: true,
-                    component: options.component,
+                    component,
                     current: currentVersion,
                     candidate: null,
                     compatible: false,
@@ -2334,8 +2773,8 @@ async function checkComponentUpdate(context, options) {
                 process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
                 return 0;
             }
-            if (!options.to && /^No (stable )?agent-service release newer than/.test(error.message)) {
-                process.stdout.write(`component   ${options.component}\n`);
+            if (!options.to && /^No (stable )?(agent-service|ide) release newer than/.test(error.message)) {
+                process.stdout.write(`component   ${component}\n`);
                 process.stdout.write(`current     ${currentVersion}\n`);
                 process.stdout.write('candidate   none\n');
                 process.stdout.write('compatible  n/a\n');
@@ -2349,14 +2788,15 @@ async function checkComponentUpdate(context, options) {
             // from there when it builds the maintenance view.
             const output = {
                 installed: true,
-                component: options.component,
+                component,
                 current: currentVersion,
                 candidate: {
                     version: candidate.version,
                     size: candidate.size ?? null,
                     source: candidate.source,
                     archive: candidate.archiveName,
-                    compatible: true
+                    compatible: true,
+                    reason: null
                 },
                 compatible: true,
                 reason: null
@@ -2365,7 +2805,7 @@ async function checkComponentUpdate(context, options) {
             return 0;
         }
         const lines = [
-            `component   ${options.component}`,
+            `component   ${component}`,
             `current     ${currentVersion}`,
             `candidate   ${candidate.version}`,
             'compatible  true',
@@ -2687,16 +3127,29 @@ async function runSwitch(jobId) {
             startedAt: new Date().toISOString()
         });
         await log(`The restart helper ${process.pid} recorded its takeover in ${takeoverPath}.`);
+        const targetLabel = job.component === 'ide'
+            ? `Ark Code IDE ${job.targetVersion ?? 'the staged release'}`
+            : `agent service ${job.targetVersion ?? 'the staged release'}`;
         await setJobPhase(prefix, jobId, 'switching', {
             status: 'running',
             restartRequired: false,
             pid: process.pid,
             log: jobLogPath(prefix, jobId),
             logPath: jobLogPath(prefix, jobId),
-            message: `Restarting into agent service ${job.targetVersion ?? 'the staged release'}.`
+            message: `Restarting into ${targetLabel}.`
         });
         context.registry = await readComponents(prefix);
         const pending = context.registry.pending;
+        if (job.component === 'ide') {
+            if (!pending || pending.component !== 'ide') {
+                const message = `No pending Ark Code IDE release exists in ${registryPath(prefix)} for job ${jobId}; the IDE keeps running.`;
+                await finishJob(prefix, jobId, 'failed', 'failed', { message });
+                await log(message);
+                return 1;
+            }
+            const result = await switchPendingIde(context, { jobId, pending, log });
+            return SUCCESS_JOB_STATUSES.has(result.status) ? 0 : 1;
+        }
         if (!pending || pending.component !== 'agent-service') {
             const message = `No pending agent service release exists in ${registryPath(prefix)} for job ${jobId}; the service keeps running.`;
             await finishJob(prefix, jobId, 'failed', 'failed', { message });
@@ -2959,9 +3412,14 @@ function parseReleaseArguments(argumentsList) {
     let from = null;
     let feed = null;
     let notes = null;
+    let noInject = false;
     for (let index = 0; index < argumentsList.length; index += 1) {
         const argument = argumentsList[index];
         if (argument === '--no-publish') {
+            continue;
+        }
+        if (argument === '--no-inject') {
+            noInject = true;
             continue;
         }
         if (argument === '--publish') {
@@ -3001,7 +3459,7 @@ function parseReleaseArguments(argumentsList) {
             continue;
         }
         if (argument.startsWith('--')) {
-            fail(`release does not take ${argument}. Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]`);
+            fail(`release does not take ${argument}. Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]`);
         }
         if (component) {
             fail(`release expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
@@ -3012,9 +3470,149 @@ function parseReleaseArguments(argumentsList) {
         component = argument;
     }
     if (!component) {
-        fail('Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--feed <dir>] [--notes <text>]');
+        fail('Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]');
     }
-    return { component, from, feed, notes };
+    return { component, from, feed, notes, noInject };
+}
+
+async function installedPrefixContaining(component) {
+    let prefix;
+    try {
+        const explicitPrefix = typeof process.env.ARKCODE_INSTALL_PREFIX === 'string' ? process.env.ARKCODE_INSTALL_PREFIX.trim() : '';
+        prefix = explicitPrefix ? resolve(explicitPrefix) : await resolvePrefix({ env: process.env, home });
+    } catch {
+        return null;
+    }
+    const path = registryPath(prefix);
+    if (!existsSync(path)) {
+        return null;
+    }
+    let raw;
+    try {
+        raw = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+        return null;
+    }
+    if (!raw || typeof raw !== 'object' || !raw.components || typeof raw.components !== 'object' || Array.isArray(raw.components)) {
+        return null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(raw.components, component)) {
+        return null;
+    }
+    return prefix;
+}
+
+function parseInjectArguments(argumentsList) {
+    let token = null;
+    let from = null;
+    let version = null;
+    let prefix = null;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--from' || argument.startsWith('--from=')) {
+            const value = argument === '--from' ? argumentsList[index + 1] : argument.slice('--from='.length);
+            if (argument === '--from') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('inject --from needs a release feed directory.');
+            }
+            from = value;
+            continue;
+        }
+        if (argument === '--version' || argument.startsWith('--version=')) {
+            const value = argument === '--version' ? argumentsList[index + 1] : argument.slice('--version='.length);
+            if (argument === '--version') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('inject --version needs a version.');
+            }
+            version = value;
+            continue;
+        }
+        if (argument === '--prefix' || argument.startsWith('--prefix=')) {
+            const value = argument === '--prefix' ? argumentsList[index + 1] : argument.slice('--prefix='.length);
+            if (argument === '--prefix') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('inject --prefix needs a path.');
+            }
+            prefix = value;
+            continue;
+        }
+        if (argument.startsWith('--')) {
+            fail(`inject does not take ${argument}. Usage: arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]`);
+        }
+        if (token) {
+            fail(`inject expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+        }
+        token = argument;
+    }
+    if (!token) {
+        fail('Usage: arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]');
+    }
+    const components = { service: 'agent-service', web: 'agent-web', ide: 'ide' };
+    const component = components[token];
+    if (!component) {
+        fail(`inject expects service, web or ide, and got ${JSON.stringify(token)}.`);
+    }
+    if (!from) {
+        fail('inject --from needs a release feed directory.');
+    }
+    if (version) {
+        try {
+            validateVersion(version);
+        } catch (error) {
+            fail(error.message);
+        }
+    }
+    return { component, from: resolve(from), version, prefix };
+}
+
+async function runInjectCommand(context, argumentsList) {
+    const options = parseInjectArguments(argumentsList);
+    let prefix;
+    if (options.prefix) {
+        prefix = resolve(options.prefix);
+    } else if (context?.installed) {
+        prefix = context.prefix;
+    } else {
+        try {
+            prefix = await resolvePrefix({ env: process.env, home });
+        } catch (error) {
+            throw new Error(`Cannot resolve the install prefix: ${error.message}`);
+        }
+    }
+    if (!existsSync(registryPath(prefix))) {
+        throw new Error(`inject requires an installed prefix with ${registryPath(prefix)}.`);
+    }
+    let version = options.version;
+    if (!version) {
+        const componentDirectory = join(options.from, options.component);
+        let entries;
+        try {
+            entries = readdirSync(componentDirectory, { withFileTypes: true }).filter(entry => entry.isDirectory());
+        } catch (error) {
+            throw new Error(`Cannot read ${componentDirectory}: ${error.message}`);
+        }
+        if (entries.length !== 1) {
+            throw new Error(`inject --version is required when ${componentDirectory} does not hold exactly one version directory.`);
+        }
+        version = entries[0].name;
+        validateVersion(version);
+    }
+    const sourceDirectory = join(options.from, options.component, version);
+    const result = await injectReleaseDirectory({ prefix, component: options.component, version, sourceDirectory });
+    const lines = [
+        `injected   ${version} into ${result.feed}`,
+        `component  ${options.component}`,
+        `directory  ${result.versionDirectory}`,
+        `index      ${result.index}`
+    ];
+    process.stdout.write(`${lines.join('\n')}\n`);
+    return 0;
 }
 
 async function runReleaseCommand(argumentsList) {
@@ -3033,6 +3631,19 @@ async function runReleaseCommand(argumentsList) {
         notes: options.notes,
         build: async (script) => runNpmScript(script)
     });
+    let injected = null;
+    if (!options.noInject) {
+        const installedPrefix = await installedPrefixContaining(result.component);
+        if (installedPrefix) {
+            await injectReleaseDirectory({
+                prefix: installedPrefix,
+                component: result.component,
+                version: result.version,
+                sourceDirectory: result.artifactDirectory
+            });
+            injected = `injected   ${result.version} into ${installedPrefix}/feed`;
+        }
+    }
     const lines = [
         `released ${result.component} ${result.version}`,
         `source     ${result.source}${result.built ? ' (built)' : ''}`,
@@ -3043,6 +3654,9 @@ async function runReleaseCommand(argumentsList) {
         `tag        ${result.tag} (metadata only; formal releases use npm run release:prepare and npm run release:publish)`,
         `release    ${result.title} (metadata only; no GitHub Release is created)`
     ];
+    if (injected) {
+        lines.push(injected);
+    }
     process.stdout.write(`${lines.join('\n')}\n`);
 }
 
@@ -3281,6 +3895,13 @@ switch (command) {
             await runReleaseCommand(forwardedArguments);
         } catch (error) {
             fail(`release failed: ${error.message}`);
+        }
+        break;
+    case 'inject':
+        try {
+            process.exitCode = await runInjectCommand(await loadContext(), forwardedArguments);
+        } catch (error) {
+            fail(`inject failed: ${error.message}`);
         }
         break;
     case 'update':

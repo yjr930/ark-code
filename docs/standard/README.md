@@ -39,6 +39,7 @@
 | 服务正式版本 | `release/stable/service/` | 2 |
 
 - IDE 的开发版本和正式版本的快照直接存放在对应的 `ide/` 下。正式版本使用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 构建。
+- IDE 的开发版本打包产物写入 `release/prerelease/ide/feed/ide/<label>/`，索引为 `release/prerelease/ide/feed/index.json`。正式版本的打包产物通过 `node bin/arkcode.mjs release ide --from <快照目录> --feed <更新源>` 写入操作者指定的更新源。
 - 服务的开发版本和正式版本各自在对应的 `service/` 下使用 `feed/index.json` 记录更新源的索引，使用 `stage/<version>/` 暂存产物。开发版本的本地更新源是 `release/prerelease/service/feed`。正式发布的作业目录是 `release/stable/service/process/<version>/`，其中的 `candidate/` 是候选版本的 Git worktree。
 - `release/state/index.json` 记录快照和版本角色，`release/state/running.json` 记录运行中的实例，`release/state/plugin-set.json` 记录插件集合。执行 `node scripts/arkcode-dev/build-plugin-set.mjs` 生成插件集合文件。
 
@@ -50,9 +51,9 @@
 ### 术语
 
 - 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。源码方式没有安装目录，也没有组件注册表。
-- 安装方式：服务进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/` 与 `<安装目录>/releases/agents-web/<版本>/`。
-- 安装目录：安装脚本写入的目录。安装目录由 `arkcode install --prefix <目录>` 创建，`<ARKCODE_HOME>/install.json` 记录它的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
-- 更新源：提供组件归档的位置，例如 `release/prerelease/service/feed` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
+- 安装方式：组件进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/`、`<安装目录>/releases/agents-web/<版本>/` 与 `<安装目录>/releases/ide/<版本>/`。
+- 安装目录：发行归档中的安装脚本写入的目录，`<安装目录>/components.json` 记录已安装组件。源码检出也可以执行 `arkcode install --prefix <目录>` 创建安装目录。`<ARKCODE_HOME>/install.json` 记录安装目录的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
+- 更新源：提供组件归档的位置，例如 `release/prerelease/service/feed`、`release/prerelease/ide/feed`、安装目录下的 `feed/` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
 - 文档说明用户可见的概念时使用中文固定称法，英文只用于命令、环境变量、文件名与字段名。
 
 ### 版本号
@@ -88,7 +89,9 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
 - 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的产物，然后提交并推送到 main。
 - IDE 的产物是 `release/prerelease/ide/<label>/` 快照。构建快照时，启动器轮换 `latest` 与 `backup` 角色。
+- 非旧版布局下，IDE 快照创建完成后，启动器执行 `node bin/arkcode.mjs release ide --from <快照目录> --feed release/prerelease/ide/feed`，将归档与 `SHA256SUMS` 写入 `release/prerelease/ide/feed/ide/<label>/` 并合并索引 `release/prerelease/ide/feed/index.json`。旧版布局跳过 IDE 打包，只保留快照。
 - 服务的构建流程在 `release/prerelease/service/stage/<version>/` 暂存产物，将归档写入 `release/prerelease/service/feed`，并合并更新源的索引 `release/prerelease/service/feed/index.json`。
+- 服务与 IDE 两个组件都通过 `arkcode release` 打包与注入。当已安装前缀的 `components.json` 列出该组件时，`arkcode release` 在写完本地更新源后自动把产物注入 `<prefix>/feed/<component>/<version>/` 并合并 `<prefix>/feed/index.json`，`--no-inject` 跳过注入。
 - 提交信息按 `--component` 的取值取对应形式。
 - `--component ide` 的提交信息是 `prerelease(ide): <IDE 版本>`。
 - `--component service` 的提交信息是 `prerelease(service): <服务版本>`。
@@ -96,16 +99,25 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - 命令结束前打印本次要执行的替换命令。
 - 源码方式替换服务的命令是服务 CLI 的 `arkcode service restart`。
 - 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/service/feed` 的绝对路径。
-- IDE 的替换命令是 macOS 的 `start-arkcode-update.command` 与 Windows 的 `start-arkcode-update.cmd`。
+- 安装方式替换 IDE 的命令是 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/ide/feed` 的绝对路径。该命令在 `<prefix>/components.json` 写入等待重启的事务，随后在 Ark Code 的 About 对话框点击 Restart to Update，或者执行 `arkcode __switch --job <jobId>`，完成切换。
+- 已安装 IDE 的替换流程是：prerelease 构建 IDE 归档并注入 `<prefix>/feed`，操作者在 Ark Code 的 Ark 菜单 > About Ark Code 中更新并重启，或者执行 `arkcode update ide --to <version> --allow-prerelease` 后重启。源码检出的 IDE 使用开发启动器的 `build --label <label>`、`start <label>` 与 `preview` 命令。
 - 只改文档的改动按本节开头的规则直接提交，不占用组件版本号。
 
 ### 阶段 4 release
 
 - 发起方式：操作者主动发起。
 - 发布范围：操作者说明本次发布的是 agent service 还是 IDE。
-- agent service：正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。
-- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 在 `release/stable/ide/<version>/` 下构建快照，再创建 `ide-<version>` tag。IDE 归档当前没有 CI 作业，归档在本地构建。
+- agent service：正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。正式版本的服务更新源写入 `release/stable/service/feed`，已安装前缀存在该组件时通过同一个 `arkcode release` 命令注入 `<prefix>/feed`。
+- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 在 `release/stable/ide/<version>/` 下构建快照，再执行 `node bin/arkcode.mjs release ide --from release/stable/ide/<version> --feed <更新源>` 生成 `arkcode-ide-<version>-<platform>-<arch>.tar.gz` 或 `.zip` 与 `SHA256SUMS`，最后创建 `ide-<version>` tag 与附带归档和 `SHA256SUMS` 的 GitHub Release。IDE 归档当前没有 CI 作业，归档在本地构建。
 - 正式版本号只在本阶段修改。
+
+### 发版凭据
+
+- 阶段 4 使用的 GitHub 令牌保存在 `<ARKCODE_HOME>/credentials/github-token`。`<ARKCODE_HOME>` 的默认值是 `~/.arkcode`。文件内容只包含令牌本身，文件权限为 `0600`，凭据目录的权限为 `0700`。
+- 凭据文件位于工作区之外。Git 仓库与文档中不记录令牌内容。
+- 发版脚本按以下顺序查找令牌（`GH_TOKEN` 环境变量、`GITHUB_TOKEN` 环境变量、凭据文件）。
+- 令牌需要读取 GitHub Actions 运行记录与仓库内容的权限，创建 Release 与 Tag 时还需要写入权限。
+- 更新令牌时先覆盖凭据文件并确认权限，再在 GitHub 上撤销旧令牌。
 
 ### 插件排除列表
 
@@ -137,7 +149,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 - 快捷键使用 Theia 的 `ctrlcmd` 写法；界面上显示的快捷键文字按平台显示。
 - 主机平台与界面平台可能不同（Web 外壳可以连接另一台主机）：判断键盘习惯读取客户端平台，判断 shell 与路径读取主机平台。
 - 修改了平台相关的位置时，提交说明写明在哪个平台验证过，另一个平台的验证列入待验证事项。
-- 开发验证启动实例时使用启动器的 `--cdp 9233`，通过 CDP 完成截图、读取 DOM 与注入按键；用户启动脚本不携带该选项。
+- 开发验证启动实例时使用启动器的 `--cdp 9233`，通过 CDP 完成截图、读取 DOM 与注入按键；已安装 IDE 的启动入口不携带该选项。
 - 发布版本前，两个平台都按 [双平台冒烟清单](#双平台冒烟清单) 验证。
 
 ### 双平台冒烟清单

@@ -229,18 +229,23 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     }
 
     private appStorageKey(directory: string): string {
-        return `${this.storageKey}:app:${directory}`;
+        // The remembered app survives restarts and is shared across windows, so it does not depend on the port.
+        return `arkcode.workspaceApp:${directory}`;
     }
 
     private restoreApp(directory: string): void {
+        this.appListener?.dispose();
+        this.appListener = undefined;
         // The app bar has already selected Editor. Only a registered app can override that default.
         try {
-            const id = sessionStorage.getItem(this.appStorageKey(directory));
-            if (id && id !== this.appBarService.currentApp?.id) {
-                const app = this.apps.getContributions().find(candidate => candidate.id === id);
-                if (app) {
-                    this.appBarService.setCurrentApp(app);
-                }
+            const id = localStorage.getItem(this.appStorageKey(directory));
+            const apps = this.apps.getContributions();
+            const app = (id ? apps.find(candidate => candidate.id === id) : undefined)
+                ?? apps.find(candidate => candidate.id === 'agents')
+                ?? apps.find(candidate => candidate.id === 'editor')
+                ?? apps[0];
+            if (app && app.id !== this.appBarService.currentApp?.id) {
+                this.appBarService.setCurrentApp(app);
             }
         } catch (error) {
             console.warn('Could not restore the workspace app.', error);
@@ -252,9 +257,9 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
         try {
             const key = this.appStorageKey(directory);
             if (id) {
-                sessionStorage.setItem(key, id);
+                localStorage.setItem(key, id);
             } else {
-                sessionStorage.removeItem(key);
+                localStorage.removeItem(key);
             }
         } catch (error) {
             console.warn('Could not save the workspace app.', error);
@@ -736,7 +741,6 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
             this.active = undefined;
         }
         this.buttons.delete(key);
-        this.saveApp(key, undefined);
         this.saveIcon(key, undefined);
         button.remove();
     }

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import type { AgentMessage } from '../../common/agents-types';
 import { AgentsUiContext } from '../platform';
 import { messageMarkdown } from './conversation-format';
+import { stabilizeStreamingMarkdown } from './markdown-streaming';
 import {
     enhanceFileLinks,
     FILE_LINK_ATTRIBUTE,
@@ -144,6 +145,8 @@ export interface MarkdownProps {
     onImageOpen?: (source: string, alt: string) => void;
     onFileOpen?: (path: string, resolved?: FileLinkResolution) => void;
     onSessionLink?: (link: ParsedSessionLink) => void;
+    /** Renders a message that is still streaming: the DOM stays mounted and file links wait for the final text. */
+    streaming?: boolean;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
@@ -281,6 +284,7 @@ function markdownComponentsFor(
 
 function MarkdownView(props: MarkdownProps): React.ReactElement {
     const { source, className, fileBasePath, onImageOpen, onFileOpen, onSessionLink } = props;
+    const streaming = props.streaming === true;
     const lineBreaks = React.useContext(MarkdownLineBreaksContext);
     const platform = React.useContext(AgentsUiContext)?.platform;
     const containerRef = React.useRef<HTMLDivElement>(null);
@@ -288,22 +292,27 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
         () => markdownComponentsFor(onImageOpen, onFileOpen, onSessionLink),
         [onImageOpen, onFileOpen, onSessionLink]
     );
+    const renderedSource = React.useMemo(() => streaming ? stabilizeStreamingMarkdown(source) : source, [source, streaming]);
     const content = React.useMemo(() => {
-        const cached = readMarkdownCache(source, lineBreaks, components);
-        if (cached) return cached;
+        if (!streaming) {
+            const cached = readMarkdownCache(renderedSource, lineBreaks, components);
+            if (cached) return cached;
+        }
         const rendered = <ReactMarkdown
             remarkPlugins={lineBreaks ? REMARK_PLUGINS : REMARK_PLUGINS_WITHOUT_BREAKS}
             components={components}
             urlTransform={url => /^(?:agent|pi-ark):\/\//.test(url) ? url : defaultUrlTransform(url)}
-        >{source}</ReactMarkdown>;
-        writeMarkdownCache(source, lineBreaks, components, rendered);
+        >{renderedSource}</ReactMarkdown>;
+        if (!streaming) writeMarkdownCache(renderedSource, lineBreaks, components, rendered);
         return rendered;
-    }, [source, lineBreaks, components]);
+    }, [renderedSource, streaming, lineBreaks, components]);
 
-    // Bare paths become links after the host confirms them. The container is keyed by the source,
-    // because a rewritten path splits the Text nodes react-markdown owns; a new source must mount a
-    // fresh tree instead of writing the new text into a split node.
+    // Bare paths become links after the host confirms them. The container is keyed by the constant
+    // streaming key while the message streams, so the React DOM nodes stay mounted across deltas;
+    // the source in the key remounts a fresh tree after file-link anchors rewrite the DOM, because a
+    // rewritten path splits the Text nodes react-markdown owns.
     React.useEffect(() => {
+        if (streaming) return;
         const container = containerRef.current;
         if (!container || !platform || !onFileOpen) return;
         setFileLinkTransport((paths, basePath) => platform.resolveFileLinks([...paths], basePath));
@@ -311,9 +320,9 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
             ...(fileBasePath ? { basePath: fileBasePath } : {}),
             onOpen: resolution => onFileOpen(resolution.path, resolution)
         });
-    }, [fileBasePath, onFileOpen, platform, source]);
+    }, [fileBasePath, onFileOpen, platform, renderedSource, streaming]);
 
-    return <div key={source} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
+    return <div key={streaming ? 'streaming' : renderedSource} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
         {content}
     </div>;
 }

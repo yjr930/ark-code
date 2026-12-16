@@ -39,6 +39,37 @@ const COLLAPSED_WIDTH_PROPERTY = '--arkcode-left-panel-collapsed-width';
 
 const WORKSPACE_RAIL_WIDTH = 48;
 
+/** Local storage key of the width of the Editor left panel. */
+const EDITOR_LEFT_PANEL_WIDTH_KEY = 'arkcode.editorLeftPanelWidth';
+
+/** Default width of the Editor left panel in pixels. */
+const DEFAULT_LEFT_PANEL_WIDTH = 320;
+
+/** Smallest width of the Editor left panel in pixels. */
+const MIN_LEFT_PANEL_WIDTH = 160;
+
+/** Largest width of the Editor left panel in pixels. */
+const MAX_LEFT_PANEL_WIDTH = 1200;
+
+/** Width in pixels that the Editor main area keeps next to the left panel. */
+const MAIN_AREA_MIN_WIDTH = 200;
+
+/** Delay in milliseconds before a resized left panel writes its width to local storage. */
+const LEFT_PANEL_WIDTH_PERSIST_DELAY = 250;
+
+/** Reads the stored width of the Editor left panel, falling back to the default width. */
+function readEditorLeftPanelWidth(): number {
+    try {
+        const saved = Number(localStorage.getItem(EDITOR_LEFT_PANEL_WIDTH_KEY));
+        if (Number.isFinite(saved) && saved >= MIN_LEFT_PANEL_WIDTH && saved <= MAX_LEFT_PANEL_WIDTH) {
+            return Math.round(saved);
+        }
+    } catch (error) {
+        console.warn('Could not read the Editor left panel width.', error);
+    }
+    return DEFAULT_LEFT_PANEL_WIDTH;
+}
+
 /** Id of the horizontal band below the title row that holds the workspace rail and the body column. */
 const BODY_BAND_ID = 'arkcode-body-band';
 
@@ -88,9 +119,14 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected removingViewParts = false;
     /** Guards the default left views against a second call while an earlier one is still docking. */
     protected ensuringDefaultLeftViews = false;
+    /** Width of the Editor left panel, kept while another app hides the side areas. */
+    protected editorLeftPanelWidth = readEditorLeftPanelWidth();
+    /** Pending timer that writes the resized left panel width to local storage. */
+    protected editorLeftPanelWidthTimer: number | undefined;
 
     @postConstruct()
     protected override init(): void {
+        this.editorLeftPanelWidth = readEditorLeftPanelWidth();
         this.appBar = this.appBarFactory();
         this.workspaceRail.id = 'arkcode-workspace-rail';
         this.titleRow = new Panel();
@@ -103,6 +139,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.hideAccountsMenu();
         this.watchTopPanelForWindowControls();
         this.watchTitleRowHeight();
+        this.watchEditorLeftPanelWidth();
         // The app host sits in the body column and the shell does not track it on its own. Without this call the
         // previously tracked widget stays current, so the command handlers of that widget (for example paste on the
         // Explorer) consume key strokes meant for the app content.
@@ -397,7 +434,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */
     refreshEditorLayout(): void {
         this.applyEditorLayout();
-        void this.ensureDefaultLeftViews();
+        void this.ensureDefaultLeftViews().finally(() => window.requestAnimationFrame(() => this.restoreLeftPanelWidth()));
     }
 
     /**
@@ -489,10 +526,15 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
      */
     protected restoreLeftPanelWidth(): void {
         const handler = this.leftPanelHandler;
-        const width = handler.state.lastPanelSize;
-        if (!width || !handler.tabBar.currentTitle || handler.container.isHidden) {
+        let width = handler.state.lastPanelSize || this.editorLeftPanelWidth || DEFAULT_LEFT_PANEL_WIDTH;
+        if (!handler.tabBar.currentTitle || handler.container.isHidden) {
             return;
         }
+        const parent = handler.container.node.parentElement;
+        if (parent && parent.clientWidth > 0) {
+            width = Math.max(MIN_LEFT_PANEL_WIDTH, Math.min(width, parent.clientWidth - MAIN_AREA_MIN_WIDTH));
+        }
+        handler.state.lastPanelSize = width;
         if (handler.container.node.clientWidth >= width) {
             return;
         }
@@ -533,6 +575,59 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         });
         observer.observe(this.titleRow.node);
         this.titleRow.disposed.connect(() => observer.disconnect());
+    }
+
+    /**
+     * Records the width of the expanded Editor left panel while the shell app is visible.
+     *
+     * The side areas are hidden while Agent or Terminal covers them, so the width of the hidden container is zero.
+     * Only a visible, expanded panel changes the stored width. The write is debounced because a drag fires a resize
+     * entry for every pixel.
+     */
+    protected watchEditorLeftPanelWidth(): void {
+        const container = this.leftPanelHandler.container;
+        const observer = new ResizeObserver(() => {
+            const width = container.node.clientWidth;
+            const shellApp = !!this.panelForSideAreas && !this.panelForSideAreas.isHidden && this.appHostWidget.isHidden;
+            if (!shellApp || !this.leftPanelHandler.tabBar.currentTitle || width < MIN_LEFT_PANEL_WIDTH) {
+                return;
+            }
+            this.editorLeftPanelWidth = Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, Math.round(width)));
+            this.scheduleEditorLeftPanelWidthPersist();
+        });
+        observer.observe(container.node);
+        container.disposed.connect(() => {
+            observer.disconnect();
+            if (this.editorLeftPanelWidthTimer !== undefined) {
+                window.clearTimeout(this.editorLeftPanelWidthTimer);
+                this.editorLeftPanelWidthTimer = undefined;
+            }
+        });
+    }
+
+    /** Restarts the debounce timer of the local storage write of the left panel width. */
+    protected scheduleEditorLeftPanelWidthPersist(): void {
+        if (this.editorLeftPanelWidthTimer !== undefined) {
+            window.clearTimeout(this.editorLeftPanelWidthTimer);
+        }
+        this.editorLeftPanelWidthTimer = window.setTimeout(() => {
+            this.editorLeftPanelWidthTimer = undefined;
+            this.persistEditorLeftPanelWidth(this.editorLeftPanelWidth);
+        }, LEFT_PANEL_WIDTH_PERSIST_DELAY);
+    }
+
+    /** Stores the clamped width of the Editor left panel in local storage. */
+    protected persistEditorLeftPanelWidth(width: number): void {
+        if (!Number.isFinite(width) || width < MIN_LEFT_PANEL_WIDTH) {
+            return;
+        }
+        const clamped = Math.round(Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, width)));
+        this.editorLeftPanelWidth = clamped;
+        try {
+            localStorage.setItem(EDITOR_LEFT_PANEL_WIDTH_KEY, String(clamped));
+        } catch (error) {
+            console.warn('Could not save the Editor left panel width.', error);
+        }
     }
 
     getTitleRow(): Panel {
@@ -585,9 +680,14 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     /**
      * The app host is tracked and activatable, so the shell would persist it as the active widget. The next start
      * restores that id before the app bar selects a full-area app, so the app host id is dropped from the layout data.
+     * The width of the Editor left panel is written as well, because the side panel handler reports no width while
+     * another app hides the side areas.
      */
     getLayoutData(): ApplicationShell.LayoutData {
         const data = super.getLayoutData();
+        if (data.leftPanel && (!data.leftPanel.size || this.panelForSideAreas?.isHidden)) {
+            data.leftPanel.size = this.editorLeftPanelWidth;
+        }
         if (data.activeWidgetId === AppHostWidget.ID) {
             data.activeWidgetId = undefined;
         }

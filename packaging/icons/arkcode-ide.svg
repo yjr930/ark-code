@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="tile-shadow" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="14"/>
+    </filter>
+  </defs>
+  <rect x="100" y="112" width="824" height="824" rx="185" fill="#000000" fill-opacity="0.16" filter="url(#tile-shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#FFFFFF"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#DDE1E8" stroke-opacity="0.55" stroke-width="1"/>
+  <path fill="#2673DD" d="M 68.6 15.49 L 144.36 15.51 A 16.59 16.59 0 0 1 158.58 23.55 L 196.12 86.03 A 3.93 3.93 0 0 1 192.76 91.99 L 148.44 92.16 L 127.98 58.47 L 87.42 58.15 L 65.22 21.49 A 3.95 3.95 0 0 1 68.6 15.49 Z M 52.86 28.62 L 77.02 65.96 L 57.76 100 L 76.76 134.04 L 52.87 171.36 A 3.89 3.89 0 0 1 46.25 171.24 L 8.79 107.81 A 15.37 15.37 0 0 1 8.79 92.19 L 46.25 28.76 A 3.89 3.89 0 0 1 52.86 28.62 Z M 107.67 107.83 L 134.42 107.83 L 119.17 130.83 L 92.18 130.83 L 107.67 107.83 Z M 148.44 107.84 L 192.87 108.01 A 3.87 3.87 0 0 1 196.17 113.87 L 158.58 176.44 A 16.63 16.63 0 0 1 144.33 184.5 L 68.6 184.5 A 3.95 3.95 0 0 1 65.22 178.51 L 87.42 141.85 L 127.98 141.53 L 148.44 107.84 Z" transform="translate(220.95882656228628 225.80426570704043) scale(2.8620432042257224)"/>
+</svg>

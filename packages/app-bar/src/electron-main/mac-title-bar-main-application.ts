@@ -1,8 +1,8 @@
-import { ElectronMainApplication } from '@theia/core/lib/electron-main/electron-main-application';
 import { TheiaBrowserWindowOptions } from '@theia/core/lib/electron-main/theia-electron-window';
 import { injectable } from '@theia/core/shared/inversify';
 import { BrowserWindow } from '@theia/electron/shared/electron';
 import type { WebContents } from '@theia/electron/shared/electron';
+import { ArkMainApplication } from './ark-main-application';
 import { WorkspaceElectronWindow } from './workspace-electron-window';
 
 /** Actions the macOS dock menu uses to open workspaces and windows in the running application. */
@@ -26,7 +26,7 @@ const TRAFFIC_LIGHT_SIZE = 12;
  * to the top edge, and the app bar takes the place of the title bar as on Windows.
  */
 @injectable()
-export class MacTitleBarMainApplication extends ElectronMainApplication implements DockMenuApplication {
+export class MacTitleBarMainApplication extends ArkMainApplication implements DockMenuApplication {
     /**
      * Opens the workspace directory in the current window through the workspace pages flow.
      * Restores, shows and focuses the window when it still exists, and opens a new window of this process

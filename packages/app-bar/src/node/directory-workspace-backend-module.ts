@@ -1,6 +1,7 @@
+import { ConnectionHandler, RpcConnectionHandler } from '@theia/core';
 import { FileUri } from '@theia/core/lib/common/file-uri';
 import URI from '@theia/core/lib/common/uri';
-import { ContainerModule, injectable } from '@theia/core/shared/inversify';
+import { ContainerModule, inject, injectable, interfaces } from '@theia/core/shared/inversify';
 import type { Arguments } from '@theia/core/shared/yargs';
 import {
     DefaultWorkspaceServer, FileWorkspaceHandlerContribution, WorkspaceCliContribution
@@ -8,6 +9,8 @@ import {
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { bindDirectoryWorkspacePolicy } from '../common/directory-workspace-policy';
+import { ideUpdateServicePath } from '../common/ide-update-api';
+import { IdeUpdateBackendService } from './ide-update-backend-service';
 
 async function isDirectory(path: string): Promise<boolean> {
     return (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
@@ -70,9 +73,20 @@ class DirectoryWorkspaceServer extends DefaultWorkspaceServer {
     }
 }
 
-export default new ContainerModule((_bind, _unbind, _isBound, rebind) => {
+/** RPC connection handler of the IDE update service. */
+@injectable()
+class IdeUpdateConnectionHandler extends RpcConnectionHandler<Record<string, never>> {
+    constructor(@inject(IdeUpdateBackendService) service: IdeUpdateBackendService) {
+        super(ideUpdateServicePath, () => service);
+    }
+}
+
+export default new ContainerModule((bind: interfaces.Bind, _unbind, _isBound, rebind) => {
     bindDirectoryWorkspacePolicy(rebind);
     rebind(WorkspaceCliContribution).to(DirectoryWorkspaceCliContribution).inSingletonScope();
     rebind(FileWorkspaceHandlerContribution).to(DirectoryWorkspaceHandler).inSingletonScope();
     rebind(DefaultWorkspaceServer).to(DirectoryWorkspaceServer).inSingletonScope();
+
+    bind(IdeUpdateBackendService).toSelf().inSingletonScope();
+    bind(ConnectionHandler).to(IdeUpdateConnectionHandler).inSingletonScope();
 });

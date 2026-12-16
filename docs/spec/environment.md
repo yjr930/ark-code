@@ -22,9 +22,9 @@
 - 原生模块工具：Xcode Command Line Tools，Python 3.14
 - Node.js：v24.23.0（Homebrew `node@24`，keg-only，使用前把 `/opt/homebrew/opt/node@24/bin` 放到 PATH 前面）
 - npm：11.x（随 node@24）
-- 工作区布局：`<workspace>/app` 是本仓库，开发启动器在 `<workspace>/versions` 与 `<workspace>/data` 中保存版本快照与数据
+- 工作区布局：`<workspace>/app` 是本仓库，开发启动器的快照与状态保存在 `<workspace>/release`，临时工作保存在 `<workspace>/.onetime`，发版凭据保存在 `<ARKCODE_HOME>/credentials/github-token`
 - 原生模块：`theia rebuild:electron` 编译 `drivelist`、`keytar`、`native-keymap`；`node-pty` 使用自带的 `prebuilds/darwin-arm64`
-- 用户启动脚本：把 `scripts/arkcode-dev/macos/*.command` 复制到工作区根目录，在 Finder 中双击运行
+- IDE 启动入口：已安装 IDE 使用 `<home>/Applications/Ark Code.app`，开发实例使用 `scripts/arkcode-dev/arkcode.mjs` 启动
 
 安装依赖时注意：
 

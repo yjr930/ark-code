@@ -1,6 +1,6 @@
 # macOS 支持
 
-状态：开发版可在 macOS 上构建、运行和使用开发启动器；安装包（签名、公证、dmg）暂不处理
+状态：开发版可在 macOS 上构建、运行和使用开发启动器；安装脚本可在 macOS 上安装发行版并创建精简的应用 bundle；dmg、Developer ID 签名与公证仍待处理
 
 日期：2026-12-08
 
@@ -11,6 +11,7 @@
 - 代码不需要重写。Theia、Electron、pi 都是跨平台的，业务代码中的平台判断原本就覆盖了 macOS。
 - macOS 需要的改动集中在 Electron 外壳（标题栏、快捷键）与开发启动器，两个平台共用同一套代码。
 - 后续功能只写一遍；只有改到平台相关的位置时，才需要在两个平台分别验证。
+- 发行归档的安装与 IDE 更新已经支持 macOS：安装脚本在 `<home>/Applications/Ark Code.app` 创建精简的启动 bundle，`arkcode update ide` 与 Ark Code 的 About 对话框在安装目录内完成 IDE 的更新与回滚。dmg、Developer ID 签名与公证仍待处理。
 
 ## 1. 已完成的适配
 
@@ -23,6 +24,8 @@
 | 终端自定义 shell 占位符 | 只显示 Windows 路径示例 | 按主机平台显示 | `terminal-settings.tsx` |
 | 终端无法启动 | node-pty 1.1.0 的 npm 包把 `prebuilds/darwin-*/spawn-helper` 发布成 0644，`pty.spawn` 在 macOS 上抛 `posix_spawnp failed.`，Terminal 应用新建终端直接失败 | 服务启动时给解析到的 `spawn-helper` 补执行位（失败只记日志），`pty.spawn` 失败返回可读错误；`npm ci` 的 postinstall 修复所有 node-pty 副本；发布检查拒绝缺少执行位的归档 | `packages/agent-service/src/node-pty-spawn-helper.ts`、`packages/agent-service/src/terminal.ts`、`scripts/fix-node-pty-permissions.mjs`、`scripts/check-release.mjs` |
 | 开发启动器 | 依赖 `cmd.exe`、`taskkill`、PowerShell、`.cmd` 用户脚本 | 非 Windows 平台使用 POSIX 构建脚本；先收集进程树再结束（Theia backend 以 detached 方式运行在独立进程组）；macOS 用 `open -a` 激活窗口；提供 `.command` 用户脚本模板 | `scripts/arkcode-dev/arkcode.mjs`、`scripts/arkcode-dev/macos` |
+| 安装与启动入口 | 安装器缺少 macOS 用户级启动入口，用户需要在终端手工运行 `arkcode-ide` | 安装包含 IDE 的归档时，安装器在 `<home>/Applications/Ark Code.app` 创建精简应用 bundle；bundle 的 shell 启动脚本优先使用 `ARKCODE_NODE`，随后是 Homebrew `node@24` 的路径与 `PATH` 上的 `node`，再调用 `<prefix>/bin/arkcode-ide.mjs launch`；安装器对 bundle 做 ad-hoc 签名并校验；`launch` 恢复最近工作区、忽略 `-psn_*` 参数、把运行中的 IDE 记录到 `<prefix>/run/ide.json`，并用 `open -a` 激活已运行的实例 | `install.mjs`、`bin/arkcode-ide.mjs` |
+| IDE 更新与回滚 | 安装方式下没有 IDE 更新入口 | 安装目录内由 `arkcode update ide`、`rollback ide` 与 `arkcode __switch --job` 完成，入口位于 Ark 菜单的 About Ark Code 对话框；`__switch` 停止记录的旧 IDE 进程、沿用同一工作区启动目标版本，新进程存活 3 秒后提交注册表，否则启动回滚版本 | `bin/arkcode.mjs`、`packages/app-bar/src/node/ide-update-backend-service.ts`、`packages/app-bar/src/browser/ark-about-dialog.ts` |
 
 不需要改动的部分：
 
@@ -61,5 +64,7 @@
 
 - 已决定：Editor 下方的页面内菜单栏在 macOS 上保留，与 Windows 保持一致，不隐藏；macOS 系统菜单栏继续提供 Quit 与 Edit 等系统角色。
 - 已知问题（两个平台都有，Windows 影响更大）：Agents 终端获得焦点时，Theia 的其他 `ctrlcmd` 快捷键（如 `Ctrl+A`、`Ctrl+X`、`Ctrl+Z`）仍会被 Theia 拦截。Windows 上这些按键到不了 shell；macOS 上对应的是 `Cmd` 组合键，shell 的 `Ctrl` 组合键不受影响。
-- 安装包：electron-builder 或 electron-forge 打包、arm64/x64 构建、签名、公证、entitlements。
+- 安装包现状：发行归档由安装脚本安装，macOS 上创建精简的 `<home>/Applications/Ark Code.app` 启动 bundle 并做 ad-hoc 签名，Windows 上创建开始菜单快捷方式；IDE 的更新与回滚已在安装目录内实现，入口是 Ark 菜单的 About Ark Code 对话框。
+- 安装包待办：dmg（macOS）与 NSIS 安装器（Windows）、arm64/x64 分发构建、Developer ID 签名、公证与 entitlements。
+- 验证待办：Windows 主机上的安装脚本、启动入口与 IDE 更新流程验证；macOS 上带签名与公证的分发验证。
 - CI：GitHub Actions 同时运行 `windows-latest` 与 `macos-14` 的构建。

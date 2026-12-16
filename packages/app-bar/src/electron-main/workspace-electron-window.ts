@@ -9,7 +9,9 @@ import { createDisposableListener } from '@theia/core/lib/electron-main/event-ut
 import { TheiaElectronWindow } from '@theia/core/lib/electron-main/theia-electron-window';
 import { injectable } from '@theia/core/shared/inversify';
 import { BrowserWindow, WebContents, WebContentsView } from '@theia/electron/shared/electron';
+import { statSync } from 'node:fs';
 import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
+import { readWindowSession, writeWindowSession } from './workspace-session-store';
 
 const foreground = new WeakMap<BrowserWindow, WebContents>();
 const afterPaint = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
@@ -59,6 +61,8 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
     private active: Page;
     private starting?: StartingPage;
     private operation?: Promise<boolean>;
+    private restoredSession = false;
+    private sessionRestorePending = false;
 
     protected override trackApplicationState(): void {
         this.active = this.register(this.window.webContents);
@@ -156,7 +160,24 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
             page.joinedAt = url;
             this.updateState(page);
             if (!starting) {
+                // The base page of a cold start carries the last active workspace as its directory key.
+                const restore = !this.restoredSession && key !== undefined && page.wc === this.window.webContents
+                    && !page.view && this.pages.size === 1;
+                if (restore) {
+                    this.restoredSession = true;
+                    this.sessionRestorePending = true;
+                }
                 this.publish();
+                if (restore) {
+                    setImmediate(() => {
+                        void this.run('reload', () => this.restoreSession(page)).finally(() => {
+                            this.sessionRestorePending = false;
+                            if (!this.window.isDestroyed()) {
+                                this.persistSession();
+                            }
+                        });
+                    });
+                }
             }
             return this.directories(page);
         }
@@ -230,6 +251,97 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
                     directories, active: page === this.active, ...(refreshIcons && { refreshIcons })
                 } satisfies WorkspaceUpdate);
             }
+        }
+        this.persistSession();
+    }
+
+    private persistSession(): void {
+        if (this.sessionRestorePending) {
+            return;
+        }
+        const directories = this.directories();
+        if (directories.length === 0) {
+            return;
+        }
+        writeWindowSession({ directories, active: this.active?.directory });
+    }
+
+    /**
+     * Restores the background pages of the last window session after the base page joined its workspace.
+     *
+     * Returns false when no stored session applies to the base page directory.
+     */
+    private async restoreSession(initialPage: Page): Promise<boolean> {
+        const session = readWindowSession();
+        if (!session || !initialPage.directory || !session.directories.includes(initialPage.directory)) {
+            return false;
+        }
+        const baseUrl = this.frontend(initialPage.wc.getURL());
+        if (!baseUrl) {
+            return false;
+        }
+        for (const key of session.directories) {
+            if (key === initialPage.directory || this.find(key)) {
+                continue;
+            }
+            const path = directoryPath(key);
+            if (!path || !this.isDirectory(path)) {
+                continue;
+            }
+            if (this.window.isDestroyed()) {
+                return false;
+            }
+            const page = await this.startPage(new URL(baseUrl.href), path, key);
+            if (!page) {
+                continue;
+            }
+            if (this.window.isDestroyed()) {
+                return false;
+            }
+        }
+        const byDirectory = new Map<string, Page>();
+        for (const page of this.pages) {
+            if (page.directory && page.joinedAt) {
+                byDirectory.set(page.directory, page);
+            }
+        }
+        const placed = new Set<Page>();
+        const ordered: Page[] = [];
+        for (const entry of session.directories) {
+            const page = byDirectory.get(entry);
+            if (page && !placed.has(page)) {
+                placed.add(page);
+                ordered.push(page);
+            }
+        }
+        for (const page of this.pages) {
+            if (!placed.has(page)) {
+                ordered.push(page);
+            }
+        }
+        this.pages.clear();
+        for (const page of ordered) {
+            this.pages.add(page);
+        }
+        if (this.window.isDestroyed()) {
+            return false;
+        }
+        const target = this.pages.has(initialPage) ? initialPage : [...this.pages].find(page => page.joinedAt);
+        if (!target) {
+            return false;
+        }
+        if (target !== this.active) {
+            this.activate(target);
+        }
+        this.publish();
+        return true;
+    }
+
+    private isDirectory(path: string): boolean {
+        try {
+            return statSync(path).isDirectory();
+        } catch {
+            return false;
         }
     }
 

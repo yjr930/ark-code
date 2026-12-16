@@ -64,13 +64,14 @@ function ThinkingBlock(props: {
     onFileOpen: (path: string) => void;
     fileBasePath?: string;
     onSessionLink: (link: ParsedSessionLink) => void;
+    streaming: boolean;
 }): React.ReactElement {
     const opened = useHasOpened(props.open);
     return <details open={props.open} className="arkcode-agents-thinking arkcode-agents-text-block" onToggle={event => {
         if (event.currentTarget.open !== props.open) props.onDisclosureChange(props.stateKey, event.currentTarget.open);
     }}>
         <summary>Reasoning</summary>
-        {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} />}
+        {opened && <Markdown source={props.source} className="arkcode-agents-message-markdown arkcode-agents-thinking-markdown" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} streaming={props.streaming} />}
     </details>;
 }
 
@@ -289,13 +290,14 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             if (block.type === 'image' && block.data && block.mimeType) imageNumbers.set(index, ++imageNumber);
         });
     }
+    const streaming = message.role === 'assistant' && (!message.stopReason || message.stopReason === 'pending');
     const assistantError = message.role === 'assistant' && message.stopReason === 'error' ? message.errorMessage || 'Unknown response error' : undefined;
     const credentialError = Boolean(assistantError && /invalid_grant|oauth|refresh token|refresh failed|unauthorized|authentication|credentials?|401/i.test(assistantError));
 
     const renderBlock = (block: ContentBlock, index: number) => {
         if (block.type === 'text') {
             return block.text?.trim()
-                ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} key={index} />
+                ? <Markdown source={block.text} className="arkcode-agents-message-markdown arkcode-agents-text-block" fileBasePath={props.fileBasePath} onImageOpen={props.onImageOpen} onFileOpen={props.onFileOpen} onSessionLink={props.onSessionLink} streaming={streaming} key={index} />
                 : null;
         }
         if (block.type === 'image' && block.data && block.mimeType) {
@@ -319,6 +321,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 onFileOpen={props.onFileOpen}
                 fileBasePath={props.fileBasePath}
                 onSessionLink={props.onSessionLink}
+                streaming={streaming}
             />;
         }
         if (block.type === 'toolCall') {

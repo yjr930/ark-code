@@ -1,5 +1,7 @@
 import { Command, CommandContribution, CommandRegistry } from '@theia/core';
 import { OpenerService } from '@theia/core/lib/browser';
+import { CommonCommands } from '@theia/core/lib/browser/common-commands';
+import { CommonMenus } from '@theia/core/lib/browser/common-menus';
 import { HttpOpenHandlerOptions } from '@theia/core/lib/browser/http-open-handler';
 import { open as openUri } from '@theia/core/lib/browser/opener-service';
 import { quickCommand } from '@theia/core/lib/browser/quick-input/quick-command-service';
@@ -10,6 +12,7 @@ import { MAIN_MENU_BAR, MANAGE_MENU, MenuAction, MenuModelRegistry, MenuPath } f
 import { getThemeMode, ThemeMode } from '@theia/core/lib/common/theme';
 import URI from '@theia/core/lib/common/uri';
 import { inject, injectable } from '@theia/core/shared/inversify';
+import { IdeUpdateService, IdeUpdateServiceToken } from '../common/ide-update-api';
 import { ARK_OPEN_WORKSPACE_ID, ARK_RECENT_WORKSPACE_ID } from '../common/workbench-mode';
 import { ArkAboutDialog } from './ark-about-dialog';
 import { REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
@@ -99,13 +102,24 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
     @inject(OpenerService)
     protected readonly openerService: OpenerService;
 
+    @inject(IdeUpdateServiceToken)
+    protected readonly ideUpdateService: IdeUpdateService;
+
+    @inject(CommandRegistry)
+    protected readonly commands: CommandRegistry;
+
     registerTitleBarMenus(registry: TitleBarMenuRegistry): void {
-        // Theia has registered its menus before TitleBarMenuRegistry.onStart. Remove only the Editor entries,
-        // keeping the same command handlers and keybindings available to the Ark menu and the palette.
+        // Theia has registered its commands and menus before TitleBarMenuRegistry.onStart. Remove only the Editor
+        // entries, keeping the same command handlers and keybindings available to the Ark menu and the palette.
         this.menus.unregisterMenuAction(quickCommand.id, MANAGE_MENU);
         for (const id of [REMOTE_CONNECT_COMMAND.id, 'remote.ssh.connect', 'remote.ssh.connectCurrentWindow', 'remote.ssh.connectToConfigHost']) {
             this.menus.unregisterMenuAction(id, MAIN_MENU_BAR);
         }
+        // Ark > About Ark Code is the single about entry. Drop Theia's Help entry and its core.about command so
+        // the stock theia-aboutDialog stays unreachable from every menu and from the command palette.
+        this.menus.unregisterMenuAction(CommonCommands.ABOUT_COMMAND.id, CommonMenus.HELP);
+        this.menus.unregisterMenuAction(CommonCommands.ABOUT_COMMAND.id, MAIN_MENU_BAR);
+        this.commands.unregisterCommand(CommonCommands.ABOUT_COMMAND.id);
         registry.registerGlobalMenu(ARK_MENU_ID, ARK_MENU_LABEL, { order: '0_ark' });
         for (const entry of ARK_MENU_ITEMS) {
             this.menus.unregisterMenuAction(entry.item.commandId, MAIN_MENU_BAR);
@@ -132,7 +146,9 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
             title: `About ${info?.name?.trim() || FALLBACK_APPLICATION_NAME}`,
             applicationName: info?.name?.trim() || FALLBACK_APPLICATION_NAME,
             version: info?.version?.trim() ?? '',
-            openRepository: () => void this.openExternal(ARK_REPOSITORY_URL)
+            openRepository: () => void this.openExternal(ARK_REPOSITORY_URL),
+            ideUpdateService: this.ideUpdateService,
+            maxWidth: 600
         });
         await dialog.open();
     }

@@ -6,6 +6,7 @@ import { MacTitleBarMainApplication } from './mac-title-bar-main-application';
 import { NavigationCommandMainContribution } from './navigation-command-main-contribution';
 import { RecentWorkspacesDockMenu } from './recent-workspaces-dock-menu';
 import { WindowsJumpListContribution } from './windows-jump-list';
+import { WindowsMainApplication } from './windows-main-application';
 import { WorkspaceElectronWindow } from './workspace-electron-window';
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
@@ -22,6 +23,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
         bind(ElectronMainApplicationContribution).toService(RecentWorkspacesDockMenu);
     }
     if (process.platform === 'win32') {
+        bind(WindowsMainApplication).toSelf().inSingletonScope();
+        rebind(ElectronMainApplication).toService(WindowsMainApplication);
         bind(WindowsJumpListContribution).toSelf().inSingletonScope();
         bind(ElectronMainApplicationContribution).toService(WindowsJumpListContribution);
     }

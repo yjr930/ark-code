@@ -36,6 +36,20 @@ export { AppBarService } from './app-bar-service';
 export { NavigationHistoryContribution } from './navigation-history-contribution';
 export { AppHostWidget } from './app-host-widget';
 export { ArkAboutDialog, ArkAboutDialogProps, ARK_ABOUT_DIALOG_CLASS } from './ark-about-dialog';
+export { IdeUpdateServiceToken, ideUpdateServicePath } from '../common/ide-update-api';
+export type {
+    IdeCancelResult,
+    IdeCandidate,
+    IdeComponentSummary,
+    IdeRestartResult,
+    IdeUpdateCheckRequest,
+    IdeUpdateCheckResult,
+    IdeUpdateJob,
+    IdeUpdateJobResult,
+    IdeUpdateService,
+    IdeUpdateStartRequest,
+    IdeUpdateState
+} from '../common/ide-update-api';
 export {
     ARK_ABOUT_COMMAND,
     ARK_DOCUMENTATION_URL,
