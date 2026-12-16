@@ -691,7 +691,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const changeDisclosure = useCallback<DisclosureChange>((key, open) => setDisclosures((current) => current[key] === open ? current : { ...current, [key]: open }), []);
   const changeQuestionDraft = useCallback((toolCallId: string, next: QuestionDraftByIndex) => {
     setQuestionDrafts((current) => {
-      const hasContent = Object.values(next).some((draft) => draft.selected.length > 0 || draft.custom.trim() !== "");
+      const hasContent = Object.values(next).some((draft) => draft.selected.length > 0 || draft.custom !== "");
       if (!hasContent) { if (!(toolCallId in current)) return current; const copy = { ...current }; delete copy[toolCallId]; return copy; }
       return { ...current, [toolCallId]: next };
     });

@@ -32,6 +32,20 @@ const STEPS = [
     { id: 'switching', label: 'Restart', phases: ['switching', 'health-check'] }
 ] as const;
 const PHASE_ORDER = ['resolving', 'downloading', 'verifying', 'staging', 'validating', 'switching', 'health-check', 'committed', 'ready'];
+const PHASE_LABELS: Record<string, string> = {
+    resolving: 'Checking release',
+    downloading: 'Downloading',
+    verifying: 'Verifying',
+    staging: 'Installing files',
+    validating: 'Validating files',
+    switching: 'Restarting',
+    'health-check': 'Checking startup',
+    ready: 'Waiting for restart',
+    done: 'Done',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    'rolled-back': 'Rolled back'
+};
 
 type StepState = 'pending' | 'active' | 'done' | 'failed';
 type BusyAction = 'check' | 'update' | 'rollback' | 'cancel' | 'restart';
@@ -128,6 +142,20 @@ function buildSteps(job: IdeUpdateJob): StepRow[] {
 
 function formatMegabytes(bytes: number): string {
     return `${(bytes / MEGABYTE).toFixed(1)} MB`;
+}
+
+function formatPhase(phase: string): string {
+    return PHASE_LABELS[phase] ?? phase;
+}
+
+function formatDuration(milliseconds: number): string {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+    if (totalSeconds < 60) {
+        return `${totalSeconds}s`;
+    }
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}m ${seconds}s`;
 }
 
 function isActiveJob(job: IdeUpdateJob): boolean {
@@ -698,25 +726,40 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         const job = this.job;
         if (!job) {
             node.replaceChildren();
+            node.classList.remove('active');
             this.setVisible(node, false);
             return;
         }
         this.setVisible(node, true);
         node.replaceChildren();
+        const active = isActiveJob(job);
+        node.classList.toggle('active', active);
         const head = document.createElement('div');
         head.classList.add('arkcode-about-job-head');
         const title = document.createElement('strong');
         title.textContent = `${job.action === 'rollback' ? 'Roll back' : 'Update'} · ${job.status}`;
         head.append(title);
         if (job.phase) {
-            head.append(this.createNote(`Phase: ${job.phase}`));
+            head.append(this.createNote(`Phase: ${formatPhase(job.phase)}`));
         }
         if (job.targetVersion) {
             head.append(this.createNote(`Target: ${job.targetVersion}`));
         }
+        const startedAt = job.startedAt ? Date.parse(job.startedAt) : Number.NaN;
+        if (Number.isFinite(startedAt)) {
+            const finishedAt = job.finishedAt ? Date.parse(job.finishedAt) : Number.NaN;
+            const end = Number.isFinite(finishedAt) ? finishedAt : Date.now();
+            head.append(this.createNote(`${active ? 'Elapsed' : 'Duration'} ${formatDuration(end - startedAt)}`));
+        }
         node.append(head);
         if (job.message) {
             node.append(this.createNote(job.message));
+        }
+        if (active && job.logPath) {
+            const logHint = this.createNote(`Log: ${job.logPath}`);
+            logHint.classList.add('arkcode-about-log');
+            logHint.title = job.logPath;
+            node.append(logHint);
         }
         const progress = job.progress;
         const received = progress?.receivedBytes ?? 0;

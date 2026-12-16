@@ -359,6 +359,32 @@ IDE 的等待事务通过 `arkcode __switch --job <jobId>` 或 About 对话框�
 安装方式使用该更新源时，先将 `ARKCODE_RELEASE_FEED` 设为该目录的绝对路径，再执行 `arkcode update service --to <version> --allow-prerelease` 或 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`。
 开发与发布流程见 [项目管理规范](../standard/README.md)。
 
+## 保留与清理
+
+安装目录会保存发行目录、本地更新源、更新任务记录、更新日志与临时文件。更新与回滚不会自动删除这些内容，安装目录会随着更新持续增长。`arkcode prune` 按固定规则清理安装目录，`arkcode update`、`arkcode rollback` 与 `arkcode __switch` 在任务成功结束后也会自动执行同一套清理。
+
+清理保护由 `<prefix>/components.json` 引用的全部路径，包括每个组件的 `current` 与 `previous` 路径，以及 `pending` 事务的 `targetPath`、`rollbackPath`、`previousPath` 与 `pending.webPayload` 的 `targetPath` 和 `rollbackPath`。当前版本、上一版本与等待提交的目标版本目录不会被删除，回滚与切换所需的发行目录因此始终保留。
+
+`releases/agent-service`、`releases/agents-web` 与 `releases/ide` 下只删除名称符合 SemVer 且未被保护的版本目录。名称不符合 SemVer 的目录与普通文件保持原样，符号链接条目会被跳过。清理不会删除 `<prefix>/releases/<componentDir>`、`<prefix>/feed/<component>`、`<prefix>/run/jobs`、`<prefix>/logs` 与 `<prefix>/.tmp` 之外的任何路径。
+
+`feed/index.json` 按组件清理版本数组与 `<prefix>/feed/<component>/<version>` 目录。每个组件保留一个严格高于当前版本的最高版本作为更新候选，并保留该组件在 `pending` 事务中的目标版本。当前版本尚未记录时保留最新的一个版本。其余版本条目从索引移除，对应版本目录也会删除，包括与当前版本相等的归档。索引中的其他顶层字段与其他组件数组保持原样，写入使用临时文件与原子重命名，所有组件数组为空时仍然保留 `index.json`。
+
+`run/jobs` 按文件修改时间保留最新的 20 个任务记录。`logs/update-<jobId>.log` 在对应任务记录不存在时删除。`logs/ide-launch.log` 大于 5 MB 时重命名为 `logs/ide-launch.log.1` 并替换已有的 `.1` 文件，当前文件在重命名后不存在。服务自身的日志不会被清理。`<prefix>/.tmp` 中超过 24 小时的条目与空目录会被删除，等待中的任务目录与包含锁文件的目录会被跳过。
+
+手动清理命令如下：
+
+```sh
+arkcode prune --dry-run
+arkcode prune
+arkcode prune --dry-run --prefix "$HOME/arkcode"
+```
+
+`arkcode prune --dry-run` 只打印计划删除的版本、任务数量、日志轮换与预计释放空间，并在每行输出前加 `DRY RUN` 标记，不会改动任何文件。不加 `--dry-run` 时执行实际清理并打印相同格式的摘要。`--json` 输出结构化的清理报告。未提供 `--prefix` 时使用注册表所在的已安装前缀，提供 `--prefix <path>` 时以指定目录作为安装前缀，目录或 `<prefix>/components.json` 不存在时命令以失败退出。
+
+自动清理在更新任务以 `succeeded`、`done`、`ready` 或 `rolled-back` 状态结束时执行，也在 `__switch` 成功处理服务或 IDE 切换后执行。自动清理出错时只向任务日志写入警告，更新任务本身的退出状态不受影响。
+
+提交 `pending` 事务时，如果目标发行目录包含 `bin/arkcode.mjs`、`bin/platform.mjs` 或 `bin/arkcode-ide.mjs`，安装器或更新器会把这些文件通过临时文件与原子重命名刷新到 `<prefix>/bin`。目标目录缺少某个文件时跳过对应的刷新，已安装引导命令的后续版本因此可以随应用内更新生效。
+
 ## IDE
 
 `arkcode-ide` 启动已安装的 IDE 发行版本，并提供组件命令的转发入口：

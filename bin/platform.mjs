@@ -2295,6 +2295,16 @@ export async function commitPending(prefix, { jobId = null } = {}) {
     }
     registry.pending = null;
     await writeComponents(prefix, registry);
+    for (const sourceDirectory of [pending.targetPath, pending.webPayload?.targetPath]) {
+        if (!sourceDirectory) {
+            continue;
+        }
+        try {
+            await refreshPrefixBootstrap(prefix, sourceDirectory);
+        } catch {
+            // A bootstrap refresh must not turn a committed release into a failed switch.
+        }
+    }
     return registry;
 }
 
@@ -2364,6 +2374,575 @@ export async function writeFailed(prefix, component, failure) {
     };
     await writeComponents(prefix, registry);
     return registry;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Installed prefix retention and pruning
+// ---------------------------------------------------------------------------------------------
+
+const BOOTSTRAP_CLI_FILES = Object.freeze(['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs']);
+const PRUNE_JOB_LIMIT = 20;
+const PRUNE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const IDE_LAUNCH_LOG_LIMIT_BYTES = 5 * 1024 * 1024;
+
+async function pruneLstat(path) {
+    try {
+        return await lstat(path);
+    } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+            return null;
+        }
+        throw error;
+    }
+}
+
+function isSemverName(name) {
+    try {
+        validateVersion(name);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function pruneEntryBytes(path, info) {
+    if (!info || info.isSymbolicLink()) {
+        return 0;
+    }
+    if (info.isFile()) {
+        return info.size;
+    }
+    if (!info.isDirectory()) {
+        return 0;
+    }
+    let total = 0;
+    let entries;
+    try {
+        entries = await readdir(path, { withFileTypes: true });
+    } catch {
+        return 0;
+    }
+    for (const entry of entries) {
+        const child = join(path, entry.name);
+        let childInfo;
+        try {
+            childInfo = await lstat(child);
+        } catch {
+            continue;
+        }
+        if (childInfo.isSymbolicLink()) {
+            continue;
+        }
+        if (childInfo.isDirectory()) {
+            total += await pruneEntryBytes(child, childInfo);
+        } else if (childInfo.isFile()) {
+            total += childInfo.size;
+        }
+    }
+    return total;
+}
+
+async function pruneLog(options, message) {
+    if (typeof options?.log !== 'function') {
+        return;
+    }
+    try {
+        await options.log(message);
+    } catch {
+        // Logging is best effort during pruning.
+    }
+}
+
+async function pruneRemoveEntry(baseRoot, target, { dryRun, report, collection, record, log }) {
+    const base = resolve(baseRoot);
+    const path = resolve(target);
+    if (!isPathInside(base, path)) {
+        throw new Error(`Refusing to prune ${path}: it is outside ${base}.`);
+    }
+    const info = await pruneLstat(path);
+    if (!info) {
+        return null;
+    }
+    if (info.isSymbolicLink()) {
+        report.skipped.push({ path, reason: 'symbolic link' });
+        return null;
+    }
+    const bytes = await pruneEntryBytes(path, info);
+    if (!dryRun) {
+        try {
+            await rm(path, { recursive: true, force: true });
+        } catch (error) {
+            const warning = `Cannot remove ${path}: ${error.message}`;
+            report.warnings.push(warning);
+            await pruneLog(log, `Prune warning: ${warning}`);
+            return null;
+        }
+    }
+    const entry = { ...record, path, bytes };
+    report[collection].push(entry);
+    report.freedBytes += bytes;
+    await pruneLog(log, `${dryRun ? 'Would remove' : 'Removed'} ${path} (${bytes} bytes).`);
+    return entry;
+}
+
+async function renameBootstrapFile(temporary, target) {
+    const deadline = Date.now() + 5000;
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            await rename(temporary, target);
+            return;
+        } catch (error) {
+            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() >= deadline) {
+                throw error;
+            }
+            await sleep(Math.min(attempt * 10, 100));
+        }
+    }
+}
+
+/**
+ * Copies the bootstrap CLI files from one committed release into <prefix>/bin with a temporary file
+ * and an atomic rename. Files missing from the release are skipped, and a symlinked destination
+ * directory is left untouched.
+ */
+export async function refreshPrefixBootstrap(prefix, sourceDirectory) {
+    const prefixRoot = resolve(requirePathText(prefix, 'refreshPrefixBootstrap prefix'));
+    const sourceRoot = resolve(requirePathText(sourceDirectory, 'refreshPrefixBootstrap sourceDirectory'));
+    if (!isPathInside(prefixRoot, sourceRoot) && prefixRoot !== sourceRoot) {
+        return [];
+    }
+    const sourceBin = join(sourceRoot, 'bin');
+    const targetBin = join(prefixRoot, 'bin');
+    const targetInfo = await pruneLstat(targetBin);
+    if (targetInfo && (targetInfo.isSymbolicLink() || !targetInfo.isDirectory())) {
+        return [];
+    }
+    const refreshed = [];
+    if (!targetInfo) {
+        await mkdir(targetBin, { recursive: true });
+    }
+    for (const name of BOOTSTRAP_CLI_FILES) {
+        const source = join(sourceBin, name);
+        let info;
+        try {
+            info = await lstat(source);
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                continue;
+            }
+            throw error;
+        }
+        if (info.isSymbolicLink() || !info.isFile()) {
+            continue;
+        }
+        const destination = join(targetBin, name);
+        const temporary = join(targetBin, `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+        try {
+            await copyFile(source, temporary);
+            try {
+                await chmod(temporary, info.mode & 0o777);
+            } catch {
+                // The copied script works with its default mode when chmod is unavailable.
+            }
+            await renameBootstrapFile(temporary, destination);
+            refreshed.push(destination);
+        } finally {
+            await rm(temporary, { force: true }).catch(() => {});
+        }
+    }
+    return refreshed;
+}
+
+function currentVersionForComponent(registry, component) {
+    const version = registry?.components?.[component]?.version;
+    if (typeof version !== 'string' || version.length === 0) {
+        return null;
+    }
+    try {
+        validateVersion(version);
+        return version;
+    } catch {
+        return null;
+    }
+}
+
+function retainedFeedVersions(versions, currentVersion, pendingVersions) {
+    const keep = new Set();
+    if (versions.length === 0) {
+        return keep;
+    }
+    if (currentVersion === null) {
+        const newest = versions.slice().sort(compareVersions).at(-1);
+        if (newest) {
+            keep.add(newest);
+        }
+    } else {
+        const newer = versions.filter(version => compareVersions(version, currentVersion) > 0).sort(compareVersions);
+        if (newer.length > 0) {
+            keep.add(newer[newer.length - 1]);
+        }
+    }
+    for (const version of pendingVersions) {
+        if (versions.includes(version)) {
+            keep.add(version);
+        }
+    }
+    return keep;
+}
+
+async function directoryIsEmpty(path, info) {
+    if (!info || !info.isDirectory() || info.isSymbolicLink()) {
+        return false;
+    }
+    try {
+        return (await readdir(path)).length === 0;
+    } catch {
+        return false;
+    }
+}
+
+async function directoryContainsLock(path) {
+    try {
+        const entries = await readdir(path, { withFileTypes: true });
+        return entries.some(entry => /\.lock$/i.test(entry.name));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Applies retention to one installed prefix. Releases keep every path referenced by the registry
+ * (current, previous and pending target and rollback paths), the feed keeps one newer candidate per
+ * component plus pending targets, jobs keep the newest 20 records, stale update logs are removed,
+ * a large IDE launch log rotates, and old temporary entries are removed. Dry run performs no writes.
+ */
+export async function pruneInstalledPrefix(prefix, options = {}) {
+    const prefixRoot = resolve(requirePathText(prefix, 'pruneInstalledPrefix prefix'));
+    const dryRun = options.dryRun === true;
+    const registryFile = registryPath(prefixRoot);
+    if (existsSync(registryFile)) {
+        try {
+            const raw = await readJson(registryFile);
+            validateRegistry(fillMissingComponents(prefixRoot, raw), prefixRoot);
+        } catch (error) {
+            throw new Error(`Cannot prune installed prefix: ${error.message}`);
+        }
+    }
+    const registry = await readComponents(prefixRoot);
+    const pending = registry.pending ?? null;
+    const report = {
+        prefix: prefixRoot,
+        dryRun,
+        removedReleases: [],
+        removedFeedVersions: [],
+        feedIndexChanged: false,
+        keptFeedVersions: {},
+        removedJobs: [],
+        removedLogs: [],
+        rotatedLogs: [],
+        removedTemp: [],
+        skipped: [],
+        warnings: [],
+        freedBytes: 0
+    };
+
+    const protectedPaths = new Set();
+    const protect = value => {
+        if (typeof value === 'string' && value.length > 0) {
+            protectedPaths.add(resolve(value));
+        }
+    };
+    for (const component of COMPONENTS) {
+        const entry = registry.components?.[component];
+        if (!entry) {
+            continue;
+        }
+        protect(entry.current);
+        protect(entry.previous);
+    }
+    if (pending) {
+        protect(pending.targetPath);
+        protect(pending.rollbackPath);
+        protect(pending.previousPath);
+        if (pending.webPayload) {
+            protect(pending.webPayload.targetPath);
+            protect(pending.webPayload.rollbackPath);
+        }
+    }
+
+    const releasesRoot = join(prefixRoot, 'releases');
+    for (const component of COMPONENTS) {
+        const directoryName = COMPONENT_DIRECTORIES[component];
+        const componentRoot = join(releasesRoot, directoryName);
+        const rootInfo = await pruneLstat(componentRoot);
+        if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+            continue;
+        }
+        let entries;
+        try {
+            entries = await readdir(componentRoot, { withFileTypes: true });
+        } catch (error) {
+            const warning = `Cannot read ${componentRoot}: ${error.message}`;
+            report.warnings.push(warning);
+            await pruneLog(options, `Prune warning: ${warning}`);
+            continue;
+        }
+        for (const entry of entries) {
+            if (!isSemverName(entry.name)) {
+                continue;
+            }
+            const versionPath = join(componentRoot, entry.name);
+            const info = await pruneLstat(versionPath);
+            if (!info || info.isSymbolicLink() || !info.isDirectory()) {
+                if (info?.isSymbolicLink()) {
+                    report.skipped.push({ path: versionPath, reason: 'symbolic link' });
+                }
+                continue;
+            }
+            if (protectedPaths.has(resolve(versionPath))) {
+                continue;
+            }
+            await pruneRemoveEntry(componentRoot, versionPath, {
+                dryRun,
+                report,
+                collection: 'removedReleases',
+                record: { component, version: entry.name },
+                log: options
+            });
+        }
+    }
+
+    const feedRoot = join(prefixRoot, 'feed');
+    const feedRootInfo = await pruneLstat(feedRoot);
+    if (feedRootInfo && !feedRootInfo.isSymbolicLink() && feedRootInfo.isDirectory()) {
+        const indexPath = join(feedRoot, 'index.json');
+        let rawIndex = null;
+        try {
+            rawIndex = await readJson(indexPath);
+        } catch (error) {
+            if (error.code !== 'ENOENT') {
+                const warning = `Cannot read feed index ${indexPath}: ${error.message}`;
+                report.warnings.push(warning);
+                await pruneLog(options, `Prune warning: ${warning}`);
+            }
+        }
+        if (rawIndex) {
+            try {
+                const normalized = normalizeFeedIndex(rawIndex, indexPath);
+                const pendingTargets = new Map(COMPONENTS.map(component => [component, new Set()]));
+                if (pending && typeof pending.targetVersion === 'string' && pendingTargets.has(pending.component)) {
+                    pendingTargets.get(pending.component).add(pending.targetVersion);
+                }
+                if (pending?.webPayload && typeof pending.webPayload.targetVersion === 'string') {
+                    pendingTargets.get('agent-web').add(pending.webPayload.targetVersion);
+                }
+                const nextComponents = { ...(rawIndex.components ?? {}) };
+                let feedChanged = false;
+                for (const component of COMPONENTS) {
+                    const versions = Array.isArray(rawIndex.components?.[component]) ? rawIndex.components[component] : normalized[component];
+                    const currentVersion = currentVersionForComponent(registry, component);
+                    const keep = retainedFeedVersions(versions, currentVersion, pendingTargets.get(component));
+                    report.keptFeedVersions[component] = versions.filter(version => keep.has(version));
+                    const removedVersions = versions.filter(version => !keep.has(version));
+                    if (removedVersions.length === 0) {
+                        continue;
+                    }
+                    feedChanged = true;
+                    nextComponents[component] = versions.filter(version => keep.has(version));
+                    const componentFeedRoot = join(feedRoot, component);
+                    const componentInfo = await pruneLstat(componentFeedRoot);
+                    const canRemoveDirectory = componentInfo && !componentInfo.isSymbolicLink() && componentInfo.isDirectory();
+                    if (componentInfo?.isSymbolicLink()) {
+                        report.skipped.push({ path: componentFeedRoot, reason: 'symbolic link' });
+                    }
+                    for (const version of removedVersions) {
+                        const versionPath = join(componentFeedRoot, version);
+                        let removed = null;
+                        if (canRemoveDirectory) {
+                            removed = await pruneRemoveEntry(componentFeedRoot, versionPath, {
+                                dryRun,
+                                report,
+                                collection: 'removedFeedVersions',
+                                record: { component, version },
+                                log: options
+                            });
+                        }
+                        if (!removed) {
+                            report.removedFeedVersions.push({ component, version, path: versionPath, bytes: 0, indexOnly: true });
+                        }
+                    }
+                }
+                if (feedChanged) {
+                    report.feedIndexChanged = true;
+                    if (!dryRun) {
+                        await atomicJson(indexPath, { ...rawIndex, components: nextComponents });
+                        await pruneLog(options, `Removed stale feed versions from ${indexPath}.`);
+                    }
+                }
+            } catch (error) {
+                const warning = `Cannot prune feed index ${indexPath}: ${error.message}`;
+                report.warnings.push(warning);
+                await pruneLog(options, `Prune warning: ${warning}`);
+            }
+        }
+    }
+
+    const jobsRoot = join(prefixRoot, 'run', 'jobs');
+    const keptJobIds = new Set();
+    const jobsRootInfo = await pruneLstat(jobsRoot);
+    if (jobsRootInfo && !jobsRootInfo.isSymbolicLink() && jobsRootInfo.isDirectory()) {
+        const jobs = [];
+        const entries = await readdir(jobsRoot, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+            if (!entry.name.endsWith('.json')) {
+                continue;
+            }
+            const path = join(jobsRoot, entry.name);
+            const info = await pruneLstat(path);
+            if (!info || info.isSymbolicLink() || !info.isFile()) {
+                if (info?.isSymbolicLink()) {
+                    report.skipped.push({ path, reason: 'symbolic link' });
+                }
+                continue;
+            }
+            jobs.push({ jobId: entry.name.slice(0, -'.json'.length), name: entry.name, path, mtimeMs: info.mtimeMs });
+        }
+        jobs.sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name));
+        const keptJobs = jobs.slice(0, PRUNE_JOB_LIMIT);
+        if (pending?.jobId && !keptJobs.some(job => job.jobId === pending.jobId)) {
+            const pendingJob = jobs.find(job => job.jobId === pending.jobId);
+            if (pendingJob) {
+                keptJobs.push(pendingJob);
+            }
+        }
+        const keptSet = new Set(keptJobs.map(job => job.jobId));
+        for (const job of keptJobs) {
+            keptJobIds.add(job.jobId);
+        }
+        for (const job of jobs) {
+            if (keptSet.has(job.jobId)) {
+                continue;
+            }
+            await pruneRemoveEntry(jobsRoot, job.path, {
+                dryRun,
+                report,
+                collection: 'removedJobs',
+                record: { jobId: job.jobId, name: job.name },
+                log: options
+            });
+        }
+    }
+
+    const logsRoot = join(prefixRoot, 'logs');
+    const logsRootInfo = await pruneLstat(logsRoot);
+    if (logsRootInfo && !logsRootInfo.isSymbolicLink() && logsRootInfo.isDirectory()) {
+        const entries = await readdir(logsRoot, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+            const match = /^update-(.+)\.log$/.exec(entry.name);
+            if (!match) {
+                continue;
+            }
+            const jobId = match[1];
+            if (keptJobIds.has(jobId)) {
+                continue;
+            }
+            const path = join(logsRoot, entry.name);
+            const info = await pruneLstat(path);
+            if (!info || info.isSymbolicLink() || !info.isFile()) {
+                if (info?.isSymbolicLink()) {
+                    report.skipped.push({ path, reason: 'symbolic link' });
+                }
+                continue;
+            }
+            await pruneRemoveEntry(logsRoot, path, {
+                dryRun,
+                report,
+                collection: 'removedLogs',
+                record: { name: entry.name, jobId },
+                log: options
+            });
+        }
+        const ideLaunchLog = join(logsRoot, 'ide-launch.log');
+        const ideLaunchInfo = await pruneLstat(ideLaunchLog);
+        if (ideLaunchInfo && !ideLaunchInfo.isSymbolicLink() && ideLaunchInfo.isFile() && ideLaunchInfo.size > IDE_LAUNCH_LOG_LIMIT_BYTES) {
+            const rotatedPath = join(logsRoot, 'ide-launch.log.1');
+            if (dryRun) {
+                report.rotatedLogs.push({ from: ideLaunchLog, to: rotatedPath, bytes: ideLaunchInfo.size });
+                await pruneLog(options, `Would rotate ${ideLaunchLog} (${ideLaunchInfo.size} bytes) to ${rotatedPath}.`);
+            } else {
+                const existing = await pruneLstat(rotatedPath);
+                if (existing && existing.isDirectory() && !existing.isSymbolicLink()) {
+                    const warning = `Cannot rotate ${ideLaunchLog}: ${rotatedPath} is a directory.`;
+                    report.warnings.push(warning);
+                    await pruneLog(options, `Prune warning: ${warning}`);
+                } else {
+                    try {
+                        if (existing) {
+                            await rm(rotatedPath, { force: true });
+                        }
+                        await rename(ideLaunchLog, rotatedPath);
+                        report.rotatedLogs.push({ from: ideLaunchLog, to: rotatedPath, bytes: ideLaunchInfo.size });
+                        await pruneLog(options, `Rotated ${ideLaunchLog} (${ideLaunchInfo.size} bytes) to ${rotatedPath}.`);
+                    } catch (error) {
+                        const warning = `Cannot rotate ${ideLaunchLog}: ${error.message}`;
+                        report.warnings.push(warning);
+                        await pruneLog(options, `Prune warning: ${warning}`);
+                    }
+                }
+            }
+        }
+    }
+
+    const tmpRoot = join(prefixRoot, '.tmp');
+    const tmpRootInfo = await pruneLstat(tmpRoot);
+    if (tmpRootInfo && !tmpRootInfo.isSymbolicLink() && tmpRootInfo.isDirectory()) {
+        const activeJobIds = new Set();
+        if (pending?.jobId) {
+            activeJobIds.add(pending.jobId);
+        }
+        for (const lockName of ['update.lock', 'restart.lock']) {
+            try {
+                const lock = await readJson(join(prefixRoot, lockName));
+                if (typeof lock?.jobId === 'string') {
+                    activeJobIds.add(lock.jobId);
+                }
+            } catch {
+                // A missing lock file needs no protection.
+            }
+        }
+        const entries = await readdir(tmpRoot, { withFileTypes: true }).catch(() => []);
+        const now = Date.now();
+        for (const entry of entries) {
+            if (activeJobIds.has(entry.name)) {
+                continue;
+            }
+            const path = join(tmpRoot, entry.name);
+            const info = await pruneLstat(path);
+            if (!info || info.isSymbolicLink()) {
+                if (info?.isSymbolicLink()) {
+                    report.skipped.push({ path, reason: 'symbolic link' });
+                }
+                continue;
+            }
+            if (info.isDirectory() && await directoryContainsLock(path)) {
+                continue;
+            }
+            const oldEnough = now - info.mtimeMs > PRUNE_TEMP_MAX_AGE_MS;
+            const emptyDirectory = info.isDirectory() && await directoryIsEmpty(path, info);
+            if (!oldEnough && !emptyDirectory) {
+                continue;
+            }
+            await pruneRemoveEntry(tmpRoot, path, {
+                dryRun,
+                report,
+                collection: 'removedTemp',
+                record: { name: entry.name },
+                log: options
+            });
+        }
+    }
+
+    return report;
 }
 
 // ---------------------------------------------------------------------------------------------

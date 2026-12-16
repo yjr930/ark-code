@@ -569,6 +569,10 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   border-radius: 3px;
 }
 
+.arkcode-about-dialog .arkcode-about-job.active {
+  border-color: var(--theia-focusBorder, var(--theia-widget-border, rgba(128, 128, 128, 0.35)));
+}
+
 .arkcode-about-dialog .arkcode-about-job-head {
   display: flex;
   flex-wrap: wrap;

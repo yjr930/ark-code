@@ -75,6 +75,7 @@ import {
     listReleaseVersions,
     materializeReleaseArchive,
     platformTriple,
+    pruneInstalledPrefix,
     readComponents,
     readInstallRecord,
     readJob,
@@ -150,6 +151,10 @@ Commands:
   inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
                         Copy one component release from a release feed directory into the
                         installed local feed at <prefix>/feed and merge its index.
+  prune [--dry-run] [--prefix <path>] [--json]
+                        Remove old releases, stale feed versions, old job records, stale update
+                        logs and temporary entries from an installed prefix. --dry-run prints
+                        planned removals without changing files.
   update service|ide [--to <version>] [--check] [--json] [--allow-prerelease]
          [--no-restart] [--wait]
                         Update the installed agent service or Ark Code IDE from the release feed.
@@ -210,6 +215,10 @@ Commands:
   inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
                         Copy one component release from a release feed directory into the
                         installed local feed at <prefix>/feed and merge its index.
+  prune [--dry-run] [--prefix <path>] [--json]
+                        Remove old releases, stale feed versions, old job records, stale update
+                        logs and temporary entries from an installed prefix. --dry-run prints
+                        planned removals without changing files.
   update service|ide [--to <version>] [--check] [--json] [--allow-prerelease]
          [--no-restart] [--wait]
                         Update the installed agent service or Ark Code IDE from the release feed.
@@ -1559,6 +1568,45 @@ function jobProgressReporter(prefix, jobId) {
     };
 }
 
+/** Formats an archive size in megabytes for progress messages, or returns null when it is unknown. */
+function formatReleaseSize(size) {
+    return typeof size === 'number' && Number.isFinite(size) && size > 0
+        ? `${(size / (1024 * 1024)).toFixed(1)} MB`
+        : null;
+}
+
+/**
+ * Runs one long job phase while refreshing its message with the elapsed seconds every second.
+ * The timer is cleared in finally, so task errors propagate unchanged to the caller.
+ */
+async function runWithPhaseHeartbeat(prefix, jobId, phase, baseMessage, task, intervalMs = 1000) {
+    const startedAt = Date.now();
+    let writing = false;
+    const write = async () => {
+        if (writing) {
+            return;
+        }
+        writing = true;
+        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        try {
+            await setJobPhase(prefix, jobId, phase, { message: `${baseMessage} (${elapsedSeconds}s)` });
+        } catch {
+            // A heartbeat write failure must not stop the running task.
+        } finally {
+            writing = false;
+        }
+    };
+    await write();
+    const timer = setInterval(() => {
+        void write();
+    }, intervalMs);
+    try {
+        return await task();
+    } finally {
+        clearInterval(timer);
+    }
+}
+
 /**
  * Writes the terminal job record. Only a `ready` job asks for a restart. A job that ended with a
  * result closes its last step, so the maintenance view stops showing that step as running; a failed
@@ -1592,6 +1640,29 @@ function jobLogger(prefix, jobId) {
     return async (message) => {
         await appendLog(prefix, jobId, message);
     };
+}
+
+/**
+ * Applies installed prefix retention after a successful update or switch. A pruning failure is
+ * logged as a warning and never fails the update that triggered it.
+ */
+async function pruneAfterComponentChange(prefix, log) {
+    try {
+        const report = await pruneInstalledPrefix(prefix, { log });
+        const megabytes = (report.freedBytes / (1024 * 1024)).toFixed(2);
+        const message = `Installed prefix retention finished: removed ${report.removedReleases.length} release directories, ${report.removedFeedVersions.length} feed versions, ${report.removedJobs.length} job records, ${report.removedLogs.length} stale logs and ${report.removedTemp.length} temporary entries, and freed about ${megabytes} MB.`;
+        if (typeof log === 'function') {
+            await log(message).catch(() => {});
+        }
+        return report;
+    } catch (error) {
+        if (typeof log === 'function') {
+            await log(`Warning: installed prefix retention failed: ${error.message}`).catch(() => {});
+        } else {
+            process.stderr.write(`arkcode: warning: installed prefix retention failed: ${error.message}\n`);
+        }
+        return null;
+    }
 }
 
 async function failActiveJob(prefix, jobId, message, log = null) {
@@ -2231,7 +2302,7 @@ async function finishServiceInstall(context, { job, action, targetVersion, targe
 
 async function runServiceUpdate(context, job, log, until) {
     const prefix = context.prefix;
-    await setJobPhase(prefix, job.jobId, 'resolving');
+    await setJobPhase(prefix, job.jobId, 'resolving', { message: 'Reading the release feed and checking available agent service releases...' });
     const { candidate, entry, feed, tmpDir } = await selectServiceCandidate(context, job);
     if (candidate.version === entry.version) {
         throw new Error(`Agent service is already at ${candidate.version}.`);
@@ -2241,15 +2312,18 @@ async function runServiceUpdate(context, job, log, until) {
     await log(`Selected agent service ${candidate.version} from ${candidate.source === 'github' ? 'GitHub Releases' : candidate.source === 'http' ? 'the HTTP feed' : 'the local feed'} for ${entry.version}.`);
 
     const progress = jobProgressReporter(prefix, job.jobId);
-    await setJobPhase(prefix, job.jobId, 'downloading');
+    const archiveSize = formatReleaseSize(candidate.size);
+    await setJobPhase(prefix, job.jobId, 'downloading', {
+        message: `Downloading ${candidate.archiveName}${archiveSize ? ` (${archiveSize})` : ''}...`
+    });
     const archivePath = await materializeReleaseArchive(candidate, tmpDir, progress);
     await log(`Downloaded ${candidate.archiveName} to ${archivePath}.`);
 
-    await setJobPhase(prefix, job.jobId, 'verifying');
+    await setJobPhase(prefix, job.jobId, 'verifying', { message: 'Verifying SHA-256 checksum...' });
     await log(`Verified SHA-256 ${candidate.sha256} and ${candidate.size ?? 'the recorded'} bytes for ${candidate.archiveName}.`);
 
-    await setJobPhase(prefix, job.jobId, 'staging');
-    const staged = await stageReleasePayload({
+    const stagingMessage = `Extracting and installing agent service ${candidate.version}${archiveSize ? ` (${archiveSize} archive)` : ''}.`;
+    const staged = await runWithPhaseHeartbeat(prefix, job.jobId, 'staging', stagingMessage, async () => stageReleasePayload({
         prefix,
         component: 'agent-service',
         version: candidate.version,
@@ -2258,9 +2332,9 @@ async function runServiceUpdate(context, job, log, until) {
         tmpDir,
         currentReleasePath: entry.current,
         log
-    });
+    }));
 
-    await setJobPhase(prefix, job.jobId, 'validating');
+    await setJobPhase(prefix, job.jobId, 'validating', { message: 'Validating the extracted release files...' });
     await checkRequiredFiles('agent-service', staged.directory);
     const targetManifest = await readManifest(staged.directory);
     if (targetManifest.version !== candidate.version || targetManifest.provides?.serviceApi !== candidate.manifest.provides.serviceApi) {
@@ -2290,7 +2364,7 @@ async function runServiceUpdate(context, job, log, until) {
 
 async function runServiceRollback(context, job, log, until) {
     const prefix = context.prefix;
-    await setJobPhase(prefix, job.jobId, 'resolving');
+    await setJobPhase(prefix, job.jobId, 'resolving', { message: 'Reading the installed agent service releases and preparing the rollback...' });
     const registry = await readComponents(prefix);
     context.registry = registry;
     const entry = registry.components['agent-service'];
@@ -2320,7 +2394,7 @@ async function runServiceRollback(context, job, log, until) {
     await updateJob(prefix, job.jobId, { targetVersion, targetPath });
     await log(`Selected agent service ${targetVersion} for rollback from ${entry.version}.`);
 
-    await setJobPhase(prefix, job.jobId, 'validating');
+    await setJobPhase(prefix, job.jobId, 'validating', { message: 'Validating the rollback agent service release files...' });
     await checkRequiredFiles('agent-service', targetPath);
     await log(`Validated the rollback agent-service release at ${targetPath}.`);
 
@@ -2418,7 +2492,7 @@ async function finishIdeInstall(context, { job, action, targetVersion, targetPat
 
 async function runIdeUpdate(context, job, log, until) {
     const prefix = context.prefix;
-    await setJobPhase(prefix, job.jobId, 'resolving');
+    await setJobPhase(prefix, job.jobId, 'resolving', { message: 'Reading the release feed and checking available IDE releases...' });
     const { candidate, entry, tmpDir } = await selectIdeCandidate(context, job);
     if (candidate.version === entry.version) {
         throw new Error(`Ark Code IDE is already at ${candidate.version}.`);
@@ -2428,15 +2502,18 @@ async function runIdeUpdate(context, job, log, until) {
     await log(`Selected Ark Code IDE ${candidate.version} from ${candidate.source === 'github' ? 'GitHub Releases' : candidate.source === 'http' ? 'the HTTP feed' : 'the local feed'} for ${entry.version}.`);
 
     const progress = jobProgressReporter(prefix, job.jobId);
-    await setJobPhase(prefix, job.jobId, 'downloading');
+    const archiveSize = formatReleaseSize(candidate.size);
+    await setJobPhase(prefix, job.jobId, 'downloading', {
+        message: `Downloading ${candidate.archiveName}${archiveSize ? ` (${archiveSize})` : ''}...`
+    });
     const archivePath = await materializeReleaseArchive(candidate, tmpDir, progress);
     await log(`Downloaded ${candidate.archiveName} to ${archivePath}.`);
 
-    await setJobPhase(prefix, job.jobId, 'verifying');
+    await setJobPhase(prefix, job.jobId, 'verifying', { message: 'Verifying SHA-256 checksum...' });
     await log(`Verified SHA-256 ${candidate.sha256} and ${candidate.size ?? 'the recorded'} bytes for ${candidate.archiveName}.`);
 
-    await setJobPhase(prefix, job.jobId, 'staging');
-    const staged = await stageReleasePayload({
+    const stagingMessage = `Extracting and installing Ark Code IDE ${candidate.version}${archiveSize ? ` (${archiveSize} archive)` : ''}. This is the slowest step and usually takes 15 to 60 seconds.`;
+    const staged = await runWithPhaseHeartbeat(prefix, job.jobId, 'staging', stagingMessage, async () => stageReleasePayload({
         prefix,
         component: 'ide',
         version: candidate.version,
@@ -2445,9 +2522,9 @@ async function runIdeUpdate(context, job, log, until) {
         tmpDir,
         currentReleasePath: entry.current,
         log
-    });
+    }));
 
-    await setJobPhase(prefix, job.jobId, 'validating');
+    await setJobPhase(prefix, job.jobId, 'validating', { message: 'Validating the extracted release files...' });
     await checkRequiredFiles('ide', staged.directory);
     const targetManifest = await readManifest(staged.directory);
     if (targetManifest.component !== 'ide' || targetManifest.version !== candidate.version) {
@@ -2460,7 +2537,7 @@ async function runIdeUpdate(context, job, log, until) {
 
 async function runIdeRollback(context, job, log, until) {
     const prefix = context.prefix;
-    await setJobPhase(prefix, job.jobId, 'resolving');
+    await setJobPhase(prefix, job.jobId, 'resolving', { message: 'Reading the installed IDE releases and preparing the rollback...' });
     const registry = await readComponents(prefix);
     context.registry = registry;
     const entry = registry.components['ide'];
@@ -2490,7 +2567,7 @@ async function runIdeRollback(context, job, log, until) {
     await updateJob(prefix, job.jobId, { targetVersion, targetPath });
     await log(`Selected Ark Code IDE ${targetVersion} for rollback from ${entry.version}.`);
 
-    await setJobPhase(prefix, job.jobId, 'validating');
+    await setJobPhase(prefix, job.jobId, 'validating', { message: 'Validating the rollback IDE release files...' });
     await checkRequiredFiles('ide', targetPath);
     await log(`Validated the rollback Ark Code IDE release at ${targetPath}.`);
 
@@ -2560,6 +2637,9 @@ async function runUpdater(jobId, until) {
         });
         await log(`Started the ${job.action} for ${job.component}${job.targetVersion ? ` to ${job.targetVersion}` : ''} (job ${jobId}, updater pid ${process.pid}, until ${until}).`);
         const finished = await runComponentJob(context, job, until);
+        if (finished && SUCCESS_JOB_STATUSES.has(finished.status)) {
+            await pruneAfterComponentChange(prefix, log);
+        }
         return finished && SUCCESS_JOB_STATUSES.has(finished.status) ? 0 : 1;
     } catch (error) {
         await failActiveJob(prefix, jobId, error.message, log);
@@ -3148,6 +3228,9 @@ async function runSwitch(jobId) {
                 return 1;
             }
             const result = await switchPendingIde(context, { jobId, pending, log });
+            if (SUCCESS_JOB_STATUSES.has(result.status)) {
+                await pruneAfterComponentChange(prefix, log);
+            }
             return SUCCESS_JOB_STATUSES.has(result.status) ? 0 : 1;
         }
         if (!pending || pending.component !== 'agent-service') {
@@ -3157,6 +3240,9 @@ async function runSwitch(jobId) {
             return 1;
         }
         const result = await switchPendingService(context, { jobId, pending, log });
+        if (SUCCESS_JOB_STATUSES.has(result.status)) {
+            await pruneAfterComponentChange(prefix, log);
+        }
         return SUCCESS_JOB_STATUSES.has(result.status) ? 0 : 1;
     } catch (error) {
         const message = `The restart helper failed: ${error.message}. The log is ${jobLogPath(prefix, jobId)}.`;
@@ -3761,6 +3847,101 @@ function parseLogArguments(argumentsList) {
     return { lines, follow };
 }
 
+function parsePruneArguments(argumentsList) {
+    let dryRun = false;
+    let prefix = null;
+    let json = false;
+    for (let index = 0; index < argumentsList.length; index += 1) {
+        const argument = argumentsList[index];
+        if (argument === '--dry-run') {
+            dryRun = true;
+            continue;
+        }
+        if (argument === '--json') {
+            json = true;
+            continue;
+        }
+        if (argument === '--prefix' || argument.startsWith('--prefix=')) {
+            const value = argument === '--prefix' ? argumentsList[index + 1] : argument.slice('--prefix='.length);
+            if (argument === '--prefix') {
+                index += 1;
+            }
+            if (value === undefined || value.length === 0 || value.startsWith('--')) {
+                fail('prune --prefix needs a path.');
+            }
+            prefix = value;
+            continue;
+        }
+        fail(`prune does not take ${argument}. Usage: arkcode prune [--dry-run] [--prefix <path>] [--json]`);
+    }
+    return { dryRun, prefix, json };
+}
+
+function formatPruneMegabytes(bytes) {
+    return `${(Number(bytes ?? 0) / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function pruneReportLines(report) {
+    const marker = report.dryRun ? 'DRY RUN ' : '';
+    const lines = [];
+    lines.push(`${marker}prefix      ${report.prefix}`);
+    lines.push(`${marker}mode        ${report.dryRun ? 'dry-run' : 'applied'}`);
+    lines.push(`${marker}releases    removed ${report.removedReleases.length}`);
+    for (const entry of report.removedReleases) {
+        lines.push(`${marker}  release   ${entry.component} ${entry.version}  ${entry.path}`);
+    }
+    const feedIndexState = report.feedIndexChanged ? (report.dryRun ? 'would change' : 'changed') : 'unchanged';
+    lines.push(`${marker}feed        removed ${report.removedFeedVersions.length}, index ${feedIndexState}`);
+    for (const entry of report.removedFeedVersions) {
+        lines.push(`${marker}  feed      ${entry.component} ${entry.version}  ${entry.path}`);
+    }
+    lines.push(`${marker}jobs        removed ${report.removedJobs.length}`);
+    for (const entry of report.removedJobs) {
+        lines.push(`${marker}  job       ${entry.jobId}  ${entry.path}`);
+    }
+    lines.push(`${marker}logs        removed ${report.removedLogs.length}, rotated ${report.rotatedLogs.length > 0 ? 'yes' : 'no'}`);
+    for (const entry of report.removedLogs) {
+        lines.push(`${marker}  log       ${entry.name}  ${entry.path}`);
+    }
+    for (const entry of report.rotatedLogs) {
+        lines.push(`${marker}  rotate    ${entry.from} -> ${entry.to}`);
+    }
+    lines.push(`${marker}temp        removed ${report.removedTemp.length}`);
+    for (const entry of report.removedTemp) {
+        lines.push(`${marker}  temp      ${entry.name}  ${entry.path}`);
+    }
+    lines.push(`${marker}freed       ${formatPruneMegabytes(report.freedBytes)} (estimated)`);
+    for (const warning of report.warnings ?? []) {
+        lines.push(`${marker}warning     ${warning}`);
+    }
+    return lines;
+}
+
+async function runPruneCommand(context, argumentsList) {
+    const options = parsePruneArguments(argumentsList);
+    let prefix;
+    if (options.prefix) {
+        prefix = resolve(options.prefix);
+    } else if (context?.installed) {
+        prefix = context.prefix;
+    } else {
+        fail('prune requires an installed prefix with components.json. Pass --prefix <path>.');
+    }
+    if (!existsSync(prefix) || !statSync(prefix).isDirectory()) {
+        fail(`prune prefix does not exist or is not a directory: ${prefix}`);
+    }
+    if (!existsSync(registryPath(prefix))) {
+        fail(`prune requires an installed prefix with ${registryPath(prefix)}.`);
+    }
+    const report = await pruneInstalledPrefix(prefix, { dryRun: options.dryRun });
+    if (options.json) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+        process.stdout.write(`${pruneReportLines(report).join('\n')}\n`);
+    }
+    return 0;
+}
+
 async function followLog(initialPosition) {
     let position = initialPosition;
     let identity = null;
@@ -3902,6 +4083,13 @@ switch (command) {
             process.exitCode = await runInjectCommand(await loadContext(), forwardedArguments);
         } catch (error) {
             fail(`inject failed: ${error.message}`);
+        }
+        break;
+    case 'prune':
+        try {
+            process.exitCode = await runPruneCommand(await loadContext(), forwardedArguments);
+        } catch (error) {
+            fail(`prune failed: ${error.message}`);
         }
         break;
     case 'update':

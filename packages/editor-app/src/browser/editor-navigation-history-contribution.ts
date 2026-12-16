@@ -50,7 +50,6 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
 
     protected readonly toDispose = new DisposableCollection();
     protected readonly editorListeners = new DisposableCollection();
-    protected readonly removedWidgetIds = new Set<string>();
 
     protected layoutReady = false;
     protected lastWidget: Widget | undefined;
@@ -60,24 +59,27 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
     protected lastLocationRecordedAt = 0;
     protected lastContentChangeAt = 0;
     protected scrollTimer: number | undefined;
+    protected widgetChangeTimer: number | undefined;
 
     onStart(): void {
         this.toDispose.push(this.shell.onDidChangeCurrentWidget(() => this.onCurrentWidgetChanged()));
-        this.toDispose.push(this.shell.onDidRemoveWidget(widget => this.removedWidgetIds.add(widget.id)));
         this.lastWidget = this.shell.getCurrentWidget('main');
         this.lastWidgetId = this.lastWidget?.id;
     }
 
     onDidInitializeLayout(): void {
         this.layoutReady = true;
-        this.removedWidgetIds.clear();
         this.adoptWidget(this.shell.getCurrentWidget('main'));
+        if (this.appBarService.currentApp?.id === 'editor' && this.lastState) {
+            this.navigationHistory.recordEditorState(this.lastState, 'update');
+        }
     }
 
     onStop(): void {
         this.toDispose.dispose();
         this.editorListeners.dispose();
         this.clearScrollTimer();
+        this.clearWidgetChangeTimer();
     }
 
     captureState(): EditorNavigationState | undefined {
@@ -179,16 +181,33 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
     }
 
     protected onCurrentWidgetChanged(): void {
+        if (!this.layoutReady) {
+            this.lastWidget = this.shell.getCurrentWidget('main');
+            this.lastWidgetId = this.lastWidget?.id;
+            return;
+        }
+        if (this.navigationHistory.isRestoring) {
+            this.clearWidgetChangeTimer();
+            this.reconcileCurrentWidget();
+            return;
+        }
+        if (this.widgetChangeTimer !== undefined) {
+            return;
+        }
+        this.widgetChangeTimer = window.setTimeout(() => {
+            this.widgetChangeTimer = undefined;
+            this.reconcileCurrentWidget();
+        }, 0);
+    }
+
+    protected reconcileCurrentWidget(): void {
         const widget = this.shell.getCurrentWidget('main');
         const widgetId = widget?.id;
         if (widgetId === this.lastWidgetId) {
             this.lastWidget = widget;
-            this.removedWidgetIds.clear();
             return;
         }
         const previousWidget = this.lastWidget;
-        const closed = this.wasClosed(previousWidget);
-        this.removedWidgetIds.clear();
         if (!this.layoutReady) {
             this.lastWidget = widget;
             this.lastWidgetId = widgetId;
@@ -199,12 +218,12 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
         if (restoring) {
             return;
         }
-        if (this.appBarService.currentApp?.id !== 'editor' || !this.lastState) {
+        if (this.appBarService.currentApp?.id !== 'editor') {
             return;
         }
-        if (closed) {
-            if (!this.navigationHistory.replaceCurrentState('editor', this.lastState)) {
-                this.navigationHistory.recordEditorState(this.lastState, 'push');
+        if (!this.lastState) {
+            if (previousWidget && !widget) {
+                this.navigationHistory.recordEditorState({}, 'push');
             }
             return;
         }
@@ -221,17 +240,9 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
         return Boolean(left.widgetId) && left.widgetId === right.widgetId;
     }
 
-    protected wasClosed(widget: Widget | undefined): boolean {
-        if (!widget) {
-            return false;
-        }
-        return this.removedWidgetIds.has(widget.id)
-            || !this.shell.widgets.includes(widget)
-            || widget.isDisposed;
-    }
-
     protected adoptWidget(widget: Widget | undefined): void {
         this.clearScrollTimer();
+        this.clearWidgetChangeTimer();
         this.editorListeners.dispose();
         this.lastWidget = widget;
         this.lastWidgetId = widget?.id;
@@ -358,6 +369,13 @@ export class EditorNavigationHistoryContribution implements FrontendApplicationC
         if (this.scrollTimer !== undefined) {
             window.clearTimeout(this.scrollTimer);
             this.scrollTimer = undefined;
+        }
+    }
+
+    protected clearWidgetChangeTimer(): void {
+        if (this.widgetChangeTimer !== undefined) {
+            window.clearTimeout(this.widgetChangeTimer);
+            this.widgetChangeTimer = undefined;
         }
     }
 }
