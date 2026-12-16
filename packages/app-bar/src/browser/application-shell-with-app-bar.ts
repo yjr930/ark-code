@@ -54,6 +54,9 @@ const WINDOW_CONTROLS_HOST_ID = 'arkcode-window-controls-host';
 /** Id that the Electron menu contribution gives to the controls of the custom title bar. */
 const WINDOW_CONTROLS_ID = 'window-controls';
 
+/** Id of the accounts menu that `CommonFrontendContribution` adds to the sidebar bottom menu. */
+const ACCOUNTS_MENU_ID = 'accounts-menu';
+
 @injectable()
 export class ApplicationShellWithAppBar extends ApplicationShell {
     @inject(AppBarWidgetFactory)
@@ -97,6 +100,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.windowControlsHost.id = WINDOW_CONTROLS_HOST_ID;
         this.titleRow.node.appendChild(this.windowControlsHost);
         super.init();
+        this.hideAccountsMenu();
         this.watchTopPanelForWindowControls();
         this.watchTitleRowHeight();
         // The app host sits in the body column and the shell does not track it on its own. Without this call the
@@ -117,6 +121,26 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.appBarService.onDidChangeCurrentApp(app => this.updateAppAreaVisibility(app));
         this.appBar.update();
         this.appHostWidget.update();
+    }
+
+    /**
+     * Keeps the accounts icon out of the header row of the left panel.
+     *
+     * `CommonFrontendContribution` adds the accounts menu to the bottom menu when an authentication provider registers,
+     * and the Editor header row holds only the three view icons and the settings gear. The instance method is wrapped so
+     * a menu that arrives later is refused, and the entry is removed in case a provider registered before this shell
+     * was initialized.
+     */
+    protected hideAccountsMenu(): void {
+        const bottomMenu = this.leftPanelHandler.bottomMenu;
+        const addMenu = bottomMenu.addMenu.bind(bottomMenu);
+        bottomMenu.addMenu = menu => {
+            if (menu.id === ACCOUNTS_MENU_ID) {
+                return;
+            }
+            addMenu(menu);
+        };
+        bottomMenu.removeMenu(ACCOUNTS_MENU_ID);
     }
 
     /**

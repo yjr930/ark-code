@@ -11,11 +11,13 @@ import { MarkdownEditorWidgetFactory } from './markdown-editor-widget-factory';
 import { MarkdownSwitchContribution } from './markdown-switch-contribution';
 import { MarkdownTabIconAction } from './markdown-tab-icon-action';
 import { MarkdownViewSwitcher, MarkdownViewSwitcherImpl } from './markdown-view-switcher';
+import { markdownLineBreaksPreferenceSchema } from './markdown-line-breaks';
 import { markdownWidthPreferenceSchema } from './markdown-width';
 import '../../src/browser/style/markdown-editor.css';
 
 export default new ContainerModule(bind => {
     bind(PreferenceContribution).toConstantValue({ schema: markdownWidthPreferenceSchema });
+    bind(PreferenceContribution).toConstantValue({ schema: markdownLineBreaksPreferenceSchema });
     bind(MarkdownViewSwitcher).to(MarkdownViewSwitcherImpl).inSingletonScope();
     bind(MarkdownEditorWidgetFactory).toSelf().inSingletonScope();
     bind(WidgetFactory).toService(MarkdownEditorWidgetFactory);

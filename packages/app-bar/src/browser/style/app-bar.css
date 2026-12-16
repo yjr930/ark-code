@@ -64,6 +64,8 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   align-items: center;
   padding: 0 8px;
   border-radius: 0;
+  /* The titles share the UI text size of the rest of the shell, so the row reads as one line. */
+  font-size: var(--theia-ui-font-size1);
 }
 
 #arkcode-title-row .lm-MenuBar.lm-mod-active .lm-MenuBar-item.lm-mod-active {
@@ -122,20 +124,21 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 /*
  * The activity bar sits in the header row of the left panel as a horizontal strip of icon buttons. The row already
  * paints the side panel background, so the strip draws none of its own. The view title is hidden, because the icons
- * name the views, and the view actions keep the right end of the row.
+ * name the views. The strip spans the whole row, the three view tabs keep the left end, and the settings gear takes
+ * the right end.
  */
 #theia-left-content-panel .theia-sidepanel-title {
   display: none;
 }
 
+/* The view actions toolbar leaves the row, so the ellipsis button and the view action buttons take no place in it. */
 #theia-left-content-panel .theia-sidepanel-toolbar .lm-TabBar-toolbar {
-  flex: 0 0 auto;
-  margin-left: auto;
+  display: none;
 }
 
 .arkcode-activity-bar-strip {
-  /* The strip gives up width before the view actions do, so the actions of the current view stay complete. */
-  flex: 0 1 auto;
+  /* The strip spans the whole header row, so the bottom menu can take its right end. */
+  flex: 1 1 auto;
   flex-direction: row;
   align-items: center;
   gap: 3px;
@@ -157,6 +160,10 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   align-items: center;
   background: transparent;
   overflow: visible;
+}
+
+.arkcode-activity-bar-strip > .theia-sidebar-menu:last-child {
+  margin-left: auto;
 }
 
 .arkcode-activity-bar-strip .theia-sidebar-menu .theia-sidebar-menu-item {
@@ -187,9 +194,10 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   color: var(--theia-foreground);
 }
 
-/* The tab bar is an icon strip now: no fixed activity bar width, no borders and no scrollbar rails. */
+/* The tab bar keeps its content width at the left end of the strip, so the three view icons never move. */
 .arkcode-activity-bar-strip .lm-TabBar.theia-app-sides {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   min-width: 0;
   max-width: none;
@@ -226,7 +234,7 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   height: 28px !important;
   min-height: 28px !important;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   box-shadow: none;
   background: transparent;
   color: var(--theia-descriptionForeground);
@@ -281,9 +289,11 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 }
 
 /*
- * The collapsed panel keeps the icon strip only: the actions of the hidden view leave the header row, and the row keeps
- * its height, because the side panel layout gives the row the height of the hidden dock panel while the panel is
- * collapsed. The empty part below the row is painted like the side panel, so the collapsed panel reads as one rail.
+ * The collapsed panel keeps the icon strip only: the row keeps its height, because the side panel layout gives the row
+ * the height of the hidden dock panel while the panel is collapsed. The strip shrinks to the content width of the row,
+ * so the collapsed width that `updateLeftPanelCollapse()` reads from `scrollWidth` matches the icons that stay in the
+ * row instead of the expanded panel width. The empty part below the row is painted like the side panel, so the
+ * collapsed panel reads as one rail.
  */
 #theia-left-content-panel.theia-mod-collapsed {
   max-width: var(--arkcode-left-panel-collapsed-width, var(--theia-private-sidebar-tab-width));
@@ -295,8 +305,8 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   max-height: var(--theia-horizontal-toolbar-height);
 }
 
-#theia-left-content-panel.theia-mod-collapsed .theia-sidepanel-toolbar .lm-TabBar-toolbar {
-  display: none;
+#theia-left-content-panel.theia-mod-collapsed .arkcode-activity-bar-strip {
+  flex: 0 0 auto;
 }
 
 #arkcode-app-bar {
@@ -327,7 +337,7 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   height: 26px;
   padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: inherit;
   cursor: pointer;

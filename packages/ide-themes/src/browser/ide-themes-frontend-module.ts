@@ -14,6 +14,14 @@ import { SelectionColorContribution } from './selection-colors';
 import { IDE_THEMES, buildThemeJson } from './themes';
 import { ThemeDesignerContribution } from './theme-designer-contribution';
 import '../../src/browser/style/theme-designer.css';
+import '../../src/browser/style/workbench-elements.css';
+
+/**
+ * Ids of the themes that Theia registers on its own. The Ark palettes and the palettes of the Theme
+ * Designer replace them, because a built-in Theia theme paints the stock colors while the Agents
+ * surfaces and the app rail keep the Ark palette of the same appearance, which mixes two color sets.
+ */
+const THEIA_BUILTIN_THEME_IDS = ['dark', 'light', 'hc-theia', 'hc-theia-light'];
 
 /**
  * Registers the Ark Code color themes with the workbench theme service and with Monaco.
@@ -27,6 +35,9 @@ export class IdeThemesContribution implements FrontendApplicationContribution {
 
     @inject(MonacoThemingService)
     protected readonly monacoThemingService: MonacoThemingService;
+
+    @inject(ThemeService)
+    protected readonly themeService: ThemeService;
 
     protected registered = false;
 
@@ -43,7 +54,28 @@ export class IdeThemesContribution implements FrontendApplicationContribution {
                 json: buildThemeJson(theme),
             });
         }
+        this.removeBuiltinThemes();
         this.registered = true;
+    }
+
+    /**
+     * Drops the four built-in Theia themes from the theme registry, so the theme picker and the
+     * `workbench.colorTheme` enum only offer the five palettes and the custom palettes. A selection that
+     * names a removed theme moves to the default theme of the operating system appearance.
+     */
+    protected removeBuiltinThemes(): void {
+        // The registry is a public field of ThemeService without a removal method; register() has no
+        // counterpart for one theme, so the entries are deleted and the registration is refreshed.
+        const registry = this.themeService as unknown as { themes: Record<string, unknown> };
+        for (const id of THEIA_BUILTIN_THEME_IDS) {
+            delete registry.themes[id];
+        }
+        const current = this.themeService.getCurrentTheme();
+        if (current && THEIA_BUILTIN_THEME_IDS.includes(current.id)) {
+            this.themeService.setCurrentTheme(this.themeService.defaultTheme.id, true);
+        }
+        // A call without themes re-validates the active theme and refreshes the preference enum.
+        this.themeService.register();
     }
 }
 

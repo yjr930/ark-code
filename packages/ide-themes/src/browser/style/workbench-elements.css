@@ -1,0 +1,189 @@
+/*
+ * Element styles of the Editor workbench.
+ *
+ * The Agents surfaces take their shapes from `packages/agents/src/ui/style/tokens.css`. This file
+ * applies the same shapes to the Theia widgets of the Editor workbench, so the file tree, the side
+ * bar section titles, the tab bar, the status bar, the inputs and the popups read as one interface
+ * with the Agents panel. Palette colors stay in `themes.ts` and reach this file through the
+ * `--theia-*` variables of the active theme.
+ *
+ * Every selector names a workbench part or a Theia class, so the rules change what those elements
+ * look like and leave their sizes and their placement alone. The token block below derives from the
+ * theme type, which the workbench writes on the body element as `theia-light` or `theia-dark`.
+ */
+
+body.theia-light,
+body.theia-dark {
+    --arkcode-workbench-radius-row: var(--arkcode-agents-radius-row);
+    --arkcode-workbench-radius-control: var(--arkcode-agents-radius-control);
+    --arkcode-workbench-radius-menu: var(--arkcode-agents-radius-menu);
+    --arkcode-workbench-radius-dialog: var(--arkcode-agents-radius-dialog);
+    --arkcode-workbench-transition: var(--arkcode-agents-transition-base);
+    --arkcode-workbench-tree-row: 26px;
+    --arkcode-workbench-control: var(--arkcode-agents-control-default);
+    --arkcode-workbench-status-bar: 24px;
+    --arkcode-workbench-section-title: 28px;
+    --arkcode-workbench-hairline: color-mix(in srgb, var(--theia-foreground) 10%, transparent);
+    --arkcode-workbench-hover: color-mix(in srgb, var(--theia-foreground) 7%, transparent);
+    --arkcode-workbench-accent: var(--theia-focusBorder);
+    --arkcode-workbench-selected: var(--theia-list-inactiveSelectionBackground);
+    --arkcode-workbench-shadow-menu: 0 18px 50px rgba(34, 40, 56, .18);
+}
+
+/* The dark surface carries the heavier Web menu shadow and a brighter hairline. */
+body.theia-dark {
+    --arkcode-workbench-hairline: color-mix(in srgb, var(--theia-foreground) 12%, transparent);
+    --arkcode-workbench-hover: color-mix(in srgb, var(--theia-foreground) 8%, transparent);
+    --arkcode-workbench-shadow-menu: 0 18px 50px rgba(0, 0, 0, .4);
+}
+
+/* ----- File tree. The row keeps the indentation padding on the node and gains a rounded row fill. */
+
+.arkcode-workbench-mode-editor .theia-TreeNode {
+    height: var(--arkcode-workbench-tree-row);
+    line-height: var(--arkcode-workbench-tree-row);
+    margin-inline: 4px;
+    border-radius: var(--arkcode-workbench-radius-row);
+    transition: background-color var(--arkcode-workbench-transition);
+}
+
+.arkcode-workbench-mode-editor .theia-TreeNodeContent {
+    padding-right: 6px;
+}
+
+.arkcode-workbench-mode-editor .theia-TreeNode:hover {
+    background: var(--arkcode-workbench-hover);
+}
+
+/* The selected row carries the accent mark of the Agents session list in place of the focus outline. */
+.arkcode-workbench-mode-editor .theia-TreeNode.theia-mod-selected,
+.arkcode-workbench-mode-editor .theia-Tree:focus-within .theia-TreeNode.theia-mod-selected {
+    background: var(--arkcode-workbench-selected);
+    box-shadow: inset 2px 0 0 var(--arkcode-workbench-accent);
+    outline: none;
+    outline-offset: 0;
+}
+
+/* ----- Side bar section titles. The label uses the dense text size of the Agents type scale. */
+
+.arkcode-workbench-mode-editor .theia-view-container-part-header {
+    font-size: 11px;
+    line-height: var(--arkcode-workbench-section-title);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+
+/* ----- Tab bar. The separator of the theme stays, the hover fill and the motion come from the tokens. */
+
+.arkcode-workbench-mode-editor #theia-main-content-panel .lm-TabBar .lm-TabBar-tab {
+    transition: background-color var(--arkcode-workbench-transition), color var(--arkcode-workbench-transition);
+}
+
+.arkcode-workbench-mode-editor #theia-main-content-panel .lm-TabBar .lm-TabBar-tab:hover:not(.lm-mod-current) {
+    background: var(--arkcode-workbench-hover);
+}
+
+.arkcode-workbench-mode-editor .lm-TabBar.theia-app-main .lm-TabBar-tab.lm-mod-closable > .lm-TabBar-tabCloseIcon {
+    transition: background-color var(--arkcode-workbench-transition), color var(--arkcode-workbench-transition);
+}
+
+/* ----- Status bar. */
+
+.arkcode-workbench-mode-editor #theia-statusBar {
+    min-height: var(--arkcode-workbench-status-bar);
+}
+
+.arkcode-workbench-mode-editor #theia-statusBar .element {
+    height: var(--arkcode-workbench-status-bar);
+    line-height: var(--arkcode-workbench-status-bar);
+    border-radius: 5px;
+    transition: background-color var(--arkcode-workbench-transition);
+}
+
+.arkcode-workbench-mode-editor #theia-statusBar .element:hover {
+    background-color: var(--theia-statusBarItem-hoverBackground);
+}
+
+/*
+ * The remote indicator carries an inline fill from the theme defaults, which puts a bright block at
+ * the start of the bar. It reads as the accent glyph of the theme on the bar instead. The colour
+ * comes from the remote foreground role rather than from the Ark accent, so a built-in Theia light
+ * theme with its blue status bar keeps a readable white glyph.
+ */
+.arkcode-workbench-mode-editor #theia-statusBar #status-bar-remoteStatus.has-background {
+    background-color: transparent !important;
+    color: var(--theia-statusBarItem-remoteForeground) !important;
+}
+
+/* ----- Inputs. The rounded control shape and the focus glow of the Agents panel. */
+
+.theia-input {
+    border-color: var(--arkcode-workbench-hairline);
+    border-radius: var(--arkcode-workbench-radius-control);
+    min-height: var(--arkcode-workbench-control);
+    transition: border-color var(--arkcode-workbench-transition), box-shadow var(--arkcode-workbench-transition);
+}
+
+.theia-input:focus {
+    outline: none;
+    border-color: var(--arkcode-workbench-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--arkcode-workbench-accent) 20%, transparent);
+}
+
+.monaco-inputbox {
+    border-radius: var(--arkcode-workbench-radius-control);
+}
+
+.monaco-select-box,
+.theia-select-component {
+    border-radius: var(--arkcode-workbench-radius-control);
+}
+
+/* ----- Popups. These widgets attach outside the workbench node, so they read the token block from
+ * the body element and name no workbench class. The title row menus keep their own rules. */
+
+/*
+ * Monaco writes the widget shadow as an inline style from `--theia-widget-shadow`, which the themes
+ * keep transparent, so the popup shadow of the Agents panel needs the important flag here.
+ */
+body.theia-light .quick-input-widget,
+body.theia-dark .quick-input-widget {
+    border: 1px solid var(--arkcode-workbench-hairline);
+    border-radius: var(--arkcode-workbench-radius-menu);
+    box-shadow: var(--arkcode-workbench-shadow-menu) !important;
+}
+
+.quick-input-widget .monaco-inputbox {
+    border-radius: var(--arkcode-workbench-radius-control);
+}
+
+.quick-input-widget input.input {
+    font-size: var(--theia-ui-font-size1);
+}
+
+.lm-Menu:not(.arkcode-title-menu) {
+    border: 1px solid var(--arkcode-workbench-hairline);
+    border-radius: var(--arkcode-workbench-radius-menu);
+    padding: 5px;
+    box-shadow: var(--arkcode-workbench-shadow-menu);
+}
+
+.lm-Menu:not(.arkcode-title-menu) .lm-Menu-item.lm-mod-active {
+    border: none;
+}
+
+.lm-Menu:not(.arkcode-title-menu) .lm-Menu-item.lm-mod-active > div:first-child {
+    border-top-left-radius: 5px;
+    border-bottom-left-radius: 5px;
+}
+
+.lm-Menu:not(.arkcode-title-menu) .lm-Menu-item.lm-mod-active > div:last-child {
+    border-top-right-radius: 5px;
+    border-bottom-right-radius: 5px;
+}
+
+.theia-notifications-container.theia-notification-toasts .theia-notification-list-item {
+    border-color: var(--arkcode-workbench-hairline);
+    border-radius: var(--arkcode-workbench-radius-dialog);
+    box-shadow: var(--arkcode-workbench-shadow-menu);
+}

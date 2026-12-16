@@ -1,0 +1,13 @@
+.arkcode-explorer-inline-input {
+    font: inherit;
+    height: 20px;
+    width: 100%;
+    min-width: 0;
+    padding: 0 4px;
+    color: var(--theia-input-foreground);
+    background: var(--theia-input-background);
+    border: 1px solid var(--theia-focusBorder);
+    border-radius: 2px;
+    outline: none;
+    box-sizing: border-box;
+}

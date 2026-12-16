@@ -53,7 +53,7 @@ Ark Code（Electron，单前端、单后端）
 - Editor 是仅有的 shell 应用；Agent、Terminal、Browser 继续作为 full 区域应用。
 - app-bar 的 Terminal 应用是独立应用；Editor 不包含 Theia 的底部终端面板。
 - Editor 的左侧视图为 Explorer、Search 与 Source Control；没有右侧面板；没有底部面板。
-- Editor 的活动栏是左面板标题行中的横向图标条，图标依次为 Explorer、Search 与 Source Control，随后是视图操作与附加视图菜单。
+- Editor 的活动栏是左面板标题行中的横向图标条，左侧依次为 Explorer、Search 与 Source Control 三个视图图标，右侧为设置图标；标题行不显示账户菜单图标、视图操作工具栏与附加视图菜单。
 - 布局恢复之后，shell 补齐左侧默认视图：恢复的布局缺少哪个视图容器，shell 就按图标顺序（Explorer、Source Control 与 Search）创建并停靠对应的视图容器。
 - 补齐后的视图容器使用 Theia 贡献里的 `defaultWidgetOptions` 排位（Explorer 为 100、Search 为 200、Source Control 为 300），因此图标顺序与手动打开视图时的顺序一致。
 - 补齐动作不改变当前选中的视图，当前视图保持原样；左面板处于收起状态时，收起宽度按新增图标后的图标条重新计算。
@@ -197,7 +197,7 @@ app/packages/app-bar/
 
 - 隐藏右侧面板容器与底部面板：`rightPanelHandler.container.setHidden(true)`、`bottomPanel.setHidden(true)`。
 - 右侧面板内的视图组件从 DockPanel 移除并记入 `removedRightViews`；切到 VSC 模式时按原顺序放回。
-- 左侧活动栏移入左面板标题行，成为横向图标条，只保留 Explorer、Search 与 Source Control 三个视图的图标：其余标签由 CSS 隐藏，标题行保留视图操作与附加视图菜单。
+- 左侧活动栏移入左面板标题行，成为横向图标条，只保留 Explorer、Search 与 Source Control 三个视图的图标：其余标签由 CSS 隐藏，账户菜单图标与视图操作工具栏在标题行隐藏，设置图标位于标题行右端。
 - 保留主编辑器区域与状态栏。
 - 顶部菜单栏保留；菜单项按模式过滤，空菜单整项移除。
 - 布局恢复会重新展开面板，`refreshWorkbenchMode()` 在 `onDidInitializeLayout` 之后再次应用模式。

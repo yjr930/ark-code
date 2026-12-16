@@ -6,8 +6,10 @@ import { Menu, MenuItemConstructorOptions, app, ipcMain } from '@theia/electron/
 import type { BrowserWindow, IpcMainEvent } from '@theia/electron/shared/electron';
 import { statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import { WorkspaceWindowOpener } from './mac-title-bar-main-application';
+import { DockMenuApplication } from './mac-title-bar-main-application';
 
+/** Label of the dock item that opens a new window in the current process. */
+export const NEW_WINDOW_LABEL = 'New Window';
 /** Maximum number of workspaces listed in the dock submenu. */
 export const MAX_RECENT_WORKSPACES = 10;
 /** Title of the dock submenu when the renderer does not supply a category name. */
@@ -40,7 +42,7 @@ export function resolveRecentWorkspacePaths(workspaceUris: readonly string[]): s
 }
 
 /**
- * Builds the dock menu template with one submenu holding the recent workspaces.
+ * Builds the dock menu template with a New Window item and one submenu holding the recent workspaces.
  *
  * The function only depends on the filesystem, so unit tests can call it without a running
  * Electron application.
@@ -48,7 +50,8 @@ export function resolveRecentWorkspacePaths(workspaceUris: readonly string[]): s
 export function buildRecentWorkspacesMenuTemplate(
     workspaceUris: readonly string[],
     categoryName: string,
-    onSelect: (workspacePath: string) => void
+    onSelect: (workspacePath: string) => void,
+    onNewWindow?: () => void
 ): MenuItemConstructorOptions[] {
     const workspacePaths = resolveRecentWorkspacePaths(workspaceUris);
     const items: MenuItemConstructorOptions[] = workspacePaths.map((workspacePath, index) => ({
@@ -67,11 +70,18 @@ export function buildRecentWorkspacesMenuTemplate(
             enabled: false,
         });
     }
-    return [{
-        id: 'recent-workspaces',
-        label: categoryLabel(categoryName),
-        submenu: items,
-    }];
+    return [
+        {
+            id: 'new-window',
+            label: NEW_WINDOW_LABEL,
+            click: () => onNewWindow?.(),
+        },
+        {
+            id: 'recent-workspaces',
+            label: categoryLabel(categoryName),
+            submenu: items,
+        },
+    ];
 }
 
 function resolveExistingWorkspacePath(workspaceUri: unknown): string | undefined {
@@ -115,26 +125,26 @@ function workspaceLabel(workspacePath: string): string {
     return basename(workspacePath) || workspacePath;
 }
 
-function asWorkspaceWindowOpener(application: ElectronMainApplication): WorkspaceWindowOpener | undefined {
-    const candidate = application as Partial<WorkspaceWindowOpener>;
-    if (typeof candidate.openWorkspaceWindow === 'function') {
-        return candidate as WorkspaceWindowOpener;
+function asDockMenuApplication(application: ElectronMainApplication): DockMenuApplication | undefined {
+    const candidate = application as Partial<DockMenuApplication>;
+    if (typeof candidate.openWorkspaceInCurrentWindow === 'function' && typeof candidate.openNewWindow === 'function') {
+        return candidate as DockMenuApplication;
     }
     return undefined;
 }
 
 /**
- * macOS dock menu listing the recent workspaces as a submenu of the dock tile.
+ * macOS dock menu with a New Window item and the recent workspaces as a submenu.
  *
  * The renderer sends the list on the `UpdateRecentWorkspaces` channel, which the core main process
  * only handles on Windows for the jump list. This contribution handles the same channel to keep the
- * dock submenu in sync and opens the selected workspace in a new window.
+ * dock submenu in sync and opens a selected workspace in the current window.
  */
 @injectable()
 export class RecentWorkspacesDockMenu implements ElectronMainApplicationContribution {
     protected workspaceUris: string[] = [];
     protected categoryName: string = DEFAULT_CATEGORY_NAME;
-    protected opener: WorkspaceWindowOpener | undefined;
+    protected application: DockMenuApplication | undefined;
     protected listening = false;
 
     onStart(application: ElectronMainApplication): void {
@@ -145,8 +155,8 @@ export class RecentWorkspacesDockMenu implements ElectronMainApplicationContribu
             console.warn('[dock-menu] the dock API is unavailable, the recent workspaces menu is skipped');
             return;
         }
-        this.opener = asWorkspaceWindowOpener(application);
-        if (!this.opener) {
+        this.application = asDockMenuApplication(application);
+        if (!this.application) {
             console.warn('[dock-menu] the application cannot open workspace windows, the recent workspaces menu is skipped');
             return;
         }
@@ -174,23 +184,43 @@ export class RecentWorkspacesDockMenu implements ElectronMainApplicationContribu
         if (!dock) {
             return;
         }
-        const template = buildRecentWorkspacesMenuTemplate(this.workspaceUris, this.categoryName, workspacePath => this.openWorkspace(workspacePath));
+        const template = buildRecentWorkspacesMenuTemplate(
+            this.workspaceUris,
+            this.categoryName,
+            workspacePath => this.openWorkspace(workspacePath),
+            () => this.openNewWindow()
+        );
         dock.setMenu(Menu.buildFromTemplate(template));
         console.info(`[dock-menu] Recent Workspaces: ${resolveRecentWorkspacePaths(this.workspaceUris).length} entries`);
     }
 
     protected async openWorkspace(workspacePath: string): Promise<void> {
-        const opener = this.opener;
-        if (!opener) {
-            console.warn(`[dock-menu] cannot open the workspace ${workspacePath}: no workspace window opener`);
+        const application = this.application;
+        if (!application) {
+            console.warn(`[dock-menu] cannot open the workspace ${workspacePath}: no dock menu application`);
             return;
         }
         try {
-            const window: BrowserWindow = await opener.openWorkspaceWindow(workspacePath);
+            const window: BrowserWindow = await application.openWorkspaceInCurrentWindow(workspacePath);
             app.focus({ steal: true });
             window.focus();
         } catch (error) {
             console.error(`[dock-menu] cannot open the workspace ${workspacePath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+
+    protected async openNewWindow(): Promise<void> {
+        const application = this.application;
+        if (!application) {
+            console.warn('[dock-menu] cannot open a new window: no dock menu application');
+            return;
+        }
+        try {
+            const window: BrowserWindow = await application.openNewWindow();
+            app.focus({ steal: true });
+            window.focus();
+        } catch (error) {
+            console.error(`[dock-menu] cannot open a new window: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 }

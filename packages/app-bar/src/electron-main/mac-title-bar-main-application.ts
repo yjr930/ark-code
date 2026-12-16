@@ -1,11 +1,16 @@
 import { ElectronMainApplication } from '@theia/core/lib/electron-main/electron-main-application';
 import { TheiaBrowserWindowOptions } from '@theia/core/lib/electron-main/theia-electron-window';
 import { injectable } from '@theia/core/shared/inversify';
-import type { BrowserWindow, WebContents } from '@theia/electron/shared/electron';
+import { BrowserWindow } from '@theia/electron/shared/electron';
+import type { WebContents } from '@theia/electron/shared/electron';
+import { WorkspaceElectronWindow } from './workspace-electron-window';
 
-/** Narrow view of the main application for contributions that open a workspace window. */
-export interface WorkspaceWindowOpener {
-    openWorkspaceWindow(workspacePath: string): Promise<BrowserWindow>;
+/** Actions the macOS dock menu uses to open workspaces and windows in the running application. */
+export interface DockMenuApplication {
+    /** Opens the workspace directory in a current window, and falls back to a new window of this process. */
+    openWorkspaceInCurrentWindow(workspacePath: string): Promise<BrowserWindow>;
+    /** Opens a new window in this process. */
+    openNewWindow(): Promise<BrowserWindow>;
 }
 
 /** Height of the app bar in pixels; the traffic lights are centered on it. */
@@ -21,10 +26,56 @@ const TRAFFIC_LIGHT_SIZE = 12;
  * to the top edge, and the app bar takes the place of the title bar as on Windows.
  */
 @injectable()
-export class MacTitleBarMainApplication extends ElectronMainApplication implements WorkspaceWindowOpener {
-    /** Opens the workspace in a new window of the running application. */
-    openWorkspaceWindow(workspacePath: string): Promise<BrowserWindow> {
-        return this.openWindowWithWorkspace(workspacePath);
+export class MacTitleBarMainApplication extends ElectronMainApplication implements DockMenuApplication {
+    /**
+     * Opens the workspace directory in the current window through the workspace pages flow.
+     * Restores, shows and focuses the window when it still exists, and opens a new window of this process
+     * only when no current window is available.
+     */
+    async openWorkspaceInCurrentWindow(workspacePath: string): Promise<BrowserWindow> {
+        const target = this.resolveDockMenuTargetWindow();
+        if (!target) {
+            return this.openWindowWithWorkspace(workspacePath);
+        }
+        await target.openWorkspaceDirectory(workspacePath);
+        const window = target.window;
+        if (!window.isDestroyed()) {
+            if (window.isMinimized()) {
+                window.restore();
+            }
+            window.show();
+            window.focus();
+        }
+        return window;
+    }
+
+    /** Opens a new window in this process and focuses it. */
+    async openNewWindow(): Promise<BrowserWindow> {
+        const window = await this.openDefaultWindow();
+        window.show();
+        window.focus();
+        return window;
+    }
+
+    /**
+     * Finds the window that receives a recent workspace open.
+     * The focused window wins when it is alive, and the most recently active window is the fallback.
+     */
+    protected resolveDockMenuTargetWindow(): WorkspaceElectronWindow | undefined {
+        const focused = BrowserWindow.getFocusedWindow();
+        if (focused && !focused.isDestroyed()) {
+            const candidate = this.windows.get(focused.webContents.id);
+            if (candidate instanceof WorkspaceElectronWindow) {
+                return candidate;
+            }
+        }
+        for (const id of this.activeWindowStack) {
+            const candidate = this.windows.get(id);
+            if (candidate instanceof WorkspaceElectronWindow && !candidate.window.isDestroyed()) {
+                return candidate;
+            }
+        }
+        return undefined;
     }
 
     /**

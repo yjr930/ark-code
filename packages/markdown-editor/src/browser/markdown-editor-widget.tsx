@@ -6,11 +6,13 @@ import { Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@
 import { PreferenceScope } from '@theia/core/lib/common/preferences/preference-scope';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import ReactMarkdown, { Components, defaultUrlTransform, ExtraProps } from 'react-markdown';
+import remarkBreaks from 'remark-breaks';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import { MarkdownBlockEditor, MarkdownBlockEditorCache } from './markdown-block-editor';
 import { MarkdownDocumentModel } from './markdown-document-model';
 import { MarkdownFindBar } from './markdown-find-bar';
+import { DEFAULT_MARKDOWN_LINE_BREAKS, MARKDOWN_LINE_BREAKS_PREFERENCE, resolveMarkdownLineBreaks } from './markdown-line-breaks';
 import { resolveMarkdownLink, revealMarkdownFragment } from './markdown-links';
 import { MermaidDiagram, mermaidCodeFromNode } from './markdown-mermaid';
 import { MarkdownBlock } from './markdown-parser';
@@ -25,6 +27,9 @@ import {
 
 type ElementProps = React.HTMLAttributes<HTMLElement> & ExtraProps & { children?: React.ReactNode };
 
+const PLUGINS_WITH_BREAKS = [remarkGfm, remarkFrontmatter, remarkBreaks];
+const PLUGINS_WITHOUT_BREAKS = [remarkGfm, remarkFrontmatter];
+
 interface MarkdownEditorCacheEntry {
     id: string;
     cache: MarkdownBlockEditorCache;
@@ -35,12 +40,13 @@ type EditorCacheProvider = (editId: string) => MarkdownBlockEditorCache;
 interface MarkdownEditorPageProps {
     model: MarkdownDocumentModel;
     openerService: OpenerService;
-    title: string;
     widthMode: MarkdownWidthMode;
+    lineBreaks: boolean;
     dirty: boolean;
     externalChange: boolean;
     readOnly: boolean;
     onSelectWidth(mode: MarkdownWidthMode): void;
+    onToggleLineBreaks(enabled: boolean): void;
     onSave(): void;
     onDidRequestFind: Event<void>;
     onFocusEditor(): void;
@@ -64,7 +70,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         this.toDispose.push(model);
         this.toDispose.push(model.onDidChange(() => this.update()));
         this.toDispose.push(this.preferenceService.onPreferenceChanged(event => {
-            if (event.preferenceName === MARKDOWN_WIDTH_PREFERENCE) {
+            if (event.preferenceName === MARKDOWN_WIDTH_PREFERENCE || event.preferenceName === MARKDOWN_LINE_BREAKS_PREFERENCE) {
                 this.update();
             }
         }));
@@ -77,6 +83,14 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 
     protected setWidthMode(mode: MarkdownWidthMode): void {
         void this.preferenceService.set(MARKDOWN_WIDTH_PREFERENCE, mode, PreferenceScope.User);
+    }
+
+    protected get lineBreaks(): boolean {
+        return resolveMarkdownLineBreaks(this.preferenceService.get(MARKDOWN_LINE_BREAKS_PREFERENCE, DEFAULT_MARKDOWN_LINE_BREAKS));
+    }
+
+    protected setLineBreaks(enabled: boolean): void {
+        void this.preferenceService.set(MARKDOWN_LINE_BREAKS_PREFERENCE, enabled, PreferenceScope.User);
     }
 
     get saveable(): MarkdownDocumentModel {
@@ -110,12 +124,13 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
             <MarkdownEditorPage
                 model={this.model}
                 openerService={this.openerService}
-                title={this.title.label}
                 widthMode={this.widthMode}
+                lineBreaks={this.lineBreaks}
                 dirty={this.model.dirty}
                 externalChange={this.model.externalChange}
                 readOnly={this.model.readOnly}
                 onSelectWidth={mode => this.setWidthMode(mode)}
+                onToggleLineBreaks={enabled => this.setLineBreaks(enabled)}
                 onSave={() => void this.model.save()}
                 onDidRequestFind={this.onDidRequestFind}
                 onFocusEditor={() => this.focusEditor()}
@@ -129,7 +144,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 }
 
 function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement {
-    const { model, openerService, title, widthMode, dirty, externalChange, readOnly, onSelectWidth, onSave, onDidRequestFind, onFocusEditor } = props;
+    const { model, openerService, widthMode, lineBreaks, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSave, onDidRequestFind, onFocusEditor } = props;
     const [findOpen, setFindOpen] = React.useState(false);
     const [findRequest, setFindRequest] = React.useState(0);
     const pageRef = React.useRef<HTMLDivElement>(null);
@@ -147,11 +162,6 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
     return (
         <div ref={pageRef} className='arkcode-markdown-page' data-markdown-width={widthMode}>
             <header className='arkcode-markdown-header'>
-                <div className='arkcode-markdown-file-heading'>
-                    <span className='codicon codicon-markdown' />
-                    <span>{title}</span>
-                    {dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
-                </div>
                 <div className='arkcode-markdown-header-actions'>
                     <div className='arkcode-markdown-width-switch' role='group' aria-label='Rendered width'>
                         {MARKDOWN_WIDTH_MODES.map(mode => (
@@ -167,6 +177,16 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
                             </button>
                         ))}
                     </div>
+                    <button
+                        type='button'
+                        className={`arkcode-markdown-line-breaks-toggle${lineBreaks ? ' active' : ''}`}
+                        aria-pressed={lineBreaks}
+                        title='Keep line breaks'
+                        onClick={() => onToggleLineBreaks(!lineBreaks)}
+                    >
+                        Keep line breaks
+                    </button>
+                    {dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
                     {externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
                     <button type='button' className='theia-button' disabled={!dirty || readOnly} onClick={onSave}>
                         <span className='codicon codicon-save' />
@@ -175,14 +195,14 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
                 </div>
             </header>
             <main className='arkcode-markdown-document'>
-                <MarkdownDocumentView model={model} openerService={openerService} />
+                <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} />
             </main>
             <MarkdownFindBar open={findOpen} pageRef={pageRef} requestKey={findRequest} onClose={closeFind} />
         </div>
     );
 }
 
-function MarkdownDocumentView({ model, openerService }: { model: MarkdownDocumentModel; openerService: OpenerService }): React.ReactElement {
+function MarkdownDocumentView({ model, openerService, lineBreaks }: { model: MarkdownDocumentModel; openerService: OpenerService; lineBreaks: boolean }): React.ReactElement {
     const activeEdit = model.activeEdit;
     const frontmatterBlock = model.blocks.find(block => block.type === 'yaml');
     const editorCacheRef = React.useRef<MarkdownEditorCacheEntry>();
@@ -216,7 +236,7 @@ function MarkdownDocumentView({ model, openerService }: { model: MarkdownDocumen
     return (
         <div className='arkcode-markdown-content'>
             {frontmatterBlock && renderFrontmatter(model, frontmatterBlock, getEditorCache)}
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} components={components} urlTransform={transformMarkdownUrl}>
+            <ReactMarkdown remarkPlugins={lineBreaks ? PLUGINS_WITH_BREAKS : PLUGINS_WITHOUT_BREAKS} components={components} urlTransform={transformMarkdownUrl}>
                 {model.source}
             </ReactMarkdown>
             {activeEdit && activeEdit.kind === 'block' && !activeBlockRendered && (

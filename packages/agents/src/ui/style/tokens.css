@@ -7,7 +7,13 @@
  * Theia theme variables, so every palette resolves the same declarations.
  */
 
-:is(.arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
+/*
+ * The document root and the body carry the same declarations as the Agents roots, so the Editor
+ * workbench reads the shape, type and motion tokens of these declarations too. The color tokens
+ * whose light values are pinned further down stay scoped to the Agents roots, because those blocks
+ * key on the Agents theme attribute.
+ */
+:is(:root, body, .arkcode-agents-shell, .arkcode-terminal-shell, .arkcode-agents-conversation,
     .arkcode-agents-session-list, .arkcode-agents-settings-page,
     .arkcode-agents-settings-dialog, .arkcode-agents-dialog,
     .arkcode-agents-composer) {

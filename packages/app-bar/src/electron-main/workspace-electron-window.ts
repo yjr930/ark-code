@@ -498,6 +498,29 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         }, StopReason.Reload);
     }
 
+    /**
+     * Opens the directory in this window through the workspace pages open flow.
+     *
+     * Returns false when the window or its active page is unusable or when the open flow rejects the directory.
+     */
+    async openWorkspaceDirectory(workspacePath: string): Promise<boolean> {
+        const page = this.active;
+        if (this.window.isDestroyed() || !page || page.wc.isDestroyed()) {
+            return false;
+        }
+        let key: string;
+        try {
+            key = FileUri.create(workspacePath).toString();
+        } catch {
+            return false;
+        }
+        const url = this.frontend(page.wc.getURL());
+        if (!url) {
+            return false;
+        }
+        return this.run('open', () => this.openDirectory(url, key));
+    }
+
     override openUrl(url: string): Promise<boolean> {
         return TheiaRendererAPI.openUrl(this.active.wc, url);
     }

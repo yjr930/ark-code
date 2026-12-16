@@ -1,3 +1,5 @@
+import { ContextMenuRenderer } from '@theia/core/lib/browser';
+import { BrowserContextMenuRenderer } from '@theia/core/lib/browser/menu/browser-context-menu-renderer';
 import { WindowService } from '@theia/core/lib/browser/window/window-service';
 import { ElectronMainMenuFactory } from '@theia/core/lib/electron-browser/menu/electron-main-menu-factory';
 import { ElectronMenuContribution } from '@theia/core/lib/electron-browser/menu/electron-menu-contribution';
@@ -12,4 +14,11 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(ArkElectronMainMenuFactory).toSelf().inSingletonScope();
     rebind(ElectronMainMenuFactory).toService(ArkElectronMainMenuFactory);
     rebind(WindowService).to(WorkspaceWindowService).inSingletonScope();
+    /*
+     * Theia paints every context menu through Electron while the window keeps the native title bar,
+     * which puts a system menu into the Explorer, the view title actions and the editor beside the
+     * in-page menus of the title row. The browser renderer draws the same menu paths as the `.lm-Menu`
+     * panel that the workbench stylesheet paints, so every menu of the app shares one look.
+     */
+    rebind(ContextMenuRenderer).to(BrowserContextMenuRenderer).inSingletonScope();
 });

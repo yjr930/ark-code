@@ -1,5 +1,6 @@
-import { bindRootContributionProvider, CommandContribution } from '@theia/core/lib/common';
+import { bindRootContributionProvider, CommandContribution, MenuContribution } from '@theia/core/lib/common';
 import { FrontendApplicationContribution, OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
+import { FileNavigatorWidget } from '@theia/navigator/lib/browser';
 import { KeybindingContribution } from '@theia/core/lib/browser/keybinding';
 import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
@@ -16,8 +17,14 @@ import { createArkTabBarRenderer } from './ark-tab-bar-renderer';
 import { ArkTabBarToolbarRegistry, TabBarToolbarItemFilter } from './ark-tab-bar-toolbar-registry';
 import { TabBarToolbarRegistry } from '@theia/core/lib/browser/shell/tab-bar-toolbar';
 import { TabBarRendererFactory } from '@theia/core/lib/browser/shell/tab-bars';
+import { WorkspaceDeleteHandler } from '@theia/workspace/lib/browser/workspace-delete-handler';
+import { ArkExplorerCommandContribution } from './explorer/explorer-command-contribution';
+import { ArkWorkspaceDeleteHandler } from './explorer/ark-workspace-delete-handler';
+import { createArkFileNavigatorWidget } from './explorer/explorer-container';
+import { ExplorerInlineEditService } from './explorer/explorer-inline-edit';
 import '../../src/browser/style/image-preview.css';
 import '../../src/browser/style/tab-icon-action.css';
+import '../../src/browser/style/explorer-inline-edit.css';
 
 export default new ContainerModule((
     bind: interfaces.Bind,
@@ -51,6 +58,15 @@ export default new ContainerModule((
 
     bindRootContributionProvider(bind, TabBarToolbarItemFilter);
     rebind(TabBarToolbarRegistry).to(ArkTabBarToolbarRegistry).inSingletonScope();
+
+    bind(ExplorerInlineEditService).toSelf().inSingletonScope();
+    rebind(WorkspaceDeleteHandler).to(ArkWorkspaceDeleteHandler).inSingletonScope();
+    bind(ArkExplorerCommandContribution).toSelf().inSingletonScope();
+    bind(CommandContribution).toService(ArkExplorerCommandContribution);
+    bind(MenuContribution).toService(ArkExplorerCommandContribution);
+    rebind(FileNavigatorWidget).toDynamicValue(ctx =>
+        createArkFileNavigatorWidget(ctx.container, ctx.container.get(ExplorerInlineEditService))
+    );
 
     rebind(TabBarRendererFactory).toFactory(({ container }) => () => createArkTabBarRenderer(container));
 });

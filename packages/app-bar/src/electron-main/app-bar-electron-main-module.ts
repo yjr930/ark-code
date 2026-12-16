@@ -4,6 +4,7 @@ import { ContainerModule } from '@theia/core/shared/inversify';
 import { MacTitleBarMainApplication } from './mac-title-bar-main-application';
 import { NavigationCommandMainContribution } from './navigation-command-main-contribution';
 import { RecentWorkspacesDockMenu } from './recent-workspaces-dock-menu';
+import { WindowsJumpListContribution } from './windows-jump-list';
 import { WorkspaceElectronWindow } from './workspace-electron-window';
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
@@ -16,5 +17,9 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
         rebind(ElectronMainApplication).toService(MacTitleBarMainApplication);
         bind(RecentWorkspacesDockMenu).toSelf().inSingletonScope();
         bind(ElectronMainApplicationContribution).toService(RecentWorkspacesDockMenu);
+    }
+    if (process.platform === 'win32') {
+        bind(WindowsJumpListContribution).toSelf().inSingletonScope();
+        bind(ElectronMainApplicationContribution).toService(WindowsJumpListContribution);
     }
 });
