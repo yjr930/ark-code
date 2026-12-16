@@ -158,7 +158,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 - 业务代码不直接判断平台。平台差异集中在下列位置，新增差异也放在对应位置：
   - Electron 主进程窗口与菜单：`packages/*/src/electron-main`
   - Electron 前端外壳：`packages/*/src/electron-browser`
-  - 主机侧系统调用（shell、路径、外部程序）：`packages/agent-service/src` 中的 `terminal-shells.ts`、`terminal.ts`、`node-pty-spawn-helper.ts`、`file-links.ts`、`windows-bash-job.ts`，以及 `packages/agents/src/backend/agent-service/external-links.ts`
+  - 主机侧系统调用（shell、路径、外部程序、进程表）：`packages/agent-service/src` 中的 `terminal-shells.ts`、`terminal.ts`、`node-pty-spawn-helper.ts`、`file-links.ts`、`windows-bash-job.ts`，`packages/agents/src/backend/agent-service/external-links.ts`，以及 `packages/app-bar/src/electron-main/process-metrics.ts`
   - 界面快捷键文字：`packages/agents/src/ui/keyboard.ts` 与 Web 辅助文件 `packages/agents-web/src/keyboard.ts` 都按客户端平台生成快捷键文字，Theia 包继续使用 `@theia/core/lib/common/os` 的 `isOSX`
   - 开发启动器：`scripts/arkcode-dev/arkcode.mjs` 顶部的平台常量与 `killProcessTree`、`activateWindow`
 - 快捷键使用 Theia 的 `ctrlcmd` 写法；界面上显示的快捷键文字按平台显示。
@@ -185,6 +185,16 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 - 优先不改动上游项目的代码。
 - 上游项目的版本先冻结（freeze），后续再单独设计依赖更新流程。
 - 每个上游依赖都需要记录仓库地址、冻结版本、依赖形式和首次冻结时间。
+
+### 上游补丁
+
+对冻结版本的改动以 patch-package 补丁保存在 `app/patches/`，依赖安装后由 `postinstall` 重新应用。改动上游代码时在源码上完成修改并重新生成对应补丁，不保留直接编辑 `node_modules` 的结果。
+
+| 补丁 | 改动内容 |
+|---|---|
+| `@theia+core+1.74.0.patch` | 窗口被遮挡时前端启动与布局等待仍能结束，允许重新加载当前页面 |
+| `@theia+remote+1.74.0.patch` | remote 安装与连接流程的适配 |
+| `@earendil-works+pi-coding-agent+1.8.0.patch` | `find` 与 `grep` 工具在 Windows 上隐藏子进程窗口，MCP 连接按 agent-service 进程共享 |
 
 ### 上游依赖清单
 

@@ -30,6 +30,14 @@ Electron 侧的模块分布如下。
 
 `WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
+## 状态栏资源指标
+
+状态栏最右侧的资源读数按固定间隔轮询，显示当前分组的 CPU 百分比与内存大小。条目可以点击，点击后在 IDE 进程树与 agent-service 进程树之间切换，所选分组保存在 `localStorage`。悬浮提示列出两个分组的 CPU、内存与进程数，并标出当前显示的分组。渲染侧实现在 `packages/app-bar/src/browser/ark-status-bar-contribution.ts`，协议定义位于 `packages/app-bar/src/common/ide-metrics.ts`。
+
+读数由 Electron 主进程计算，渲染进程通过预加载脚本暴露的 `window.arkIdeMetrics` 取得结果。`packages/app-bar/src/electron-main/process-metrics.ts` 读取主机进程表，`packages/app-bar/src/electron-main/ide-metrics-contribution.ts` 按父子关系聚合进程树并计算 CPU 与内存。IDE 分组包含主进程及其全部后代，例如渲染进程、GPU 进程、network utility 进程、Theia 后端、插件宿主与语言服务。agent-service 分组取命令行匹配 `agent-service` 下 `dist/index.js` 的进程及其后代，包含 MCP 子进程。CPU 由相邻两次采样的累计 CPU 时间差计算，进程表不可用时回退到 Electron 自身报告的进程数据。
+
+设计理由。Electron 的 `app.getAppMetrics()` 只报告 Electron 自己启动的进程，以 `ELECTRON_RUN_AS_NODE` 启动的 Theia 后端与插件宿主、语言服务，以及独立运行的 agent-service 都不在其中，只累加该接口会漏掉接近一半的占用。条目同时提供纯文本的 `accessibilityInformation`，因为 Theia 状态栏在缺少该字段时会把状态栏文字与 tooltip 对象拼接成 aria-label。
+
 ## Editor 应用
 
 `packages/editor-app/src/browser/editor-app-frontend-module.ts` 绑定 Editor 应用及其配套服务。
