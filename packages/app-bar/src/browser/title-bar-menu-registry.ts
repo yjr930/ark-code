@@ -45,9 +45,14 @@ export class TitleBarMenuRegistry implements FrontendApplicationContribution {
         return this.registerMenu(TITLE_BAR_GLOBAL_BAND, id, label, options);
     }
 
-    /** Adds an entry to a menu of the global band. */
-    registerGlobalItem(menuId: string, item: MenuAction): Disposable {
-        return this.registerItem(TITLE_BAR_GLOBAL_BAND, menuId, item);
+    /**
+     * Adds an entry to a menu of the global band.
+     *
+     * The optional group names one block of the menu. The entries that share a group keep the order of their own
+     * order strings, and the rendered menu puts a separator between two blocks.
+     */
+    registerGlobalItem(menuId: string, item: MenuAction, group?: string): Disposable {
+        return this.registerItem(TITLE_BAR_GLOBAL_BAND, menuId, item, group);
     }
 
     /** Adds a menu to the band of the given app. */
@@ -55,9 +60,14 @@ export class TitleBarMenuRegistry implements FrontendApplicationContribution {
         return this.registerMenu(getTitleBarAppBand(appId), id, label, options);
     }
 
-    /** Adds an entry to a menu of the band of the given app. */
-    registerAppItem(appId: string, menuId: string, item: MenuAction): Disposable {
-        return this.registerItem(getTitleBarAppBand(appId), menuId, item);
+    /**
+     * Adds an entry to a menu of the band of the given app.
+     *
+     * The optional group names one block of the menu. The entries that share a group keep the order of their own
+     * order strings, and the rendered menu puts a separator between two blocks.
+     */
+    registerAppItem(appId: string, menuId: string, item: MenuAction, group?: string): Disposable {
+        return this.registerItem(getTitleBarAppBand(appId), menuId, item, group);
     }
 
     protected registerMenu(band: MenuPath, id: string, label: string, options?: TitleBarMenuOptions): Disposable {
@@ -68,7 +78,12 @@ export class TitleBarMenuRegistry implements FrontendApplicationContribution {
         });
     }
 
-    protected registerItem(band: MenuPath, menuId: string, item: MenuAction): Disposable {
-        return this.menus.registerMenuAction([...band, menuId], item);
+    /**
+     * Adds an entry to a menu, either directly or into the block that the group names. A group becomes one
+     * separator-delimited block of the menu, and an entry without a group belongs to the menu itself.
+     */
+    protected registerItem(band: MenuPath, menuId: string, item: MenuAction, group?: string): Disposable {
+        const menuPath = group ? [...band, menuId, group] : [...band, menuId];
+        return this.menus.registerMenuAction(menuPath, item);
     }
 }

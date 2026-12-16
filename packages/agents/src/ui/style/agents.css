@@ -806,13 +806,14 @@
 }
 .arkcode-agents-tool-details:not(.is-compaction) > summary:hover { background: transparent; }
 
-/* Leading status icon of a tool row or a subagent task row. */
+/* Leading status mark of a tool row or a subagent task row. */
 .arkcode-agents-tool-status-icon { width: 16px; height: 16px; display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--arkcode-agents-text-muted); }
+.arkcode-agents-tool-status-light { width: 6px; height: 6px; flex: none; display: block; border-radius: 50%; background: currentColor; opacity: 0.65; }
 .arkcode-agents-tool-status-spinner { animation: arkcode-agents-spin 1s linear infinite; }
 .arkcode-agents-tool-status-icon.status-running { color: var(--arkcode-agents-text-warning); }
 .arkcode-agents-tool-status-icon.status-failed { color: var(--arkcode-agents-text-danger); }
 .arkcode-agents-tool-status-icon.status-completed,
-.arkcode-agents-tool-status-icon.status-result,
+.arkcode-agents-tool-status-icon.status-result { color: var(--arkcode-agents-session-ready); }
 .arkcode-agents-tool-status-icon.status-saved { color: var(--arkcode-agents-saved); }
 .arkcode-agents-tool-status-icon.status-queued,
 .arkcode-agents-tool-status-icon.status-cancelled,
@@ -850,7 +851,8 @@
 /* The title is a `code` element, so the Theia preformat colour would win; the row keeps the reading colour. */
 .arkcode-agents-subagent-task .arkcode-agents-tool-title { min-width: 0; flex: 1; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; font-family: var(--arkcode-agents-mono-family); font-size: var(--arkcode-agents-font-dense); }
 
-.arkcode-agents-tool-content { border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); }
+/* Long arguments and results scroll inside the expanded panel, so the transcript keeps its place. */
+.arkcode-agents-tool-content { max-height: 66vh; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); }
 .arkcode-agents-tool-content > .arkcode-agents-source-links { padding: var(--arkcode-agents-space-md) var(--arkcode-agents-card-padx); border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }
 .arkcode-agents-tool-content > .arkcode-agents-source-links .arkcode-agents-text-metrics { color: var(--arkcode-agents-text-faint); }
 .arkcode-agents-tool-content section { padding: var(--arkcode-agents-card-pady) var(--arkcode-agents-card-padx); }

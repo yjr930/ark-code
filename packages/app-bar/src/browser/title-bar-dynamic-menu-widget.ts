@@ -1,6 +1,7 @@
 import { CompoundMenuNode, MenuPath } from '@theia/core/lib/common/menu';
 import { ContextMatcher } from '@theia/core/lib/browser/context-key-service';
 import { BrowserMenuOptions, DynamicMenuWidget, MenuServices } from '@theia/core/lib/browser/menu/browser-menu-plugin';
+import { Message } from '@theia/core/shared/@lumino/messaging';
 
 /**
  * Menu of the title row that leaves the press on its own active title to the menu bar.
@@ -26,6 +27,18 @@ export class TitleBarDynamicMenuWidget extends DynamicMenuWidget {
         args?: unknown[]
     ) {
         super(effectiveMenuPath, menu, options, contextMatcher, services, args);
+    }
+
+    /**
+     * Marks the popup as a menu of the title row. The menu bar adds `lm-MenuBar-menu` to a menu when it adopts it, and
+     * a submenu reaches this hook with the same root menu. A context menu has no menu bar in its ancestry, so context
+     * menus keep their own style.
+     */
+    protected override onAfterAttach(msg: Message): void {
+        if (this.rootMenu.hasClass('lm-MenuBar-menu')) {
+            this.addClass('arkcode-title-menu');
+        }
+        super.onAfterAttach(msg);
     }
 
     /**

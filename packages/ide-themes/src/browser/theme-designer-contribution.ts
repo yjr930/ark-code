@@ -1,6 +1,6 @@
 import { Command, CommandContribution, CommandRegistry } from '@theia/core';
 import { inject, injectable } from '@theia/core/shared/inversify';
-import { ARK_MENU_ID } from '@arkcode/app-bar/lib/browser/ark-global-menus-contribution';
+import { ARK_MENU_GROUP, ARK_MENU_ID } from '@arkcode/app-bar/lib/browser/ark-global-menus-contribution';
 import { TitleBarMenuContribution } from '@arkcode/app-bar/lib/browser/title-bar-menu-contribution';
 import { TitleBarMenuRegistry } from '@arkcode/app-bar/lib/browser/title-bar-menu-registry';
 import { CustomPaletteService } from './custom-palette';
@@ -30,8 +30,8 @@ export class ThemeDesignerContribution implements CommandContribution, TitleBarM
     registerTitleBarMenus(registry: TitleBarMenuRegistry): void {
         registry.registerGlobalItem(ARK_MENU_ID, {
             commandId: THEME_DESIGNER_COMMAND.id,
-            order: '2_theme_designer'
-        });
+            order: '1_theme_designer'
+        }, ARK_MENU_GROUP.appearance);
     }
 
     protected openWindow(): void {

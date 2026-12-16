@@ -271,13 +271,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const sectionRef = React.useRef<HTMLElement>(null);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const followRef = React.useRef(initialViewState?.follow ?? true);
-    const initialScrollRef = React.useRef(false);
     const pendingScrollRestoreRef = React.useRef<number | null>(
         initialViewState && !initialViewState.follow && !targetMessageId && initialViewState.scrollTop > 0
             ? initialViewState.scrollTop
             : null
     );
-    const scrollFrameRef = React.useRef<number>();
+    /** Visible child of the transcript content that keeps its place while the reader is scrolled up. */
+    const scrollAnchorRef = React.useRef<{ element: Element; offset: number } | null>(null);
     /** Direction and time of the last wheel, touch, key or scrollbar drag input, in milliseconds. */
     const userScrollIntentRef = React.useRef<{ direction: 'up' | 'down'; at: number } | null>(null);
     /** Offset reported by the last scroll event, used to read the movement direction of a drag. */
@@ -393,7 +393,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setApprovalBusyId(undefined);
         setRailBusy(false);
         followRef.current = saved ? saved.follow : true;
-        initialScrollRef.current = false;
         pendingScrollRestoreRef.current = saved && !saved.follow && !targetMessageId && saved.scrollTop > 0
             ? saved.scrollTop
             : null;
@@ -404,33 +403,54 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         scrollPointerRef.current = false;
         scrolledTargetRef.current = undefined;
         earlierAnchorRef.current = null;
+        scrollAnchorRef.current = null;
         pinScrollRef.current = false;
         if (pinScrollFrameRef.current !== undefined) {
             cancelAnimationFrame(pinScrollFrameRef.current);
             pinScrollFrameRef.current = undefined;
         }
-        if (scrollFrameRef.current !== undefined) {
-            cancelAnimationFrame(scrollFrameRef.current);
-            scrollFrameRef.current = undefined;
-        }
     }, [sessionId]);
 
-    /** Writes the bottom position in the next frame. Calls made in the same frame are merged. */
-    const scheduleScrollToBottom = React.useCallback(() => {
-        if (scrollFrameRef.current !== undefined) return;
-        scrollFrameRef.current = requestAnimationFrame(() => {
-            scrollFrameRef.current = undefined;
-            const element = scrollRef.current;
-            if (!element || !followRef.current || scrollPointerRef.current) return;
-            // Skip the write while the transcript already sits at the bottom, so growth of a followed
-            // transcript does not emit a scroll event for every frame that only changes layout.
-            if (element.scrollHeight - element.clientHeight - element.scrollTop <= 1) return;
-            element.scrollTop = element.scrollHeight;
-        });
+    /**
+     * Writes the bottom position within the current layout, so content that grew no longer shows a
+     * frame at the old position. The write reports the same position as the last scroll report, so
+     * the resulting scroll event keeps the follow mode intact.
+     */
+    const pinToBottomNow = React.useCallback((element: HTMLDivElement) => {
+        if (!followRef.current || scrollPointerRef.current) return;
+        const target = element.scrollHeight - element.clientHeight;
+        if (element.scrollTop >= target - 1) return;
+        lastScrollTopRef.current = target;
+        element.scrollTop = target;
+        writeConversationViewState(sessionId, { scrollTop: target, follow: true });
+    }, [sessionId]);
+
+    /**
+     * Records the first direct child of the transcript content that is visible in the viewport with
+     * its distance from the transcript top. Height changes while the reader is scrolled up keep
+     * that distance, so the visible content stays where the reader left it. A following transcript
+     * clears the anchor.
+     */
+    const captureScrollAnchor = React.useCallback((element: HTMLDivElement) => {
+        if (followRef.current) {
+            scrollAnchorRef.current = null;
+            return;
+        }
+        scrollAnchorRef.current = null;
+        const content = element.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
+        if (!content) return;
+        const containerTop = element.getBoundingClientRect().top;
+        for (const child of Array.from(content.children)) {
+            if (child.getClientRects().length === 0) continue;
+            const rect = child.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) continue;
+            if (rect.bottom <= containerTop + 1) continue;
+            scrollAnchorRef.current = { element: child, offset: rect.top - containerTop };
+            return;
+        }
     }, []);
 
     React.useEffect(() => () => {
-        if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current);
         if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
     }, []);
 
@@ -438,12 +458,37 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
      * Keeps a following transcript at the bottom while its content grows. Content grows without a
      * snapshot change (async markdown rendering, image loads, highlighting, expanded disclosures),
      * so the growth is read from the size of the transcript children instead of from the snapshot.
+     * A reader who is scrolled up keeps the visible child in place instead.
      */
     React.useLayoutEffect(() => {
         const element = scrollRef.current;
         if (!element) return;
         const resize = new ResizeObserver(() => {
-            if (followRef.current) scheduleScrollToBottom();
+            if (followRef.current) {
+                pinToBottomNow(element);
+                return;
+            }
+            if (pendingScrollRestoreRef.current !== null || earlierAnchorRef.current || scrollPointerRef.current) return;
+            const anchor = scrollAnchorRef.current;
+            if (!anchor || !anchor.element.isConnected || !element.contains(anchor.element)) {
+                captureScrollAnchor(element);
+                return;
+            }
+            const currentOffset = anchor.element.getBoundingClientRect().top - element.getBoundingClientRect().top;
+            const delta = currentOffset - anchor.offset;
+            if (Math.abs(delta) > 0.5) {
+                const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+                const target = Math.min(Math.max(element.scrollTop + delta, 0), maxTop);
+                if (Math.abs(target - element.scrollTop) > 0.5) {
+                    lastScrollTopRef.current = target;
+                    element.scrollTop = target;
+                    writeConversationViewState(sessionId, { scrollTop: target, follow: false });
+                    anchor.offset = anchor.element.getBoundingClientRect().top - element.getBoundingClientRect().top;
+                    captureScrollAnchor(element);
+                    return;
+                }
+            }
+            anchor.offset = currentOffset;
         });
         const observed = new Set<Element>();
         const syncChildren = (): void => {
@@ -467,7 +512,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             resize.disconnect();
             observed.clear();
         };
-    }, [sessionId, scheduleScrollToBottom]);
+    }, [captureScrollAnchor, pinToBottomNow, sessionId]);
 
     /**
      * Mirrors the chat page: the bar names the last user card whose top has passed the transcript
@@ -511,7 +556,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         };
     }, [updateStickyUser, snapshot, messages, railOpen, chatWidth, sessionId, targetMessageId, loadingEarlier]);
 
-    /** Stops the follow of new output and cancels a scheduled bottom write or a send pin. */
+    /** Stops the follow of new output and cancels a send pin. */
     const stopFollowing = React.useCallback(() => {
         followRef.current = false;
         if (pinScrollFrameRef.current !== undefined) {
@@ -519,10 +564,6 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             pinScrollFrameRef.current = undefined;
         }
         pinScrollRef.current = false;
-        if (scrollFrameRef.current !== undefined) {
-            cancelAnimationFrame(scrollFrameRef.current);
-            scrollFrameRef.current = undefined;
-        }
         setAtBottom(false);
         writeConversationViewState(sessionId, { follow: false, scrollTop: lastScrollTopRef.current });
     }, [sessionId]);
@@ -554,7 +595,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         const activeIntent = userScrollIntentRef.current;
         const movedUp = currentTop < previousTop - 0.5;
         const movedDown = currentTop > previousTop + 0.5;
-        const persist = (): void => writeConversationViewState(sessionId, { scrollTop: currentTop, follow: followRef.current });
+        const persist = (): void => writeConversationViewState(sessionId, { scrollTop: lastScrollTopRef.current, follow: followRef.current });
         if (pinScrollRef.current) {
             // A send pins the transcript; a scroll report from before its frame cannot cancel it.
             followRef.current = true;
@@ -568,12 +609,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         if (followRef.current) {
             if (movedUp && (scrollPointerRef.current || activeIntent?.direction === 'up')) {
                 stopFollowing();
+                captureScrollAnchor(element);
                 return;
             }
             setAtBottom(true);
             // Content growth, reflow or scroll clamping can report a position without reader input;
             // a following transcript returns to the bottom instead of leaving the follow mode.
-            scheduleScrollToBottom();
+            pinToBottomNow(element);
             persist();
             return;
         }
@@ -587,7 +629,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         }
         setAtBottom(false);
         persist();
-    }, [scheduleScrollToBottom, sessionId, stopFollowing, updateStickyUser]);
+        captureScrollAnchor(element);
+    }, [captureScrollAnchor, pinToBottomNow, sessionId, stopFollowing, updateStickyUser]);
 
     React.useEffect(() => {
         const release = (): void => {
@@ -631,24 +674,18 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             pendingScrollRestoreRef.current = null;
             const max = Math.max(0, element.scrollHeight - element.clientHeight);
             const top = Math.min(Math.max(pendingRestore, 0), max);
-            initialScrollRef.current = true;
             lastScrollTopRef.current = top;
             element.scrollTop = top;
             followRef.current = false;
             setAtBottom(false);
             writeConversationViewState(sessionId, { scrollTop: top, follow: false });
+            captureScrollAnchor(element);
             return;
         }
         if (followRef.current) {
-            if (!initialScrollRef.current) {
-                initialScrollRef.current = true;
-                element.scrollTop = element.scrollHeight;
-                writeConversationViewState(sessionId, { scrollTop: element.scrollTop, follow: followRef.current });
-            } else {
-                scheduleScrollToBottom();
-            }
+            pinToBottomNow(element);
         }
-    }, [sessionId, snapshot, targetMessageId, scheduleScrollToBottom]);
+    }, [captureScrollAnchor, pinToBottomNow, sessionId, snapshot, targetMessageId]);
 
     React.useEffect(() => {
         if (image) lightboxRef.current?.focus();
@@ -892,20 +929,20 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const followNewPrompt = React.useCallback(() => {
         followRef.current = true;
         userScrollIntentRef.current = null;
+        scrollAnchorRef.current = null;
         setAtBottom(true);
         writeConversationViewState(sessionId, { follow: true });
         const element = scrollRef.current;
         if (element) {
             pinScrollRef.current = true;
-            element.scrollTop = element.scrollHeight;
+            pinToBottomNow(element);
             if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
             pinScrollFrameRef.current = requestAnimationFrame(() => {
                 pinScrollFrameRef.current = undefined;
                 pinScrollRef.current = false;
             });
         }
-        scheduleScrollToBottom();
-    }, [scheduleScrollToBottom, sessionId]);
+    }, [pinToBottomNow, sessionId]);
 
     const composer = React.useMemo(() => {
         if (!props.composer || !React.isValidElement(props.composer)) return props.composer;

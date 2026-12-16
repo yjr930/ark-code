@@ -333,8 +333,9 @@ function UserTextClamp({ stateKey, disclosureOpen, target, onDisclosureChange, c
 
 function toolStatusIcon(status: string) {
   const key = status.toLowerCase();
-  const Icon = key === "running" ? LoaderCircle : key === "queued" ? Clock3 : key === "failed" || key === "cancelled" || key === "interrupted" ? X : key === "saved" ? Archive : Check;
-  return <span className={`feed-tool-status-icon status-${key}`} role="img" aria-label={status} title={status}><Icon size={13} className={key === "running" ? "feed-tool-status-spinner" : undefined} /></span>;
+  const light = key === "completed" || key === "result" || key === "failed";
+  const Icon = key === "running" ? LoaderCircle : key === "queued" ? Clock3 : key === "cancelled" || key === "interrupted" ? X : key === "saved" ? Archive : Check;
+  return <span className={`feed-tool-status-icon status-${key}`} role="img" aria-label={status} title={status}>{light ? <i className="feed-tool-status-light" aria-hidden="true" /> : <Icon size={13} className={key === "running" ? "feed-tool-status-spinner" : undefined} />}</span>;
 }
 
 /** One card per delegated task: the card opens that child Session and expands its own input and result. */
@@ -673,6 +674,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const programmaticScrollRef = useRef(false);
   const programmaticScrollClearFrameRef = useRef<number | undefined>(undefined);
   const conversationMetricsRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined);
+  const scrollAnchorRef = useRef<{ element: Element; offset: number } | null>(null);
   const messageNumberOffsetRef = useRef(snapshot?.messageNumberOffset || 0);
   const infoRef = useRef<HTMLDivElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -696,6 +698,21 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     markProgrammaticScroll();
     conversation.scrollTop = conversation.scrollHeight;
   }, [markProgrammaticScroll]);
+  /** Records the first visible transcript block and its offset from the viewport top, so a height change above the viewport can be compensated while the reader stays scrolled up. */
+  const captureScrollAnchor = useCallback((conversation: HTMLDivElement) => {
+    if (followOutputRef.current) { scrollAnchorRef.current = null; return; }
+    const content = conversation.querySelector<HTMLElement>(".conversation-content");
+    if (!content) { scrollAnchorRef.current = null; return; }
+    const conversationTop = conversation.getBoundingClientRect().top;
+    for (const child of Array.from(content.children)) {
+      const rect = child.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.bottom <= conversationTop + 1) continue;
+      scrollAnchorRef.current = { element: child, offset: rect.top - conversationTop };
+      return;
+    }
+    scrollAnchorRef.current = null;
+  }, []);
   useLayoutEffect(() => { restorePositionRef.current = restorePosition; }, [restorePosition]);
   useEffect(() => () => { if (programmaticScrollClearFrameRef.current !== undefined) window.cancelAnimationFrame(programmaticScrollClearFrameRef.current); }, []);
 
@@ -1005,15 +1022,32 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     if (!conversation || !content) return;
     const observer = new ResizeObserver(() => {
       const current = conversationRef.current;
-      if (!current || !followOutputRef.current) return;
+      if (!current) return;
       // A permalink target owns the scroll position until the reader scrolls, which matches the pin condition of the layout effect above.
       if (targetMessageId && !restorePositionRef.current) return;
       if (restorePositionRef.current && restoredPositionRef.current !== restorePositionRef.current) return;
-      pinConversationToBottom(current);
+      if (followOutputRef.current) { pinConversationToBottom(current); return; }
+      // The reader scrolled up: move the scroll position by the height change above the viewport, so a toggle or streamed output keeps the visible block in place.
+      const anchor = scrollAnchorRef.current;
+      const containerTop = current.getBoundingClientRect().top;
+      if (anchor && anchor.element.isConnected && current.contains(anchor.element)) {
+        const currentOffset = anchor.element.getBoundingClientRect().top - containerTop;
+        const delta = currentOffset - anchor.offset;
+        if (Math.abs(delta) > 0.5) {
+          const maxTop = Math.max(0, current.scrollHeight - current.clientHeight);
+          const target = Math.min(maxTop, Math.max(0, current.scrollTop + delta));
+          if (Math.abs(target - current.scrollTop) > 0.5) {
+            markProgrammaticScroll();
+            current.scrollTop = target;
+            updateConversationPosition(current, { fromScroll: true });
+            scrollAnchorRef.current = { element: anchor.element, offset: anchor.element.getBoundingClientRect().top - current.getBoundingClientRect().top };
+          } else anchor.offset = currentOffset;
+        } else anchor.offset = currentOffset;
+      } else captureScrollAnchor(current);
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, [session.id, conversationHasContent, targetMessageId, pinConversationToBottom]);
+  }, [session.id, conversationHasContent, targetMessageId, pinConversationToBottom, markProgrammaticScroll, captureScrollAnchor]);
   const messageNumberOffset = snapshot?.messageNumberOffset || 0;
   const stickyUserMessage = stickyUserMessageId ? allMessages.find((message) => message.messageId === stickyUserMessageId) : undefined;
   const stickyUserText = stickyUserMessage?.role === "user" ? messageMarkdown(stickyUserMessage).trim().split("\n", 1)[0] || `${roles.user} message` : "";
@@ -1093,6 +1127,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     }
     setStickyUserMessageId((current) => current === nextUserMessageId ? current : nextUserMessageId);
     rememberConversationMetrics(element);
+    captureScrollAnchor(element);
   }
   /** Stores the geometry the reader currently sees, so a prepended page can be compensated by the height it added above the viewport. */
   function rememberConversationMetrics(element: HTMLDivElement) {

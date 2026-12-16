@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.26",
+  "version": "0.8.0-dev.27",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -23,7 +23,7 @@
     "rebuild": "theia rebuild:electron",
     "start": "theia start",
     "clean": "theia clean",
-    "postinstall": "patch-package && node scripts/fix-node-pty-permissions.mjs",
+    "postinstall": "patch-package && node scripts/fix-node-pty-permissions.mjs && node scripts/patch-electron-app-name.mjs",
     "build:agent-service": "npm run build --workspace @arkcode/agent-service",
     "build:agents-web": "npm run build --workspace @arkcode/agents-web",
     "setup:agent-service": "npm run setup --workspace @arkcode/agent-service --",

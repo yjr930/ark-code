@@ -5,6 +5,7 @@ export type WorkspaceRequest =
     | { type: 'join'; directory?: string }
     | { type: 'open'; directory: string }
     | { type: 'close'; directory: string; next?: string }
+    | { type: 'move'; directory: string; before?: string }
     | { type: 'icons' };
 
 export interface WorkspaceUpdate {
@@ -17,6 +18,7 @@ export interface WorkspacePages {
     join(directory?: string): Promise<string[]>;
     open(directory: string): Promise<boolean>;
     close(directory: string, next?: string): Promise<boolean>;
+    move(directory: string, before?: string): Promise<boolean>;
     icons(): Promise<boolean>;
     onUpdate(handler: (event: WorkspaceUpdate) => void): () => void;
 }

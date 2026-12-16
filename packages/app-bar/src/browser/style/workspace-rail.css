@@ -47,6 +47,11 @@
   transition: transform 100ms ease-out;
 }
 
+#arkcode-workspace-rail .ark-workspace-icon {
+  /* Touch drags on icons drive the reorder instead of scrolling the rail. */
+  touch-action: none;
+}
+
 #arkcode-workspace-rail .ark-workspace-icon[aria-pressed='true']::after {
   content: '';
   position: absolute;
@@ -100,12 +105,44 @@
   transform: none;
 }
 
+#arkcode-workspace-rail .ark-workspaces.ark-workspace-reordering {
+  /* Keep the grabbing cursor across the rail while an icon is dragged. */
+  cursor: grabbing;
+}
+
+#arkcode-workspace-rail .ark-workspaces.ark-workspace-reordering .ark-workspace-icon {
+  /* Show the grab cursor over every icon that could receive the dragged entry. */
+  cursor: grabbing;
+}
+
+#arkcode-workspace-rail .ark-workspaces.ark-workspace-reordering .ark-workspace-icon:not(.ark-workspace-dragging):hover {
+  /* Suppress the hover lift on siblings while the pointer crosses them. */
+  transform: none;
+}
+
+#arkcode-workspace-rail .ark-workspace-icon.ark-workspace-dragging {
+  /* Lift the dragged icon above siblings with a shadow that follows the theme. */
+  z-index: 1;
+  cursor: grabbing;
+  transform: scale(1.06);
+  box-shadow:
+    0 4px 10px color-mix(in srgb, var(--theia-widget-shadow, #000) 45%, transparent),
+    0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):is(:hover, :active) {
     transform: none;
   }
 
   #arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add) {
+    transition: none;
+  }
+
+  #arkcode-workspace-rail .ark-workspace-icon.ark-workspace-dragging {
+    /* Keep the raised shadow while removing the motion for reduced-motion users. */
+    transform: none;
     transition: none;
   }
 }

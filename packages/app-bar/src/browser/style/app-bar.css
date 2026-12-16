@@ -460,3 +460,222 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-output-status {
     display: none;
 }
+
+/*
+ * Title row menus.
+ *
+ * The popups of the title row are created by TitleBarDynamicMenuWidget, which marks its root menu and every submenu
+ * with `arkcode-title-menu`. Context menus share the widget class through the menu factory, so the mark is limited to
+ * menus that belong to the menu bar. Every rule below is scoped to the title row or to that mark.
+ */
+
+/*
+ * A title keeps the full height of the row for its hit area and popup anchor. The highlight is an inner pill drawn by
+ * the pseudo element, so its rounded corners fit the row while the title keeps the geometry that positions the popup
+ * at the bottom edge.
+ */
+#arkcode-title-row .lm-MenuBar-item {
+  position: relative;
+  padding: 0 10px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--theia-titleBar-activeForeground);
+  transition: color 120ms ease;
+}
+
+#arkcode-title-row .lm-MenuBar-item::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 1px;
+  bottom: 4px;
+  left: 1px;
+  border-radius: 6px;
+  background-color: transparent;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
+#arkcode-title-row .lm-MenuBar-item > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* The menu bar marks the title above the pointer as active, so hover and the open title share one pill. */
+#arkcode-title-row .lm-MenuBar-item:hover::before,
+#arkcode-title-row .lm-MenuBar-item.lm-mod-active::before {
+  background-color: var(--theia-menubar-selectionBackground);
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+#arkcode-title-row .lm-MenuBar-item.lm-mod-active::before {
+  background-color: var(--theia-menubar-selectionBackground);
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* The open title keeps the same geometry as its idle state, so the popup anchor stays in place. */
+#arkcode-title-row .lm-MenuBar.lm-mod-active .lm-MenuBar-item.lm-mod-active {
+  border-left: none;
+  border-right: none;
+  background: transparent;
+  color: var(--theia-titleBar-activeForeground);
+  box-shadow: none;
+}
+
+#arkcode-title-row .lm-MenuBar-item:focus-visible {
+  outline: none;
+}
+
+#arkcode-title-row .lm-MenuBar-item:focus-visible::before {
+  box-shadow: inset 0 0 0 1px var(--theia-focusBorder, var(--theia-widget-border));
+}
+
+/*
+ * Popup of a title and its submenus. The rows are flex lines, so the icon, label, shortcut and submenu arrow share one
+ * height and one vertical center line. The highlight is painted once on the row, which gives a single rounded
+ * rectangle for pointer and keyboard navigation.
+ */
+.lm-Menu.arkcode-title-menu {
+  box-sizing: border-box;
+  min-width: 240px;
+  padding: 6px;
+  border: 1px solid var(--theia-menu-border);
+  border-radius: 8px;
+  background: var(--theia-menu-background);
+  color: var(--theia-menu-foreground);
+  box-shadow:
+    0 1px 2px var(--theia-widget-shadow),
+    0 8px 24px var(--theia-widget-shadow);
+  box-shadow:
+    0 1px 2px var(--theia-widget-shadow),
+    0 8px 24px color-mix(in srgb, var(--theia-widget-shadow) 80%, transparent);
+  -webkit-app-region: no-drag;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background-color: transparent;
+  line-height: 1.4;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item.lm-mod-active {
+  border: none;
+  border-radius: 6px;
+  background-color: var(--theia-menu-selectionBackground);
+  color: var(--theia-menu-selectionForeground);
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item.lm-mod-active > div {
+  border-radius: 0;
+  background: transparent;
+}
+
+/* The disabled opacity stays on the row, and a disabled row never shows the highlight fill. */
+.lm-Menu.arkcode-title-menu .lm-Menu-item.lm-mod-disabled {
+  opacity: var(--theia-mod-disabled-opacity);
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item.lm-mod-disabled.lm-mod-active {
+  background-color: transparent;
+  color: inherit;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemIcon {
+  display: flex;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemIcon::before,
+.lm-Menu.arkcode-title-menu .lm-Menu-itemSubmenuIcon::before {
+  transform: none;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item.lm-mod-toggled > .lm-Menu-itemIcon::before {
+  transform: scale(0.8);
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 12px 0 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemShortcut {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--theia-descriptionForeground);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemShortcut:not(:empty) {
+  padding: 0 2px 0 24px;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-itemSubmenuIcon {
+  display: flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  padding: 0;
+}
+
+/*
+ * Separators are drawn as a thin inset line over a short row. The base rule lowers the opacity of the whole block,
+ * which makes the line faint on these palettes, so this line uses the separator color directly.
+ */
+.lm-Menu.arkcode-title-menu .lm-Menu-item[data-type="separator"] {
+  display: block;
+  height: 11px;
+  min-height: 11px;
+  max-height: 11px;
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item[data-type="separator"] > div {
+  display: none;
+}
+
+.lm-Menu.arkcode-title-menu .lm-Menu-item[data-type="separator"]::after {
+  content: "";
+  display: block;
+  height: 0;
+  margin: 5px 8px 0;
+  border-top: var(--theia-border-width, 1px) solid var(--theia-menu-separatorBackground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #arkcode-title-row .lm-MenuBar-item,
+  #arkcode-title-row .lm-MenuBar-item::before,
+  .lm-Menu.arkcode-title-menu .lm-Menu-item {
+    transition: none;
+  }
+}

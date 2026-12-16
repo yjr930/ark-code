@@ -30,7 +30,7 @@
 
 /* ----- steering messages ------------------------------------------------ */
 
-.arkcode-agents-steering-message { min-width: 0; display: flex; flex-direction: column; }
+.arkcode-agents-steering-message { margin-top: var(--arkcode-agents-space-xl); min-width: 0; display: flex; flex-direction: column; }
 
 .arkcode-agents-steering-message > .arkcode-agents-steering-marker {
     align-self: flex-start;

@@ -171,6 +171,8 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
                 return this.run('open', () => this.openDirectory(url, request.directory));
             case 'close':
                 return this.run('close', () => this.closeDirectory(url, request.directory, request.next));
+            case 'move':
+                return this.moveDirectory(request.directory, request.before);
             default:
                 return false;
         }
@@ -183,6 +185,41 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
     private directories(joining?: Page): string[] {
         return [...this.pages].flatMap(page => page.directory && page.joinedAt && (page !== this.starting?.page || page === joining)
             ? [page.directory] : []);
+    }
+
+    // directories() publishes the insertion order of this.pages, so reordering the visible pages reorders
+    // the rail. Pages without a visible directory keep their slots and therefore their relative order.
+    private moveDirectory(directory: string, before?: string): boolean {
+        const directories = this.directories();
+        if (!directories.includes(directory)
+            || (before !== undefined && (before === directory || !directories.includes(before)))) {
+            return false;
+        }
+        const order = directories.filter(entry => entry !== directory);
+        order.splice(before === undefined ? order.length : order.indexOf(before), 0, directory);
+        if (order.every((entry, index) => entry === directories[index])) {
+            return true;
+        }
+        const visible = new Set<Page>();
+        const byDirectory = new Map<string, Page>();
+        for (const page of this.pages) {
+            if (page.directory && page.joinedAt && page !== this.starting?.page) {
+                visible.add(page);
+                byDirectory.set(page.directory, page);
+            }
+        }
+        const moved = order.flatMap(entry => {
+            const page = byDirectory.get(entry);
+            return page ? [page] : [];
+        });
+        let index = 0;
+        const reordered = [...this.pages].map(page => visible.has(page) ? moved[index++] : page);
+        this.pages.clear();
+        for (const page of reordered) {
+            this.pages.add(page);
+        }
+        this.publish();
+        return true;
     }
 
     private publish(refreshIcons?: boolean): void {

@@ -158,15 +158,21 @@ function MessageMetrics(props: { message?: AgentMessage }): React.ReactElement |
     </div>;
 }
 
-/** Leading status icon of a tool row or a subagent task row. */
+/**
+ * Leading status mark of a tool row or a subagent task row. A finished call shows a status light,
+ * the other states show their glyph.
+ */
 function ToolStatusIcon(props: { status: string }): React.ReactElement {
     const status = props.status.toLowerCase();
+    const light = status === 'completed' || status === 'result' || status === 'failed';
     const name: AgentsIconName = status === 'running' ? 'loader'
         : status === 'queued' ? 'clock'
-        : status === 'failed' || status === 'cancelled' || status === 'interrupted' ? 'x'
+        : status === 'cancelled' || status === 'interrupted' ? 'x'
         : status === 'saved' ? 'archive'
         : 'check';
-    const icon = <AgentsIcon name={name} size={13} className={name === 'loader' ? 'arkcode-agents-tool-status-spinner' : undefined} />;
+    const icon = light
+        ? <i className="arkcode-agents-tool-status-light" aria-hidden="true" />
+        : <AgentsIcon name={name} size={13} className={name === 'loader' ? 'arkcode-agents-tool-status-spinner' : undefined} />;
     return <span className={`arkcode-agents-tool-status-icon status-${status}`} role="img" aria-label={props.status} title={props.status}>{icon}</span>;
 }
 

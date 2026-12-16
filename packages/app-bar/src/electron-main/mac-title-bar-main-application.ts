@@ -1,7 +1,7 @@
 import { ElectronMainApplication } from '@theia/core/lib/electron-main/electron-main-application';
 import { TheiaBrowserWindowOptions } from '@theia/core/lib/electron-main/theia-electron-window';
 import { injectable } from '@theia/core/shared/inversify';
-import type { BrowserWindow } from '@theia/electron/shared/electron';
+import type { BrowserWindow, WebContents } from '@theia/electron/shared/electron';
 
 /** Narrow view of the main application for contributions that open a workspace window. */
 export interface WorkspaceWindowOpener {
@@ -25,6 +25,18 @@ export class MacTitleBarMainApplication extends ElectronMainApplication implemen
     /** Opens the workspace in a new window of the running application. */
     openWorkspaceWindow(workspacePath: string): Promise<BrowserWindow> {
         return this.openWindowWithWorkspace(workspacePath);
+    }
+
+    /**
+     * macOS keeps the native frame for every window, so every renderer reports the native title bar style at startup.
+     *
+     * Theia keys its startup map by the window webContents. The workspace pages that Ark Code adds as
+     * WebContentsView children of a window have no entry in that map, so the inherited method returns 'custom' for them.
+     * A page that reads 'custom' syncs window.titleBarStyle to 'custom', and the other page of the same window then
+     * asks for a restart.
+     */
+    public override getTitleBarStyleAtStartup(webContents: WebContents): 'native' | 'custom' {
+        return process.env.THEIA_ELECTRON_DISABLE_NATIVE_ELEMENTS === '1' ? 'custom' : 'native';
     }
 
     protected override getDefaultOptions(): TheiaBrowserWindowOptions {

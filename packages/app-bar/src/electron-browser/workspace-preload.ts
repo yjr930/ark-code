@@ -36,6 +36,7 @@ export function preload(): void {
         },
         open: async directory => (await invoke({ type: 'open', directory })) === true,
         close: async (directory, next) => (await invoke({ type: 'close', directory, next })) === true,
+        move: async (directory, before) => (await invoke({ type: 'move', directory, before })) === true,
         icons: async () => (await invoke({ type: 'icons' })) === true,
         onUpdate(handler) {
             const listener = (_event: Electron.IpcRendererEvent, value: unknown): void => {

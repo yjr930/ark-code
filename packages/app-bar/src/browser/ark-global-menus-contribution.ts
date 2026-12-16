@@ -6,7 +6,7 @@ import { quickCommand } from '@theia/core/lib/browser/quick-input/quick-command-
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { WindowCommands } from '@theia/core/lib/browser/window-contribution';
 import { ApplicationInfo, ApplicationServer } from '@theia/core/lib/common/application-protocol';
-import { MAIN_MENU_BAR, MANAGE_MENU, MenuAction, MenuModelRegistry } from '@theia/core/lib/common/menu';
+import { MAIN_MENU_BAR, MANAGE_MENU, MenuAction, MenuModelRegistry, MenuPath } from '@theia/core/lib/common/menu';
 import { getThemeMode, ThemeMode } from '@theia/core/lib/common/theme';
 import URI from '@theia/core/lib/common/uri';
 import { inject, injectable } from '@theia/core/shared/inversify';
@@ -15,13 +15,16 @@ import { ArkAboutDialog } from './ark-about-dialog';
 import { REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
 import { OPEN_SSH_CONFIG_FILE_COMMAND } from './remote-ssh-config-contribution';
 import { TitleBarMenuContribution } from './title-bar-menu-contribution';
-import { TitleBarMenuRegistry } from './title-bar-menu-registry';
+import { TITLE_BAR_GLOBAL_BAND, TitleBarMenuRegistry } from './title-bar-menu-registry';
 
 /** Id of the global menu that holds every entry which belongs to the application as a whole. */
 export const ARK_MENU_ID = 'ark';
 
 /** Label of the global menu; it stands first in the title row. */
 export const ARK_MENU_LABEL = 'Ark';
+
+/** Path of the Ark menu in the menu model, which the title row and the macOS system menu bar both read. */
+export const ARK_MENU_PATH: MenuPath = [...TITLE_BAR_GLOBAL_BAND, ARK_MENU_ID];
 
 /** Repository page of the project. */
 export const ARK_REPOSITORY_URL = 'https://github.com/yjr930/ark-code';
@@ -47,18 +50,38 @@ export const ARK_HELP_COMMAND: Command = {
     label: 'Help and Documentation'
 };
 
-/** The existing theme designer contribution follows the theme toggle at 2_theme_designer. */
-const ARK_MENU_ITEMS: readonly MenuAction[] = [
-    { commandId: WindowCommands.NEW_WINDOW.id, order: '0_1_window' },
-    { commandId: ARK_OPEN_WORKSPACE_ID, label: 'Open Workspace...', order: '0_2_workspace' },
-    { commandId: ARK_RECENT_WORKSPACE_ID, label: 'Open Recent Workspace...', order: '0_3_recent' },
-    { commandId: REMOTE_SELECT_COMMAND_ID, label: REMOTE_CONNECT_COMMAND.label, order: '0_4_remote' },
-    { commandId: OPEN_SSH_CONFIG_FILE_COMMAND.id, order: '0_5_ssh' },
-    { commandId: quickCommand.id, label: 'Command Palette...', order: '0_6_palette' },
-    { commandId: 'arkcode.service.manage', label: 'Manage Agent Service...', order: '0_7_service' },
-    { commandId: ARK_ABOUT_COMMAND.id, order: '1_about' },
-    { commandId: ARK_TOGGLE_THEME_COMMAND.id, order: '2_theme' },
-    { commandId: ARK_HELP_COMMAND.id, order: '4_help' }
+/**
+ * Groups of the Ark menu in the order the menu shows them.
+ *
+ * Each group is one separator-delimited block of the menu. The ids carry the position of the block, since the menu
+ * model sorts the groups of one menu by id.
+ */
+export const ARK_MENU_GROUP = {
+    workspace: '1_workspace',
+    remote: '2_remote',
+    tools: '3_tools',
+    appearance: '4_appearance',
+    help: '5_help'
+} as const;
+
+/** One entry of the Ark menu together with the group that holds it. */
+interface ArkMenuItem {
+    readonly group: string;
+    readonly item: MenuAction;
+}
+
+/** Content of the Ark menu, ordered inside each group by the order string of the entry. */
+const ARK_MENU_ITEMS: readonly ArkMenuItem[] = [
+    { group: ARK_MENU_GROUP.workspace, item: { commandId: WindowCommands.NEW_WINDOW.id, order: '0_new_window' } },
+    { group: ARK_MENU_GROUP.workspace, item: { commandId: ARK_OPEN_WORKSPACE_ID, label: 'Open Workspace...', order: '1_open_workspace' } },
+    { group: ARK_MENU_GROUP.workspace, item: { commandId: ARK_RECENT_WORKSPACE_ID, label: 'Open Recent Workspace...', order: '2_recent_workspace' } },
+    { group: ARK_MENU_GROUP.remote, item: { commandId: REMOTE_SELECT_COMMAND_ID, label: REMOTE_CONNECT_COMMAND.label, order: '0_connect' } },
+    { group: ARK_MENU_GROUP.remote, item: { commandId: OPEN_SSH_CONFIG_FILE_COMMAND.id, order: '1_ssh_config' } },
+    { group: ARK_MENU_GROUP.tools, item: { commandId: quickCommand.id, label: 'Command Palette...', order: '0_palette' } },
+    { group: ARK_MENU_GROUP.tools, item: { commandId: 'arkcode.service.manage', label: 'Manage Agent Service...', order: '1_service' } },
+    { group: ARK_MENU_GROUP.appearance, item: { commandId: ARK_TOGGLE_THEME_COMMAND.id, order: '0_theme' } },
+    { group: ARK_MENU_GROUP.help, item: { commandId: ARK_ABOUT_COMMAND.id, order: '0_about' } },
+    { group: ARK_MENU_GROUP.help, item: { commandId: ARK_HELP_COMMAND.id, order: '1_help' } }
 ];
 
 /** The global band of the title row, shared by every app. */
@@ -84,9 +107,9 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
             this.menus.unregisterMenuAction(id, MAIN_MENU_BAR);
         }
         registry.registerGlobalMenu(ARK_MENU_ID, ARK_MENU_LABEL, { order: '0_ark' });
-        for (const item of ARK_MENU_ITEMS) {
-            this.menus.unregisterMenuAction(item.commandId, MAIN_MENU_BAR);
-            registry.registerGlobalItem(ARK_MENU_ID, item);
+        for (const entry of ARK_MENU_ITEMS) {
+            this.menus.unregisterMenuAction(entry.item.commandId, MAIN_MENU_BAR);
+            registry.registerGlobalItem(ARK_MENU_ID, entry.item, entry.group);
         }
     }
 

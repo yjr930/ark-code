@@ -134,6 +134,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { agentServiceRange, writeManifest } from '../component-release.mjs';
 import { excludedPluginDirectories, pruneExcludedPlugins, readPluginExcludeIds } from '../plugin-excludes.mjs';
+import { patchElectronAppName } from '../patch-electron-app-name.mjs';
 import { checkDirectory } from '../feed-retention.mjs';
 import { layoutFor } from './workspace-layout.mjs';
 import {
@@ -157,6 +158,7 @@ import {
 } from '../../bin/platform.mjs';
 
 const isWindows = process.platform === 'win32';
+const isMac = process.platform === 'darwin';
 /** Extension of the user start scripts in the workspace root. */
 const userScriptExtension = isWindows ? '.cmd' : '.command';
 const updateScriptName = `start-arkcode-update${userScriptExtension}`;
@@ -1919,6 +1921,19 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
     const theiaConfigDirectory = theiaConfigOverride || join(arkHomeDirectory(), 'theia');
     if (!theiaConfigOverride) {
         mkdirSync(theiaConfigDirectory, { recursive: true });
+    }
+    // macOS takes the application menu title from the CFBundleName of the bundle Electron runs
+    // from. The version directory shares the app node_modules tree, so patching the Electron
+    // bundle here covers every launch. A failure stays in the launch log and the launch goes on.
+    if (isMac) {
+        try {
+            const patched = patchElectronAppName(versionDirectory);
+            if (patched.changed) {
+                appendFileSync(logHandle, `Patched Electron.app app name in ${patched.bundle}\n`);
+            }
+        } catch (error) {
+            appendFileSync(logHandle, `Electron.app app name patch failed: ${error.message}\n`);
+        }
     }
     const child = spawn(process.execPath, [cliPath, ...argumentsForElectron], {
         cwd: versionDirectory,
