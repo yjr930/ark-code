@@ -1411,7 +1411,9 @@ export class AgentService {
       else this.finishActivity(handle, "compact", "error", "Compaction failed");
     }
     this.trackModelSpeed(handle, event);
-    if (event.type === "message_end" && event.message.role === "user") this.markDeliveredSteering(handle, event.message);
+    let deliveredSteering = false;
+    if (event.type === "message_start" && event.message.role === "user") deliveredSteering = this.matchesSteeringDelivery(handle, event.message);
+    else if (event.type === "message_end" && event.message.role === "user") deliveredSteering = this.markDeliveredSteering(handle, event.message);
     if (event.type === "agent_start") {
       handle.pendingError = undefined;
       this.setRuntimeStatus(handle, "running");
@@ -1442,7 +1444,12 @@ export class AgentService {
         const forwarded = state.stream === 2 ? compact : event;
         if (forwarded !== undefined) send(client, { type: "agent-event", event: forwarded });
       }
-    } else for (const [client, state] of handle.clients) if (!state.leafEntryId && !state.snapshotsOnly) send(client, { type: "agent-event", event });
+    } else {
+      const forwarded = deliveredSteering && (event.type === "message_start" || event.type === "message_end")
+        ? { ...event, message: { ...event.message, steering: true } as unknown as typeof event.message }
+        : event;
+      for (const [client, state] of handle.clients) if (!state.leafEntryId && !state.snapshotsOnly) send(client, { type: "agent-event", event: forwarded });
+    }
     if (event.type === "message_end" || event.type === "agent_settled" || event.type === "compaction_end" || event.type === "session_info_changed") this.scheduleSnapshot(handle, event.type === "compaction_end");
     if (event.type === "agent_settled" && !event.aborted && !handle.closing) void this.sessionAutomation.onSettled(this.automationTarget(handle));
   }
@@ -1529,12 +1536,19 @@ export class AgentService {
     handle.steeringDeliveries = handle.steeringDeliveries.filter((delivery) => now - delivery.at <= 10_000);
   }
 
+  /** Test whether a user message matches a recorded steering delivery without consuming the record. */
+  private matchesSteeringDelivery(handle: AgentHandle, message: unknown): boolean {
+    if (handle.steeringDeliveries.length === 0) return false;
+    const text = messageContentText(message);
+    return handle.steeringDeliveries.some((delivery) => delivery.text === text && Date.now() - delivery.at <= 10_000);
+  }
+
   /** Mark a delivered steering user message so the conversation keeps it inside the active run. */
-  private markDeliveredSteering(handle: AgentHandle, message: Extract<AgentSessionEvent, { type: "message_end" }>["message"]): void {
-    if (handle.steeringDeliveries.length === 0) return;
+  private markDeliveredSteering(handle: AgentHandle, message: Extract<AgentSessionEvent, { type: "message_end" }>["message"]): boolean {
+    if (handle.steeringDeliveries.length === 0) return false;
     const text = messageContentText(message);
     const index = handle.steeringDeliveries.findIndex((delivery) => delivery.text === text && Date.now() - delivery.at <= 10_000);
-    if (index < 0) return;
+    if (index < 0) return false;
     handle.steeringDeliveries.splice(index, 1);
     // Queue events and the delivery record can both describe one message; the mirror must not mark another entry.
     handle.steeringDeliveries = handle.steeringDeliveries.filter((delivery) => delivery.text !== text || Date.now() - delivery.at > 10_000);
@@ -1547,6 +1561,7 @@ export class AgentService {
       this.invalidateDisplay(handle);
       this.scheduleSnapshot(handle);
     });
+    return true;
   }
 
   private queueState(handle: AgentHandle, confirmedOperationId?: string) {

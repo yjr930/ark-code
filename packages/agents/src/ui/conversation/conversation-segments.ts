@@ -75,6 +75,23 @@ export function collapsedToolCalls(calls: ContentBlock[], resultByCall: Readonly
     return calls.filter(call => resultByCall.has(call));
 }
 
+/**
+ * First tool call of a mixed message that carries visible prose or an image. The tool-sequence toggle
+ * renders directly before this call so the button follows the prose of the message that owns it.
+ */
+export function toolSequenceToggleAnchor(messages: AgentMessage[], calls: ContentBlock[]): ContentBlock | undefined {
+    for (const message of messages) {
+        const blocks = contentBlocks(message.content);
+        const mixed = blocks.some(block =>
+            block.type === 'text' ? Boolean(block.text?.trim()) :
+            block.type === 'image' ? Boolean(block.data && block.mimeType) : false);
+        if (!mixed) continue;
+        const anchor = blocks.find(block => block.type === 'toolCall' && calls.includes(block));
+        if (anchor) return anchor;
+    }
+    return undefined;
+}
+
 export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>): ToolCallGroup[] {
     const groups: ToolCallGroup[] = [];
     let current: Extract<ToolCallGroup, { type: 'tools' }> | undefined;

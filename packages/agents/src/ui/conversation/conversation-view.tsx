@@ -20,6 +20,7 @@ import { readStored, useAgentsUi, writeStored } from '../platform';
 import { ApprovalCard } from './approval-card';
 import { BackgroundQuestions } from './background-questions';
 import { compactDuration, errorText, formatNumber, messageMarkdown } from './conversation-format';
+import { readConversationViewState, writeConversationViewState, type ConversationViewState } from './conversation-view-state';
 import type { FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
@@ -248,7 +249,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const { platform } = useAgentsUi();
     const view = useAgentsSession(client, sessionId);
     const clientState = useAgentsClientState(client);
-    const [disclosures, setDisclosures] = React.useState<Record<string, boolean>>({});
+    const [initialViewState] = React.useState<ConversationViewState | undefined>(() => readConversationViewState(sessionId));
+    const [disclosures, setDisclosures] = React.useState<Record<string, boolean>>(() => initialViewState ? { ...initialViewState.disclosures } : {});
     const [image, setImage] = React.useState<{ source: string; alt: string }>();
     const [renameOpen, setRenameOpen] = React.useState(false);
     const [sessionLinkCopied, setSessionLinkCopied] = React.useState(false);
@@ -262,14 +264,19 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [loadingEarlier, setLoadingEarlier] = React.useState(false);
     const [actionError, setActionError] = React.useState<string>();
     const [questionBusyId, setQuestionBusyId] = React.useState<string>();
-    const [subagentOpen, setSubagentOpen] = React.useState(false);
+    const [subagentOpen, setSubagentOpen] = React.useState(initialViewState?.subagentOpen ?? false);
     const [branchBusy, setBranchBusy] = React.useState<string>();
     const [composerRevision, setComposerRevision] = React.useState(0);
-    const [atBottom, setAtBottom] = React.useState(true);
+    const [atBottom, setAtBottom] = React.useState(initialViewState?.follow ?? true);
     const sectionRef = React.useRef<HTMLElement>(null);
     const scrollRef = React.useRef<HTMLDivElement>(null);
-    const followRef = React.useRef(true);
+    const followRef = React.useRef(initialViewState?.follow ?? true);
     const initialScrollRef = React.useRef(false);
+    const pendingScrollRestoreRef = React.useRef<number | null>(
+        initialViewState && !initialViewState.follow && !targetMessageId && initialViewState.scrollTop > 0
+            ? initialViewState.scrollTop
+            : null
+    );
     const scrollFrameRef = React.useRef<number>();
     /** Direction and time of the last wheel, touch, key or scrollbar drag input, in milliseconds. */
     const userScrollIntentRef = React.useRef<{ direction: 'up' | 'down'; at: number } | null>(null);
@@ -364,21 +371,32 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         return () => client.setReasoningHidden(sessionId, false);
     }, [client, sessionId, hideReasoning]);
 
-    React.useEffect(() => {
-        setDisclosures({});
+    React.useLayoutEffect(() => () => {
+        writeConversationViewState(sessionId, {
+            scrollTop: lastScrollTopRef.current,
+            follow: followRef.current
+        });
+    }, [sessionId]);
+
+    React.useLayoutEffect(() => {
+        const saved = readConversationViewState(sessionId);
+        setDisclosures(saved ? { ...saved.disclosures } : {});
         setActionError(undefined);
         setQuestionBusyId(undefined);
-        setSubagentOpen(false);
+        setSubagentOpen(saved?.subagentOpen ?? false);
         setImage(undefined);
         setLoadingEarlier(false);
-        setAtBottom(true);
+        setAtBottom(saved ? saved.follow : true);
         setBranchBusy(undefined);
         setComposerRevision(0);
         setStickyUserId(undefined);
         setApprovalBusyId(undefined);
         setRailBusy(false);
-        followRef.current = true;
+        followRef.current = saved ? saved.follow : true;
         initialScrollRef.current = false;
+        pendingScrollRestoreRef.current = saved && !saved.follow && !targetMessageId && saved.scrollTop > 0
+            ? saved.scrollTop
+            : null;
         userScrollIntentRef.current = null;
         lastScrollTopRef.current = 0;
         touchYRef.current = undefined;
@@ -506,7 +524,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             scrollFrameRef.current = undefined;
         }
         setAtBottom(false);
-    }, []);
+        writeConversationViewState(sessionId, { follow: false, scrollTop: lastScrollTopRef.current });
+    }, [sessionId]);
 
     /**
      * Records an explicit reader scroll direction and stops following an upward scroll at once,
@@ -535,11 +554,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         const activeIntent = userScrollIntentRef.current;
         const movedUp = currentTop < previousTop - 0.5;
         const movedDown = currentTop > previousTop + 0.5;
+        const persist = (): void => writeConversationViewState(sessionId, { scrollTop: currentTop, follow: followRef.current });
         if (pinScrollRef.current) {
             // A send pins the transcript; a scroll report from before its frame cannot cancel it.
             followRef.current = true;
             userScrollIntentRef.current = null;
             setAtBottom(true);
+            persist();
             return;
         }
         const distance = element.scrollHeight - currentTop - element.clientHeight;
@@ -553,6 +574,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             // Content growth, reflow or scroll clamping can report a position without reader input;
             // a following transcript returns to the bottom instead of leaving the follow mode.
             scheduleScrollToBottom();
+            persist();
             return;
         }
         if (movedDown && nearBottom && (scrollPointerRef.current || activeIntent?.direction === 'down')) {
@@ -560,10 +582,12 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             followRef.current = true;
             userScrollIntentRef.current = null;
             setAtBottom(true);
+            persist();
             return;
         }
         setAtBottom(false);
-    }, [scheduleScrollToBottom, stopFollowing, updateStickyUser]);
+        persist();
+    }, [scheduleScrollToBottom, sessionId, stopFollowing, updateStickyUser]);
 
     React.useEffect(() => {
         const release = (): void => {
@@ -592,6 +616,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             if (snapshot.messages !== anchor.messages) {
                 if (snapshot.messageNumberOffset !== anchor.offset) {
                     element.scrollTop = anchor.top + Math.max(0, element.scrollHeight - anchor.height);
+                    writeConversationViewState(sessionId, { scrollTop: element.scrollTop, follow: followRef.current });
                     earlierAnchorRef.current = null;
                 } else {
                     anchor.height = element.scrollHeight;
@@ -601,15 +626,29 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             }
             return;
         }
+        const pendingRestore = pendingScrollRestoreRef.current;
+        if (pendingRestore !== null) {
+            pendingScrollRestoreRef.current = null;
+            const max = Math.max(0, element.scrollHeight - element.clientHeight);
+            const top = Math.min(Math.max(pendingRestore, 0), max);
+            initialScrollRef.current = true;
+            lastScrollTopRef.current = top;
+            element.scrollTop = top;
+            followRef.current = false;
+            setAtBottom(false);
+            writeConversationViewState(sessionId, { scrollTop: top, follow: false });
+            return;
+        }
         if (followRef.current) {
             if (!initialScrollRef.current) {
                 initialScrollRef.current = true;
                 element.scrollTop = element.scrollHeight;
+                writeConversationViewState(sessionId, { scrollTop: element.scrollTop, follow: followRef.current });
             } else {
                 scheduleScrollToBottom();
             }
         }
-    }, [snapshot, targetMessageId, scheduleScrollToBottom]);
+    }, [sessionId, snapshot, targetMessageId, scheduleScrollToBottom]);
 
     React.useEffect(() => {
         if (image) lightboxRef.current?.focus();
@@ -630,8 +669,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     }, [sessionId, snapshot, targetMessageId]);
 
     const changeDisclosure = React.useCallback((key: string, open: boolean) => {
-        setDisclosures(current => current[key] === open ? current : { ...current, [key]: open });
-    }, []);
+        setDisclosures(current => {
+            if (current[key] === open) return current;
+            const next = { ...current, [key]: open };
+            writeConversationViewState(sessionId, { disclosures: next });
+            return next;
+        });
+    }, [sessionId]);
 
     const copyText = React.useCallback((text: string) => {
         void platform.copyText(text).catch(reason => setActionError(errorText(reason, 'Cannot copy to the clipboard.')));
@@ -760,6 +804,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             : null;
         followRef.current = false;
         userScrollIntentRef.current = null;
+        writeConversationViewState(sessionId, { follow: false });
         setLoadingEarlier(true);
         void client.loadEarlier(sessionId)
             .catch(() => {
@@ -848,6 +893,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         followRef.current = true;
         userScrollIntentRef.current = null;
         setAtBottom(true);
+        writeConversationViewState(sessionId, { follow: true });
         const element = scrollRef.current;
         if (element) {
             pinScrollRef.current = true;
@@ -859,7 +905,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             });
         }
         scheduleScrollToBottom();
-    }, [scheduleScrollToBottom]);
+    }, [scheduleScrollToBottom, sessionId]);
 
     const composer = React.useMemo(() => {
         if (!props.composer || !React.isValidElement(props.composer)) return props.composer;
@@ -908,6 +954,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         followRef.current = false;
         userScrollIntentRef.current = null;
         setAtBottom(false);
+        writeConversationViewState(sessionId, { follow: false });
         const containerTop = element.getBoundingClientRect().top;
         const barHeight = element.querySelector<HTMLElement>('.arkcode-agents-sticky-user')?.getBoundingClientRect().height ?? 0;
         element.scrollTop = Math.max(0, element.scrollTop + node.getBoundingClientRect().top - containerTop - barHeight - 8);
@@ -991,7 +1038,11 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     {!readOnly && <button type="button" className="arkcode-agents-title-action" title="Rename session" aria-label="Rename session" disabled={!snapshot} onClick={() => setRenameOpen(true)}>
                         <AgentsIcon name="pencil" size={14} />
                     </button>}
-                    <SubagentBadge items={subagentItems} open={subagentOpen} onToggle={() => setSubagentOpen(open => !open)} />
+                    <SubagentBadge items={subagentItems} open={subagentOpen} onToggle={() => setSubagentOpen(open => {
+                        const next = !open;
+                        writeConversationViewState(sessionId, { subagentOpen: next });
+                        return next;
+                    })} />
                     <span className={`arkcode-agents-status ${statusToneClass(statusTone)}`} title={view.error}>
                         <i className={statusToneClass(statusTone)} />
                         <span>{status}</span>
@@ -1117,6 +1168,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         followRef.current = true;
                         userScrollIntentRef.current = null;
                         setAtBottom(true);
+                        writeConversationViewState(sessionId, { follow: true });
                         element.scrollTop = element.scrollHeight;
                     }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}
                 </div>

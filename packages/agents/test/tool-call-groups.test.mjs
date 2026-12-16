@@ -7,9 +7,10 @@ const assistant = (...content) => ({ role: 'assistant', content });
 const thinking = thinking => ({ type: 'thinking', thinking });
 const text = text => ({ type: 'text', text });
 const call = id => ({ type: 'toolCall', name: 'read', id });
+const image = (data = 'AAAA', mimeType = 'image/png') => ({ type: 'image', data, mimeType });
 const result = (call, isError = false) => ({ role: 'toolResult', toolCallId: call.id, isError });
 
-for (const [name, { buildToolCallGroups, collapsedToolCalls }] of Object.entries({ ide, web })) {
+for (const [name, { buildToolCallGroups, collapsedToolCalls, toolSequenceToggleAnchor, buildConversationSegments }] of Object.entries({ ide, web })) {
     describe(name, () => {
         test('a single completed call collapses', () => {
             const a = call('a');
@@ -63,6 +64,76 @@ for (const [name, { buildToolCallGroups, collapsedToolCalls }] of Object.entries
             const messages = [assistant(thinking('plan')), assistant(text('answer')), assistant(thinking('review'))];
             assert.deepEqual(buildToolCallGroups(messages, new Set()),
                 messages.map(message => ({ type: 'message', message })));
+        });
+
+        test('a mixed assistant message anchors its tool call', () => {
+            const a = call('a');
+            const mixed = assistant(text('checking'), a);
+            assert.equal(toolSequenceToggleAnchor([mixed], [a]), a);
+        });
+
+        test('a pure tool-call assistant message has no anchor', () => {
+            const a = call('a');
+            const pure = assistant(a);
+            assert.equal(toolSequenceToggleAnchor([pure], [a]), undefined);
+        });
+
+        test('a reasoning-only message followed by a mixed message anchors on the mixed call', () => {
+            const a = call('a');
+            const reasoning = assistant(thinking('plan'));
+            const mixed = assistant(text('checking'), a);
+            assert.equal(toolSequenceToggleAnchor([reasoning, mixed], [a]), a);
+        });
+
+        test('a mixed message with two calls anchors on its first call', () => {
+            const a = call('a'), b = call('b');
+            const mixed = assistant(text('checking'), a, b);
+            assert.equal(toolSequenceToggleAnchor([mixed], [a, b]), a);
+        });
+
+        test('a call excluded from the calls argument is skipped', () => {
+            const a = call('a'), b = call('b');
+            const mixed = assistant(text('checking'), a, b);
+            assert.equal(toolSequenceToggleAnchor([mixed], [b]), b);
+            assert.equal(toolSequenceToggleAnchor([mixed], []), undefined);
+        });
+
+        test('a mixed message with an image block anchors its tool call', () => {
+            const a = call('a');
+            const mixed = assistant(image(), a);
+            assert.equal(toolSequenceToggleAnchor([mixed], [a]), a);
+        });
+
+        test('active turn keeps a trailing steering user message inside its collapsed segment', () => {
+            const a = call('a');
+            const assistantMessage = assistant(a);
+            const toolResult = { role: 'toolResult', toolCallId: a.id, toolName: 'read', isError: false, content: text('result'), timestamp: 2 };
+            const steeringUser = { role: 'user', steering: true, content: 'change direction', timestamp: 3 };
+            const messages = [{ ...assistantMessage, timestamp: 1 }, toolResult, steeringUser];
+            const segments = buildConversationSegments(messages, true);
+            assert.equal(segments.length, 1);
+            const [segment] = segments;
+            assert.equal(segment.type, 'collapsed');
+            assert.equal(segment.active, true);
+            assert.equal(segment.messages.length, 3);
+            assert.equal(segment.messages[0], messages[0]);
+            assert.equal(segment.messages[1], messages[1]);
+            assert.equal(segment.messages[2], messages[2]);
+        });
+
+        test('a plain trailing user message starts a new turn boundary', () => {
+            const a = call('a');
+            const assistantMessage = assistant(a);
+            const toolResult = { role: 'toolResult', toolCallId: a.id, toolName: 'read', isError: false, content: text('result'), timestamp: 2 };
+            const plainUser = { role: 'user', content: 'next question', timestamp: 3 };
+            const messages = [{ ...assistantMessage, timestamp: 1 }, toolResult, plainUser];
+            const segments = buildConversationSegments(messages, true);
+            const collapsed = segments.find(segment => segment.type === 'collapsed');
+            assert.ok(collapsed);
+            assert.equal(collapsed.active, false);
+            assert.equal(collapsed.messages.some(message => message === plainUser), false);
+            const userSegment = segments.find(segment => segment.type === 'message' && segment.message === plainUser);
+            assert.ok(userSegment);
         });
     });
 }

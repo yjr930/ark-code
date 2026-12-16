@@ -30,6 +30,8 @@ export interface MessageViewProps {
     roles: { user: string; assistant: string };
     branches?: MessageBranchActions;
     hiddenCalls?: ReadonlySet<ContentBlock>;
+    /** Toggle of the surrounding tool sequence, rendered before the call that owns it. */
+    sequenceToggle?: { call: ContentBlock; node: React.ReactNode };
     resultByCall: ReadonlyMap<ContentBlock, AgentMessage>;
     idByMessage: ReadonlyMap<AgentMessage, string | undefined>;
     disclosures: Record<string, boolean>;
@@ -118,6 +120,7 @@ function sameMessageViewProps(previous: MessageViewProps, next: MessageViewProps
         && previous.roles === next.roles
         && previous.branches === next.branches
         && previous.hiddenCalls === next.hiddenCalls
+        && previous.sequenceToggle === next.sequenceToggle
         && previous.disclosures === next.disclosures
         && previous.subagentRuns === next.subagentRuns
         && previous.questions === next.questions
@@ -323,27 +326,31 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             const resultMessageId = result ? props.idByMessage.get(result) : undefined;
             const stateKey = `tool:${block.id || `${identity}:${index}`}`;
             const hidden = props.hiddenCalls?.has(block);
-            return <div hidden={hidden} className="arkcode-agents-tool-call-slot" key={index}>
-                <ToolCallRow
-                    call={block}
-                    callTimestamp={message.timestamp}
-                    result={result}
-                    messageId={messageId}
-                    resultMessageId={resultMessageId}
-                    target={target || Boolean(resultMessageId && resultMessageId === props.targetMessageId)}
-                    stateKey={stateKey}
-                    disclosureOpen={disclosures[stateKey]}
-                    onDisclosureChange={onDisclosureChange}
-                    onImageOpen={props.onImageOpen}
-                    onCopyMessageLink={props.onCopyMessageLink}
-                    onSessionLink={props.onSessionLink}
-                    onFileOpen={props.onFileOpen}
-                    fileBasePath={props.fileBasePath}
-                    subagentRuns={props.subagentRuns}
-                    questions={props.questions}
-                    onReviewMemory={hidden ? undefined : props.onReviewMemory}
-                />
-            </div>;
+            return <React.Fragment key={index}>
+                {props.sequenceToggle?.call === block && props.sequenceToggle.node}
+                <div hidden={hidden} className="arkcode-agents-tool-call-slot">
+                    <ToolCallRow
+                        call={block}
+                        callTimestamp={message.timestamp}
+                        metaMessage={message}
+                        result={result}
+                        messageId={messageId}
+                        resultMessageId={resultMessageId}
+                        target={target || Boolean(resultMessageId && resultMessageId === props.targetMessageId)}
+                        stateKey={stateKey}
+                        disclosureOpen={disclosures[stateKey]}
+                        onDisclosureChange={onDisclosureChange}
+                        onImageOpen={props.onImageOpen}
+                        onCopyMessageLink={props.onCopyMessageLink}
+                        onSessionLink={props.onSessionLink}
+                        onFileOpen={props.onFileOpen}
+                        fileBasePath={props.fileBasePath}
+                        subagentRuns={props.subagentRuns}
+                        questions={props.questions}
+                        onReviewMemory={hidden ? undefined : props.onReviewMemory}
+                    />
+                </div>
+            </React.Fragment>;
         }
         return null;
     };
@@ -495,6 +502,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
         const id = pendingMemoryProposalId(props.resultByCall.get(block), block.name);
         return id ? [id] : [];
     }) : [];
+    const toggleInMessage = Boolean(props.sequenceToggle && contentBlocksOfMessage.includes(props.sequenceToggle.call));
     const forkAction = message.role === 'assistant' && message.entryId && props.branches
         ? <ForkAction entryId={message.entryId} branches={props.branches} />
         : null;
@@ -504,7 +512,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
         {assistantError && <div className="arkcode-agents-assistant-error" role="status"><AgentsIcon name="warning" size={14} /><span>{assistantError}</span>{credentialError && props.onOpenProviderSettings && <button type="button" className="arkcode-agents-error-action" onClick={props.onOpenProviderSettings}>Provider settings</button>}</div>}
     </div>;
     return <article
-        hidden={!hasVisibleBlock && !assistantError && proposalIds.length === 0}
+        hidden={!hasVisibleBlock && !assistantError && proposalIds.length === 0 && !toggleInMessage}
         id={messageId ? `arkcode-agents-message-${messageId}` : undefined}
         data-message-id={messageId}
         data-message-role={message.role}

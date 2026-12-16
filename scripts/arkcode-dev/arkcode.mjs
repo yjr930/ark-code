@@ -81,7 +81,8 @@
  *
  * The user start path passes exactly two Electron arguments: the version directory (the app path)
  * and the workspace directory. The launcher writes release/state/running.json and waits for the ready
- * state in <snapshot>/run.log.
+ * state in the launch log <snapshot>/run-logs/run-<timestamp>-<pid>.log, while
+ * <snapshot>/run.log stays a symlink to the newest launch log.
  *
  * The `--cdp <port>` option serves development verification alone. When the operator gives it to
  * `start`, `restart`, `switch` or `rollback`, the launcher appends
@@ -1900,13 +1901,30 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         argumentsForElectron.push(`--remote-debugging-port=${cdpPort}`);
     }
     const command = [process.execPath, cliPath, ...argumentsForElectron].map(part => (part.includes(' ') ? `"${part}"` : part)).join(' ');
-    const logPath = join(versionDirectory, 'run.log');
+    // Each launch opens its own log file under run-logs, named by UTC timestamp and launcher
+    // pid, so two launches of the same version directory never share a descriptor and never
+    // truncate each other's output. Retention keeps the newest 3 launch logs and moves older
+    // ones to the recycle directory. run.log stays as a symlink to the newest launch log, so
+    // external tooling and running.json keep resolving it.
+    const logDirectory = join(versionDirectory, 'run-logs');
+    mkdirSync(logDirectory, { recursive: true });
+    const logName = `run-${logFileTimestamp(new Date())}-${process.pid}.log`;
+    const logPath = join(logDirectory, logName);
     const logHandle = openSync(logPath, 'w');
+    publishRunLogLink(versionDirectory, logName);
+    retainRunLogs(versionDirectory, logDirectory, logName);
+    // Theia keeps its configuration under ARKCODE_HOME/theia. A caller-provided
+    // THEIA_CONFIG_DIR wins, so an explicit override keeps working.
+    const theiaConfigOverride = typeof process.env.THEIA_CONFIG_DIR === 'string' ? process.env.THEIA_CONFIG_DIR.trim() : '';
+    const theiaConfigDirectory = theiaConfigOverride || join(arkHomeDirectory(), 'theia');
+    if (!theiaConfigOverride) {
+        mkdirSync(theiaConfigDirectory, { recursive: true });
+    }
     const child = spawn(process.execPath, [cliPath, ...argumentsForElectron], {
         cwd: versionDirectory,
         detached: true,
         stdio: ['ignore', logHandle, logHandle],
-        env: { ...process.env }
+        env: { ...process.env, THEIA_CONFIG_DIR: theiaConfigDirectory }
     });
     child.unref();
     closeSync(logHandle);
@@ -1955,6 +1973,103 @@ async function startUserVersion(target, workspaceDirectory, cdpPort, settings = 
         }
     }
     return record;
+}
+
+/** Formats a UTC timestamp as yyyyMMddTHHmmssSSS, so log file names sort chronologically. */
+function logFileTimestamp(date) {
+    const pad = (value, width) => String(value).padStart(width, '0');
+    const year = date.getUTCFullYear();
+    const month = pad(date.getUTCMonth() + 1, 2);
+    const day = pad(date.getUTCDate(), 2);
+    const hours = pad(date.getUTCHours(), 2);
+    const minutes = pad(date.getUTCMinutes(), 2);
+    const seconds = pad(date.getUTCSeconds(), 2);
+    const milliseconds = pad(date.getUTCMilliseconds(), 3);
+    return `${year}${month}${day}T${hours}${minutes}${seconds}${milliseconds}`;
+}
+
+/**
+ * Points <versionDirectory>/run.log at the given launch log through a temporary link and a rename,
+ * so a reader never sees a missing or partial link. A failure leaves the previous link in place
+ * and the launch keeps the real log path, so a missing symlink never fails the launch.
+ */
+function publishRunLogLink(versionDirectory, logName) {
+    const latestPath = join(versionDirectory, 'run.log');
+    const temporaryPath = join(versionDirectory, `run.log.tmp-${process.pid}`);
+    const removeTemporary = () => {
+        try {
+            unlinkSync(temporaryPath);
+        } catch {
+            // The temporary link is absent or already renamed onto run.log.
+        }
+    };
+    try {
+        removeTemporary();
+        symlinkSync(join('run-logs', logName), temporaryPath);
+        try {
+            renameSync(temporaryPath, latestPath);
+        } catch {
+            unlinkSync(latestPath);
+            renameSync(temporaryPath, latestPath);
+        }
+        return true;
+    } catch (error) {
+        removeTemporary();
+        process.stderr.write(`Updating ${latestPath} failed: ${error.message}\n`);
+        return false;
+    }
+}
+
+const RUN_LOG_NAME = /^run-(\d{8}T\d{9})-(\d+)\.log$/;
+const RUN_LOG_RETENTION = 3;
+
+/** Returns basePath, or basePath with a numeric suffix when an entry already exists there. */
+function uniqueRunLogPath(basePath) {
+    if (lstatSync(basePath, { throwIfNoEntry: false }) === undefined) return basePath;
+    let suffix = 2;
+    while (lstatSync(`${basePath}-${suffix}`, { throwIfNoEntry: false }) !== undefined) suffix += 1;
+    return `${basePath}-${suffix}`;
+}
+
+/**
+ * Keeps the newest 3 launch logs in logDirectory and moves older ones into the recycle directory,
+ * sorted by the UTC timestamp inside the file name. The log of the current launch and the newest
+ * log always stay in place.
+ */
+function retainRunLogs(versionDirectory, logDirectory, currentLogName) {
+    const candidates = readdirSync(logDirectory)
+        .filter(name => RUN_LOG_NAME.test(name))
+        .map(name => ({ name, timestamp: RUN_LOG_NAME.exec(name)[1], pid: Number(RUN_LOG_NAME.exec(name)[2]) }))
+        .sort((left, right) => {
+            if (left.timestamp !== right.timestamp) return left.timestamp < right.timestamp ? -1 : 1;
+            if (left.pid !== right.pid) return left.pid - right.pid;
+            return left.name < right.name ? -1 : 1;
+        });
+    const keep = new Set(candidates.slice(-RUN_LOG_RETENTION).map(entry => entry.name));
+    keep.add(currentLogName);
+    const moveOut = candidates.filter(entry => !keep.has(entry.name));
+    if (moveOut.length === 0) return [];
+    const recycleRoot = join(ideRoot, '.recycle_bin');
+    const recycleBase = join(recycleRoot, `run-logs-${basename(versionDirectory)}`);
+    let recycleDirectory;
+    const moved = [];
+    for (const entry of moveOut) {
+        const from = join(logDirectory, entry.name);
+        try {
+            if (!recycleDirectory) {
+                checkDirectory(ideRoot, recycleRoot);
+                mkdirSync(recycleRoot, { recursive: true });
+                recycleDirectory = uniqueRunLogPath(recycleBase);
+                mkdirSync(recycleDirectory, { recursive: true });
+            }
+            const to = uniqueRunLogPath(join(recycleDirectory, entry.name));
+            renameSync(from, to);
+            moved.push({ from, to });
+        } catch (error) {
+            process.stderr.write(`Moving the old launch log ${entry.name} failed: ${error.message}\n`);
+        }
+    }
+    return moved;
 }
 
 /**

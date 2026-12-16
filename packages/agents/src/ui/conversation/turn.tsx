@@ -2,12 +2,14 @@ import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import { isSubagentActive, type SubagentRun } from '../../common/subagent-types';
 import { AgentsIcon } from '../icons';
-import { buildConversationSegments, buildToolCallGroups, collapsedToolCalls, contentBlocks, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
+import { buildConversationSegments, buildToolCallGroups, contentBlocks, toolSequenceToggleAnchor, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
 import type { ParsedSessionLink } from './markdown';
 import { MemoryReviewAction, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
 
-type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | 'hiddenCalls' | 'resultByCall' | 'idByMessage'> & {
+const SLOW_TOOL_RUNNING_MS = 5000;
+
+type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | 'hiddenCalls' | 'sequenceToggle' | 'resultByCall' | 'idByMessage'> & {
     onSessionLink: (link: ParsedSessionLink) => void;
 };
 
@@ -140,7 +142,7 @@ function ToolCallSequence(props: {
     stateKey: string;
     disclosureOpen?: boolean;
     onDisclosureChange: (key: string, open: boolean) => void;
-    children: (hiddenCalls?: ReadonlySet<ContentBlock>) => React.ReactNode;
+    children: (hiddenCalls?: ReadonlySet<ContentBlock>, sequenceToggle?: { call: ContentBlock; node: React.ReactNode }) => React.ReactNode;
 }): React.ReactElement {
     const expanded = props.disclosureOpen ?? props.target;
     const targetOpenedRef = React.useRef(false);
@@ -151,30 +153,85 @@ function ToolCallSequence(props: {
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
     const { group, resultByCall, subagentRuns, questions } = props;
-    // A result can arrive while a question still needs an answer or a child task is running.
-    const collapsedCalls = React.useMemo(() => collapsedToolCalls(group.calls, resultByCall).filter(call => {
-        if (call.id && questions.groups.get(call.id)?.status === 'pending') return false;
+    const callKey = React.useCallback((call: ContentBlock): string => call.id || `#${group.calls.indexOf(call)}`, [group.calls]);
+    const isAlwaysVisible = React.useCallback((call: ContentBlock): boolean =>
+        Boolean(call.id && questions.groups.get(call.id)?.status === 'pending'), [questions.groups]);
+    // A result can arrive while a child task is still running, and an unanswered question keeps its call visible.
+    const isRunning = React.useCallback((call: ContentBlock): boolean => {
         const result = resultByCall.get(call);
-        if (call.name !== 'subagent' && result?.toolName !== 'subagent') return true;
-        const id = call.id || result?.toolCallId;
-        return !subagentRuns.some(run => run.toolCallId === id && run.tasks.some(task => isSubagentActive(task.state)));
-    }), [group, resultByCall, questions.groups, subagentRuns]);
-    const hiddenCalls = React.useMemo(() => expanded ? undefined : new Set(collapsedCalls), [expanded, collapsedCalls]);
+        if (!result) return true;
+        if (call.name !== 'subagent' && result.toolName !== 'subagent') return false;
+        const id = call.id || result.toolCallId;
+        return subagentRuns.some(run => run.toolCallId === id && run.tasks.some(task => isSubagentActive(task.state)));
+    }, [resultByCall, subagentRuns]);
+    const collapsibleCalls = React.useMemo(() => group.calls.filter(call => !isAlwaysVisible(call)), [group.calls, isAlwaysVisible]);
+    const runningCalls = React.useMemo(() => collapsibleCalls.filter(isRunning), [collapsibleCalls, isRunning]);
+    const runningKeys = React.useMemo(() => runningCalls.map(callKey), [runningCalls, callKey]);
+    const runningKeySignature = runningKeys.join('|');
+    const startTimesRef = React.useRef<Map<string, number>>(new Map());
+    const [slowKeys, setSlowKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+    React.useEffect(() => {
+        const runningKeySet = new Set(runningKeys);
+        const startTimes = startTimesRef.current;
+        for (const key of [...startTimes.keys()]) {
+            if (!runningKeySet.has(key)) startTimes.delete(key);
+        }
+        setSlowKeys(previous => {
+            let changed = false;
+            for (const key of previous) {
+                if (!runningKeySet.has(key)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) return previous;
+            const next = new Set(previous);
+            for (const key of [...next]) {
+                if (!runningKeySet.has(key)) next.delete(key);
+            }
+            return next;
+        });
+        const now = Date.now();
+        const timers: number[] = [];
+        for (const key of runningKeys) {
+            let startedAt = startTimes.get(key);
+            if (startedAt === undefined) {
+                startedAt = now;
+                startTimes.set(key, startedAt);
+            }
+            const remaining = SLOW_TOOL_RUNNING_MS - (now - startedAt);
+            if (remaining <= 0) {
+                setSlowKeys(previous => previous.has(key) ? previous : new Set(previous).add(key));
+                continue;
+            }
+            const timer = window.setTimeout(() => {
+                setSlowKeys(previous => previous.has(key) ? previous : new Set(previous).add(key));
+            }, remaining);
+            timers.push(timer);
+        }
+        return () => {
+            for (const timer of timers) window.clearTimeout(timer);
+        };
+    }, [runningKeySignature]);
+    const hiddenCalls = React.useMemo(() => expanded ? undefined : new Set(collapsibleCalls.filter(call => !(isRunning(call) && slowKeys.has(callKey(call))))), [expanded, collapsibleCalls, isRunning, slowKeys, callKey]);
     const hasReasoning = !props.hideReasoning && group.messages.some(message =>
         contentBlocks(message.content).some(block => block.type === 'thinking' && block.thinking?.trim()));
+    const showToggle = collapsibleCalls.length > 0 || hasReasoning;
+    const toggle = showToggle ? <button
+        type="button"
+        className="arkcode-agents-tool-sequence-toggle"
+        aria-expanded={expanded}
+        onClick={() => props.onDisclosureChange(props.stateKey, !expanded)}
+    >
+        <AgentsIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={12} />
+        {collapsibleCalls.length
+            ? `Ran Commands (${collapsibleCalls.length})`
+            : expanded ? 'Hide reasoning' : 'Show reasoning'}
+    </button> : null;
+    const anchorCall = showToggle && collapsibleCalls.length > 0 ? toolSequenceToggleAnchor(group.messages, group.calls) : undefined;
     return <div className="arkcode-agents-tool-sequence">
-        {(collapsedCalls.length > 0 || hasReasoning) && <button
-            type="button"
-            className="arkcode-agents-tool-sequence-toggle"
-            aria-expanded={expanded}
-            onClick={() => props.onDisclosureChange(props.stateKey, !expanded)}
-        >
-            <AgentsIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={12} />
-            {collapsedCalls.length
-                ? expanded ? 'Show fewer tool calls' : `Show more tool calls (${collapsedCalls.length})`
-                : expanded ? 'Hide reasoning' : 'Show reasoning'}
-        </button>}
-        {props.children(hiddenCalls)}
+        {showToggle && !anchorCall && toggle}
+        {props.children(hiddenCalls, anchorCall ? { call: anchorCall, node: toggle } : undefined)}
     </div>;
 }
 
@@ -186,7 +243,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
     );
     const { idByMessage, resultByCall, pairedToolResults } = model;
 
-    const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>) => {
+    const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>, sequenceToggle?: { call: ContentBlock; node: React.ReactNode }) => {
         if (pairedToolResults.has(message)) return null;
         const messageId = idByMessage.get(message);
         const target = Boolean(messageId && messageId === targetMessageId);
@@ -200,6 +257,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                 key={key}
             >
                 <ToolCallRow
+                    metaMessage={message}
                     result={message.role === 'toolResult' ? message : undefined}
                     summaryMessage={message.role === 'toolResult' ? undefined : message}
                     messageId={messageId}
@@ -224,6 +282,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
             messageId={messageId}
             target={target}
             hiddenCalls={hiddenCalls}
+            sequenceToggle={sequenceToggle}
             hideReasoning={hideReasoning || hiddenCalls !== undefined}
             resultByCall={resultByCall}
             idByMessage={idByMessage}
@@ -255,7 +314,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
             disclosureOpen={disclosures[stateKey]}
             onDisclosureChange={onDisclosureChange}
             key={stateKey}
-        >{hiddenCalls => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls))}</ToolCallSequence>;
+        >{(hiddenCalls, sequenceToggle) => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls, sequenceToggle))}</ToolCallSequence>;
     });
 
     return <>

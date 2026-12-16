@@ -779,29 +779,44 @@
 .arkcode-agents-tool-details > summary:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
 .arkcode-agents-tool-details > summary > strong { flex: none; color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-dense); font-weight: 700; }
 .arkcode-agents-tool-details > summary > code { min-width: 0; flex: 1; overflow: hidden; color: var(--arkcode-agents-text-muted); text-overflow: ellipsis; white-space: nowrap; font: var(--arkcode-agents-font-dense) var(--arkcode-agents-mono-family); }
-.arkcode-agents-tool-details > summary .arkcode-agents-tool-status { flex: none; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-dense); }
 .arkcode-agents-tool-details.status-running,
 .arkcode-agents-subagent-task.status-running { border-color: var(--arkcode-agents-border-warning); }
-.arkcode-agents-tool-details.status-running > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-running > summary .arkcode-agents-tool-status,
-.arkcode-agents-subagent-task.status-running .arkcode-agents-tool-logo,
-.arkcode-agents-subagent-task.status-running .arkcode-agents-tool-status { color: var(--arkcode-agents-text-warning); }
-/* A failed run marks the border and the status label; the title and the arguments keep the normal text colours. */
+/* A failed run marks the border; the title and the arguments keep the normal text colours. */
 .arkcode-agents-tool-details.status-failed,
 .arkcode-agents-subagent-task.status-failed { border-color: var(--arkcode-agents-border-danger); }
-.arkcode-agents-tool-details.status-failed > summary .arkcode-agents-tool-status,
-.arkcode-agents-subagent-task.status-failed .arkcode-agents-tool-status { color: var(--arkcode-agents-text-danger); }
 .arkcode-agents-tool-details.status-result,
 .arkcode-agents-subagent-task.status-result { border-color: color-mix(in srgb, var(--arkcode-agents-info) 32%, var(--arkcode-agents-border-hairline)); }
-.arkcode-agents-tool-details.status-result > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-result > summary .arkcode-agents-tool-status,
-.arkcode-agents-subagent-task.status-result .arkcode-agents-tool-logo,
-.arkcode-agents-subagent-task.status-result .arkcode-agents-tool-status { color: var(--arkcode-agents-info); }
 .arkcode-agents-tool-details.status-saved { border-color: color-mix(in srgb, var(--arkcode-agents-saved) 32%, var(--arkcode-agents-border-hairline)); }
-.arkcode-agents-tool-details.status-saved > summary .arkcode-agents-tool-logo,
-.arkcode-agents-tool-details.status-saved > summary .arkcode-agents-tool-status { color: var(--arkcode-agents-saved); }
 .arkcode-agents-tool-details.is-compaction > summary { min-height: calc(var(--arkcode-agents-row-list) * 3 + 4px); padding-top: var(--arkcode-agents-space-md); padding-bottom: var(--arkcode-agents-space-md); }
 .arkcode-agents-tool-details.arkcode-agents-permalink-target { border-color: var(--arkcode-agents-border-accent); box-shadow: inset 2px 0 var(--arkcode-agents-text-accent); }
+
+/* A non-compaction tool row is a plain single-line row without border or surface; its text keeps the base typography. */
+.arkcode-agents-tool-details:not(.is-compaction) {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+}
+.arkcode-agents-tool-details:not(.is-compaction) > summary {
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.arkcode-agents-tool-details:not(.is-compaction) > summary:hover { background: transparent; }
+
+/* Leading status icon of a tool row or a subagent task row. */
+.arkcode-agents-tool-status-icon { width: 16px; height: 16px; display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--arkcode-agents-text-muted); }
+.arkcode-agents-tool-status-spinner { animation: arkcode-agents-spin 1s linear infinite; }
+.arkcode-agents-tool-status-icon.status-running { color: var(--arkcode-agents-text-warning); }
+.arkcode-agents-tool-status-icon.status-failed { color: var(--arkcode-agents-text-danger); }
+.arkcode-agents-tool-status-icon.status-completed,
+.arkcode-agents-tool-status-icon.status-result,
+.arkcode-agents-tool-status-icon.status-saved { color: var(--arkcode-agents-saved); }
+.arkcode-agents-tool-status-icon.status-queued,
+.arkcode-agents-tool-status-icon.status-cancelled,
+.arkcode-agents-tool-status-icon.status-interrupted { color: var(--arkcode-agents-text-faint); }
 
 /*
  * A subagent task row is one button: the whole row opens the child Session, so the row never expands.
@@ -826,8 +841,7 @@
 
 .arkcode-agents-subagent-task > strong { flex: none; color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-dense); font-weight: 700; }
 .arkcode-agents-subagent-task:hover:not(:disabled) { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
-.arkcode-agents-subagent-task:hover:not(:disabled) > strong,
-.arkcode-agents-subagent-task:hover:not(:disabled) .arkcode-agents-tool-logo { color: var(--arkcode-agents-text-accent); }
+.arkcode-agents-subagent-task:hover:not(:disabled) > strong { color: var(--arkcode-agents-text-accent); }
 /* A task without a Session link keeps the title, clock and status and takes no pointer. */
 .arkcode-agents-subagent-task:disabled { cursor: default; }
 .arkcode-agents-subagent-task.arkcode-agents-permalink-target { border-color: var(--arkcode-agents-border-accent); box-shadow: inset 2px 0 var(--arkcode-agents-text-accent); }
@@ -835,10 +849,10 @@
 .arkcode-agents-tool-divider { width: 1px; height: 12px; flex: none; background: var(--arkcode-agents-border-hairline); }
 /* The title is a `code` element, so the Theia preformat colour would win; the row keeps the reading colour. */
 .arkcode-agents-subagent-task .arkcode-agents-tool-title { min-width: 0; flex: 1; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; font-family: var(--arkcode-agents-mono-family); font-size: var(--arkcode-agents-font-dense); }
-.arkcode-agents-subagent-task .arkcode-agents-tool-status { flex: none; margin-left: auto; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-dense); }
 
 .arkcode-agents-tool-content { border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); background: var(--arkcode-agents-surface-sunken); }
 .arkcode-agents-tool-content > .arkcode-agents-source-links { padding: var(--arkcode-agents-space-md) var(--arkcode-agents-card-padx); border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }
+.arkcode-agents-tool-content > .arkcode-agents-source-links .arkcode-agents-text-metrics { color: var(--arkcode-agents-text-faint); }
 .arkcode-agents-tool-content section { padding: var(--arkcode-agents-card-pady) var(--arkcode-agents-card-padx); }
 .arkcode-agents-tool-content section + section { border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline); }
 .arkcode-agents-tool-content section > strong { display: block; margin-bottom: var(--arkcode-agents-space-sm); color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-micro); letter-spacing: .04em; text-transform: uppercase; }
@@ -866,6 +880,7 @@
 
 .arkcode-agents-tool-sequence-toggle { min-height: var(--arkcode-agents-control-compact); margin: var(--arkcode-agents-space-2xs) 0; padding: var(--arkcode-agents-space-2xs) var(--arkcode-agents-space-sm); display: inline-flex; align-items: center; gap: var(--arkcode-agents-space-xs); border: 0; border-radius: var(--arkcode-agents-radius-small); color: var(--arkcode-agents-text-muted); background: transparent; font-size: var(--arkcode-agents-font-caption); cursor: pointer; }
 .arkcode-agents-tool-sequence-toggle:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
+.arkcode-agents-text-block + .arkcode-agents-tool-sequence-toggle { margin-top: var(--arkcode-agents-space-sm); }
 .arkcode-agents-tool-call-slot[hidden] { display: none; }
 
 .arkcode-agents-run-collapse { margin: var(--arkcode-agents-space-xs) 0; border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-run-line); border-radius: var(--arkcode-agents-radius-menu); background: var(--arkcode-agents-run-surface); }
@@ -2708,8 +2723,7 @@
 .arkcode-agents-subagent-state,
 .arkcode-agents-memory-badge,
 .arkcode-agents-settings-badge,
-.arkcode-agents-approval-meta,
-.arkcode-agents-tool-status {
+.arkcode-agents-approval-meta {
     font-variant-numeric: tabular-nums;
 }
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import type { QuestionAnswer, QuestionGroupState } from '../../common/questions';
 import type { SubagentRun } from '../../common/subagent-types';
-import { AgentsIcon } from '../icons';
+import { AgentsIcon, type AgentsIconName } from '../icons';
 import { compactDuration, formatNumber, formatToolArgumentValue, formatMessageTime, toolCallPreview, toolResultPreview } from './conversation-format';
 import { contentBlocks, toolCallLabel } from './conversation-segments';
 import type { ParsedSessionLink } from './markdown';
@@ -21,6 +21,7 @@ export interface QuestionHandlers {
 export interface ToolCallRowProps {
     call?: ContentBlock;
     callTimestamp?: number;
+    metaMessage?: AgentMessage;
     result?: AgentMessage;
     summaryMessage?: AgentMessage;
     messageId?: string;
@@ -139,6 +140,36 @@ export function CompactOverview(props: { message: AgentMessage }): React.ReactEl
     </div>;
 }
 
+/** Whether a message carries any model or usage metric that the details header can show. */
+function hasMessageMetrics(message: AgentMessage | undefined): message is AgentMessage {
+    return Boolean(message && (message.responseModel || message.model || message.contextWindow || message.usage));
+}
+
+/** Model and usage metrics of the owning assistant message, matching the FeedTextMeta metrics block. */
+function MessageMetrics(props: { message?: AgentMessage }): React.ReactElement | null {
+    const message = props.message;
+    if (!hasMessageMetrics(message)) return null;
+    const usedTokens = message.usage?.totalTokens || (message.usage ? message.usage.input + message.usage.output + message.usage.cacheRead + message.usage.cacheWrite : 0);
+    const contextPercent = message.contextWindow && usedTokens ? usedTokens / message.contextWindow * 100 : undefined;
+    return <div className="arkcode-agents-text-metrics">
+        <span>{message.responseModel || message.model || 'Unknown model'}</span>
+        {message.contextWindow && <span>Context {contextPercent?.toFixed(1) || '0.0'}%</span>}
+        {message.usage && <span>I/{formatNumber(message.usage.input)} O/{formatNumber(message.usage.output)}</span>}
+    </div>;
+}
+
+/** Leading status icon of a tool row or a subagent task row. */
+function ToolStatusIcon(props: { status: string }): React.ReactElement {
+    const status = props.status.toLowerCase();
+    const name: AgentsIconName = status === 'running' ? 'loader'
+        : status === 'queued' ? 'clock'
+        : status === 'failed' || status === 'cancelled' || status === 'interrupted' ? 'x'
+        : status === 'saved' ? 'archive'
+        : 'check';
+    const icon = <AgentsIcon name={name} size={13} className={name === 'loader' ? 'arkcode-agents-tool-status-spinner' : undefined} />;
+    return <span className={`arkcode-agents-tool-status-icon status-${status}`} role="img" aria-label={props.status} title={props.status}>{icon}</span>;
+}
+
 interface SubagentTaskRowProps {
     card: SubagentCard;
     status: string;
@@ -163,12 +194,11 @@ function SubagentTaskRow(props: SubagentTaskRowProps): React.ReactElement {
             if (link) props.onSessionLink(link);
         }}
     >
-        <span className="arkcode-agents-tool-logo"><AgentsIcon name="fork" size={14} /></span>
+        <ToolStatusIcon status={props.status} />
         <strong>subagent</strong>
         <span className="arkcode-agents-tool-divider" aria-hidden="true" />
         <code className="arkcode-agents-tool-title" title={title}>{title}</code>
         <SubagentClock startedAt={task.startedAt} finishedAt={task.finishedAt} running={task.state === 'running'} className="arkcode-agents-tool-runtime" />
-        <span className="arkcode-agents-tool-status">{props.status}</span>
     </button>;
 }
 
@@ -218,6 +248,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
     }
 
     const messageId = props.messageId;
+    const metrics = hasMessageMetrics(props.metaMessage) ? <MessageMetrics message={props.metaMessage} /> : null;
     const messageLink = messageId ? <button
         type="button"
         className="arkcode-agents-message-link-button"
@@ -250,18 +281,17 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
             }}
         >
             <summary>
-                <span className="arkcode-agents-tool-logo"><AgentsIcon name={isSummary ? 'archive' : 'wrench'} size={14} /></span>
+                <ToolStatusIcon status={status} />
                 {isCompaction && summaryMessage
                     ? <CompactOverview message={summaryMessage} />
                     : <>
                         <strong className={labelClass} title={rawName}>{name}</strong>
                         {!showsCodemodeTools && <code title={preview}>{preview}</code>}
                     </>}
-                <span className="arkcode-agents-tool-status">{status}</span>
             </summary>
             <div className="arkcode-agents-tool-content">
                 {contentMounted && <>
-                    {messageLink && <div className="arkcode-agents-source-links">{messageLink}</div>}
+                    {(messageLink || metrics) && <div className="arkcode-agents-source-links">{messageLink}{metrics}</div>}
                     {!isSummary && <section className="arkcode-agents-tool-name">
                         <strong>Tool</strong>
                         <pre>{rawName}</pre>

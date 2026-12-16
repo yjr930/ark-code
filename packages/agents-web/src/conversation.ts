@@ -94,6 +94,17 @@ export function collapsedToolCalls(calls: ContentBlock[], resultByCall: Readonly
   return calls.filter((call) => resultByCall.has(call));
 }
 
+export function toolSequenceToggleAnchor(messages: AgentMessage[], calls: ContentBlock[]): ContentBlock | undefined {
+  for (const message of messages) {
+    const content = blocks(message.content);
+    const hasProse = content.some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type === "image" && Boolean(block.data) && Boolean(block.mimeType));
+    if (!hasProse) continue;
+    const call = content.find((block) => block.type === "toolCall" && calls.includes(block));
+    if (call) return call;
+  }
+  return undefined;
+}
+
 function durationLabel(messages: AgentMessage[], finalMessage: AgentMessage): string {
   const start = messages.find((message) => message.timestamp)?.timestamp;
   const end = finalMessage.timestamp;
