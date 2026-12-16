@@ -15,6 +15,11 @@
 
 关闭流程由 `shutdown` 统一处理，覆盖 `SIGINT`、`SIGTERM`、`SIGBREAK` 与 IPC 消息，停止组件监视、关闭终端与代理、终止连接，并限制关闭等待时间。
 
+## 安装版与源码版的隔离
+
+服务 CLI 的 `source` 命令在 `app/bin/arkcode.mjs` 中选择源码检出的构建产物和独立的配置目录。`src/components.ts` 依据 CLI 传入的源码模式标记跳过安装目录的解析，避免源码实例覆盖安装版的管理令牌。`src/pi-core.ts` 为源码实例生成对应的管理命令。
+`src/mcp.ts` 在初始化时将内置 MCP 的启动路径指向当前服务的程序文件和依赖目录。该步骤用于处理工作区迁移和发行版本切换产生的旧路径。自定义的启动命令保留原配置。
+
 ## 配置与环境
 
 配置目录为 `<ARKCODE_HOME>`，默认 `~/.arkcode`，配置文件为 `config.json`。该文件保存监听配置、TLS 路径、认证信息、工作区列表与全局偏好。配置写入通过队列串行执行并使用临时文件替换。
@@ -35,7 +40,11 @@
 
 ## 认证与接口层
 
-认证使用会话 Cookie，`onRequest` 钩子保护 `/api/` 与 `/ws/` 路径，健康检查、登录与具备管理权限的组件接口例外。请求头中的客户端标识用于记录连接的客户端，供组件管理与更新判断兼容性。
+认证使用会话 Cookie，`onRequest` 钩子保护 `/api/` 与 `/ws/` 路径，健康检查和登录允许匿名访问。服务也接受来自本机回环地址的管理令牌，授权范围包括安装方式下的组件管理接口，以及不带查询参数的工作区列表和关闭操作。清除工作区记忆需要会话 Cookie。请求头中的客户端标识用于记录连接的客户端，供组件管理与更新判断兼容性。
+
+服务 CLI 在 `bin/arkcode.mjs` 中通过 HTTPS 读取运行中的工作区列表并按 ID 关闭工作区。服务在 `src/components.ts` 中生成管理令牌，安装方式使用 `<prefix>/run/control.token`，源码方式使用 `<ARKCODE_HOME>/run/control.token`。
+CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先保存注册信息的变更，再等待会话、终端、文件索引和 MCP 资源的释放，避免重新注册的工作区复用正在关闭的资源。
+操作步骤见[查看工作区与释放目录占用](../guides/install.md#查看工作区与释放目录占用)。
 
 接口分为以下类别，路由注册集中在 `src/index.ts`。
 
@@ -67,9 +76,19 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 
 流式事件的处理见 `src/agents.ts`。服务把模型产生的增量转换为精简事件，避免重复发送完整消息内容导致传输量随回复长度快速增长。会话空闲回收的条件也在该文件中定义。
 
-MCP 客户端连接由 `app/patches/@earendil-works+pi-coding-agent+1.8.0.patch` 改为按 agent-service 进程共享。共享键由服务器名称、会话的工作区目录与传输配置组成，同一组键上的多个会话复用同一个 MCP 子进程与工具集合。会话结束时只解除该会话的订阅，最后一个订阅解除后连接保持一段空闲时间再关闭，服务器被移除或重新配置时立即关闭。`src/mcp.ts` 负责服务器配置的列表、选择与重新加载。
+MCP 客户端连接由 `app/patches/@earendil-works+pi-coding-agent+1.8.0.patch` 改为按 agent-service 进程共享。共享键由服务器名称、会话的工作区目录与传输配置组成，同一组键上的多个会话复用同一个 MCP 子进程与工具集合。会话结束时只解除该会话的订阅，最后一个订阅解除后连接保持一段空闲时间再关闭，服务器被移除或重新配置时立即关闭。关闭工作区时，`src/agents.ts` 在会话退出后调用 `closeWorkspaceMcpConnections`，立即释放该工作区的共享连接，避免空闲的 MCP 子进程继续占用工作区目录。`src/mcp.ts` 负责服务器配置的列表、选择与重新加载。
 
 设计理由。上游的 MCP 扩展工厂原本为每个会话创建一套连接，并在会话启动时启动 MCP 子进程，会话数增长时子进程数量与内存占用按会话数线性增长。共享连接让整个服务进程保留一套 MCP 子进程，同时不同工作区或不同传输配置的会话保持隔离。
+
+## 工作区迁移
+
+工作区的标识随目录保存，服务用当前登记的路径定位文件。这样可以在移动工作区之后继续使用已有的会话链接和委派记录。服务在首次启动时沿用已有登记的 ID，为新工作区分配随机 ID。实现见 `src/workspace-identity.ts` 与 `src/workspaces.ts`。
+
+服务将迁移所需的登记密钥与对外提供的工作区信息分开保存。旧目录消失且密钥匹配时，`src/index.ts` 释放旧目录的资源并更新登记，保留原有的 Memory 关联。原目录仍然存在时，服务拒绝登记同标识的副本。显式移除登记与更新路径是不同的操作。安装环境负责管理 Memory 与全局配置。
+
+会话目录决定会话归属。pi 补丁让 Ark Code 的会话目录独立于历史路径，同时保留 pi 在共享目录中的工作目录筛选规则。服务在运行时传入当前目录。新会话头省略 `cwd`，分支的来源使用文件名。服务读取旧会话时忽略历史的 `cwd`，保留消息原文。
+
+会话列表的持久化缓存以文件名索引摘要，`src/session-list.ts` 在响应时填入当前路径。工作区内的文件引用（附件、项目指令文件）使用相对于工作区的路径。操作步骤见[移动 Ark Code 工作区](../guides/pi-ark-session-migration.md#移动-ark-code-工作区)。
 
 ## 存储布局
 
@@ -82,6 +101,7 @@ MCP 客户端连接由 `app/patches/@earendil-works+pi-coding-agent+1.8.0.patch`
 | provider 插件 | `<ARKCODE_HOME>/pi-agent/provider-plugins` | `src/provider-plugins.ts` |
 | 工作区记忆 | `<ARKCODE_HOME>/memory` | `src/workspace-memory.ts` |
 | 服务日志 | `<ARKCODE_HOME>/logs/arkcode.log` | `src/log-rotation.ts` |
+| 工作区标识 | `<workspace>/.arkcode/workspace.json` | `src/workspace-identity.ts` |
 | 会话文件 | `<workspace>/.arkcode/agents/sessions` | `src/session-list.ts` |
 | 会话元数据 | `<workspace>/.arkcode/agents/sessions-meta.json` | `src/session-metadata.ts` |
 | 工作区设置 | `<workspace>/.arkcode/agents/settings.json` | `src/workspace-settings-file.ts` |

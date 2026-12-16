@@ -455,6 +455,7 @@ async function readInstallServicePrefix(): Promise<string | undefined> {
 
 /** Resolves the install prefix in the documented order, or undefined for a source checkout. */
 export async function resolveInstallPrefix(): Promise<string | undefined> {
+  if (process.env.ARKCODE_SOURCE_MODE === "1") return undefined;
   const explicit = typeof process.env.ARKCODE_INSTALL_PREFIX === "string" ? process.env.ARKCODE_INSTALL_PREFIX.trim() : "";
   if (explicit) return resolve(explicit);
   return readInstallServicePrefix();
@@ -495,19 +496,18 @@ export class ComponentService {
   private async initialize(): Promise<void> {
     this.prefix = await resolveInstallPrefix();
     this.installed = Boolean(this.prefix && existsSync(join(this.prefix, "components.json")));
+    await this.initializeControlToken(this.installed && this.prefix ? this.prefix : arkHome);
     if (!this.installed || !this.prefix) return;
     this.registry = await readValidatedRegistry(this.prefix);
     this.lastRegistryStamp = await this.registryStamp();
-    await this.initializeControlToken();
     await this.loadClients();
   }
 
-  private async initializeControlToken(): Promise<void> {
-    if (!this.prefix) return;
+  private async initializeControlToken(directory: string): Promise<void> {
     this.controlToken = randomBytes(32).toString("hex");
     try {
-      const runDirectory = join(this.prefix, "run");
-      await mkdir(runDirectory, { recursive: true });
+      const runDirectory = join(directory, "run");
+      await mkdir(runDirectory, { recursive: true, mode: 0o700 });
       const tokenPath = join(runDirectory, "control.token");
       await writeFile(tokenPath, `${this.controlToken}\n`, { mode: 0o600 });
       if (process.platform !== "win32") await chmod(tokenPath, 0o600);

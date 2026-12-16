@@ -30,8 +30,7 @@ Ark Code 服务启动时在 `app/packages/agent-service/src/index.ts` 中把 `PI
 
 本文适用于 Pi-Ark 与 Ark Code 安装在同一操作系统的场景。
 迁移开始之前需要停止 Ark Code 服务。
-工作区路径保持不变时，迁移步骤最少。
-工作区路径发生变化时，还需要处理会话头部的 `cwd` 与消息文本中的附件绝对路径，见「工作区路径变化时的改写」。
+如果目标已经是 Ark Code 工作区，请直接参见「移动 Ark Code 工作区」。
 
 ## 结论摘要
 
@@ -62,14 +61,14 @@ Pi-Ark 与 Ark Code 的可迁移数据都位于工作区目录下，两者的子
 | 全局 agent 文件 | Pi-Ark 的数据目录中的 `pi-agent/` | `<ARKCODE_HOME>/pi-agent/` | JSON | 按「文档用途与适用范围」的条件处理 |
 
 Pi-Ark 与 Ark Code 的会话文件使用同一个 SDK 的 `SessionManager`。
-会话文件头部的字段（`type`、`version`、`id`、`timestamp`、`cwd`）在两侧相同。
+双方共用会话头的基础字段（`type`、`version`、`id`、`timestamp`）。Ark Code 读取旧文件时忽略 `cwd`，写入新文件时省略该字段。
 
 委派记录中的可选字段（`preset`、`task.configuration`、`task.tier`）在较旧的 Pi-Ark 记录中可能缺失，Ark Code 读取时按缺省值处理。
 
 自定义条目的名称保持 `pi-ark.` 前缀，涉及的条目（`pi-ark.steering`、`pi-ark.rollback`、`pi-ark.compaction-timing` 与 `pi-ark.subagent-origin`）继续有效。
 
 自定义条目与记录字段中，需要改写的只有工作区链接。
-工作区路径变化时，还需要处理会话头部的 `cwd` 与消息文本中的附件路径。
+旧消息中的附件路径属于历史文本。请保留原文，并按会话 ID 查找迁移后的附件。
 以下字段（`parentLink`、`tasks[].sessionLink`、`tasks[].references[].link` 与 `resultLink`）包含工作区链接，会话正文也会出现同类链接。
 两侧的链接判定逻辑位于 `app/packages/agent-service/src/internal-links.ts`，它接受 `agent://` 与 `pi-ark://` 前缀，工作区片段必须是 Ark Code 的工作区 id。
 
@@ -116,14 +115,8 @@ find "$WS/.arkcode/agents/subagent-runs" -name '*.json' | wc -l
 
 ### 决定工作区路径
 
-工作区路径保持不变时，会话头部的 `cwd` 与消息文本中的附件绝对路径继续有效。
-消息文本中的附件记录从空行开始，随后是 `Attached files:`，再后面每行是 `- <name>: <path>`。
-保留原工作区路径并且保留 `.pi-ark` 目录时，这些历史路径仍然指向存在的文件。
-
-工作区路径发生变化时，会话头部的 `cwd` 决定会话是否出现在列表中，见 `app/packages/agent-service/src/session-list.ts` 中的 `cwdMatches`。
-消息文本中的附件绝对路径需要另行改写。
-附录 A 的 `--cwd` 只改写新复制会话的头部，已经复制到目标的会话保持原样。
-完整步骤见「工作区路径变化时的改写」。
+先在 Ark Code 中登记目标工作区。附录 A 按会话 ID 导入文件，并将新文件的分支来源 `parentSession` 保存为文件名。
+源工作区与目标工作区的路径不同时，请在映射表中手动配对对应的工作区 ID。
 
 ### 生成工作区 id 映射
 
@@ -135,9 +128,8 @@ Windows 默认安装的数据目录是 `%LOCALAPPDATA%\Pi-Ark\data`，`C:/Applic
 Pi-Ark 的设置页显示数据目录的实际路径。
 
 Ark Code 的工作区登记在 `<ARKCODE_HOME>/config.json` 中，`<ARKCODE_HOME>` 默认为用户主目录下的 `.arkcode`。
-Ark Code 的工作区 id 由路径推导，实现在 `app/packages/agent-service/src/workspaces.ts` 的 `workspaceIdFor` 中。
-该函数在 Windows 上先把绝对路径转为小写，再用不同的 FNV-1a 初始值分别计算同一个字符串，把得到的哈希值拼在 `w` 之后。
-实际 id 形如 `wb507b1ef08b63ff9`。
+Ark Code 在 `.arkcode/workspace.json` 中保存工作区 ID。服务为已有工作区沿用登记的 ID，为新工作区生成随机 ID。
+请从 `workspaces[]` 读取 `id`。映射表只需要 ID，请妥善保管本地的登记密钥。
 
 按路径匹配 Pi-Ark 与 Ark Code 的配置，即可得到映射表。
 下面的脚本读取 Pi-Ark 与 Ark Code 的 `config.json`，解析路径之后匹配工作区，输出映射 JSON。
@@ -214,7 +206,6 @@ node migrate-pi-ark-sessions.mjs \
 ```
 
 省略 `--source` 与 `--target` 时分别使用 `<workspace>/.pi-ark` 与 `<workspace>/.arkcode/agents`。
-工作区路径发生变化时追加 `--cwd "<new-workspace-path>"`，并阅读「工作区路径变化时的改写」。
 
 预演输出与正式执行相同，区别在于不写文件。
 报告先给出复制计数，再给出迁移之后目标状态的统计。
@@ -227,12 +218,10 @@ Attachments    <n> files copied, <n> existing files skipped, <n> symlinks skippe
 Notebook       <action>
 
 Target sessions on disk: <n>
-  listed after the cwd filter:                                <n>
   subagent sessions, hidden from the session list:            <n>
   visible in the list, archived sessions included:            <n>
   newest run task marked deleted, session stays visible:      <n>
   sessions without any run record:                            <n>
-  sessions whose header cwd differs from the workspace:       <n>
   run tasks whose session id is not in the listed sessions:   <n>
 
 Unmapped workspace ids in links: <ids or none>
@@ -245,7 +234,6 @@ Warnings: <n>
 - `Subagent runs copied` 与 `skipped` 之和等于源 `subagent-runs` 目录中的 `.json` 文件数量；`invalid` 是 `skipped` 中格式不可用的部分，重复执行时已存在的记录也计入 `skipped`。
 - `Metadata` 的条目数量通常小于会话数量，多数会话没有元数据记录。
 - `subagent sessions` 大于零说明委派记录已经生效，界面会隐藏这些会话。
-- `Target sessions on disk` 与 `listed after the cwd filter` 不相等时，差值是头部 `cwd` 与工作区不一致的会话。
 - `run tasks whose session id is not in the listed sessions` 应为零，大于零说明委派记录指向的会话不在列表中。
 - `Unmapped workspace ids in links` 应为空，出现旧 id 时补充 `--map` 之后重新执行。
 - 退出码为 0 表示迁移完成，为 1 表示出现致命错误，或者目标存在损坏的委派记录与元数据。
@@ -264,104 +252,20 @@ node migrate-pi-ark-sessions.mjs \
 重复执行时，会话文件与委派记录按 `id` 跳过，附件按文件跳过，元数据只补充缺失的条目。
 部分迁移之后重新执行可以补齐缺失的委派记录，修复「subagent 会话全部可见」的现象。
 
-## 工作区路径变化时的改写：头部 cwd 与消息路径
+## 移动 Ark Code 工作区
 
-工作区路径变化时，需要改写会话头部的 `cwd` 与消息文本中的附件绝对路径。
+移动已有的 Ark Code 工作区时，请保留整个目录（包括隐藏的 `.arkcode/`），并按以下步骤操作：
 
-`--cwd` 只改写迁移脚本本次复制的新会话。
-目标已有的会话按头部 `id` 跳过，头部保持原样。
-报告中的 `sessions whose header cwd differs from the workspace` 列出这些会话，脚本同时给出警告。
-这些会话用下面的路径改写脚本就地处理，目标 `sessions` 目录中不含旧前缀的会话保持不动。
+1. 首次升级后，先让新版服务在原目录仍可访问时启动。确认 `.arkcode/workspace.json` 已经生成，以便沿用原有的工作区 ID 和会话链接。
+2. 等待会话任务结束，关闭占用目录的终端和窗口。在文件系统中移动目录。若需要停止服务以释放目录，请保留工作区的登记记录。
+3. 在 Ark Code 中打开新路径。原路径已消失且登记密钥匹配时，服务更新已有登记的路径，并保留工作区 ID 与原有的 Memory 关联。
+4. 检查历史会话和分支链接，在新位置继续会话。若原路径下仍保留完整的副本，请先确认需要使用的目录。服务会拒绝同时登记相同标识的副本。
 
-### 改写步骤
+如果工作区在升级前就已经移动，直接打开新位置即可按目录读取旧会话。原有的工作区标识文件缺失时，新登记会生成新的 ID，历史链接中使用的旧 ID 可能需要单独处理。
 
-1. 停止 Ark Code 服务。
-2. 备份 `<workspace>/.arkcode/agents`。
-3. 执行 `rewrite-message-paths.mjs`，把旧工作区路径替换为新工作区路径；脚本同时改写头部 `cwd` 与消息文本。
-4. 旧路径还以正斜杠形式出现时，用正斜杠写法再次执行脚本。
-5. 执行附录 B 的校验脚本，确认 `sessions whose header cwd differs from the workspace` 为 0。
-6. 带 `--dry-run` 执行附录 A 的迁移脚本，确认报告中的同一计数为 0。
-7. 启动 Ark Code 服务。
+新附件的引用使用相对于工作区的路径。旧消息中的 `Attached files:` 可能记录历史绝对路径，请在 `.arkcode/agents/attachments/<sessionId>/` 中按文件名查找附件。服务保留原始消息文本。
 
-```sh
-WS="D:/workspace/new-location"
-BACKUP="D:/workspace/backup/agents-20260101"
-
-cp -a "$WS/.arkcode/agents" "$BACKUP"
-node rewrite-message-paths.mjs "$WS/.arkcode/agents/sessions" "D:\workspace\arkcode" "D:\workspace\new-location"
-node rewrite-message-paths.mjs "$WS/.arkcode/agents/sessions" "D:/workspace/arkcode" "D:/workspace/new-location"
-node validate-pi-ark-sessions.mjs --workspace "$WS"
-node migrate-pi-ark-sessions.mjs --workspace "$WS" --map-file "map.json" --cwd "$WS" --dry-run
-```
-
-脚本的参数依次是以下路径（会话目录、旧工作区路径、新工作区路径）。
-迁移预演带上 `--cwd "$WS"`，本次复制的新会话也会写入新路径。
-校验脚本与迁移预演的输出中，`sessions whose header cwd differs from the workspace` 应为 0。
-
-### 路径改写脚本
-
-用户消息里的附件记录形如：
-
-```
-Attached files:
-- image.png: D:\workspace\arkcode\.pi-ark\attachments\01a1d653-113d-743f-a1e6-01eb0148278f\8bc6dc90-8146-4d04-a2f0-88df4a7b3803-image.png
-```
-
-脚本逐行解析会话 JSONL，再用 `JSON.stringify` 写回，每一行都会重新序列化。
-文件中的所有字符串字段只要包含旧前缀都会被替换，会话头部 `cwd` 与消息文本都在改写范围内。
-脚本直接改写会话文件，执行之前备份 `.arkcode/agents`。
-
-```js
-// rewrite-message-paths.mjs
-import { readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-
-const [sessionDir, oldPrefix, newPrefix] = process.argv.slice(2);
-if (!sessionDir || !oldPrefix || !newPrefix) throw new Error("Usage: node rewrite-message-paths.mjs <session-dir> <old-prefix> <new-prefix>");
-
-const replace = (value) => {
-  if (typeof value === "string") {
-    const parts = value.split(oldPrefix);
-    replacements += parts.length - 1;
-    return parts.join(newPrefix);
-  }
-  if (Array.isArray(value)) return value.map(replace);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replace(item)]));
-  return value;
-};
-
-let replacements = 0;
-for (const name of (await readdir(sessionDir)).filter((item) => item.endsWith(".jsonl"))) {
-  const path = join(sessionDir, name);
-  replacements = 0;
-  const lines = (await readFile(path, "utf8")).split("\n");
-  const output = lines.map((line) => {
-    if (!line.trim()) return line;
-    return JSON.stringify(replace(JSON.parse(line)));
-  }).join("\n");
-  if (replacements === 0) {
-    console.log(`unchanged ${name}`);
-    continue;
-  }
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temporary, output, { encoding: "utf8", mode: 0o600 });
-  await rename(temporary, path);
-  console.log(`rewritten ${name}: ${replacements} replacements`);
-}
-```
-
-### 用法与核对
-
-把脚本保存为 `rewrite-message-paths.mjs`，下面的命令在仓库根目录执行，或者写出脚本的实际路径。
-
-```sh
-node rewrite-message-paths.mjs "$WS/.arkcode/agents/sessions" "D:\workspace\arkcode" "D:\workspace\new-location"
-```
-
-参数按消息文本中的实际路径写法给出，Windows 路径使用反斜杠。
-消息文本里还有正斜杠写法时，按同样方式再次执行脚本。
-替换之后再次执行脚本用于核对；新路径不包含旧前缀时，输出 `unchanged` 表示旧前缀已经不存在。
+跨安装环境移动时，工作区目录携带本地会话及其关联数据。安装级数据（Memory、凭据、全局配置）保存在原来的 `<ARKCODE_HOME>` 中。
 
 ## 手工迁移流程
 
@@ -493,7 +397,6 @@ subagent 会话文件缺失，并且委派任务没有删除标记时，`agents.
 | 服务运行期间复制委派记录 | 列表没有变化，subagent 会话仍然可见 | 停止服务之后复制，或复制完成之后重启服务 |
 | 委派记录放错目录 | 记录被忽略，subagent 会话全部可见 | 放入 `<workspace>/.arkcode/agents/subagent-runs/` |
 | 委派记录格式损坏 | 会话列表的请求失败，界面报错 | 修正记录，或把损坏的记录移出目录 |
-| 会话头部 `cwd` 与工作区不一致 | 会话不出现在列表，列表数量少于文件数量 | 按「工作区路径变化时的改写」就地改写头部 `cwd` 与消息路径 |
 | 链接保留旧工作区 id | 进入父会话链接时提示 `The linked workspace is not open` 或 `The linked session does not exist` | 按映射改写链接 |
 | 改动会话头部的 `id` | 委派记录的 `tasks[].sessionId` 找不到会话，原文件变成顶层会话，进入任务时出现新建的空会话 | 保持头部 `id` 与委派记录一致；文件名不参与发现 |
 | 同一个 `id` 的会话文件重复出现 | 列表出现重复的会话 | 保留该 `id` 对应的文件，把多余文件移入回收目录 |
@@ -516,7 +419,7 @@ subagent 会话文件缺失，并且委派任务没有删除标记时，`agents.
 - 会话头部 `id` 没有重复。
 - 委派记录中的 `tasks[].sessionId` 都能在可列出的会话中找到。
 - 会话与委派记录中的工作区 id 都是 Ark Code 的格式。
-- 头部 `cwd` 与工作区不一致的会话数量为零。
+- 会话列表中的 ID 与有效文件头的 ID 一致。
 
 附录 B 的脚本输出上述检查结果，操作者把它与 Pi-Ark 侧的数量手工比对。
 脚本没有 Pi-Ark 数据目录的参数，不能自动比对两侧数量。
@@ -544,7 +447,7 @@ node validate-pi-ark-sessions.mjs --workspace "D:/workspace/arkcode"
 输出包含以下数量：
 
 - `Session files`：`sessions` 目录中的文件数量。
-- `Listed sessions`：通过 `cwd` 过滤并且可以列出的会话数量。
+- `Listed sessions`：服务从工作区的会话目录中读取的会话数量。
 - `Subagent sessions`：最新委派任务没有删除标记的会话数量。
 - `Visible in the list, archived included`：`Listed sessions` 减去 `Subagent sessions`。
 
@@ -552,8 +455,8 @@ node validate-pi-ark-sessions.mjs --workspace "D:/workspace/arkcode"
 这个数值等于顶层会话数量加上最新委派任务带有删除标记的会话数量。
 归档会话包含在 `Visible in the list` 中，界面把归档会话放在 Archived 分区。
 
-以下计数（`Sessions whose header cwd differs from the workspace`、`Duplicate session ids`、`Session files without a valid header`）应为零。
-`Run tasks whose session id has no session file` 与 `Run tasks whose session id is not in the listed sessions` 应为零，前者指向没有文件的会话，后者指向头部 `id` 或 `cwd` 不匹配的会话。
+以下计数（`Duplicate session ids`、`Session files without a valid header`）应为零。
+请核对委派任务的检查结果（`Run tasks whose session id has no session file`、`Run tasks whose session id is not in the listed sessions`）。前者检查文件是否存在，后者检查服务能否按 ID 列出会话。
 
 ### 界面验收
 
@@ -594,11 +497,11 @@ cp -a "D:/workspace/backup/agents-20260101" "$WS/.arkcode/agents"
 | --- | --- | --- |
 | 全部 subagent 会话出现在列表 | 缺少委派记录，记录不在 `subagent-runs` 目录，或服务没有重启 | 复制记录之后重启服务，用附录 B 确认 subagent 数量 |
 | 某个 subagent 会话出现在列表 | 最新委派任务带有 `deleted: true` | 预期行为；需要隐藏时重新委派任务 |
-| 会话数量少于文件数量 | 头部 `cwd` 与工作区路径不一致 | 改写 `cwd`，或把工作区恢复到原路径 |
+| 会话数量少于文件数量 | 会话头损坏或会话 ID 重复 | 运行附录 B 的脚本并核对会话 ID |
 | 会话列表的请求失败，界面报错 | 委派记录格式损坏，或 `sessions-meta.json` 无法解析 | 把损坏的文件移出目录，重新生成元数据 |
 | 进入父会话链接报错 | 链接中的工作区 id 不在 Ark Code 的工作区登记中 | 按映射改写链接，确认 id 来自 `config.json` |
 | 进入 subagent 任务得到空会话 | 会话头部 `id` 与任务的 `sessionId` 不一致，或会话文件缺失 | 恢复正确的会话文件，保持头部 `id` 不变 |
-| 附件无法查看 | 消息中的附件绝对路径指向旧工作区 | 恢复原路径，或按「工作区路径变化时的改写」改写消息文本 |
+| 附件无法查看 | 旧消息中的绝对路径指向原目录 | 按「移动 Ark Code 工作区」中的附件目录查找文件 |
 | 出现重复的会话 | 同一个 `id` 的会话文件重复出现 | 保留该 `id` 对应的文件，把多余文件移入回收目录 |
 | 置顶或分组丢失 | 没有合并 `sessions-meta.json`，或会话 id 没有复制到目标 | 合并元数据并确认会话文件已经复制 |
 | 迁移后任务显示 `interrupted` | 迁移或校验期间执行了 `SubagentStore.load` | 预期行为，重新委派任务 |
@@ -626,11 +529,6 @@ cp -a "D:/workspace/backup/agents-20260101" "$WS/.arkcode/agents"
  *   --target <path>      Ark Code state directory. Default: <workspace>/.arkcode/agents
  *   --map <old=new>      Workspace id map entry. Repeatable.
  *   --map-file <json>    JSON object of old workspace id to new workspace id.
- *   --cwd <path>         Rewrite the session header cwd of newly copied sessions.
- *                        Sessions already in the target keep their header cwd.
- *                        Absolute attachment paths inside user messages keep the
- *                        old workspace path; relocating a workspace needs a separate
- *                        rewrite of those paths.
  *   --dry-run            Read and report only. Write nothing.
  *   --help               Print this text.
  *
@@ -640,7 +538,7 @@ cp -a "D:/workspace/backup/agents-20260101" "$WS/.arkcode/agents"
 
 import { chmod, copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 
 const RUN_FILE_PATTERN = /^[0-9a-f-]{36}\.json$/;
 const LINK_PATTERN = /(?:pi-ark|agent):\/\/workspace\/([A-Za-z0-9_-]+)/g;
@@ -653,9 +551,6 @@ const USAGE = `Usage: node migrate-pi-ark-sessions.mjs --workspace <path> [optio
   --target <path>      Ark Code state directory, default <workspace>/.arkcode/agents
   --map <old=new>      workspace id map entry, repeatable
   --map-file <json>    JSON object of old workspace id to new workspace id
-  --cwd <path>         rewrite the header cwd of newly copied sessions; sessions
-                       already in the target keep their cwd, and attachment paths
-                       inside user messages need a separate rewrite
   --dry-run            read and report only, write nothing
   --help               print this text`;
 
@@ -676,15 +571,6 @@ async function exists(path) {
   } catch {
     return false;
   }
-}
-
-function comparisonKey(path) {
-  const resolved = resolve(path);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-function cwdMatches(cwd, workspacePath) {
-  return typeof cwd === "string" && cwd.length > 0 && comparisonKey(cwd) === comparisonKey(workspacePath);
 }
 
 function assertWorkspaceId(value, label) {
@@ -717,7 +603,6 @@ function parseArgs(argv) {
     else if (arg === "--target") { options.target = take(index + 1, arg); index += 1; }
     else if (arg === "--map") { addMapEntry(options.maps, take(index + 1, arg)); index += 1; }
     else if (arg === "--map-file") { options.mapFile = take(index + 1, arg); index += 1; }
-    else if (arg === "--cwd") { options.cwd = take(index + 1, arg); index += 1; }
     else throw new Fatal(`Unknown option: ${arg}`);
   }
   return options;
@@ -741,13 +626,14 @@ function readHeader(text) {
   return parsed;
 }
 
-function rewriteHeaderCwd(text, cwd) {
+function portableSessionHeader(text) {
   const breakIndex = text.indexOf("\n");
   const line = breakIndex === -1 ? text : text.slice(0, breakIndex);
   const rest = breakIndex === -1 ? "" : text.slice(breakIndex);
   const carriageReturn = line.endsWith("\r") ? "\r" : "";
   const header = JSON.parse(carriageReturn ? line.slice(0, -1) : line);
-  header.cwd = cwd;
+  delete header.cwd;
+  if (typeof header.parentSession === "string") header.parentSession = win32.basename(header.parentSession);
   return JSON.stringify(header) + carriageReturn + rest;
 }
 
@@ -823,7 +709,6 @@ function createContext(options, maps, workspace) {
     workspace,
     source: resolve(options.source ?? join(workspace, ".pi-ark")),
     target: resolve(options.target ?? join(workspace, ".arkcode", "agents")),
-    cwd: options.cwd ? resolve(options.cwd) : undefined,
     dryRun: Boolean(options.dryRun),
     maps,
     warnings: [],
@@ -871,7 +756,7 @@ async function loadTargetSessions(targetDirectory, context) {
       context.warn(`Target session file ${name} has no valid header; it stays untouched and is ignored here`);
       continue;
     }
-    const entry = { name, cwd: typeof header.cwd === "string" ? header.cwd : "" };
+    const entry = { name };
     index.set(header.id, entry);
     context.sessionIds.add(header.id);
     context.sessions.set(header.id, entry);
@@ -924,10 +809,6 @@ async function migrateSessions(context, targetIndex) {
     }
     seen.set(header.id, name);
     if (targetIndex.has(header.id)) {
-      const existing = targetIndex.get(header.id);
-      if (context.cwd && !cwdMatches(existing.cwd, context.cwd)) {
-        context.warn(`Target session ${header.id} keeps header cwd ${existing.cwd || "(missing)"}; --cwd changes newly copied sessions only. Stop the service, back up the target, and rewrite the path in place with rewrite-message-paths.mjs (see the guide section "工作区路径变化时的改写").`);
-      }
       context.report.sessionsSkipped += 1;
       continue;
     }
@@ -936,18 +817,12 @@ async function migrateSessions(context, targetIndex) {
       context.report.sessionsSkipped += 1;
       continue;
     }
-    let output = text;
-    if (context.cwd) output = rewriteHeaderCwd(output, context.cwd);
-    output = rewriteLinks(output, context.maps, context.unmapped);
-    const effectiveCwd = context.cwd ?? (typeof header.cwd === "string" ? header.cwd : "");
-    if (!cwdMatches(effectiveCwd, context.workspace)) {
-      context.warn(`Copied session ${header.id} has header cwd ${effectiveCwd || "(missing)"}, which differs from the workspace; the session list hides it. Pass --cwd or rewrite the header with rewrite-message-paths.mjs.`);
-    }
+    const output = rewriteLinks(portableSessionHeader(text), context.maps, context.unmapped);
     if (!context.dryRun) {
       await mkdir(targetDirectory, { recursive: true, mode: 0o700 });
       await writeAtomic(join(targetDirectory, name), output, 0o600);
     }
-    const entry = { name, cwd: effectiveCwd };
+    const entry = { name };
     targetIndex.set(header.id, entry);
     context.sessionIds.add(header.id);
     context.sessions.set(header.id, entry);
@@ -1108,9 +983,7 @@ function analyze(context) {
       decided.set(task.sessionId, { runId: run.id, deleted: Boolean(task.deleted) });
     }
   }
-  const all = [...context.sessions.entries()].map(([id, entry]) => ({ id, ...entry }));
-  const listed = all.filter((session) => cwdMatches(session.cwd, context.workspace));
-  const cwdMismatch = all.filter((session) => !cwdMatches(session.cwd, context.workspace));
+  const listed = [...context.sessions.entries()].map(([id, entry]) => ({ id, ...entry }));
   const subagent = listed.filter((session) => decided.has(session.id) && !decided.get(session.id).deleted).length;
   const visible = listed.length - subagent;
   const deletedVisible = listed.filter((session) => decided.has(session.id) && decided.get(session.id).deleted).length;
@@ -1127,12 +1000,10 @@ function analyze(context) {
     }
   }
   return {
-    onDisk: all.length,
-    listed: listed.length,
+    onDisk: listed.length,
     subagent,
     visible,
     deletedVisible,
-    cwdMismatch,
     withoutRun: listed.filter((session) => !referenced.has(session.id)).length,
     missingTaskSessions: [...missingTaskSessions],
     deletedTasks,
@@ -1149,7 +1020,6 @@ function printReport(context, incomplete = false) {
   lines.push(`  source:    ${context.source}`);
   lines.push(`  target:    ${context.target}`);
   lines.push(`  id map:    ${context.maps.size === 0 ? "(none)" : [...context.maps].map(([from, to]) => `${from} -> ${to}`).join(", ")}`);
-  lines.push(`  header cwd: ${context.cwd ?? "(kept as written)"}`);
   lines.push(`  mode:      ${context.dryRun ? "dry run, nothing written" : "apply"}`);
   lines.push("");
   lines.push(`Sessions       copied ${report.sessionsCopied}, skipped ${report.sessionsSkipped}, duplicate ids in source ${report.sessionsDuplicateInSource}`);
@@ -1159,12 +1029,10 @@ function printReport(context, incomplete = false) {
   lines.push(`Notebook       ${report.notebook}`);
   lines.push("");
   lines.push(`Target sessions on disk: ${analysis.onDisk}`);
-  lines.push(`  listed after the cwd filter:                                ${analysis.listed}`);
   lines.push(`  subagent sessions, hidden from the session list:            ${analysis.subagent}`);
   lines.push(`  visible in the list, archived sessions included:            ${analysis.visible}`);
   lines.push(`  newest run task marked deleted, session stays visible:      ${analysis.deletedVisible}`);
   lines.push(`  sessions without any run record:                            ${analysis.withoutRun}`);
-  lines.push(`  sessions whose header cwd differs from the workspace:       ${analysis.cwdMismatch.length}${analysis.cwdMismatch.length ? ` (${analysis.cwdMismatch.map((session) => session.id).join(", ")})` : ""}`);
   lines.push(`  run tasks whose session id is not in the listed sessions:   ${analysis.missingTaskSessions.length}${analysis.missingTaskSessions.length ? ` (${analysis.missingTaskSessions.join(", ")})` : ""}`);
   if (analysis.deletedTasks > 0) lines.push(`  run tasks marked deleted:                                   ${analysis.deletedTasks}`);
   lines.push("");
@@ -1368,14 +1236,12 @@ async function main() {
     const { header, bom } = await readHeader(join(sessionsDir, name));
     if (bom) bomFiles.push(name);
     if (!header) {
-      headers.push({ name, id: undefined, cwd: undefined });
+      headers.push({ name, id: undefined });
       continue;
     }
-    headers.push({ name, id: header.id, cwd: header.cwd });
+    headers.push({ name, id: header.id });
     idCounts.set(header.id, (idCounts.get(header.id) ?? 0) + 1);
   }
-  const cwdKey = (value) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
-  const cwdMismatch = headers.filter((header) => header.id !== undefined && (header.cwd === undefined || cwdKey(header.cwd) !== cwdKey(workspacePath)));
   const duplicates = [...idCounts].filter(([, count]) => count > 1);
   const invalidHeaders = headers.filter((header) => header.id === undefined);
   const allIds = new Set(headers.filter((header) => header.id !== undefined).map((header) => header.id));
@@ -1424,7 +1290,6 @@ async function main() {
   lines.push("Visible sessions:");
   for (const row of rows.filter((item) => !item.origin)) lines.push(`  ${row.id}`);
   lines.push("");
-  lines.push(`Sessions whose header cwd differs from the workspace: ${cwdMismatch.length}${cwdMismatch.length ? ` (${cwdMismatch.map((header) => header.name).join(", ")})` : ""}`);
   lines.push(`Duplicate session ids: ${duplicates.length}${duplicates.length ? ` (${duplicates.map(([id, count]) => `${id} x${count}`).join(", ")})` : ""}`);
   lines.push(`Session files without a valid header: ${invalidHeaders.length}${invalidHeaders.length ? ` (${invalidHeaders.map((header) => header.name).join(", ")})` : ""}`);
   lines.push(`Session files with a UTF-8 BOM: ${bomFiles.length}${bomFiles.length ? ` (${bomFiles.join(", ")})` : ""}`);
@@ -1432,7 +1297,7 @@ async function main() {
   lines.push(`Run tasks whose session id has no session file: ${missingTaskFiles.length}${missingTaskFiles.length ? ` (${missingTaskFiles.join(", ")})` : ""}`);
   lines.push(`Run tasks whose session id is not in the listed sessions: ${missingTaskListed.length}${missingTaskListed.length ? ` (${missingTaskListed.join(", ")})` : ""}`);
   lines.push(`Run tasks marked deleted: ${tasks.filter((task) => task.deleted).length}`);
-  const workspaceIds = [...unmapped].filter(([id]) => !/^w[0-9a-f]{16}$/.test(id));
+  const workspaceIds = [...unmapped].filter(([id]) => !/^w(?:[0-9a-f]{16}|[0-9a-f]{32})$/.test(id));
   lines.push(`Workspace ids in links that are not Ark Code ids (format check only): ${workspaceIds.length}${workspaceIds.length ? ` (${workspaceIds.map(([id, count]) => `${id} x${count}`).join(", ")})` : ""}`);
   lines.push("Registration of a well-formed workspace id still needs a check against the Ark Code config.json.");
   console.log(lines.join("\n"));

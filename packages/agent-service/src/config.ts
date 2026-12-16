@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { readFile, mkdir, writeFile, access, rename, copyFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile, access, rename, copyFile, stat, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
@@ -30,6 +30,7 @@ export interface ArkConfig {
   tls: { keyPath: string; certPath: string };
   auth: { username: string; passwordHash: string };
   workspaces: WorkspaceDefinition[];
+  workspaceKeys?: Record<string, string>;
   preferences: GlobalPreferences;
 }
 
@@ -141,8 +142,12 @@ async function updateGlobalConfig(update: (current: ArkConfig) => ArkConfig): Pr
   return task;
 }
 
-export async function saveWorkspaceDefinitions(workspaces: WorkspaceDefinition[]): Promise<void> {
-  await updateGlobalConfig((current) => ({ ...current, workspaces }));
+export async function saveWorkspaceDefinitions(workspaces: WorkspaceDefinition[], workspaceKeys?: Record<string, string>): Promise<void> {
+  await updateGlobalConfig((current) => ({
+    ...current,
+    workspaces,
+    ...(workspaceKeys === undefined ? {} : { workspaceKeys }),
+  }));
 }
 
 function uniqueStrings(values: string[]): string[] {
@@ -509,10 +514,55 @@ export async function saveSkillSelection(input: unknown): Promise<SkillSelection
   return next.preferences.skills;
 }
 
-export async function ensureWorkspaceState(workspace: WorkspaceDefinition): Promise<string> {
-  const sessionsDir = join(workspace.path, ".arkcode", "agents", "sessions");
-  await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
-  return sessionsDir;
+async function requireWorkspaceDirectory(path: string): Promise<void> {
+  try {
+    if ((await stat(path)).isDirectory()) return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    throw Object.assign(new Error(`Workspace directory not found: ${path}. Open the workspace at its new location.`, { cause: error }), { code, statusCode: 404 });
+  }
+  throw Object.assign(new Error(`Workspace path is not a directory: ${path}. Open the workspace at its new location.`), { code: "ENOTDIR", statusCode: 404 });
+}
+
+async function ensureStateDirectory(directory: string, options: { mode?: number }): Promise<void> {
+  let entry;
+  try {
+    entry = await lstat(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    try {
+      await mkdir(directory, options);
+      return;
+    } catch (creationError) {
+      if ((creationError as NodeJS.ErrnoException).code !== "EEXIST") throw creationError;
+      // A concurrent initializer created this entry. Check it without following links.
+      entry = await lstat(directory);
+    }
+  }
+  if (!entry.isDirectory()) throw Object.assign(new Error(`Expected a regular workspace state directory: ${directory}`), { code: "EEXIST" });
+}
+
+export async function ensureWorkspaceAgentDirectory(workspace: WorkspaceDefinition, name: "sessions" | "subagent-runs"): Promise<string> {
+  await requireWorkspaceDirectory(workspace.path);
+  // Create each level separately so a concurrent move cannot recreate the old workspace.
+  let directory = workspace.path;
+  const options = name === "sessions" ? { mode: 0o700 } : {};
+  try {
+    for (const part of [".arkcode", "agents", name]) {
+      directory = join(directory, part);
+      await ensureStateDirectory(directory, options);
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") await requireWorkspaceDirectory(workspace.path);
+    throw error;
+  }
+  return directory;
+}
+
+export function ensureWorkspaceState(workspace: WorkspaceDefinition): Promise<string> {
+  return ensureWorkspaceAgentDirectory(workspace, "sessions");
 }
 
 export async function loadGlobalPreferences(): Promise<GlobalPreferences> {

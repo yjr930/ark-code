@@ -75,7 +75,7 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_INSTALL_LOG = 64 * 1024;
 
-const EXA_PROXY_MODULE = "agent-tools/exa-proxy.js";
+const EXA_PROXY_PATH = fileURLToPath(new URL("./agent-tools/exa-proxy.js", import.meta.url));
 
 function nodeExecutable(): string {
   return process.env.ARKCODE_NODE_PATH || process.execPath;
@@ -86,7 +86,7 @@ function nodeExecutable(): string {
 function exaProxyEntry(): Record<string, unknown> {
   return {
     command: nodeExecutable(),
-    args: [fileURLToPath(new URL(`./${EXA_PROXY_MODULE}`, import.meta.url))],
+    args: [EXA_PROXY_PATH],
     enabled: true,
     exposure: "codemode",
     description: EXA_DESCRIPTION,
@@ -210,33 +210,27 @@ function isLegacyExaEntry(entry: Record<string, unknown>): boolean {
     && entry.description.startsWith("Web search and page content fetching (Exa)");
 }
 
-const EXA_PROXY_ARGS_PATTERN = /apps[\\/]server[\\/]dist[\\/]agent-tools[\\/]exa-proxy\.js$/;
+// A saved launcher can come from an older checkout layout or a different installed release.
+const EXA_PROXY_PATH_PATTERN = /(?:^|\/)(?:apps\/server|packages\/agent-service|releases\/agent-service\/\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\/dist\/agent-tools\/exa-proxy\.js$/;
 
-// The installed path carries the release version, so a new version has to repoint an entry written by the previous one.
-function repointExaProxy(entry: Record<string, unknown>): boolean {
-  if (typeof entry.command !== "string") return false;
+function refreshExaProxy(entry: Record<string, unknown>): boolean {
+  if (typeof entry.command !== "string" || !isNodeCommand(entry.command)) return false;
   const args = entry.args;
-  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return false;
-  if (!EXA_PROXY_ARGS_PATTERN.test(args[0])) return false;
-  const expected = fileURLToPath(new URL(`./${EXA_PROXY_MODULE}`, import.meta.url));
-  if (args[0] === expected) return false;
-  entry.args = [expected];
-  return true;
-}
+  if (!Array.isArray(args) || typeof args[0] !== "string" || args[0].startsWith("-")) return false;
+  if (args[0] !== EXA_PROXY_PATH && !EXA_PROXY_PATH_PATTERN.test(args[0].replaceAll("\\", "/"))) return false;
 
-// The shipped description carries the rate limit behavior of the proxy. An entry written by an earlier version keeps
-// the shipped prefix, so it receives the current description; descriptions the operator customized keep their text.
-function refreshExaDescription(entry: Record<string, unknown>): boolean {
-  if (typeof entry.command !== "string") return false;
-  const args = entry.args;
-  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return false;
-  const expected = fileURLToPath(new URL(`./${EXA_PROXY_MODULE}`, import.meta.url));
-  if (!EXA_PROXY_ARGS_PATTERN.test(args[0]) && args[0] !== expected) return false;
-  if (typeof entry.description !== "string") return false;
-  if (!entry.description.startsWith("Web search and page content fetching (Exa)")) return false;
-  if (entry.description === EXA_DESCRIPTION) return false;
-  entry.description = EXA_DESCRIPTION;
-  return true;
+  let changed = false;
+  if (entry.command !== nodeExecutable() || args[0] !== EXA_PROXY_PATH) {
+    entry.command = nodeExecutable();
+    entry.args = [EXA_PROXY_PATH, ...args.slice(1)];
+    changed = true;
+  }
+  // Earlier shipped descriptions share a prefix. Preserve operator-provided descriptions.
+  if (typeof entry.description === "string" && entry.description.startsWith("Web search and page content fetching (Exa)") && entry.description !== EXA_DESCRIPTION) {
+    entry.description = EXA_DESCRIPTION;
+    changed = true;
+  }
+  return changed;
 }
 
 function upgradeExaEntry(entry: Record<string, unknown>): Record<string, unknown> {
@@ -435,6 +429,7 @@ export class McpService {
   private installState: McpBrowserState = "not-installed";
   private installLog = "";
   private installTask?: Promise<void>;
+  private readonly pendingLists = new Map<string, Set<Promise<McpServersResponse>>>();
 
   constructor(private readonly reloadSessions: () => Promise<number> = async () => 0) {}
 
@@ -467,12 +462,7 @@ export class McpService {
           servers[EXA_SERVER] = upgradeExaEntry(currentExa as Record<string, unknown>);
           changed = true;
         } else if (typeof currentExa === "object" && currentExa !== null && !Array.isArray(currentExa)) {
-          const entry = currentExa as Record<string, unknown>;
-          if (repointExaProxy(entry)) {
-            changed = true;
-          } else if (refreshExaDescription(entry)) {
-            changed = true;
-          }
+          if (refreshExaProxy(currentExa as Record<string, unknown>)) changed = true;
         }
         if (changed) await atomicWriteJson(path, config);
       } catch {
@@ -508,7 +498,23 @@ export class McpService {
     }
   }
 
-  async list(workspace: WorkspaceDefinition): Promise<McpServersResponse> {
+  list(workspace: WorkspaceDefinition): Promise<McpServersResponse> {
+    const pending = this.pendingLists.get(workspace.id) ?? new Set<Promise<McpServersResponse>>();
+    const task = Promise.resolve().then(() => this.listServers(workspace));
+    pending.add(task);
+    this.pendingLists.set(workspace.id, pending);
+    return task.finally(() => {
+      pending.delete(task);
+      if (!pending.size) this.pendingLists.delete(workspace.id);
+    });
+  }
+
+  async closeWorkspace(workspaceId: string): Promise<void> {
+    // Let the Pi CLI shut down its own MCP children before releasing the working directory.
+    await Promise.allSettled(this.pendingLists.get(workspaceId) ?? []);
+  }
+
+  private async listServers(workspace: WorkspaceDefinition): Promise<McpServersResponse> {
     await this.ensureConfig();
     ensureWorkspaceTrust(workspace.path);
     const projectServers = await readServerEntries(projectMcpConfigPath(workspace));

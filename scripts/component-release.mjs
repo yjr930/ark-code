@@ -22,7 +22,7 @@
  * `npm run release:prepare` and `npm run release:publish`.
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -719,6 +719,39 @@ const ideBinFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
 // example a release directory passed with --from, so the archive carries the current app entries.
 const ideInstallerFiles = ['install.mjs', 'install.sh', 'install.ps1', 'install.cmd'];
 
+/** Builds in fresh package scratch space and returns the path of the staged Windows IDE launcher. */
+export function buildWindowsIdeLauncher(appRoot, targetBin, workDirectory) {
+    if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
+        throw new Error(`Cannot build the Windows IDE launcher on ${process.platform}/${process.arch}.`);
+    }
+    mkdirSync(workDirectory, { recursive: true });
+    const scratch = mkdtempSync(join(resolve(workDirectory), 'ide-launcher-'));
+    const cmd = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+    // Keep checkout and work paths out of the command string, including when they contain shell metacharacters.
+    const result = spawnSync(cmd, ['/d', '/s', '/c', '.\\scripts\\build-windows-ide-launcher.cmd'], {
+        cwd: resolve(appRoot),
+        env: { ...process.env, ARKCODE_LAUNCHER_WORK: scratch, ARKCODE_LAUNCHER_ARCH: process.arch },
+        encoding: 'utf8',
+        windowsHide: true
+    });
+    if (result.error) {
+        throw new Error(`Cannot build the Windows IDE launcher: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+        const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+        throw new Error(`Windows IDE launcher build exited with ${result.status ?? result.signal}: ${detail}`);
+    }
+    const built = join(scratch, 'arkcode-ide.exe');
+    requireFile(built, 'Built Windows IDE launcher');
+    if (statSync(built).size === 0) {
+        throw new Error(`The built Windows IDE launcher is empty: ${built}`);
+    }
+    mkdirSync(targetBin, { recursive: true });
+    const target = join(targetBin, 'arkcode-ide.exe');
+    copyFileSync(built, target);
+    return target;
+}
+
 function stageIdeBin(appRoot, stage) {
     const source = join(appRoot, 'bin');
     for (const name of ideBinFiles) {
@@ -888,6 +921,9 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
             copyIdeSnapshot(sourceDirectory, stage, appRoot);
             stageIdeElectronApp(sourceDirectory, stage);
             stageIdeBin(appRoot, stage);
+            if (process.platform === 'win32') {
+                buildWindowsIdeLauncher(appRoot, join(stage, 'bin'), work);
+            }
             stageIdePlugins(appRoot, stage);
             validatePayloadLinks(stage);
         } else {

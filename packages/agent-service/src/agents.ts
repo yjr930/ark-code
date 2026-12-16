@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { convertToLlm, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { closeWorkspaceMcpConnections, convertToLlm, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, AssistantMessageEvent, ImageContent } from "@earendil-works/pi-ai";
 import type { WebSocket } from "ws";
 import type { WorkspaceDefinition } from "./config.js";
@@ -94,7 +94,7 @@ interface AgentHandle {
   activeOperations: number;
   resourceReload?: Promise<void>;
   bashStop?: Promise<void>;
-  closing?: boolean;
+  closing?: Promise<boolean>;
   /** When Ark Code last used this Session; the idle sweep compares it with the idle timeout. */
   lastUsedAt: number;
   displayMessages?: ReturnType<typeof buildSessionDisplayMessages>;
@@ -450,7 +450,7 @@ export class AgentService {
     const metadataPatch = { ...Object.fromEntries(Object.entries(patch).filter(([key]) => key !== "name")) as { pinned?: boolean; archived?: boolean; groups?: string[] }, ...(patch.name !== undefined ? { nameSource: "user" as const } : {}) };
     const current = (await getSessionMetadata(workspace))[sessionId] || { pinned: false, archived: false, groups: [], updatedAt: new Date(0).toISOString() };
     const metadata = Object.keys(metadataPatch).length ? await setSessionMetadata(workspace, sessionId, metadataPatch) : current;
-    return { name: handle?.session.sessionName || (path ? SessionManager.open(path, sessionDir).getSessionName() : undefined), ...metadata };
+    return { name: handle?.session.sessionName || (path ? SessionManager.open(path, sessionDir, workspace.path).getSessionName() : undefined), ...metadata };
   }
 
   /** Runs the naming request for one Session on user request, ignoring the switch and the rename lock. */
@@ -552,13 +552,13 @@ export class AgentService {
     const sourcePath = handle.session.sessionFile;
     if (!sourcePath) throw new Error("Session storage is unavailable");
     const sessionDirectory = await ensureWorkspaceState(workspace);
-    const forkManager = SessionManager.open(sourcePath, sessionDirectory);
+    const forkManager = SessionManager.open(sourcePath, sessionDirectory, workspace.path);
     const path = forkManager.createBranchedSession(entryId);
     if (!path) throw new Error("Session storage is unavailable");
     const source = (await getSessionMetadata(workspace))[sessionId];
     const groups = source?.groups || [];
     const forkedName = handle.session.sessionName ? `${handle.session.sessionName} (fork)` : "";
-    const forkedManager = SessionManager.open(path, sessionDirectory);
+    const forkedManager = SessionManager.open(path, sessionDirectory, workspace.path);
     if (groups.length || source?.cacheRetention || source?.modelPreset || forkedName) await setSessionMetadata(workspace, forkedManager.getSessionId(), { ...(groups.length ? { groups } : {}), ...(source?.cacheRetention ? { cacheRetention: source.cacheRetention } : {}), ...(source?.modelPreset ? { modelPreset: source.modelPreset } : {}), ...(forkedName ? { nameSource: "user" as const } : {}) });
     const forked = await this.instantiate(workspace, forkedManager);
     if (forkedName) forked.session.setSessionName(forkedName);
@@ -1153,6 +1153,9 @@ export class AgentService {
 
   private openOnce(workspace: WorkspaceDefinition, sessionId: string, open: () => Promise<AgentHandle>): Promise<AgentHandle> {
     if (this.disposed) return Promise.reject(Object.assign(new Error("The agent service is shutting down"), { statusCode: 409 }));
+    if (this.workspaces.currentRegistration && !this.workspaces.currentRegistration(workspace)) {
+      return Promise.reject(Object.assign(new Error("Workspace is no longer registered"), { statusCode: 404 }));
+    }
     const key = this.key(workspace, sessionId);
     // An eviction removes the handle when it finishes. A caller that arrives meanwhile waits for the
     // teardown and opens the Session from disk, so it never receives the handle being torn down.
@@ -1172,7 +1175,8 @@ export class AgentService {
     return this.openOnce(workspace, sessionId, async () => {
       const sessionDir = await ensureWorkspaceState(workspace);
       const path = SessionManager.findById(workspace.path, sessionId, sessionDir);
-      if (path) return this.instantiateSession(workspace, SessionManager.open(path, sessionDir));
+      // A legacy session header may still name the workspace's previous location.
+      if (path) return this.instantiateSession(workspace, SessionManager.open(path, sessionDir, workspace.path));
       await this.subagents.store.load(workspace);
       const source = this.subagents.store.findTask(workspace, sessionId);
       if (!source || source.task.deleted) throw Object.assign(new Error("Unknown agent session"), { statusCode: 404 });
@@ -2024,12 +2028,16 @@ export class AgentService {
   async closeWorkspace(workspace: WorkspaceDefinition): Promise<void> {
     const prefix = `${workspace.id}:`;
     await Promise.allSettled([...this.opening].filter(([key]) => key.startsWith(prefix)).map(([, promise]) => promise));
-    await Promise.allSettled([...this.evictions].filter(([key]) => key.startsWith(prefix)).map(([, eviction]) => eviction));
-    await Promise.allSettled([...this.handles].filter(([key]) => key.startsWith(prefix)).map(async ([, handle]) => {
-      await this.teardownHandle(handle, { closeReason: "Workspace closed", beforeAbort: (target) => this.subagents.stop(target.workspace, target.session.sessionId) });
-    }));
+    const evictions = await Promise.allSettled([...this.evictions].filter(([key]) => key.startsWith(prefix)).map(([, eviction]) => eviction));
+    const sessions = await Promise.allSettled([...this.handles].filter(([key]) => key.startsWith(prefix)).map(([, handle]) =>
+      this.teardownHandle(handle, { closeReason: "Workspace closed", beforeAbort: (target) => this.subagents.stop(target.workspace, target.session.sessionId) })
+    ));
     // The teardowns above stage notifications of a workspace that no longer exists, so drop them.
     this.clearStatusNotification(workspace.id);
+    // Sessions share MCP connections, so release them after every Session shutdown has settled.
+    await closeWorkspaceMcpConnections(workspace.path);
+    const failure = [...evictions, ...sessions].find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
 
   async reloadIdleSessions(workspaceId?: string): Promise<number> {
@@ -2062,13 +2070,14 @@ export class AgentService {
    * clients, and remove the handle from the registry. Clients are closed after the runtime is
    * disposed, so a shutdown handler cannot deliver a payload to a socket that is already closed.
    */
-  private async teardownHandle(handle: AgentHandle, options: TeardownOptions = {}): Promise<boolean> {
-    // Two paths can reach the same handle, for example a workspace close and a sweep. The first one
-    // claims the handle here and the other returns, so the sequence runs once.
-    if (handle.closing) return false;
+  private teardownHandle(handle: AgentHandle, options: TeardownOptions = {}): Promise<boolean> {
+    // A workspace close must also wait for a concurrent Session delete or failed reload.
+    return handle.closing ??= this.releaseHandle(handle, options);
+  }
+
+  private async releaseHandle(handle: AgentHandle, options: TeardownOptions): Promise<boolean> {
     const key = this.key(handle.workspace, handle.session.sessionId);
     const sessionId = handle.session.sessionId;
-    handle.closing = true;
     await handle.resourceReload?.catch(() => undefined);
     if (options.notice !== undefined) this.broadcast(handle, options.notice);
     handle.session.clearQueue();

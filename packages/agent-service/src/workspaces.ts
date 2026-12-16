@@ -3,23 +3,11 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { WorkspaceDefinition } from "./config.js";
+import { ensureWorkspaceIdentity } from "./workspace-identity.js";
 
-const FNV_OFFSET = 0x811c9dc5;
-const FNV_PRIME = 16777619;
-
-function fnv1a(value: string, seed: number): string {
-  let hash = seed >>> 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, FNV_PRIME) >>> 0;
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
-export function workspaceIdFor(path: string): string {
-  const normalized = resolve(path);
-  const key = process.platform === "win32" ? normalized.toLowerCase() : normalized;
-  return `w${fnv1a(key, FNV_OFFSET)}${fnv1a(key, 0x01000193)}`;
+function isMissingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 const IMAGE_MIME_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
@@ -40,8 +28,31 @@ export class WorkspaceService {
   private readonly byId = new Map<string, WorkspaceDefinition>();
   private readonly registrations = new WeakMap<WorkspaceDefinition, object>();
 
-  constructor(workspaces: WorkspaceDefinition[]) {
+  private readonly keys: Map<string, string>;
+
+  constructor(workspaces: WorkspaceDefinition[], keys: Record<string, string> = {}) {
+    this.keys = new Map(Object.entries(keys));
     for (const workspace of workspaces) this.restore(workspace);
+  }
+
+  registrationKeys(): Record<string, string> {
+    return Object.fromEntries([...this.keys].filter(([id]) => this.byId.has(id)));
+  }
+
+  async initializeIdentities(warn: (message: string) => void): Promise<boolean> {
+    let changed = false;
+    for (const workspace of this.byId.values()) {
+      if (this.keys.has(workspace.id)) continue;
+      try {
+        const { key } = await ensureWorkspaceIdentity(workspace.path, workspace.id);
+        if (this.keys.has(workspace.id)) continue;
+        this.keys.set(workspace.id, key);
+        changed = true;
+      } catch (error) {
+        if (!isMissingPath(error)) warn(`Cannot initialize workspace identity for ${workspace.path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return changed;
   }
 
   currentRegistration(workspace: WorkspaceDefinition): WorkspaceDefinition | undefined {
@@ -70,16 +81,31 @@ export class WorkspaceService {
     return workspace;
   }
 
-  async add(input: { name?: string; path: string }): Promise<WorkspaceDefinition> {
+  async add(input: { name?: string; path: string }, beforeRelocate?: (previous: WorkspaceDefinition) => Promise<void>): Promise<WorkspaceDefinition> {
     if (!input.path || !isAbsolute(input.path)) throw Object.assign(new Error("Workspace path must be absolute"), { statusCode: 400 });
     const workspacePath = await realpath(input.path).catch(() => { throw Object.assign(new Error("Workspace directory does not exist"), { statusCode: 400 }); });
     const workspaceStat = await lstat(workspacePath);
     if (!workspaceStat.isDirectory()) throw Object.assign(new Error("Workspace path must be a directory"), { statusCode: 400 });
+    const missing = new Set<WorkspaceDefinition>();
     for (const existing of this.byId.values()) {
-      if (await realpath(existing.path) === workspacePath) throw Object.assign(new Error("Workspace is already in the list"), { statusCode: 409 });
+      const currentPath = await realpath(existing.path).catch((error) => {
+        if (!isMissingPath(error)) throw Object.assign(new Error(`Cannot verify registered workspace at ${existing.path}`), { statusCode: 409 });
+        missing.add(existing);
+      });
+      if (currentPath === workspacePath) throw Object.assign(new Error("Workspace is already in the list"), { statusCode: 409 });
     }
-    const name = input.name?.trim() || basename(workspacePath) || workspacePath;
-    const workspace = { id: workspaceIdFor(workspacePath), name, path: workspacePath };
+    const { id, key } = await ensureWorkspaceIdentity(workspacePath);
+    const previous = this.byId.get(id);
+    if (previous) {
+      if (!missing.has(previous) || this.keys.get(id) !== key) {
+        throw Object.assign(new Error("Workspace identity is already registered at another path"), { statusCode: 409 });
+      }
+      await beforeRelocate?.(previous);
+      if (this.byId.get(id) !== previous) throw Object.assign(new Error("Workspace registration changed during relocation"), { statusCode: 409 });
+    }
+    const name = input.name?.trim() || previous?.name || basename(workspacePath) || workspacePath;
+    const workspace = { ...previous, id, name, path: workspacePath };
+    if (!previous) this.keys.set(id, key);
     this.restore(workspace);
     return workspace;
   }

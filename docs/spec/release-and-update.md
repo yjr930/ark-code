@@ -48,7 +48,10 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 ## 安装目录
 
-安装目录保存三个组件的发行目录、组件注册表、本地更新源、运行目录与日志。`<ARKCODE_HOME>/install.json` 记录安装目录位置。
+安装目录保存组件的发行目录、组件注册表、本地更新源、运行目录与日志。`<ARKCODE_HOME>/install.json` 记录安装目录位置。
+
+服务的源码安装与发行归档共用 `scripts/build-release.mjs` 的生产依赖复制逻辑。开发快照可以共享源码工作区的依赖，安装版的服务必须从自身的发行目录加载依赖。该约束避免工作区迁移或 Electron 的原生模块构建影响已安装的服务。
+`bin/platform.mjs` 在暂存、复用和回滚时检查服务的依赖目录。`scripts/repair-service-dependencies.mjs` 负责迁移旧安装中的依赖链接，并与更新及重启流程共用安装目录的锁。
 
 `components.json` 是安装状态的主要记录，包含当前版本、上一版本、服务接口版本、安装时间、失败状态与等待重启的事务。IDE 的版本状态同样记录在 `components.json`，IDE 启动与更新读取该记录。
 

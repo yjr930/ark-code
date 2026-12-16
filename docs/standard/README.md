@@ -51,9 +51,9 @@
 
 ### 术语
 
-- 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。源码方式没有安装目录，也没有组件注册表。
+- 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。在 `app/` 中使用 `node bin/arkcode.mjs source <命令>` 显式选择源码方式。源码版使用独立的配置目录和端口，操作步骤见[安装指南](../guides/install.md#并行运行源码版与安装版)。
 - 安装方式：组件进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/`、`<安装目录>/releases/agents-web/<版本>/` 与 `<安装目录>/releases/ide/<版本>/`。
-- 安装目录：发行归档中的安装脚本写入的目录，`<安装目录>/components.json` 记录已安装组件。源码检出也可以执行 `arkcode install --prefix <目录>` 创建安装目录。`<ARKCODE_HOME>/install.json` 记录安装目录的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
+- 安装目录：发行归档中的安装脚本写入的目录，`<安装目录>/components.json` 记录已安装组件。开发者也可以在 `app/` 中执行 `node bin/arkcode.mjs install --prefix <目录>` 创建安装目录。安装和更新流程都要求服务的发行目录包含独立的生产依赖。`<ARKCODE_HOME>/install.json` 记录安装目录的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
 - 更新源：提供组件归档的位置，例如 `release/prerelease/service/feed`、`release/prerelease/ide/feed`、安装目录下的 `feed/` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
 - 文档说明用户可见的概念时使用中文固定称法，英文只用于命令、环境变量、文件名与字段名。
 
@@ -99,7 +99,7 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - `--component service` 的提交信息是 `prerelease(service): <服务版本>`。
 - `--component both` 的提交信息是 `prerelease(ide+service): <IDE 版本> / <服务版本>`。
 - 命令结束前打印本次要执行的替换命令。
-- 源码方式替换服务的命令是服务 CLI 的 `arkcode service restart`。
+- 对于通过 `source start` 启动的源码版，先在 `app/` 中执行 `node bin/arkcode.mjs source build`，再执行 `node bin/arkcode.mjs source restart`。对使用原有默认配置目录的源码实例，沿用 `arkcode service restart`。
 - 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/service/feed` 的绝对路径。
 - 安装方式替换 IDE 的命令是 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/ide/feed` 的绝对路径。该命令在 `<prefix>/components.json` 写入等待重启的事务，随后在 Ark Code 的 About 对话框点击 Restart to Update，或者执行 `arkcode __switch --job <jobId>`，完成切换。
 - 已安装 IDE 的替换流程是：prerelease 构建 IDE 归档并注入 `<prefix>/feed`，操作者在 Ark Code 的 Ark 菜单 > About Ark Code 中更新并重启，或者执行 `arkcode update ide --to <version> --allow-prerelease` 后重启。源码检出的 IDE 使用开发启动器的 `build --label <label>`、`start <label>` 与 `preview` 命令。
@@ -194,7 +194,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 |---|---|
 | `@theia+core+1.74.0.patch` | 窗口被遮挡时前端启动与布局等待仍能结束，允许重新加载当前页面 |
 | `@theia+remote+1.74.0.patch` | remote 安装与连接流程的适配 |
-| `@earendil-works+pi-coding-agent+1.8.0.patch` | `find` 与 `grep` 工具在 Windows 上隐藏子进程窗口，MCP 连接按 agent-service 进程共享 |
+| `@earendil-works+pi-coding-agent+1.8.0.patch` | Ark Code 的会话按目录归属，文件头省略工作区路径，分支来源使用文件名； `find` 与 `grep` 工具在 Windows 上隐藏子进程窗口，MCP 连接按 agent-service 进程共享，工作区关闭时释放该工作区的连接 |
 
 ### 上游依赖清单
 

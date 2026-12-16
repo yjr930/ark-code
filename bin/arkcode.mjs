@@ -10,7 +10,10 @@
  * `service restart` builds the Web UI and the service from the source checkout first, then runs the
  * same stop and start path as `restart`, so its help text stays out of an installed release.
  *
- * The stop command owns the configured TCP port. It stops the recorded pid, then stops every other
+ * Explicit `source` commands use a separate home and local builds. They verify the health response's
+ * home and stop only a recorded checkout process that owns the configured listener.
+ *
+ * Outside explicit source mode, the stop command owns the configured TCP port. It stops the recorded pid, then stops every other
  * listener on that port (netstat on Windows, lsof elsewhere), waits up to 5 s for the port to become
  * free, and exits nonzero with the surviving pids when the port stays bound. The state file is
  * removed only after the port is free. Both start paths clear a listener that holds the port while
@@ -48,11 +51,12 @@
  * The script uses Node built-ins only.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import https from 'node:https';
+import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -79,6 +83,7 @@ import {
     readComponents,
     readInstallRecord,
     readJob,
+    readJson,
     readManifest,
     registryPath,
     releaseFeedSettings,
@@ -89,6 +94,7 @@ import {
     selectReleaseCandidate,
     stageReleasePayload,
     updateJob,
+    validateRegistry,
     validateVersion,
     writeCommandWrapper,
     writeComponents,
@@ -108,17 +114,30 @@ const setupScript = join(serviceDir, 'scripts', 'setup.mjs');
 const ideLauncherScript = join(appRoot, 'bin', 'arkcode-ide.mjs');
 const desktopScript = join(appRoot, 'scripts', 'arkcode-dev', 'arkcode.mjs');
 const appPackagePath = join(appRoot, 'package.json');
-const home = resolve(process.env.ARKCODE_HOME || join(homedir(), '.arkcode'));
+const sourceMode = process.argv[2] === 'source';
+const sourceCli = 'node bin/arkcode.mjs source';
+const lifecycleCli = sourceMode ? sourceCli : 'arkcode';
+const defaultHome = join(homedir(), '.arkcode');
+const normalHome = resolve(process.env.ARKCODE_HOME || defaultHome);
+const defaultSourceHome = join(homedir(), '.arkcode-source');
+const home = sourceMode ? resolve(process.env.ARKCODE_SOURCE_HOME || defaultSourceHome) : normalHome;
 const configPath = join(home, 'config.json');
 const runDir = join(home, 'run');
 const statePath = join(runDir, 'arkcode.json');
 const logsDir = join(home, 'logs');
 const logPath = join(logsDir, 'arkcode.log');
-const defaultPort = 8444;
+const defaultPort = sourceMode ? 8445 : 8444;
 const startTimeoutMs = 30000;
 const maxLogFileBytes = 20 * 1024 * 1024;
 const logArchiveCount = 3;
 const portReleaseTimeoutMs = 5000;
+
+const workspaceCommandsHelp = `  workspaces [--json]   List workspace IDs, names and paths from the running service.
+  detach <workspace-id|path>
+                        Detach a workspace by ID or path (absolute or relative). This closes
+                        its sessions and terminals and retains its files.`;
+const workspaceHelp = `${workspaceCommandsHelp}
+                        Aliases: arkcode service workspaces, arkcode service detach.`;
 
 const helpText = `Ark Code agent service
 
@@ -131,6 +150,7 @@ Commands:
   stop                  Stop the recorded service process tree.
   restart               Stop the service, then start it again.
   service restart       Build the Web UI and the service, then restart the service.
+${workspaceHelp}
   status [--json]       Print service state. --json prints the installed versions and pending
                         release. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
@@ -139,7 +159,7 @@ Commands:
                         source checkout.
   build                 Build the Web UI first, then the service.
   install [--prefix <path>]
-                        Install the built service and Web into a service prefix.
+                        Install the built service, production dependencies and Web into a prefix.
   components [--prefix <path>] [--json]
                         Print component versions and the installed registry.
   release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
@@ -202,6 +222,7 @@ Commands:
   start                 Start the service in the background and wait for /api/health.
   stop                  Stop the recorded service process tree.
   restart               Stop the service, then start it again.
+${workspaceHelp}
   status [--json]       Print service state. --json prints the installed versions and pending
                         release. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
@@ -238,7 +259,7 @@ Commands:
 Environment:
   ARKCODE_HOME          Service home directory. Default: ${join(homedir(), '.arkcode')}
   ARKCODE_INSTALL_PREFIX
-                        Installed service prefix. Overrides <home>/install.json.
+                        Fallback when the CLI has no registry beside its bin directory.
   ARKCODE_RELEASE_FEED  Local directory or HTTP feed used by update and rollback.
   ARKCODE_RELEASE_REPOSITORY
                         GitHub repository for releases. Default: yjr930/ark-code
@@ -256,7 +277,66 @@ Startup errors:
 `;
 
 function helpTextFor(context) {
-    return context?.installed ? installedHelpText : helpText;
+    if (sourceMode) {
+        return `Ark Code agent service (isolated source checkout)
+
+Usage:
+  ${sourceCli} <command> [options]
+
+Commands:
+  setup --username <name> --password <password> --workspace <path> [--port <port>]
+                        Configure this source home. Default port: ${defaultPort}.
+  build                 Build the Web UI and agent service from this checkout.
+  start                 Start the built service in the background.
+  stop                  Stop the verified background service for this checkout.
+  restart               Stop and start the built service. Run build first after changes.
+  serve                 Run in the foreground. Use Ctrl+C to stop.
+${workspaceCommandsHelp}
+  status [--json]       Check service health and home.
+  version               Show checkout versions.
+  logs [--lines <n>] [--follow]
+                        Read the source service log.
+  help                  Print this help.
+
+ARKCODE_SOURCE_HOME     ${home} (default: ${defaultSourceHome})
+Web UI                  ${webDir}
+`;
+    }
+    const text = context?.installed ? installedHelpText : helpText;
+    return isSourceCheckout() ? `${text}\nIsolated source checkout: ${sourceCli} help\n` : text;
+}
+
+// Resolve existing ancestors too: a new home can be reached through a directory link.
+function canonicalHome(directory) {
+    if (existsSync(directory)) return realpathSync(directory);
+    const parent = dirname(directory);
+    return parent === directory ? directory : join(canonicalHome(parent), basename(directory));
+}
+
+function prepareSourceMode(command) {
+    if (!isSourceCheckout()) {
+        fail('source requires an Ark Code source checkout.');
+    }
+    if (![undefined, 'help', '-h', '--help', 'setup', 'build', 'start', 'stop', 'restart', 'serve', 'workspaces', 'detach', 'status', 'version', 'logs'].includes(command)) {
+        fail(`Unknown source command: ${command}. Run: ${sourceCli} help`);
+    }
+    const sourceHome = canonicalHome(home);
+    if ([defaultHome, normalHome].some((other) => relative(canonicalHome(other), sourceHome) === '')) {
+        fail(`ARKCODE_SOURCE_HOME must differ from ARKCODE_HOME and ${defaultHome}: ${home}`);
+    }
+    if (lstatSync(installRecordPath(home), { throwIfNoEntry: false })) {
+        fail(`Source home contains an install record at ${installRecordPath(home)}. Choose another ARKCODE_SOURCE_HOME.`);
+    }
+
+    // Apply the same isolation to setup, build and both service launch paths.
+    delete process.env.ARKCODE_INSTALL_PREFIX;
+    delete process.env.ARKCODE_AGENT_DIR;
+    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env.ARKCODE_MIGRATE_AGENT_DIR;
+    process.env.ARKCODE_WEB_DIR = webDir;
+    process.env.ARKCODE_SOURCE_HOME = home;
+    process.env.ARKCODE_HOME = home;
+    process.env.ARKCODE_SOURCE_MODE = '1';
 }
 
 function fail(message, exitCode = 1) {
@@ -312,6 +392,10 @@ function readConfig() {
     }
     try {
         const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+        // The service itself defaults to the installed port when listen.port is absent.
+        if (sourceMode && !Number.isInteger(parsed.listen?.port)) {
+            throw new Error('source mode requires an explicit numeric listen.port');
+        }
         const port = Number(parsed.listen?.port ?? defaultPort);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
             throw new Error(`listen.port must be a whole number from 1 to 65535, and got ${parsed.listen?.port}`);
@@ -329,7 +413,7 @@ function readConfig() {
 
 function requireConfig() {
     const config = readConfig();
-    const setupHint = 'Run: arkcode setup --username <name> --password <password> --workspace <path>';
+    const setupHint = `Run: ${lifecycleCli} setup --username <name> --password <password> --workspace <path>`;
     if (!config.exists) {
         fail(`No configuration at ${configPath}. ${setupHint}`);
     }
@@ -341,7 +425,10 @@ function requireConfig() {
 
 function requireServiceBuild(entry = serviceEntry) {
     if (!existsSync(entry)) {
-        fail(`Service build not found at ${entry}. Run: arkcode build`);
+        fail(`Service build not found at ${entry}. Run: ${lifecycleCli} build`);
+    }
+    if (sourceMode && !statSync(join(webDir, 'index.html'), { throwIfNoEntry: false })?.isFile()) {
+        fail(`Web build not found at ${join(webDir, 'index.html')}. Run: ${sourceCli} build`);
     }
 }
 
@@ -357,6 +444,14 @@ function serviceConfigForUpdate() {
     return config;
 }
 
+// A copied CLI belongs to its adjacent registry, even inside another service's environment.
+async function resolveCliPrefix() {
+    if (!isSourceCheckout() && existsSync(registryPath(appRoot))) {
+        return appRoot;
+    }
+    return resolvePrefix({ env: process.env, home });
+}
+
 let contextPromise;
 
 /**
@@ -365,23 +460,14 @@ let contextPromise;
  * checkout paths and environment.
  */
 async function loadContext() {
+    if (sourceMode) {
+        return { prefix: null, installRecord: null, installed: false, registry: null };
+    }
     if (!contextPromise) {
         contextPromise = (async () => {
             let prefix;
             try {
-                const explicitPrefix = typeof process.env.ARKCODE_INSTALL_PREFIX === 'string' ? process.env.ARKCODE_INSTALL_PREFIX.trim() : '';
-                const bootstrapPrefix = !existsSync(join(appRoot, 'package.json'))
-                    && existsSync(join(appRoot, 'bin', 'arkcode.mjs'))
-                    && existsSync(registryPath(appRoot));
-                if (explicitPrefix) {
-                    prefix = resolve(explicitPrefix);
-                } else if (bootstrapPrefix) {
-                    // A copied bootstrap lives at <prefix>/bin/arkcode.mjs. Use its own registry when
-                    // no env override is present.
-                    prefix = appRoot;
-                } else {
-                    prefix = await resolvePrefix({ env: process.env, home });
-                }
+                prefix = await resolveCliPrefix();
             } catch (error) {
                 fail(`Cannot resolve the install prefix: ${error.message}`);
             }
@@ -411,6 +497,13 @@ function installedCurrentRelease(context, component) {
     return directory;
 }
 
+function assertStandaloneService(prefix, directory) {
+    const modules = join(directory, 'node_modules');
+    if (lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error(`The installed service uses a linked dependency directory at ${modules}. Run from the source checkout: node scripts/repair-service-dependencies.mjs --prefix "${prefix}"`);
+    }
+}
+
 /** Resolves the service entry, working directory and environment for source or installed mode. */
 function serviceRuntime(context) {
     if (!context.installed) {
@@ -423,6 +516,7 @@ function serviceRuntime(context) {
         };
     }
     const serviceRelease = installedCurrentRelease(context, 'agent-service');
+    assertStandaloneService(context.prefix, serviceRelease);
     const webRelease = installedCurrentRelease(context, 'agent-web');
     if (!existsSync(join(webRelease, 'index.html'))) {
         fail(`The installed agent-web release has no index.html: ${webRelease}`);
@@ -439,6 +533,7 @@ function serviceRuntime(context) {
 function serviceEnvironment(runtime) {
     const environment = { ...process.env, ARKCODE_HOME: home };
     if (runtime.installed) {
+        delete environment.ARKCODE_SOURCE_MODE;
         environment.ARKCODE_INSTALL_PREFIX = runtime.prefix;
         if (runtime.webDirectory) {
             environment.ARKCODE_WEB_DIR = runtime.webDirectory;
@@ -500,7 +595,8 @@ function probeHealth(port, timeoutMilliseconds = 2000, host = '127.0.0.1') {
 }
 
 async function checkHealth(port, timeoutMilliseconds = 2000) {
-    return (await probeHealth(port, timeoutMilliseconds)).healthy;
+    const health = await probeHealth(port, timeoutMilliseconds);
+    return health.healthy && (!sourceMode || health.body?.home === home);
 }
 
 async function waitForHealthy(port, pid) {
@@ -658,7 +754,7 @@ function healthPort(config) {
     return Number(config.port);
 }
 
-/** Reads <prefix>/run/control.token, which the installed service regenerates on each start. */
+/** The service regenerates the token under the install prefix or service home on each start. */
 function readControlToken(prefix) {
     const path = join(prefix, 'run', 'control.token');
     if (!existsSync(path)) {
@@ -673,24 +769,28 @@ function restartTakeoverPath(prefix) {
     return join(prefix, 'run', 'restart.json');
 }
 
-/** Sends a JSON POST to a loopback component management route. */
-function postComponentControl(config, path, body, token) {
+/** Sends an authenticated loopback request. Only POST carries a JSON body. */
+function requestControl(config, path, token, { method, body, ca, rejectUnauthorized = true, timeout = 15000 }) {
     return new Promise((resolvePromise) => {
+        const onError = (error) => resolvePromise({ statusCode: 0, body: null, text: '', error: error.message });
         try {
-            const payload = JSON.stringify(body ?? {});
+            const payload = method === 'POST' ? JSON.stringify(body ?? {}) : undefined;
+            const headers = { Authorization: `Bearer ${token}` };
+            if (payload !== undefined) {
+                headers['Content-Type'] = 'application/json';
+                headers['Content-Length'] = Buffer.byteLength(payload);
+            }
             const request = https.request({
                 host: '127.0.0.1',
                 port: healthPort(config),
                 path,
-                method: 'POST',
-                rejectUnauthorized: false,
-                timeout: 15000,
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(payload),
-                    'Authorization': `Bearer ${token}`,
-                },
+                method,
+                ca,
+                rejectUnauthorized,
+                timeout,
+                headers,
             }, (response) => {
+                response.on('error', onError);
                 let text = '';
                 response.setEncoding('utf8');
                 response.on('data', (chunk) => {
@@ -707,14 +807,12 @@ function postComponentControl(config, path, body, token) {
                 });
             });
             request.on('timeout', () => {
-                request.destroy(new Error('The component management request timed out.'));
+                request.destroy(new Error(`The ${method} ${path} request timed out.`));
             });
-            request.on('error', (error) => {
-                resolvePromise({ statusCode: 0, body: null, text: '', error: error.message });
-            });
+            request.on('error', onError);
             request.end(payload);
         } catch (error) {
-            resolvePromise({ statusCode: 0, body: null, text: '', error: error.message });
+            onError(error);
         }
     });
 }
@@ -958,7 +1056,7 @@ async function resolvePendingService(context, config) {
 
 async function startService(context) {
     const config = requireConfig();
-    if (await resolvePendingService(context, config)) {
+    if (!sourceMode && await resolvePendingService(context, config)) {
         return;
     }
     const runtime = serviceRuntime(context);
@@ -971,8 +1069,11 @@ async function startService(context) {
     const healthy = await checkHealth(config.port);
 
     if (recordedAlive) {
+        if (sourceMode && !matchesSourceState(state, config.port)) {
+            fail(`Live process in ${statePath} does not match this checkout and port.`);
+        }
         if (!healthy) {
-            fail(`Recorded process ${recordedPid} is alive but ${url}/api/health is not healthy.\n${logTailMessage(30)}Run: arkcode logs --lines 50`);
+            fail(`Recorded process ${recordedPid} is alive but ${url}/api/health is not healthy.\n${logTailMessage(30)}Run: ${lifecycleCli} logs --lines 50`);
         }
         reportStarted({ pid: recordedPid, url, alreadyRunning: true });
         return;
@@ -982,12 +1083,16 @@ async function startService(context) {
         process.stdout.write(`pid    unknown (no live state file)\nurl    ${url}\nhome   ${home}\nlog    ${logPath}\n`);
         return;
     }
-    if (state) {
-        removeStateFile();
-    }
-    const stale = await clearStalePortListeners(config.port, url);
-    if (stale.remaining.length > 0) {
-        fail(`Port ${config.port} is still held by ${describePids(stale.remaining)}; the service was not started. See ${logPath}`);
+    if (sourceMode) {
+        await requireFreeSourcePort(config.port);
+    } else {
+        if (state) {
+            removeStateFile();
+        }
+        const stale = await clearStalePortListeners(config.port, url);
+        if (stale.remaining.length > 0) {
+            fail(`Port ${config.port} is still held by ${describePids(stale.remaining)}; the service was not started. See ${logPath}`);
+        }
     }
 
     mkdirSync(logsDir, { recursive: true });
@@ -1031,7 +1136,7 @@ async function startService(context) {
     const reason = stillAlive
         ? `the health check did not pass within ${Math.round(startTimeoutMs / 1000)}s`
         : `the process exited before becoming healthy`;
-    fail(`The service did not become healthy: ${reason}.\n${logTailMessage(30)}${stillAlive ? `The process ${pid} is still running. Run: arkcode logs --follow\n` : ''}`);
+    fail(`The service did not become healthy: ${reason}.\n${logTailMessage(30)}${stillAlive ? `The process ${pid} is still running. Run: ${lifecycleCli} logs --follow\n` : ''}`);
 }
 
 function signalProcessGroup(pid, signal) {
@@ -1044,7 +1149,64 @@ function signalProcessGroup(pid, signal) {
     }
 }
 
+function matchesSourceState(state, port) {
+    return Number.isSafeInteger(state?.pid) && state.pid > 1
+        && state.home === home && state.port === port
+        && state.command === `${process.execPath} ${serviceEntry}`;
+}
+
+async function requireFreeSourcePort(port) {
+    const listeners = findPortListeners(port);
+    if (listeners.length) {
+        fail(`Source port ${port} is held by ${describePids(listeners)}. Choose a free port.`);
+    }
+    // lsof can be unavailable or unable to see another user's sockets. Check TCP as well.
+    const refused = await new Promise((resolvePromise) => {
+        const socket = createConnection({ host: '127.0.0.1', port });
+        const finish = (value) => {
+            socket.destroy();
+            resolvePromise(value);
+        };
+        socket.once('connect', () => finish(false));
+        socket.once('error', (error) => finish(error.code === 'ECONNREFUSED'));
+        socket.setTimeout(portReleaseTimeoutMs, () => finish(false));
+    });
+    if (!refused) {
+        fail(`Cannot confirm that source port ${port} is free. Choose a free port.`);
+    }
+}
+
+async function stopSourceService() {
+    const { port } = requireConfig();
+    const state = readState();
+    if (state && !matchesSourceState(state, port)) {
+        fail(`Refusing to stop: ${statePath} does not match this checkout, home and port.`);
+    }
+    if (!state || !isAlive(state.pid)) {
+        await requireFreeSourcePort(port);
+        if (state) removeStateFile();
+        process.stdout.write('arkcode source is already stopped.\n');
+        return;
+    }
+    if (!await checkHealth(port)) {
+        fail(`Refusing to stop: ${serviceUrl(port)}/api/health did not confirm source home ${home}.`);
+    }
+    const listeners = findPortListeners(port);
+    if (listeners.length !== 1 || listeners[0] !== state.pid) {
+        fail(`Refusing to stop: cannot verify pid ${state.pid} as the sole listener on source port ${port}.`);
+    }
+    const error = await killServiceProcessTree(state.pid);
+    if (error || isAlive(state.pid)) {
+        fail(`Could not stop source process ${state.pid}: ${error?.message ?? 'still running'}.`);
+    }
+    removeStateFile();
+    process.stdout.write(`arkcode source stopped (pid ${state.pid}).\n`);
+}
+
 async function stopService() {
+    if (sourceMode) {
+        return stopSourceService();
+    }
     const config = readConfig();
     const port = config.port;
     const state = readState();
@@ -1156,11 +1318,12 @@ async function runBuild(context) {
     if (!existsSync(serviceEntry)) {
         fail(`The service build did not write ${serviceEntry}.`);
     }
-    process.stdout.write('arkcode build finished.\n');
+    process.stdout.write(`${lifecycleCli} build finished.\n`);
 }
 
 /** Stops the recorded service, then starts it and waits for /api/health. */
 async function restartService() {
+    if (sourceMode) requireServiceBuild();
     await stopService();
     await startService(await loadContext());
 }
@@ -1190,6 +1353,7 @@ function awaitForegroundExit(child) {
 
 /** Builds the runtime of one installed release with the web root that serves it. */
 function installedReleaseRuntime(context, releaseDirectory, webRoot = null) {
+    assertStandaloneService(context.prefix, releaseDirectory);
     const candidate = webRoot ?? context.registry?.components?.['agent-web']?.current ?? null;
     const webDirectory = candidate && existsSync(join(candidate, 'index.html')) ? candidate : null;
     return {
@@ -1267,6 +1431,9 @@ async function runServe(context) {
     }
     const runtime = serviceRuntime(context);
     requireServiceBuild(runtime.entry);
+    if (sourceMode) {
+        await requireFreeSourcePort(config.port);
+    }
     process.exit(await awaitForegroundExit(spawnForegroundService(runtime, config)));
 }
 
@@ -1274,6 +1441,17 @@ function runSetup(context, forwardedArguments) {
     if (!context.installed) {
         if (!existsSync(setupScript)) {
             fail(`Setup script not found at ${setupScript}. Run: arkcode install`);
+        }
+        if (sourceMode) {
+            if (forwardedArguments.some((arg) => arg.startsWith('--port='))) {
+                fail(`Use ${sourceCli} setup --port <port> with a separate value.`);
+            }
+            const index = forwardedArguments.lastIndexOf('--port');
+            const port = index === -1 ? defaultPort : Number(forwardedArguments[index + 1]);
+            if (!Number.isInteger(port) || port < 1 || port > 65535) {
+                fail('source setup --port needs a whole number from 1 to 65535.');
+            }
+            if (index === -1) forwardedArguments = ['--port', String(port), ...forwardedArguments];
         }
         return forwardSetup(setupScript, forwardedArguments);
     }
@@ -1356,9 +1534,14 @@ function installedComponentVersion(registry, component) {
     return typeof version === 'string' ? version : 'unknown';
 }
 
-function installedAppVersion(installRecord) {
+function installedAppVersion({ registry, installRecord, prefix }) {
+    const version = installedComponentVersion(registry, 'ide');
+    if (version !== 'unknown') {
+        return version;
+    }
+    // Older source installs recorded the checkout as the IDE, even on service-only machines.
     const ideRoot = installRecord?.ideRoot;
-    if (!ideRoot) {
+    if (!ideRoot || installRecord.writtenBy === 'arkcode install' || relative(prefix, installRecord.servicePrefix) !== '') {
         return 'unknown';
     }
     for (const candidate of [join(ideRoot, 'app', 'package.json'), join(ideRoot, 'package.json')]) {
@@ -1398,7 +1581,7 @@ function readVersions(context) {
         return sourceVersions();
     }
     return {
-        app: installedAppVersion(context.installRecord),
+        app: installedAppVersion(context),
         service: installedComponentVersion(context.registry, 'agent-service'),
         web: installedComponentVersion(context.registry, 'agent-web'),
         piSdk: installedPiSdkVersion(context),
@@ -1714,12 +1897,14 @@ async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000) 
  * and the function throws when the port stays bound.
  */
 async function startInstalledService(context, releaseDirectory, config, { webRoot = null } = {}) {
+    assertStandaloneService(context.prefix, releaseDirectory);
     const entry = join(releaseDirectory, 'dist', 'index.js');
     if (!existsSync(entry)) {
         throw new Error(`The agent service build is missing at ${entry}.`);
     }
     const webDirectory = webRoot ?? context.registry?.components?.['agent-web']?.current;
     const environment = { ...process.env, ARKCODE_HOME: home, ARKCODE_INSTALL_PREFIX: context.prefix };
+    delete environment.ARKCODE_SOURCE_MODE;
     if (webDirectory && existsSync(join(webDirectory, 'index.html'))) {
         environment.ARKCODE_WEB_DIR = webDirectory;
     }
@@ -1773,7 +1958,9 @@ async function stopOldService(context, config, log) {
     }
     const token = readControlToken(context.prefix);
     if (token) {
-        const response = await postComponentControl(config, '/api/components/agent-service/shutdown', {}, token);
+        const response = await requestControl(config, '/api/components/agent-service/shutdown', token, {
+            method: 'POST', body: {}, rejectUnauthorized: false,
+        });
         if (response.error) {
             await log(`The graceful shutdown request failed: ${response.error}`);
         } else {
@@ -3287,25 +3474,6 @@ function readServicePiCoreVersion() {
     return readDependencyVersion(servicePackagePath, '@earendil-works/pi-coding-agent');
 }
 
-function linkServiceNodeModules(releaseDirectory) {
-    // npm workspaces hoist most service dependencies to the app root. A source-checkout install
-    // links the hoisted tree so the staged release can resolve the same modules as the build.
-    const candidates = [join(appRoot, 'node_modules'), join(serviceDir, 'node_modules')];
-    const source = candidates.find(candidate => existsSync(candidate));
-    if (!source) {
-        fail(`Service dependencies not found at ${candidates.join(' or ')}. Run: npm install`);
-    }
-    const link = join(releaseDirectory, 'node_modules');
-    if (existsSync(link)) {
-        return;
-    }
-    if (process.platform === 'win32') {
-        symlinkSync(source, link, 'junction');
-    } else {
-        symlinkSync(relative(releaseDirectory, source), link, 'dir');
-    }
-}
-
 function manifestMatches(existing, expected) {
     return existing?.schemaVersion === expected.schemaVersion
         && existing?.component === expected.component
@@ -3315,27 +3483,71 @@ function manifestMatches(existing, expected) {
         && JSON.stringify(existing?.provides ?? {}) === JSON.stringify(expected.provides ?? {});
 }
 
-async function stageComponentRelease({ directory, manifest, stage, requiredFiles, writeManifest }) {
-    if (existsSync(directory)) {
-        let existing;
-        try {
-            existing = await readManifest(directory);
-        } catch (error) {
-            fail(`Refusing to overwrite ${directory}: ${error.message}`);
+async function stageComponentRelease({ prefix, directory, manifest, stage, writeManifest }) {
+    const existing = lstatSync(directory, { throwIfNoEntry: false });
+    if (existing) {
+        if (!existing.isDirectory()) {
+            throw new Error(`Expected a release directory at ${directory}.`);
         }
-        if (!manifestMatches(existing, manifest)) {
-            fail(`Refusing to overwrite ${directory}: its RELEASE.json does not match ${manifest.component} ${manifest.version}.`);
+        if (manifest.component === 'agent-service') {
+            assertStandaloneService(prefix, directory);
         }
-        for (const file of requiredFiles) {
-            if (!existsSync(join(directory, file))) {
-                fail(`Existing release ${directory} is missing ${file}.`);
-            }
+        if (!manifestMatches(await readManifest(directory), manifest)) {
+            throw new Error(`Refusing to overwrite ${directory}: its RELEASE.json does not match ${manifest.component} ${manifest.version}.`);
         }
+        await checkRequiredFiles(manifest.component, directory);
         return { directory, reused: true };
     }
-    await stage();
-    const manifestFile = await writeManifest(directory, manifest);
-    return { directory, reused: false, manifestFile };
+
+    mkdirSync(dirname(directory), { recursive: true });
+    const staging = mkdtempSync(join(dirname(directory), `.install-${manifest.component}-`));
+    try {
+        await stage(staging);
+        await writeManifest(staging, manifest);
+        await checkRequiredFiles(manifest.component, staging);
+        renameSync(staging, directory);
+    } catch (error) {
+        // Keep failed staging outside releases, under the prefix's temporary retention policy.
+        try {
+            const temporary = join(prefix, '.tmp');
+            mkdirSync(temporary, { recursive: true });
+            renameSync(staging, join(temporary, basename(staging)));
+        } catch (moveError) {
+            process.stderr.write(`arkcode: cannot move failed staging directory ${staging}: ${moveError.message}\n`);
+        }
+        throw error;
+    }
+    return { directory, reused: false };
+}
+
+// readComponents tolerates damaged registries for readers. An installer must preserve the original.
+async function readInstallRegistry(prefix) {
+    const path = registryPath(prefix);
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) {
+        return null;
+    }
+    if (!info.isFile()) {
+        throw new Error(`Expected a regular registry file at ${path}.`);
+    }
+    const registry = validateRegistry(await readJson(path), prefix);
+    if (registry.pending) {
+        throw new Error(`Finish pending update ${registry.pending.jobId} before installing into ${prefix}.`);
+    }
+    return registry;
+}
+
+function recordInstalledRelease(registry, manifest, directory, now) {
+    const entry = registry.components[manifest.component];
+    if (entry.version === manifest.version && entry.current && relative(entry.current, directory) === '') {
+        return;
+    }
+    entry.previous = entry.current ?? null;
+    entry.current = directory;
+    entry.version = manifest.version;
+    entry.serviceApi = manifest.provides.serviceApi ?? null;
+    entry.installedAt = now;
+    entry.failed = null;
 }
 
 async function installComponents(argumentsList) {
@@ -3354,10 +3566,10 @@ async function installComponents(argumentsList) {
         fail(`The install prefix is not a directory: ${prefix}`);
     }
     if (!existsSync(serviceEntry)) {
-        fail(`Service build not found at ${serviceEntry}. Run: arkcode build`);
+        fail(`Service build not found at ${serviceEntry}. Run: ${sourceCli} build`);
     }
     if (!existsSync(join(webDir, 'index.html'))) {
-        fail(`Web build not found at ${join(webDir, 'index.html')}. Run: arkcode build`);
+        fail(`Web build not found at ${join(webDir, 'index.html')}. Run: ${sourceCli} build`);
     }
     const { writeManifest, gitState, agentServiceRange } = await import(pathToFileURL(componentReleaseScript).href);
     const serviceVersion = readPackageVersion(servicePackagePath);
@@ -3395,46 +3607,53 @@ async function installComponents(argumentsList) {
         provides: {},
         requires: { serviceApi: [1], agentService: agentServiceRange(serviceVersion) },
     };
+    const lock = await platformAcquireLock(prefix, { component: 'agent-service' });
+    try {
+        await acquireRestartLock(prefix, lock);
+        try {
+            await installReleases(prefix, serviceManifest, webManifest, writeManifest);
+        } finally {
+            await releaseRestartLock(prefix, lock.jobId);
+        }
+    } finally {
+        await releaseLock(prefix, lock.jobId);
+    }
+}
+
+async function installReleases(prefix, serviceManifest, webManifest, writeManifest) {
+    const original = await readInstallRegistry(prefix);
+    const serviceVersion = serviceManifest.version;
+    const webVersion = webManifest.version;
+    const sourceSkills = join(appRoot, 'skills');
     const serviceRelease = componentReleaseDir(prefix, 'agent-service', serviceVersion);
     const serviceResult = await stageComponentRelease({
+        prefix,
         directory: serviceRelease,
         manifest: serviceManifest,
-        requiredFiles: ['dist/index.js', 'package.json', 'node_modules'],
         writeManifest,
-        stage: async () => {
-            mkdirSync(serviceRelease, { recursive: true });
-            cpSync(join(serviceDir, 'dist'), join(serviceRelease, 'dist'), { recursive: true });
-            copyFileSync(servicePackagePath, join(serviceRelease, 'package.json'));
-            linkServiceNodeModules(serviceRelease);
+        stage: async staging => {
+            const { stageServiceDependencies } = await import('../scripts/build-release.mjs');
+            cpSync(join(serviceDir, 'dist'), join(staging, 'dist'), { recursive: true });
+            copyFileSync(servicePackagePath, join(staging, 'package.json'));
+            mkdirSync(join(staging, 'scripts'));
+            copyFileSync(setupScript, join(staging, 'scripts', 'setup.mjs'));
+            if (existsSync(sourceSkills)) {
+                cpSync(sourceSkills, join(staging, 'skills'), { recursive: true });
+            }
+            await stageServiceDependencies(staging);
         },
     });
-    // The installed CLI resolves `arkcode setup` from the release, so the setup script belongs to
-    // the service payload. A release created by an older source install may lack it.
-    const releaseSetupScript = join(serviceRelease, 'scripts', 'setup.mjs');
-    if (!existsSync(releaseSetupScript)) {
-        mkdirSync(dirname(releaseSetupScript), { recursive: true });
-        copyFileSync(join(serviceDir, 'scripts', 'setup.mjs'), releaseSetupScript);
-    }
-    // The service loads its builtin skills from <release>/skills. The directory is optional: a
-    // source tree without app/skills installs without it, and a release that an older source
-    // install created keeps working.
-    const sourceSkills = join(appRoot, 'skills');
-    const releaseSkills = join(serviceRelease, 'skills');
-    const skillsCopied = existsSync(sourceSkills);
-    if (skillsCopied) {
-        cpSync(sourceSkills, releaseSkills, { recursive: true });
-    }
     const webRelease = componentReleaseDir(prefix, 'agent-web', webVersion);
     const webResult = await stageComponentRelease({
+        prefix,
         directory: webRelease,
         manifest: webManifest,
-        requiredFiles: ['index.html', 'arkcode.svg'],
         writeManifest,
-        stage: async () => {
-            mkdirSync(webRelease, { recursive: true });
-            cpSync(webDir, webRelease, { recursive: true });
-        },
+        stage: staging => cpSync(webDir, staging, { recursive: true }),
     });
+    if (JSON.stringify(await readInstallRegistry(prefix)) !== JSON.stringify(original)) {
+        throw new Error(`The registry changed during installation: ${registryPath(prefix)}. Retry the installation.`);
+    }
     const prefixBin = join(prefix, 'bin');
     mkdirSync(prefixBin, { recursive: true });
     const cliTarget = join(prefixBin, 'arkcode.mjs');
@@ -3445,39 +3664,18 @@ async function installComponents(argumentsList) {
     copyFileSync(ideLauncherScript, ideTarget);
     const arkcodeWrapper = await writeCommandWrapper({ directory: prefixBin, name: 'arkcode', target: cliTarget });
     const ideWrapper = await writeCommandWrapper({ directory: prefixBin, name: 'arkcode-ide', target: ideTarget });
+    const registry = original ?? emptyComponents(prefix);
     const now = new Date().toISOString();
-    await writeComponents(prefix, {
-        schemaVersion: SCHEMA_VERSION,
-        servicePrefix: prefix,
-        updatedAt: now,
-        components: {
-            'agent-service': {
-                version: serviceVersion,
-                serviceApi: 1,
-                current: serviceRelease,
-                previous: null,
-                installedAt: now,
-                failed: null,
-            },
-            'agent-web': {
-                version: webVersion,
-                serviceApi: null,
-                current: webRelease,
-                previous: null,
-                installedAt: now,
-                failed: null,
-            },
-        },
-        pending: null,
-    });
-    const ideRoot = resolve(appRoot, '..');
-    await writeInstallRecord(home, { servicePrefix: prefix, ideRoot, writtenBy: 'arkcode install' });
-    const files = [cliTarget, platformTarget, ideTarget, arkcodeWrapper, ideWrapper, releaseSetupScript, registryPath(prefix), installRecordPath(home)];
-    if (skillsCopied) {
-        files.push(releaseSkills);
-    }
+    recordInstalledRelease(registry, serviceManifest, serviceRelease, now);
+    recordInstalledRelease(registry, webManifest, webRelease, now);
+    await writeComponents(prefix, registry);
+    await writeInstallRecord(home, { servicePrefix: prefix, writtenBy: 'arkcode install' });
+    const files = [cliTarget, platformTarget, ideTarget, arkcodeWrapper, ideWrapper, registryPath(prefix), installRecordPath(home)];
     if (!serviceResult.reused) {
-        files.push(join(serviceRelease, 'RELEASE.json'));
+        files.push(join(serviceRelease, 'scripts', 'setup.mjs'), join(serviceRelease, 'RELEASE.json'));
+        if (existsSync(join(serviceRelease, 'skills'))) {
+            files.push(join(serviceRelease, 'skills'));
+        }
     }
     if (!webResult.reused) {
         files.push(join(webRelease, 'RELEASE.json'));
@@ -3564,8 +3762,7 @@ function parseReleaseArguments(argumentsList) {
 async function installedPrefixContaining(component) {
     let prefix;
     try {
-        const explicitPrefix = typeof process.env.ARKCODE_INSTALL_PREFIX === 'string' ? process.env.ARKCODE_INSTALL_PREFIX.trim() : '';
-        prefix = explicitPrefix ? resolve(explicitPrefix) : await resolvePrefix({ env: process.env, home });
+        prefix = await resolveCliPrefix();
     } catch {
         return null;
     }
@@ -3754,7 +3951,7 @@ async function printStatus(context, json = false) {
     const config = readConfig();
     const state = readState();
     const recordedPid = Number(state?.pid);
-    const pidAlive = isAlive(recordedPid);
+    const pidAlive = (!sourceMode || matchesSourceState(state, config.port)) && isAlive(recordedPid);
     const statePort = Number(state?.port);
     const recordedPortIsValid = Number.isInteger(statePort) && statePort > 0 && statePort <= 65535;
     const port = pidAlive && recordedPortIsValid ? statePort : config.port;
@@ -3797,6 +3994,7 @@ async function printStatus(context, json = false) {
         const output = {
             version: readVersions(context).service,
             installed: context.installed,
+            ...(sourceMode ? { home } : {}),
             url: serviceUrl(port),
             pid: pidAlive ? recordedPid : null,
             healthy,
@@ -3810,6 +4008,84 @@ async function printStatus(context, json = false) {
     return healthy ? 0 : 1;
 }
 
+function workspacePathKey(path) {
+    let absolute = resolve(path);
+    try {
+        absolute = realpathSync.native(absolute);
+    } catch {
+        // A missing or inaccessible directory can still have a live registration.
+    }
+    return isWindows ? absolute.toLowerCase() : absolute;
+}
+
+async function runWorkspaceCommand(command, args) {
+    const [target] = args;
+    if (command === 'workspaces') {
+        if (args.length > 1 || (args.length === 1 && target !== '--json')) {
+            fail(`Usage: ${lifecycleCli} workspaces [--json]`);
+        }
+    } else if (args.length !== 1 || !target.trim() || target.startsWith('-')) {
+        fail(`Usage: ${lifecycleCli} detach <workspace-id|path>`);
+    }
+
+    const context = await loadContext();
+    const config = requireConfig();
+    const prefix = context.installed ? context.prefix : home;
+    const token = readControlToken(prefix);
+    if (!token) {
+        fail(`Missing control token at ${join(prefix, 'run', 'control.token')}. Check the running service with ${lifecycleCli} status.`);
+    }
+    const certPath = config.raw.tls?.certPath;
+    if (typeof certPath !== 'string' || !certPath.trim()) {
+        fail(`Missing tls.certPath in ${configPath}.`);
+    }
+    const ca = readFileSync(resolve(home, certPath));
+    async function request(method, path, expectedStatus, timeout) {
+        const response = await requestControl(config, path, token, { method, ca, timeout });
+        if (response.error) {
+            throw new Error(`Cannot reach the agent service at ${serviceUrl(config.port)}: ${response.error}`);
+        }
+        if (response.statusCode !== expectedStatus) {
+            const detail = response.body?.error || response.body?.message || `expected HTTP ${expectedStatus}`;
+            throw new Error(`${method} ${path} returned HTTP ${response.statusCode}: ${detail}`);
+        }
+        return response.body;
+    }
+
+    const body = await request('GET', '/api/workspaces', 200);
+    if (!Array.isArray(body?.workspaces)) {
+        throw new Error('The agent service returned an invalid workspace list.');
+    }
+    const workspaces = body.workspaces.map(workspace => {
+        const { id, name, path } = workspace ?? {};
+        if (typeof id !== 'string' || !id || typeof name !== 'string' || typeof path !== 'string' || !isAbsolute(path)) {
+            throw new Error('The agent service returned an invalid workspace entry.');
+        }
+        return { id, name, path };
+    });
+    if (command === 'workspaces') {
+        if (target === '--json') {
+            process.stdout.write(`${JSON.stringify({ workspaces }, null, 2)}\n`);
+        } else {
+            const rows = workspaces.map(({ id, name, path }) => `${id}\t${name}\t${path}`);
+            process.stdout.write(`ID\tNAME\tPATH\n${rows.length ? `${rows.join('\n')}\n` : ''}`);
+        }
+        return;
+    }
+
+    const key = workspacePathKey(target);
+    const matches = workspaces.filter(({ id, path }) => id === target || workspacePathKey(path) === key);
+    if (matches.length === 0) {
+        throw new Error(`No workspace matches ${JSON.stringify(target)}. Run: ${lifecycleCli} workspaces`);
+    }
+    if (matches.length > 1) {
+        throw new Error(`Ambiguous workspace ${JSON.stringify(target)}. Use an ID or absolute path from ${lifecycleCli} workspaces.`);
+    }
+    const [workspace] = matches;
+    await request('DELETE', `/api/workspaces/${encodeURIComponent(workspace.id)}`, 204, 150000);
+    process.stdout.write(`Detached workspace ${workspace.id} (${workspace.path}).\n`);
+}
+
 function parseStatusArguments(argumentsList) {
     let json = false;
     for (const argument of argumentsList) {
@@ -3817,7 +4093,7 @@ function parseStatusArguments(argumentsList) {
             json = true;
             continue;
         }
-        fail(`status does not take ${argument}. Usage: arkcode status [--json]`);
+        fail(`status does not take ${argument}. Usage: ${lifecycleCli} status [--json]`);
     }
     return { json };
 }
@@ -3842,7 +4118,7 @@ function parseLogArguments(argumentsList) {
             lines = Number(value);
             continue;
         }
-        fail(`logs does not take ${argument}. Usage: arkcode logs [--lines <n>] [--follow]`);
+        fail(`logs does not take ${argument}. Usage: ${lifecycleCli} logs [--lines <n>] [--follow]`);
     }
     return { lines, follow };
 }
@@ -3988,7 +4264,7 @@ async function followLog(initialPosition) {
 async function printLogs(argumentsList) {
     const { lines, follow } = parseLogArguments(argumentsList);
     if (!existsSync(logPath)) {
-        process.stderr.write(`arkcode: no log file at ${logPath}. Run: arkcode start\n`);
+        process.stderr.write(`arkcode: no log file at ${logPath}. Run: ${lifecycleCli} start\n`);
         if (!follow) {
             return;
         }
@@ -4002,7 +4278,13 @@ async function printLogs(argumentsList) {
     }
 }
 
-const [command, ...forwardedArguments] = process.argv.slice(2);
+const cliArguments = process.argv.slice(sourceMode ? 3 : 2);
+if (sourceMode) {
+    prepareSourceMode(cliArguments[0]);
+} else if (cliArguments[0] === 'service' && ['workspaces', 'detach'].includes(cliArguments[1])) {
+    cliArguments.shift();
+}
+const [command, ...forwardedArguments] = cliArguments;
 
 switch (command) {
     case undefined:
@@ -4031,10 +4313,18 @@ switch (command) {
         break;
     case 'service':
         if (forwardedArguments.length !== 1 || forwardedArguments[0] !== 'restart') {
-            fail('service takes the restart subcommand. Usage: arkcode service restart');
+            fail('Usage: arkcode service restart | workspaces [--json] | detach <workspace-id|path>');
         }
         await runBuild(await loadContext());
         await restartService();
+        break;
+    case 'workspaces':
+    case 'detach':
+        try {
+            await runWorkspaceCommand(command, forwardedArguments);
+        } catch (error) {
+            fail(`${command} failed: ${error.message}`);
+        }
         break;
     case 'status':
         process.exitCode = await printStatus(await loadContext(), parseStatusArguments(forwardedArguments).json);

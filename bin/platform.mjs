@@ -8,6 +8,8 @@
  * Layout under a service prefix:
  *   bin/arkcode.mjs
  *   bin/platform.mjs
+ *   bin/arkcode-ide.mjs
+ *   bin/arkcode-ide.exe (Windows IDE)
  *   components.json
  *   update.lock
  *   restart.lock
@@ -26,7 +28,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync } from 'node:fs';
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -2046,6 +2048,31 @@ function ideElectronRelativePath(platform = process.platform) {
     throw new Error(`Unsupported platform: ${JSON.stringify(platform)}. Expected win32, linux or darwin.`);
 }
 
+// Check the dependency tree before looking up required files through any of its directories.
+async function checkServiceDirectories(directory) {
+    const release = resolve(directory);
+    const modules = join(release, 'node_modules');
+    for (const path of [release, modules]) {
+        const info = await pruneLstat(path);
+        if (!info?.isDirectory()) {
+            throw new Error(`The agent-service release requires a real directory at ${path}.`);
+        }
+    }
+    const pending = [modules];
+    while (pending.length > 0) {
+        const parent = pending.pop();
+        for (const entry of await readdir(parent, { withFileTypes: true })) {
+            // Windows directory junctions also report as symbolic links.
+            if (entry.isSymbolicLink()) {
+                throw new Error(`The agent-service release contains a symbolic link in node_modules: ${join(parent, entry.name)}.`);
+            }
+            if (entry.isDirectory()) {
+                pending.push(join(parent, entry.name));
+            }
+        }
+    }
+}
+
 /** Checks the files a release needs at runtime. */
 export async function checkRequiredFiles(component, directory) {
     const required = component === 'agent-service'
@@ -2057,6 +2084,9 @@ export async function checkRequiredFiles(component, directory) {
                 : null;
     if (!required) {
         throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
+    }
+    if (component === 'agent-service') {
+        await checkServiceDirectories(directory);
     }
     for (const file of required) {
         const path = join(directory, file);
@@ -2127,11 +2157,10 @@ function nativeModulesCheck(directory, log) {
 
 /**
  * Stages an extracted payload and moves it to releases/<component>/<version>.
- * A service payload without node_modules links the current release node_modules (source-linked
- * install). Existing identical complete releases are reused; anything else is an error.
+ * Service payloads must include their own dependencies. Existing identical complete releases are reused.
  */
 export async function stageReleasePayload(options) {
-    const { prefix, component, version, manifest, archivePath = null, payloadPath = null, tmpDir, currentReleasePath = null, log = null } = options;
+    const { prefix, component, version, manifest, archivePath = null, payloadPath = null, tmpDir, log = null } = options;
     if (!COMPONENTS.includes(component)) {
         throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
     }
@@ -2158,18 +2187,6 @@ export async function stageReleasePayload(options) {
     validateManifest(manifest, expectation);
     if (manifestIdentity(staged) !== manifestIdentity(manifest)) {
         throw new Error(`The staged RELEASE.json does not match the selected ${component} ${version} manifest.`);
-    }
-
-    if (component === 'agent-service' && !existsSync(join(payload, 'node_modules')) && currentReleasePath) {
-        const currentModules = join(currentReleasePath, 'node_modules');
-        if (existsSync(currentModules)) {
-            const source = realpathSync(currentModules);
-            const link = join(payload, 'node_modules');
-            await symlink(source, link, process.platform === 'win32' ? 'junction' : 'dir');
-            if (log) {
-                await log(`The service payload has no node_modules; linked ${source} from ${currentReleasePath}. This is a source-linked install.`);
-            }
-        }
     }
 
     await checkRequiredFiles(component, payload);
@@ -2380,6 +2397,7 @@ export async function writeFailed(prefix, component, failure) {
 // Installed prefix retention and pruning
 // ---------------------------------------------------------------------------------------------
 
+export const WINDOWS_IDE_LAUNCHER = 'arkcode-ide.exe';
 const BOOTSTRAP_CLI_FILES = Object.freeze(['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs']);
 const PRUNE_JOB_LIMIT = 20;
 const PRUNE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -2485,6 +2503,10 @@ async function pruneRemoveEntry(baseRoot, target, { dryRun, report, collection, 
     return entry;
 }
 
+function isWindowsFileBusy(error) {
+    return process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+}
+
 async function renameBootstrapFile(temporary, target) {
     const deadline = Date.now() + 5000;
     for (let attempt = 1; ; attempt += 1) {
@@ -2492,11 +2514,47 @@ async function renameBootstrapFile(temporary, target) {
             await rename(temporary, target);
             return;
         } catch (error) {
-            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() >= deadline) {
+            if (!isWindowsFileBusy(error) || Date.now() >= deadline) {
                 throw error;
             }
             await sleep(Math.min(attempt * 10, 100));
         }
+    }
+}
+
+/** Installs the native launcher, or keeps the running binary during an optional refresh. */
+export async function copyWindowsIdeLauncher(source, destination, { optional = false } = {}) {
+    const info = await pruneLstat(source);
+    if (!info?.isFile()) {
+        if (optional) {
+            return false;
+        }
+        throw new Error(`The Windows IDE release requires a regular file at ${source}.`);
+    }
+    const current = await pruneLstat(destination);
+    const keepIfBusy = optional && current?.isFile();
+    try {
+        if (current?.isFile() && current.size === info.size && (await readFile(source)).equals(await readFile(destination))) {
+            return false;
+        }
+        const temporary = `${destination}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+        await copyFile(source, temporary, constants.COPYFILE_EXCL);
+        try {
+            if (keepIfBusy) {
+                // The process waiting for this update may itself hold the executable open.
+                await rename(temporary, destination);
+            } else {
+                await renameBootstrapFile(temporary, destination);
+            }
+        } finally {
+            await rm(temporary, { force: true }).catch(() => {});
+        }
+        return true;
+    } catch (error) {
+        if (keepIfBusy && isWindowsFileBusy(error)) {
+            return false;
+        }
+        throw error;
     }
 }
 
@@ -2548,6 +2606,12 @@ export async function refreshPrefixBootstrap(prefix, sourceDirectory) {
             refreshed.push(destination);
         } finally {
             await rm(temporary, { force: true }).catch(() => {});
+        }
+    }
+    if (process.platform === 'win32') {
+        const destination = join(targetBin, WINDOWS_IDE_LAUNCHER);
+        if (await copyWindowsIdeLauncher(join(sourceBin, WINDOWS_IDE_LAUNCHER), destination, { optional: true })) {
+            refreshed.push(destination);
         }
     }
     return refreshed;
@@ -2984,13 +3048,54 @@ export function commandWrapperPath(directory, name, platform = process.platform)
     return join(directory, platform === 'win32' ? `${name}.cmd` : name);
 }
 
+/** Install the Windows service launchers together, including extensionless commands for Git Bash. */
+async function ensureWindowsServiceWrappers(directory, path, text) {
+    const shell = `#!/bin/sh
+basedir=$(dirname "$0") || exit 1
+if command -v cygpath >/dev/null 2>&1; then
+  basedir=$(cygpath -m "$basedir") || exit 1
+fi
+exec node "$basedir/arkcode.mjs" "$@"
+`;
+    const wrappers = [
+        [path, text],
+        [join(directory, 'arkcode'), shell],
+        [join(directory, 'arkcode-agent'), shell],
+        [join(directory, 'arkcode-agent.cmd'), '@echo off\r\nnode "%~dp0arkcode.mjs" %*\r\n']
+    ];
+    // Check the whole set before creating anything. Never follow a link or replace an unrelated command.
+    const missing = [];
+    for (const [file, expected] of wrappers) {
+        const info = lstatSync(file, { throwIfNoEntry: false });
+        if (!info) {
+            missing.push([file, expected]);
+        } else if (!info.isFile() || info.nlink !== 1 || info.size !== Buffer.byteLength(expected) || await readFile(file, 'utf8') !== expected) {
+            throw new Error(`Command wrapper conflict at ${file}. Move the existing entry aside and retry the installation.`);
+        }
+    }
+    for (const [file, expected] of missing) {
+        try {
+            await writeFile(file, expected, { flag: 'wx', mode: 0o755 });
+        } catch (error) {
+            if (error.code === 'EEXIST') {
+                throw new Error(`Command wrapper appeared at ${file} during installation. Inspect the entry and retry.`, { cause: error });
+            }
+            throw error;
+        }
+    }
+}
+
 /** Writes the launcher for target into directory and returns its path. */
 export async function writeCommandWrapper({ directory, name, target, platform = process.platform }) {
     const path = commandWrapperPath(directory, name, platform);
     const text = commandWrapperText(name, target, platform);
     await mkdir(directory, { recursive: true });
     if (platform === 'win32') {
-        await writeFile(path, text);
+        if (name === 'arkcode' && resolve(target) === resolve(directory, 'arkcode.mjs')) {
+            await ensureWindowsServiceWrappers(directory, path, text);
+        } else {
+            await writeFile(path, text);
+        }
         return path;
     }
     await writeFile(path, text, { mode: 0o755 });

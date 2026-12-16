@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { WorkspaceDefinition } from "./config.js";
 
@@ -16,6 +16,7 @@ function cleanName(input: string): string {
 }
 
 export async function saveAttachments(workspace: WorkspaceDefinition, sessionId: string, incoming: IncomingAttachment[]): Promise<SavedAttachment[]> {
+  if (!sessionId || sessionId === "." || sessionId === ".." || /[\\/]/.test(sessionId)) throw Object.assign(new Error("Invalid attachment session ID"), { statusCode: 400 });
   const directory = join(workspace.path, ".arkcode", "agents", "attachments", sessionId);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const saved: SavedAttachment[] = [];
@@ -23,8 +24,9 @@ export async function saveAttachments(workspace: WorkspaceDefinition, sessionId:
     if (!attachment || typeof attachment.data !== "string" || typeof attachment.name !== "string" || typeof attachment.mimeType !== "string") throw Object.assign(new Error("Invalid attachment"), { statusCode: 400 });
     const buffer = Buffer.from(attachment.data, "base64");
     const name = cleanName(attachment.name);
-    const path = join(directory, `${randomUUID()}-${name}`);
-    await writeFile(path, buffer, { mode: 0o600 });
+    const absolutePath = join(directory, `${randomUUID()}-${name}`);
+    await writeFile(absolutePath, buffer, { mode: 0o600 });
+    const path = relative(workspace.path, absolutePath).split(sep).join("/");
     saved.push({ name, mimeType: attachment.mimeType || "application/octet-stream", path, size: buffer.length, image: IMAGE_TYPES.has(attachment.mimeType) ? { type: "image", data: attachment.data, mimeType: attachment.mimeType } : undefined });
   }
   return saved;

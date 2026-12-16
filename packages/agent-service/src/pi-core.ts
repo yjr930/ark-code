@@ -31,10 +31,15 @@ async function currentSourceVersion(): Promise<string> {
   }
 }
 
-function commandPrefix(cliPath: string, nodePath = process.execPath, platform: NodeJS.Platform = process.platform): string {
-  if (platform === "win32") return `& '${nodePath.replaceAll("'", "''")}' '${cliPath.replaceAll("'", "''")}'`;
+function commandPrefix(cliPath: string, nodePath = process.execPath, sourceHome?: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32") {
+    const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    const command = `& ${quote(nodePath)} ${quote(cliPath)}`;
+    return sourceHome ? `$env:ARKCODE_SOURCE_HOME = ${quote(sourceHome)}; ${command} source` : command;
+  }
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-  return `${quote(nodePath)} ${quote(cliPath)}`;
+  const command = `${quote(nodePath)} ${quote(cliPath)}`;
+  return sourceHome ? `ARKCODE_SOURCE_HOME=${quote(sourceHome)} ${command} source` : command;
 }
 
 export type ReleaseUpdateStage = "idle" | "checking" | "downloading" | "verifying" | "installing" | "ready" | "restarting";
@@ -100,7 +105,8 @@ export class PiCoreService {
     const installPath = await realpath(projectRoot).catch(() => projectRoot);
     const commands = existsSync(localCliPath)
       ? (() => {
-        const cli = commandPrefix(localCliPath, process.env.ARKCODE_NODE_PATH || process.execPath);
+        const sourceHome = process.env.ARKCODE_SOURCE_MODE === "1" ? arkHome : undefined;
+        const cli = commandPrefix(localCliPath, process.env.ARKCODE_NODE_PATH || process.execPath, sourceHome);
         return {
           start: `${cli} start`,
           stop: `${cli} stop`,

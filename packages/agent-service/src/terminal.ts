@@ -25,7 +25,16 @@ interface TerminalHandle {
   listeners: IDisposable[];
   temporary: boolean;
 }
+const terminalExitTimeoutMs = 8000;
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+function processHasExited(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
 function dimension(value: unknown, fallback: number, minimum: number): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || (value as number) < minimum) throw fail(`Terminal dimension must be an integer of at least ${minimum}`);
@@ -163,13 +172,48 @@ export class TerminalService {
     handle.chunks = [];
   }
 
-  closeWorkspace(workspaceId: string): void {
-    for (const [terminalId, handle] of this.handles.get(workspaceId) ?? []) this.release(workspaceId, terminalId, handle);
+  private async releaseAndWait(workspaceId: string, handle: TerminalHandle): Promise<void> {
+    const { info, process: terminal } = handle;
+    if (info.status === "exited") return this.release(workspaceId, info.id, handle);
+    const { pid } = terminal;
+    let listener: IDisposable | undefined;
+    let poll: NodeJS.Timeout | undefined;
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // Register separately before release disposes the regular listeners and requests termination.
+        listener = terminal.onExit(({ exitCode }) => {
+          if (process.platform !== "win32" || exitCode !== undefined || processHasExited(pid)) resolve();
+        });
+        // On Windows node-pty can close the output pipe before exit or omit the exit event after kill.
+        if (process.platform === "win32") {
+          poll = setInterval(() => { if (processHasExited(pid)) resolve(); }, 100);
+        }
+        timeout = setTimeout(() => {
+          if (processHasExited(pid)) resolve();
+          else reject(fail(`Timed out after ${terminalExitTimeoutMs} ms waiting for ${info.title} (PID ${pid}) in workspace ${workspaceId} to exit`, 500));
+        }, terminalExitTimeoutMs);
+        this.release(workspaceId, info.id, handle);
+      });
+    } finally {
+      listener?.dispose();
+      clearInterval(poll);
+      clearTimeout(timeout);
+    }
+  }
+
+  async closeWorkspace(workspaceId: string): Promise<void> {
+    const handles = [...(this.handles.get(workspaceId)?.values() ?? [])];
     this.nextTitle.delete(workspaceId);
+    const results = await Promise.allSettled(handles.map((handle) => this.releaseAndWait(workspaceId, handle)));
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
 
   dispose(): void {
-    for (const workspaceId of this.handles.keys()) this.closeWorkspace(workspaceId);
+    for (const [workspaceId, handles] of this.handles) {
+      for (const [terminalId, handle] of handles) this.release(workspaceId, terminalId, handle);
+    }
     this.nextTitle.clear();
   }
 

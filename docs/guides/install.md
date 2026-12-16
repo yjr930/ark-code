@@ -144,7 +144,7 @@ install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 
 ### 命令目录与 PATH
 
-安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 上的入口文件为 `arkcode.cmd` 与 `arkcode-ide.cmd`。
+安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 的命令提示符和 PowerShell 使用 `arkcode.cmd` 与 `arkcode-ide.cmd`。服务 CLI 还提供别名 `arkcode-agent.cmd`。Git Bash 使用安装目录中同名的无扩展名脚本（`arkcode`、`arkcode-agent`）。
 
 安装器不会修改 `PATH`。省略 `--bin-dir` 时，用户需要把实际安装目录的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
 
@@ -235,6 +235,33 @@ arkcode restart
 
 初始化时可以追加 `--host` 与 `--port` 修改监听地址与端口。默认值为 `127.0.0.1` 与 `8444`。
 
+## 查看工作区与释放目录占用
+
+在运行服务的机器上执行以下命令，查看服务当前注册的工作区。列表显示工作区的 ID、名称和路径。脚本可以使用 `--json`。
+
+```sh
+arkcode workspaces
+arkcode workspaces --json
+```
+
+准备移动或删除目录时，请先保存工作内容，关闭指向该工作区的 IDE 窗口，并将外部终端的当前目录切换到目标目录之外。
+如果需要保留原有的登记和 Memory 关联，请先确认新版服务已生成 `.arkcode/workspace.json`，再按[移动 Ark Code 工作区](pi-ark-session-migration.md#移动-ark-code-工作区)的步骤移动整个目录并打开新路径。
+
+如果需要移除工作区的登记，请从列表中选择工作区，按 ID 或路径执行下列命令之一。相对路径以执行命令时的当前目录为准。
+
+```sh
+arkcode detach <workspace-id>
+arkcode detach "C:\Projects\Example App"
+```
+
+`detach` 会从服务的配置中移除该工作区，停止其中的任务并关闭会话和终端。
+服务会等待文件索引和 MCP 列表任务结束，并释放该工作区的共享 MCP 连接。
+命令成功后，用户可以自行移动或删除目录。其他工作区继续运行。
+服务保留工作区目录及其中的会话文件，也保留原有的 Memory 数据文件。重新添加目录时，服务会沿用目录中的工作区 ID，并建立新的登记记录。原有的 Memory 关联随旧登记移除。
+
+`arkcode service workspaces` 和 `arkcode service detach` 是上述命令的别名。
+对于用 `node bin/arkcode.mjs source start` 启动的服务，请在源码仓库中使用 `node bin/arkcode.mjs source workspaces` 和 `node bin/arkcode.mjs source detach <workspace-id>`。
+
 ## 访问
 
 服务默认监听 `https://127.0.0.1:8444`。在浏览器打开这个地址，使用初始化时设置的用户名与密码登录。
@@ -291,7 +318,7 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
   logs/
 ```
 
-`run/` 与 `logs/` 在服务或 IDE 启动后出现。Windows 的启动入口为 `arkcode.cmd` 与 `arkcode-ide.cmd`。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
+`run/` 与 `logs/` 在服务或 IDE 启动后出现。各平台的启动入口见[命令目录与 PATH](#命令目录与-path)。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
 
 `components.json` 记录三个组件的管理数据（当前版本、上一版本、服务接口版本与待处理事务）。`feed/` 是安装目录下的本地更新源，`feed/index.json` 按组件列出可用版本。
 
@@ -346,7 +373,7 @@ Ark Code IDE 的 About 对话框在本地取消等待重启的 IDE 任务：它�
 `arkcode start` 与 `arkcode serve` 在提供服务之前解析服务组件的等待事务：启动目标版本并检查健康状态，通过后提交注册表；目标版本不能启动时，启动上一版本并把失败写入任务记录。
 IDE 的等待事务通过 `arkcode __switch --job <jobId>` 或 About 对话框完成切换。
 
-0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。已有安装记录时，源码检出中的 `arkcode build` 会按已安装模式运行并拒绝构建；需要源码安装时，先使用独立的 `ARKCODE_HOME` 或移走 `<ARKCODE_HOME>/install.json`。
+0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。开发者可以在 `app/` 中执行 `node bin/arkcode.mjs source build` 来构建源码，已有的安装记录保持原样。
 
 本地更新源使用 `<更新源>/<component>/<version>/` 目录与 `<更新源>/index.json` 索引。
 安装目录下的本地更新源是 `<prefix>/feed`，`<component>` 取值为 `agent-service`、`agent-web` 或 `ide`，每个版本目录放置归档与 `SHA256SUMS` 文件。
@@ -457,6 +484,32 @@ Linux 归档在 Ubuntu 24.04 环境中构建，并在该环境验证。归档中
 
 ## 开发与调试入口
 
-`node dist/index.js` 与 `node scripts/setup.mjs` 属于开发与调试入口。发行版用户使用 `arkcode setup` 与 `arkcode start`；这两个 Node.js 命令用于源码检出中的调试。
+### 并行运行源码版与安装版
+
+在源码工作区的 `app/` 中执行以下命令。`source` 命令使用本地的服务和 Web 构建产物，即使当前终端继承了安装版的环境变量，也会使用源码版的目录。
+
+```sh
+node bin/arkcode.mjs source build
+node bin/arkcode.mjs source setup --workspace "<工作区绝对路径>" --port 8445
+node bin/arkcode.mjs source start
+node bin/arkcode.mjs source status --json
+node bin/arkcode.mjs source stop
+```
+
+首次初始化前，请设置临时的环境变量（`ARKCODE_USERNAME`、`ARKCODE_PASSWORD`）。`setup` 会写入配置和证书，请在初始化后清除凭据环境变量。后续启动时直接执行 `source start`。
+源码版默认使用 `~/.arkcode-source` 和端口 `8445`。如需更换目录，请在上述命令中保持相同的 `ARKCODE_SOURCE_HOME` 值，并选择与安装版分开的目录。端口已占用时，请为源码版选择空闲端口。
+在 `source status --json` 的输出中确认 `installed: false`、`healthy: true` 和源码版的 `home`。使用 `arkcode status --json` 单独检查安装版。
+
+### 迁移旧安装的依赖链接
+
+旧版的源码安装命令可能将服务的 `node_modules` 链接到源码工作区。迁移工作区前，请在与已安装服务版本和依赖声明一致的源码仓库中恢复 npm workspace 链接，然后在 `app/` 中执行以下命令：
+
+```sh
+node scripts/repair-service-dependencies.mjs --prefix "<安装目录的绝对路径>" --dry-run
+node scripts/repair-service-dependencies.mjs --prefix "<安装目录的绝对路径>"
+```
+
+请先核对预览结果中的服务目录和链接目标，再执行修复命令。修复工具会检查组件状态，并在安装目录中准备独立的生产依赖。切换后的校验失败时，工具会尝试恢复原链接。工具将备份路径输出到终端，备份位于安装目录的 `.recycle_bin/` 下。
+运行中的服务仍可能使用已加载的模块。请先结束需要保留的会话，再通过安装版 CLI 执行 `arkcode restart` 和 `arkcode status --json`。请在确认服务健康后再移动原工作区。
 
 发行版的初始化入口为 `arkcode setup`，启动入口为 `arkcode start`。源码开发与调试流程见 [项目管理规范](../standard/README.md)。

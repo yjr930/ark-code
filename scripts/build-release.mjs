@@ -22,6 +22,7 @@
 import { execFile } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { cp, mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { arch, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -395,6 +396,9 @@ function dependencyKeeper(triple) {
 async function copyServiceModules(staging, triple) {
   const reachable = reachableNodes(await readProductionGraph());
   const allowedRoots = [realpathSync(root), realpathSync(serviceDir)];
+  const serviceRequire = createRequire(join(serviceDir, "package.json"));
+  const ptyManifest = realpathSync(serviceRequire.resolve("node-pty/package.json"));
+  const ptyDirectory = dirname(ptyManifest);
   const entries = [];
   for (const node of reachable) {
     if (node.location === "packages/agent-service") continue;
@@ -406,6 +410,8 @@ async function copyServiceModules(staging, triple) {
       throw new Error(`The installed dependency ${node.realpath} is missing: ${error.message}`, { cause: error });
     }
     const target = targetFor(real, serviceDir, root);
+    // Nested and hoisted copies share a destination. Select the one the service resolves.
+    if (target === join("node_modules", "node-pty") && relative(ptyDirectory, real) !== "") continue;
     entries.push({ real, target });
   }
   entries.sort((left, right) => left.target.split(sep).length - right.target.split(sep).length);
@@ -428,7 +434,51 @@ async function copyServiceModules(staging, triple) {
   ]) {
     if (!existsSync(join(staging, required))) throw new Error(`The staged service payload is missing ${required}`);
   }
+  const stagedPtyManifest = join(staging, "node_modules/node-pty/package.json");
+  if (!readFileSync(stagedPtyManifest).equals(readFileSync(ptyManifest))) {
+    throw new Error(`The staged node-pty manifest ${stagedPtyManifest} differs from the service copy ${ptyManifest}`);
+  }
   return copied.length;
+}
+
+/** Resolve import-only exports from staging and reject fallback to any ancestor node_modules. */
+async function assertServiceDependencies(staging) {
+  const { dependencies } = readJson(join(serviceDir, "package.json"));
+  // exa-proxy imports pi-mcp directly even though pi-coding-agent supplies it transitively.
+  const names = [...new Set([...Object.keys(dependencies), "@earendil-works/pi-mcp"])];
+  const modules = realpathSync(join(staging, "node_modules"));
+  const { stdout } = await exec(process.execPath, [
+    "--input-type=module", "--eval",
+    "console.log(JSON.stringify(process.argv.slice(1).map(name => import.meta.resolve(name))))",
+    ...names,
+  ], { cwd: staging, windowsHide: true });
+  const entries = JSON.parse(stdout);
+  for (const [index, name] of names.entries()) {
+    // import.meta.resolve can return a URL for an export whose target file is missing.
+    const entry = realpathSync(fileURLToPath(entries[index]));
+    if (!isInside(join(modules, name), entry) || !statSync(entry).isFile()) {
+      throw new Error(`The staged service dependency ${name} resolved to an invalid entry: ${entry}`);
+    }
+  }
+}
+
+/** Stages a fresh production dependency tree for a source install or service archive. */
+export async function stageServiceDependencies(staging, triple = targetTriple()) {
+  staging = resolve(staging);
+  const modules = join(staging, "node_modules");
+  await mkdir(staging, { recursive: true });
+  // Exclusive creation also rejects existing junctions and dangling symbolic links.
+  await mkdir(modules);
+  const moduleCount = await copyServiceModules(staging, triple);
+  assertNoSymbolicLinks(modules);
+  await assertServiceDependencies(staging);
+  // node-pty publishes the macOS spawn helper without an execute bit and the copy keeps that mode.
+  if (triple.platform !== "win32") {
+    const repair = await exec(process.execPath, [join(root, "scripts/fix-node-pty-permissions.mjs"), staging], { cwd: root });
+    const report = `${repair.stdout}${repair.stderr}`.trim();
+    if (report) console.log(report);
+  }
+  return moduleCount;
 }
 
 async function writeManifest(directory, manifest) {
@@ -490,15 +540,8 @@ async function buildService(options) {
     if (process.platform !== "win32") throw new Error(`Cannot make install.sh executable in the staging directory: ${error.message}`, { cause: error });
     console.warn(`Cannot set the install.sh mode on Windows: ${error.message}`);
   }
-  const moduleCount = await copyServiceModules(staging, triple);
+  const moduleCount = await stageServiceDependencies(staging, triple);
   if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
-  assertNoSymbolicLinks(join(staging, "node_modules"));
-  // node-pty publishes the macOS spawn helper without an execute bit and the copy keeps that mode.
-  if (triple.platform !== "win32") {
-    const repair = await exec(process.execPath, [join(root, "scripts/fix-node-pty-permissions.mjs"), staging], { cwd: root });
-    const report = `${repair.stdout}${repair.stderr}`.trim();
-    if (report) console.log(report);
-  }
 
   const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
   await writeManifest(staging, {

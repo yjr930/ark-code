@@ -11,7 +11,7 @@
  *     bin/arkcode-ide.mjs) and this installer. When <releaseRoot>/ide holds an IDE payload, the
  *     same run also stages and registers the ide component.
  *   - ide: the extracted arkcode-ide release root holds package.json, RELEASE.json, lib/, plugins/,
- *     node_modules/ and the bootstrap CLI in bin/.
+ *     node_modules/ and the bootstrap CLI in bin/. Windows IDE payloads include bin/arkcode-ide.exe.
  *
  * The installer:
  *
@@ -34,7 +34,7 @@
  * install.sh, install.ps1 and install.cmd forward their own directory to this module.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import {
     checkRequiredFiles,
     componentReleaseDir,
+    copyWindowsIdeLauncher,
     createCommandShim,
     platformTriple,
     readComponents,
@@ -49,6 +50,7 @@ import {
     readManifest,
     SCHEMA_VERSION,
     stageReleasePayload,
+    WINDOWS_IDE_LAUNCHER,
     writeCommandWrapper,
     writeComponents,
     writeInstallRecord
@@ -122,7 +124,8 @@ Options:
   --help            Print this help.
 
 Files:
-  <prefix>/bin/arkcode, <prefix>/bin/arkcode-ide   Launchers (arkcode.cmd on Windows)
+  <prefix>/bin/arkcode, <prefix>/bin/arkcode-ide   Launchers on Unix
+  <prefix>/bin/arkcode.cmd, <prefix>/bin/arkcode-ide.exe   Launchers on Windows with the IDE
   <prefix>/bin/arkcode.mjs, platform.mjs, arkcode-ide.mjs
   <prefix>/releases/agent-service/<version>
   <prefix>/releases/agents-web/<version>
@@ -468,14 +471,20 @@ function stageIdeRelease(prefix, manifest, scratchRoot, sourceRoot) {
  * Copies the bootstrap CLI into <prefix>/bin and writes both launchers.
  * Returns the launcher paths.
  */
-async function installBootstrap(prefix) {
+async function installBootstrap(prefix, ideLauncherSource) {
     const binDirectory = join(prefix, 'bin');
     await mkdir(binDirectory, { recursive: true });
     for (const file of bootstrapFiles) {
         await copyFile(join(releaseRoot, 'bin', file), join(binDirectory, file));
     }
     const arkcode = await writeCommandWrapper({ directory: binDirectory, name: 'arkcode', target: join(binDirectory, 'arkcode.mjs') });
-    const ide = await writeCommandWrapper({ directory: binDirectory, name: 'arkcode-ide', target: join(binDirectory, 'arkcode-ide.mjs') });
+    let ide = join(binDirectory, WINDOWS_IDE_LAUNCHER);
+    if (ideLauncherSource) {
+        await copyWindowsIdeLauncher(ideLauncherSource, ide);
+    } else if (process.platform !== 'win32' || !lstatSync(ide, { throwIfNoEntry: false })?.isFile()) {
+        // A service-only archive keeps an installed Windows launcher when available.
+        ide = await writeCommandWrapper({ directory: binDirectory, name: 'arkcode-ide', target: join(binDirectory, 'arkcode-ide.mjs') });
+    }
     return { binDirectory, arkcode, ide };
 }
 
@@ -539,6 +548,10 @@ async function writeRegistry(prefix, updates) {
 async function installShims(binDirectory, { arkcode, ide }, force) {
     const results = [];
     for (const [name, wrapperPath] of [['arkcode', arkcode], ['arkcode-ide', ide]]) {
+        if (process.platform === 'win32' && relative(dirname(wrapperPath), binDirectory) === '') {
+            results.push({ path: wrapperPath, action: 'unchanged' });
+            continue;
+        }
         const result = await createCommandShim({
             directory: binDirectory,
             name,
@@ -920,7 +933,7 @@ async function createWindowsShortcut({ prefix, env = process.env, homeDirectory 
     const appData = typeof env.APPDATA === 'string' && env.APPDATA.trim() ? env.APPDATA.trim() : join(homeDirectory, 'AppData', 'Roaming');
     const programs = join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
     const shortcut = join(programs, 'Ark Code.lnk');
-    const target = join(prefix, 'bin', 'arkcode-ide.cmd');
+    const target = join(prefix, 'bin', WINDOWS_IDE_LAUNCHER);
     await mkdir(programs, { recursive: true });
     const script = [
         "$ErrorActionPreference = 'Stop'",
@@ -929,6 +942,7 @@ async function createWindowsShortcut({ prefix, env = process.env, homeDirectory 
         `$shortcut.TargetPath = ${windowsLiteral(target)}`,
         "$shortcut.Arguments = 'launch'",
         `$shortcut.WorkingDirectory = ${windowsLiteral(prefix)}`,
+        `$shortcut.IconLocation = ${windowsLiteral(`${target},0`)}`,
         '$shortcut.Save()'
     ].join('\n');
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
@@ -979,6 +993,11 @@ async function install(options) {
     const home = arkcodeHome();
     const manifests = await readAndCheckManifests();
     const ideManifest = manifests.ide ?? null;
+    const ideSourceRoot = manifests.kind === 'ide' ? releaseRoot : join(releaseRoot, 'ide');
+    const ideLauncherSource = ideManifest && process.platform === 'win32' ? join(ideSourceRoot, 'bin', WINDOWS_IDE_LAUNCHER) : null;
+    if (ideLauncherSource && !lstatSync(ideLauncherSource, { throwIfNoEntry: false })?.isFile()) {
+        fail(`The Windows IDE release requires a regular file at ${ideLauncherSource}.`);
+    }
     const systemEntryPlatform = process.platform === 'darwin' || process.platform === 'win32';
     const createSystemEntry = options.systemEntry && systemEntryPlatform && ideManifest !== null;
     if (createSystemEntry && process.platform === 'darwin') {
@@ -994,9 +1013,9 @@ async function install(options) {
             const serviceRelease = await stageServiceRelease(prefix, manifests.service, scratchRoot);
             const webRelease = await stageWebRelease(prefix, manifests.web, scratchRoot);
             const ideRelease = manifests.ide
-                ? await stageIdeRelease(prefix, manifests.ide, scratchRoot, join(releaseRoot, 'ide'))
+                ? await stageIdeRelease(prefix, manifests.ide, scratchRoot, ideSourceRoot)
                 : null;
-            const bootstrap = await installBootstrap(prefix);
+            const bootstrap = await installBootstrap(prefix, ideLauncherSource);
             const shims = binDirectory === null ? [] : await installShims(binDirectory, bootstrap, options.force);
             const launcher = ideRelease && createSystemEntry
                 ? await installIdeSystemEntry({
@@ -1039,8 +1058,8 @@ async function install(options) {
             });
             return;
         }
-        const ideRelease = await stageIdeRelease(prefix, manifests.ide, scratchRoot, releaseRoot);
-        const bootstrap = await installBootstrap(prefix);
+        const ideRelease = await stageIdeRelease(prefix, manifests.ide, scratchRoot, ideSourceRoot);
+        const bootstrap = await installBootstrap(prefix, ideLauncherSource);
         const shims = binDirectory === null ? [] : await installShims(binDirectory, bootstrap, options.force);
         const launcher = createSystemEntry
             ? await installIdeSystemEntry({

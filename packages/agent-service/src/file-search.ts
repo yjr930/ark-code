@@ -119,6 +119,12 @@ export class FileSearchIndex {
     this.lists.delete(root);
   }
 
+  async closeWorkspace(root: string): Promise<void> {
+    // A pending build can still hold the working directory and repopulate the cache.
+    await this.builds.get(root)?.catch(() => undefined);
+    this.invalidate(root);
+  }
+
   /**
    * Builds the index of `root` in the background. Callers do not wait, and a failure keeps the
    * previous index in place.

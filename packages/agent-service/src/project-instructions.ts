@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from "node:path";
 import { loadProjectContextFiles } from "@earendil-works/pi-coding-agent";
 import { loadGlobalPreferences, piArkAgentDir, type WorkspaceDefinition } from "./config.js";
 import { PROJECT_INSTRUCTIONS_TYPE, type InstructionFileSummary } from "./project-instructions-message.js";
@@ -42,7 +43,11 @@ function summarize(files: Array<{ path: string; content: string }>): Instruction
 }
 
 export function projectInstructionsContent(workspace: WorkspaceDefinition, settings: ProjectInstructionsSettings): { content: string; files: InstructionFileSummary[] } {
-  const files = scanInstructionFiles(workspace.path);
+  const files = scanInstructionFiles(workspace.path).map((file) => {
+    const path = relative(workspace.path, file.path);
+    if (isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)) return file;
+    return { ...file, path: path.split(sep).join("/") };
+  });
   return { content: renderProjectInstructions(files, settings.append), files: summarize(files) };
 }
 

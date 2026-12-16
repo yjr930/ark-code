@@ -68,7 +68,9 @@ const app = Fastify({
 let logRotation: LogRotationHandle | undefined;
 const auth = new AuthService(config.auth.username, config.auth.passwordHash, join(arkHome, "auth-sessions.json"));
 await auth.initialize();
-const workspaces = new WorkspaceService(config.workspaces);
+const workspaces = new WorkspaceService(config.workspaces, config.workspaceKeys);
+const saveWorkspaces = () => saveWorkspaceDefinitions(workspaces.list(), workspaces.registrationKeys());
+if (await workspaces.initializeIdentities((message) => app.log.warn(message))) await saveWorkspaces();
 const terminals = new TerminalService(workspaces, (message) => app.log.warn(message));
 app.addHook("onClose", async () => {
     logRotation?.stop();
@@ -83,15 +85,21 @@ function updateWorkspaces<T>(action: () => Promise<T>): Promise<T> {
   workspaceUpdate = task.then(() => undefined, () => undefined);
   return task;
 }
-const saveWorkspaces = () => saveWorkspaceDefinitions(workspaces.list());
 const closingWorkspaces = new Set<string>();
+const pendingMemoryStoreCalls = new Map<string, number>();
 function ensureMemoryStore(workspace: WorkspaceDefinition): Promise<string> {
   // Close waits for Agent tools, so those tools cannot queue behind their own Workspace close.
-  if (closingWorkspaces.has(workspace.id)) return Promise.reject(Object.assign(new Error("Workspace is closing"), { statusCode: 409 }));
+  const { id } = workspace;
+  if (closingWorkspaces.has(id)) return Promise.reject(Object.assign(new Error("Workspace is closing"), { statusCode: 409 }));
+  pendingMemoryStoreCalls.set(id, (pendingMemoryStoreCalls.get(id) ?? 0) + 1);
   return updateWorkspaces(async () => {
     const current = workspaces.currentRegistration(workspace);
     if (!current) throw Object.assign(new Error("Workspace is no longer registered"), { statusCode: 404 });
     return workspaces.ensureMemoryStore(current.id, saveWorkspaces);
+  }).finally(() => {
+    const remaining = pendingMemoryStoreCalls.get(id)! - 1;
+    if (remaining === 0) pendingMemoryStoreCalls.delete(id);
+    else pendingMemoryStoreCalls.set(id, remaining);
   });
 }
 
@@ -110,6 +118,18 @@ const fileSearch = new FileSearchIndex();
 // composer answers from a ready index instead of waiting for a build.
 for (const workspace of config.workspaces) fileSearch.warm(workspace.path);
 await mcp.ensureConfig();
+
+async function releaseWorkspace(workspace: WorkspaceDefinition): Promise<void> {
+  // Keep re-registration queued until every resource has finished closing, even on failure.
+  const releases = await Promise.allSettled([
+    terminals.closeWorkspace(workspace.id),
+    agents.closeWorkspace(workspace),
+    fileSearch.closeWorkspace(workspace.path),
+    mcp.closeWorkspace(workspace.id),
+  ]);
+  const failure = releases.find((result) => result.status === "rejected");
+  if (failure?.status === "rejected") throw failure.reason;
+}
 
 function workspaceFromQuery(workspaceId?: string) {
   if (!workspaceId) throw Object.assign(new Error("A workspace id is required"), { statusCode: 400 });
@@ -145,10 +165,17 @@ function broadcast(event: string, data: unknown): void {
 
 app.addHook("onRequest", async (request, reply) => {
   if (request.url.startsWith("/api/")) componentService.recordClient(request.headers);
-  const protectedPath = request.url.startsWith("/api/") || request.url.startsWith("/ws/");
+  const route = request.routeOptions.url;
+  const protectedPath = request.url.startsWith("/api/") || request.url.startsWith("/ws/") || route?.startsWith("/api/") || route?.startsWith("/ws/");
   const publicPath = request.url === "/api/health" || request.url === "/api/auth/login";
   if (!protectedPath || publicPath) return;
-  if (request.url.startsWith("/api/components") && componentService.managementAuthorized(request)) return;
+  const componentManagement = componentService.installed && (route === "/api/components" || route?.startsWith("/api/components/"));
+  // Keep query options such as deleteMemory exclusive to cookie-authenticated requests.
+  const workspaceManagement = !/[?#;]/.test(request.url) && (
+    (request.method === "GET" && route === "/api/workspaces") ||
+    (request.method === "DELETE" && route === "/api/workspaces/:workspaceId")
+  );
+  if ((componentManagement || workspaceManagement) && componentService.managementAuthorized(request)) return;
   if (!auth.authenticated(request, reply)) await reply.code(401).send({ error: "Authentication required" });
 });
 
@@ -185,12 +212,22 @@ app.get("/api/auth/session", async () => ({ authenticated: true, username: confi
 app.get("/api/workspaces", async () => ({ workspaces: workspaces.list() }));
 app.get<{ Querystring: { path: string } }>("/api/directories", async (request) => workspaces.suggestDirectories(request.query.path || ""));
 app.post<{ Body: { name?: string; path: string } }>("/api/workspaces", (request, reply) => updateWorkspaces(async () => {
-  const workspace = await workspaces.add(request.body || { path: "" });
+  const previous = workspaces.list();
+  const workspace = await workspaces.add(request.body || { path: "" }, async (existing) => {
+    if (closingWorkspaces.has(existing.id)) throw Object.assign(new Error("Workspace is already closing"), { statusCode: 409 });
+    // An Agent tool may have queued behind this POST while add was checking workspace paths.
+    if (pendingMemoryStoreCalls.has(existing.id)) {
+      throw Object.assign(new Error("Workspace memory operations are pending. Retry relocation when they finish."), { statusCode: 409 });
+    }
+    closingWorkspaces.add(existing.id);
+    try { await releaseWorkspace(existing); }
+    finally { closingWorkspaces.delete(existing.id); }
+  });
   try {
     await ensureWorkspaceState(workspace);
-    await saveWorkspaceDefinitions(workspaces.list());
+    await saveWorkspaces();
   } catch (error) {
-    workspaces.remove(workspace.id);
+    workspaces.replaceOrder(previous);
     throw error;
   }
   fileSearch.warm(workspace.path);
@@ -199,7 +236,7 @@ app.post<{ Body: { name?: string; path: string } }>("/api/workspaces", (request,
 app.patch<{ Params: { workspaceId: string }; Body: { name: string } }>("/api/workspaces/:workspaceId", (request) => updateWorkspaces(async () => {
   const previous = workspaces.get(request.params.workspaceId);
   const workspace = workspaces.rename(request.params.workspaceId, request.body?.name);
-  try { await saveWorkspaceDefinitions(workspaces.list()); }
+  try { await saveWorkspaces(); }
   catch (error) { workspaces.rename(previous.id, previous.name); throw error; }
   return workspace;
 }));
@@ -208,7 +245,7 @@ app.post<{ Params: { workspaceId: string }; Body: { direction?: unknown } }>("/a
   if (direction !== "up" && direction !== "down") throw Object.assign(new Error("Direction must be up or down"), { statusCode: 400 });
   const previous = workspaces.list();
   workspaces.move(request.params.workspaceId, direction);
-  try { await saveWorkspaceDefinitions(workspaces.list()); }
+  try { await saveWorkspaces(); }
   catch (error) { workspaces.replaceOrder(previous); throw error; }
   return { workspaces: workspaces.list() };
 }));
@@ -227,8 +264,7 @@ app.delete<{ Params: { workspaceId: string }; Querystring: { deleteMemory?: stri
       await saveWorkspaces().catch((restoreError) => app.log.error(restoreError));
       throw error;
     }
-    terminals.closeWorkspace(workspace.id);
-    await agents.closeWorkspace(workspace);
+    await releaseWorkspace(workspace);
     return reply.code(204).send();
   }).finally(() => closingWorkspaces.delete(workspaceId));
 });

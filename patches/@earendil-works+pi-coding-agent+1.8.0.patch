@@ -1,3 +1,148 @@
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
+index af9485d..c9d0399 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
+@@ -2,7 +2,7 @@ import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
+ import { randomUUID } from "crypto";
+ import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
+ import { readdir, stat } from "fs/promises";
+-import { basename, dirname, join } from "path";
++import { basename, dirname, join, win32 } from "path";
+ import { createInterface } from "readline";
+ import { StringDecoder } from "string_decoder";
+ import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
+@@ -443,6 +443,24 @@ function getSessionHeaderCwd(header) {
+     const cwd = header.cwd;
+     return typeof cwd === "string" ? cwd : undefined;
+ }
++// Ark Code workspaces own their session files even after the workspace moves.
++function isArkSessionDir(dir, cwd) {
++    return pathsEqual(dir, join(cwd, ".arkcode", "agents", "sessions"));
++}
++function serializeSessionEntry(entry, filePath, cwd) {
++    if (entry.type !== "session" || !isArkSessionDir(dirname(filePath), cwd))
++        return JSON.stringify(entry);
++    const { cwd: _cwd, parentSession, ...header } = entry;
++    if (typeof parentSession === "string")
++        header.parentSession = win32.basename(parentSession); // Accept both Windows and POSIX paths.
++    return JSON.stringify(header);
++}
++function regularFileNames(entries) {
++    return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
++}
++function readSessionNamesSync(dir, ark) {
++    return ark ? regularFileNames(readdirSync(dir, { withFileTypes: true })) : readdirSync(dir);
++}
+ function sessionCwdMatches(cwd, resolvedCwd) {
+     return cwd !== undefined && cwd !== "" && pathsEqual(resolvePath(cwd), resolvedCwd);
+ }
+@@ -450,15 +468,16 @@ function sessionCwdMatches(cwd, resolvedCwd) {
+ export function findMostRecentSession(sessionDir, cwd) {
+     const resolvedSessionDir = normalizePath(sessionDir);
+     const resolvedCwd = cwd ? resolvePath(cwd) : undefined;
++    const ark = resolvedCwd && isArkSessionDir(resolvedSessionDir, resolvedCwd);
+     try {
+-        const files = readdirSync(resolvedSessionDir)
++        const files = readSessionNamesSync(resolvedSessionDir, ark)
+             .filter((file) => file.endsWith(".jsonl"))
+             .map((file) => join(resolvedSessionDir, file))
+             .map((path) => ({ path, mtime: statSync(path).mtimeMs }))
+             .sort((a, b) => b.mtime - a.mtime);
+         for (const { path } of files) {
+             const header = readSessionHeaderForDiscovery(path);
+-            if (header && (!resolvedCwd || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd)))
++            if (header && (!resolvedCwd || ark || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd)))
+                 return path;
+         }
+         return null;
+@@ -605,12 +624,12 @@ function buildSessionInfosWithConcurrency(files, onLoaded, signal) {
+         return info;
+     }, signal);
+ }
+-async function listSessionsFromDir(dir, onProgress, signal) {
++async function listSessionsFromDir(dir, onProgress, signal, arkCwd) {
+     signal?.throwIfAborted();
+     if (!existsSync(dir))
+         return [];
+     try {
+-        const dirEntries = await readdir(dir);
++        const dirEntries = arkCwd ? regularFileNames(await readdir(dir, { withFileTypes: true })) : await readdir(dir);
+         const files = dirEntries
+             .filter((file) => file.endsWith(".jsonl"))
+             .sort((a, b) => b.localeCompare(a))
+@@ -620,6 +639,8 @@ async function listSessionsFromDir(dir, onProgress, signal) {
+         let loaded = 0;
+         const results = await buildSessionInfosWithConcurrency(files, (info) => {
+             loaded++;
++            if (info && arkCwd)
++                info.cwd = arkCwd;
+             if (info)
+                 partialSessions.push(info);
+             const publishPartial = loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === files.length;
+@@ -741,6 +762,8 @@ export class SessionManager {
+         if (header) {
+             this.fileEntries = entries;
+             this.sessionId = header.id;
++            if (this.sessionFile && isArkSessionDir(dirname(this.sessionFile), this.cwd))
++                header.cwd = this.cwd;
+             if (migrateToCurrentVersion(this.fileEntries)) {
+                 this._rewriteFile();
+             }
+@@ -780,7 +803,7 @@ export class SessionManager {
+         const fd = openSync(this.sessionFile, "w");
+         try {
+             for (const entry of this.fileEntries) {
+-                writeFileSync(fd, `${JSON.stringify(entry)}\n`);
++                writeFileSync(fd, `${serializeSessionEntry(entry, this.sessionFile, this.cwd)}\n`);
+             }
+         }
+         finally {
+@@ -830,7 +853,7 @@ export class SessionManager {
+             const fd = openSync(this.sessionFile, "wx");
+             try {
+                 for (const e of this.fileEntries) {
+-                    writeFileSync(fd, `${JSON.stringify(e)}\n`);
++                    writeFileSync(fd, `${serializeSessionEntry(e, this.sessionFile, this.cwd)}\n`);
+                 }
+             }
+             finally {
+@@ -1446,7 +1469,7 @@ export class SessionManager {
+         // is slow where open/close is expensive (e.g. filesystem security monitors).
+         const fd = openSync(newSessionFile, "wx");
+         try {
+-            writeFileSync(fd, `${JSON.stringify(newHeader)}\n`);
++            writeFileSync(fd, `${serializeSessionEntry(newHeader, newSessionFile, resolvedTargetCwd)}\n`);
+             for (const entry of sourceEntries) {
+                 if (entry.type !== "session") {
+                     writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+@@ -1468,15 +1491,16 @@ export class SessionManager {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+         const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
++        const ark = isArkSessionDir(dir, resolvedCwd);
+         try {
+-            for (const file of readdirSync(dir)) {
++            for (const file of readSessionNamesSync(dir, ark)) {
+                 if (!file.endsWith(".jsonl"))
+                     continue;
+                 const path = join(dir, file);
+                 const header = readSessionHeaderForDiscovery(path);
+                 if (header?.id !== id)
+                     continue;
+-                if (filterCwd && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))
++                if (filterCwd && !ark && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))
+                     continue;
+                 return path;
+             }
+@@ -1496,6 +1520,8 @@ export class SessionManager {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+         const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
++        if (isArkSessionDir(dir, resolvedCwd))
++            return sortSessionInfos(await listSessionsFromDir(dir, onProgress, signal, resolvedCwd));
+         const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+         const progress = onProgress
+             ? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js
 index d398498..b194977 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/find.js
@@ -23,11 +168,24 @@ index 7ef0a0d..0131cec 100644
                          });
                          const rl = createInterface({ input: child.stdout });
                          let stderr = "";
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
+index 2ee96fa..e1a0041 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
+@@ -73,6 +73,8 @@ export interface McpServerListing {
+  * codemode nor tool_search lists them. Undefined when there are no such servers.
+  */
+ export declare function renderServersSection(servers: readonly McpServerListing[]): string | undefined;
++/** Close all shared MCP connections after the workspace's sessions have shut down. */
++export declare function closeWorkspaceMcpConnections(cwd: string): Promise<void>;
+ export declare function createMcpExtension(options?: McpExtensionOptions): ExtensionFactory;
+ declare const _default: ExtensionFactory;
+ export default _default;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-index 073dcb0..7c644b3 100644
+index 073dcb0..b80d5d2 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-@@ -183,6 +183,92 @@ function describeTransport(entry) {
+@@ -183,6 +183,106 @@ function describeTransport(entry) {
          return config.url;
      return [config.command, ...(config.args ?? [])].join(" ");
  }
@@ -89,6 +247,20 @@ index 073dcb0..7c644b3 100644
 +        sharedConnections.delete(entry.key);
 +    return entry.connection.close();
 +}
++/** Close all shared MCP connections after the workspace's sessions have shut down. */
++export async function closeWorkspaceMcpConnections(cwd) {
++    const closing = [];
++    for (const entry of sharedConnections.values()) {
++        if (entry.cwd !== cwd)
++            continue;
++        entry.listeners.clear();
++        closing.push(closeSharedConnectionEntry(entry));
++    }
++    const results = await Promise.allSettled(closing);
++    const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason);
++    if (errors.length > 0)
++        throw new AggregateError(errors, "Failed to close workspace MCP connections");
++}
 +function scheduleSharedConnectionIdleClose(entry) {
 +    clearSharedConnectionIdleTimer(entry);
 +    entry.idleTimer = setTimeout(() => {
@@ -120,7 +292,7 @@ index 073dcb0..7c644b3 100644
  const MCP_USAGE = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]";
  export function createMcpExtension(options = {}) {
      return (pi) => {
-@@ -450,11 +536,75 @@ export function createMcpExtension(options = {}) {
+@@ -450,11 +550,76 @@ export function createMcpExtension(options = {}) {
              await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
              ensureDiscoveryActive(ctx);
          };
@@ -190,6 +362,7 @@ index 073dcb0..7c644b3 100644
 +                return attachExisting(raced);
 +            const entry = {
 +                key,
++                cwd: sessionCwd,
 +                connection: undefined,
 +                listeners: new Map(),
 +                idleTimer: undefined,
@@ -197,7 +370,7 @@ index 073dcb0..7c644b3 100644
              const connection = new runtime.McpServerConnection({
                  entry: server.entry,
                  cwd: sessionCwd,
-@@ -463,17 +613,16 @@ export function createMcpExtension(options = {}) {
+@@ -463,17 +628,16 @@ export function createMcpExtension(options = {}) {
                  providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
                  log: getServerLog(runtime),
                  onTools: (connection) => {
@@ -220,7 +393,7 @@ index 073dcb0..7c644b3 100644
              emitChange();
              return connection;
          };
-@@ -626,8 +775,8 @@ export function createMcpExtension(options = {}) {
+@@ -626,8 +790,8 @@ export function createMcpExtension(options = {}) {
                  server.connection = undefined;
                  if (connection) {
                      // A reconnect may already have detached its old client while awaiting transport
@@ -231,7 +404,7 @@ index 073dcb0..7c644b3 100644
                  }
                  const closing = server.closing;
                  hideTools(server.entry.name);
-@@ -1090,14 +1239,14 @@ export function createMcpExtension(options = {}) {
+@@ -1090,14 +1254,14 @@ export function createMcpExtension(options = {}) {
              servers.push(...added);
              emitChange();
              ensureDiscoveryActive(ctx);
@@ -248,7 +421,7 @@ index 073dcb0..7c644b3 100644
                      return;
                  }
              }
-@@ -1111,10 +1260,10 @@ export function createMcpExtension(options = {}) {
+@@ -1111,10 +1275,10 @@ export function createMcpExtension(options = {}) {
          });
          pi.on("session_shutdown", async () => {
              session.abort();
@@ -261,3 +434,29 @@ index 073dcb0..7c644b3 100644
          });
          pi.registerCommand("mcp", {
              description: "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure",
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
+index 69cd52b..641d33d 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
+@@ -30,7 +30,7 @@ export { type ModelRoute, type ModelRouteReason, type ModelRouteRequest, VIRTUAL
+ export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extensions/codemode/index.ts";
+ export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
+ export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
+-export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
++export { closeWorkspaceMcpConnections, createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
+ export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
+ export { type MainOptions, main } from "./main.ts";
+ export { InteractiveMode, type InteractiveModeOptions, type JsonAgentSessionEvent, type ModelInfo, type PrintModeOptions, RpcClient, type RpcClientOptions, type RpcCommand, type RpcEventListener, type RpcExtensionUIRequest, type RpcExtensionUIResponse, type RpcResponse, type RpcSessionState, runPrintMode, runRpcMode, } from "./modes/index.ts";
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
+index 592c645..8cf7b06 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/index.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
+@@ -33,7 +33,7 @@ export { hasTrustRequiringProjectResources, ProjectTrustStore, } from "./core/tr
+ export { VIRTUAL_MODEL_STATE_ENTRY, } from "./core/virtual-models.js";
+ // Built-in extensions. The CLI loads them; SDK sessions add them to their extension factories.
+ export { createCodemodeExtension } from "./extensions/codemode/index.js";
+-export { createMcpExtension } from "./extensions/mcp/index.js";
++export { closeWorkspaceMcpConnections, createMcpExtension } from "./extensions/mcp/index.js";
+ export { createToolSearchExtension } from "./extensions/tool-search/index.js";
+ // Main entry point
+ export { main } from "./main.js";

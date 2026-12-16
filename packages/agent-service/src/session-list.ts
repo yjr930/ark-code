@@ -1,5 +1,5 @@
 import { createReadStream, type Stats } from "node:fs";
-import { readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -13,11 +13,13 @@ export interface SessionListInfo {
   firstMessage: string;
 }
 
+type SessionSummary = Omit<SessionListInfo, "cwd">;
+
 interface CachedFile {
   size: number;
   mtimeMs: number;
   parsedAt: number;
-  info: SessionListInfo | null;
+  info: SessionSummary | null;
 }
 
 interface DirectoryCache {
@@ -35,7 +37,6 @@ interface PersistedFile {
 
 interface PersistedSessionListInfo {
   id: string;
-  cwd: string;
   name?: string;
   created: number;
   modified: number;
@@ -69,16 +70,16 @@ interface ScanContext {
   expired: boolean;
   onTimeout: ((info: SessionListTimeoutInfo) => void) | undefined;
   /** Entries that this scan has verified so far; served when the deadline arrives without a last known list. */
-  partial: SessionListInfo[];
+  partial: SessionSummary[];
 }
 
 interface InflightScan {
-  promise: Promise<SessionListInfo[]>;
+  promise: Promise<SessionSummary[]>;
   context: ScanContext;
 }
 
 const CACHE_FILE_NAME = ".session-list-cache.json";
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const DEFAULT_FILE_REFRESH_INTERVAL_MS = 1000;
 const DEFAULT_SCAN_TIMEOUT_MS = 10000;
 const MAX_CONCURRENT_STATS = 10;
@@ -88,7 +89,7 @@ const NO_MESSAGES = "(no messages)";
 
 const caches = new Map<string, DirectoryCache>();
 const inflight = new Map<string, InflightScan>();
-const lastKnown = new Map<string, SessionListInfo[]>();
+const lastKnown = new Map<string, SessionSummary[]>();
 const cacheWrites = new Map<string, Promise<void>>();
 let parsedFiles = 0;
 let statCalls = 0;
@@ -125,7 +126,7 @@ export async function readSessionList(workspacePath: string, sessionDir: string,
   let scan = inflight.get(directory);
   if (!scan) {
     const context: ScanContext = { directory, startedAt: now(), deadline: now() + timeoutMs, timeoutMs, now, expired: false, onTimeout: options.onTimeout, partial: [] };
-    const promise = scanDirectory(workspacePath, directory, options, context)
+    const promise = scanDirectory(directory, options, context)
       .then((sessions) => {
         const known = lastKnown.get(directory);
         if (!context.expired) lastKnown.set(directory, sessions);
@@ -140,13 +141,14 @@ export async function readSessionList(workspacePath: string, sessionDir: string,
   }
   const pending: InflightScan = scan;
   const sessions = await raceDeadline(pending, Math.max(0, pending.context.deadline - pending.context.now()));
-  if (pending.context.expired) return [...(lastKnown.get(directory) ?? sessions)];
-  return [...sessions];
+  const summaries = pending.context.expired ? lastKnown.get(directory) ?? sessions : sessions;
+  // Shared scans and cached summaries belong to the directory; each caller supplies its own workspace path.
+  return summaries.map((summary) => ({ ...summary, cwd: workspacePath }));
 }
 
 /** Resolves with the scan result, or with the best list available when the deadline comes first. */
-function raceDeadline(scan: InflightScan, remainingMs: number): Promise<SessionListInfo[]> {
-  return new Promise<SessionListInfo[]>((resolve, reject) => {
+function raceDeadline(scan: InflightScan, remainingMs: number): Promise<SessionSummary[]> {
+  return new Promise<SessionSummary[]>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
@@ -172,7 +174,7 @@ function raceDeadline(scan: InflightScan, remainingMs: number): Promise<SessionL
   });
 }
 
-function sortedSnapshot(sessions: SessionListInfo[]): SessionListInfo[] {
+function sortedSnapshot(sessions: SessionSummary[]): SessionSummary[] {
   return sessions.slice().sort((left, right) => right.modified.getTime() - left.modified.getTime());
 }
 
@@ -195,7 +197,7 @@ function deadlineReached(context: ScanContext): boolean {
   return context.expired || context.now() >= context.deadline;
 }
 
-async function scanDirectory(workspacePath: string, directory: string, options: SessionListOptions, context: ScanContext): Promise<SessionListInfo[]> {
+async function scanDirectory(directory: string, options: SessionListOptions, context: ScanContext): Promise<SessionSummary[]> {
   const now = context.now;
   const refreshInterval = options.fileRefreshIntervalMs ?? DEFAULT_FILE_REFRESH_INTERVAL_MS;
   const paths = await listSessionFiles(directory);
@@ -217,23 +219,23 @@ async function scanDirectory(workspacePath: string, directory: string, options: 
     if (deadlineReached(context)) return { path, stats: undefined, skipped: true };
     statCalls++;
     try {
-      return { path, stats: await stat(path), skipped: false };
+      return { path, stats: await lstat(path), skipped: false };
     } catch {
       return { path, stats: undefined, skipped: false };
     }
   });
-  const sessions: SessionListInfo[] = [];
-  const collected = new Set<SessionListInfo>();
+  const sessions: SessionSummary[] = [];
+  const collected = new Set<SessionSummary>();
   context.partial = sessions;
-  const collect = (info: SessionListInfo | null | undefined) => {
-    if (!info || collected.has(info) || !cwdMatches(info.cwd, workspacePath)) return;
+  const collect = (info: SessionSummary | null | undefined) => {
+    if (!info || collected.has(info)) return;
     collected.add(info);
     sessions.push(info);
   };
   const pending: Array<{ path: string; stats: Stats }> = [];
   for (const { path, stats: fileStats, skipped } of stats) {
     if (skipped) continue;
-    if (!fileStats) {
+    if (!fileStats?.isFile()) {
       if (cache.files.delete(path)) cache.dirty = true;
       continue;
     }
@@ -308,11 +310,11 @@ function parsePersistedFile(value: unknown): CachedFile | null {
 }
 
 /** Returns undefined for an invalid summary, null for a file that yielded no summary. */
-function parsePersistedInfo(value: unknown): SessionListInfo | null | undefined {
+function parsePersistedInfo(value: unknown): SessionSummary | null | undefined {
   if (value === null) return null;
   if (!value || typeof value !== "object") return undefined;
   const record = value as Record<string, unknown>;
-  if (typeof record.id !== "string" || typeof record.cwd !== "string" || typeof record.firstMessage !== "string") return undefined;
+  if (typeof record.id !== "string" || !record.id.trim() || typeof record.firstMessage !== "string") return undefined;
   if (!Number.isInteger(record.messageCount) || (record.messageCount as number) < 0) return undefined;
   if (!isFiniteNumber(record.created) || !isFiniteNumber(record.modified)) return undefined;
   if (record.name !== undefined && typeof record.name !== "string") return undefined;
@@ -321,7 +323,6 @@ function parsePersistedInfo(value: unknown): SessionListInfo | null | undefined 
   if (Number.isNaN(created.getTime()) || Number.isNaN(modified.getTime())) return undefined;
   return {
     id: record.id,
-    cwd: record.cwd,
     ...(typeof record.name === "string" && record.name ? { name: record.name } : {}),
     created,
     modified,
@@ -344,7 +345,6 @@ function serializeDirectoryCache(directory: string, cache: DirectoryCache): stri
       info: entry.info
         ? {
             id: entry.info.id,
-            cwd: entry.info.cwd,
             ...(entry.info.name ? { name: entry.info.name } : {}),
             created: entry.info.created.getTime(),
             modified: entry.info.modified.getTime(),
@@ -430,9 +430,9 @@ function parseLine(line: string): Record<string, unknown> | null {
   }
 }
 
-async function parseSessionFile(path: string, fileStats: Stats): Promise<SessionListInfo | null> {
+async function parseSessionFile(path: string, fileStats: Stats): Promise<SessionSummary | null> {
   try {
-    let header: Record<string, unknown> | undefined;
+    let header: { id: string; timestamp: unknown } | undefined;
     let name: string | undefined;
     let messageCount = 0;
     let firstMessage = "";
@@ -444,8 +444,8 @@ async function parseSessionFile(path: string, fileStats: Stats): Promise<Session
         const entry = parseLine(line);
         if (!entry) continue;
         if (!header) {
-          if (entry.type !== "session") return null;
-          header = entry;
+          if (entry.type !== "session" || typeof entry.id !== "string" || !entry.id.trim()) return null;
+          header = { id: entry.id, timestamp: entry.timestamp };
           continue;
         }
         if (entry.type === "session_info") {
@@ -478,8 +478,7 @@ async function parseSessionFile(path: string, fileStats: Stats): Promise<Session
         ? new Date(headerTime)
         : fileStats.mtime;
     return {
-      id: typeof header.id === "string" ? header.id : "",
-      cwd: typeof header.cwd === "string" ? header.cwd : "",
+      id: header.id,
       name,
       created,
       modified,
@@ -511,14 +510,4 @@ function extractTextContent(message: Record<string, unknown>): string {
     .filter((block) => block !== null && typeof block === "object" && (block as Record<string, unknown>).type === "text")
     .map((block) => (block as Record<string, unknown>).text)
     .join(" ");
-}
-
-function cwdMatches(cwd: string, workspacePath: string): boolean {
-  if (!cwd) return false;
-  return comparisonKey(cwd) === comparisonKey(workspacePath);
-}
-
-function comparisonKey(path: string): string {
-  const resolved = resolve(path);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }

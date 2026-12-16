@@ -1,6 +1,7 @@
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { WorkspaceDefinition } from "./config.js";
+import { ensureWorkspaceAgentDirectory, type WorkspaceDefinition } from "./config.js";
+import { internalMessageLink, internalSessionLink, parsePiArkLink, pinnedPiArkLink } from "./internal-links.js";
 import { isSubagentActive, type SubagentRun, type SubagentSessionState } from "./subagent-types.js";
 
 /** How many serialized run documents the store keeps in memory to skip unchanged writes. */
@@ -15,6 +16,34 @@ const SERIALIZED_LIMIT = 64;
  */
 function comparableContent(run: SubagentRun): string {
   return JSON.stringify({ ...run, revision: 0, tasks: run.tasks.map((task) => ({ ...task, updatedAt: undefined })) }, null, 2);
+}
+
+/** A workspace moved before it had a persistent identity can have a new registration id. */
+function rebindRunLinks(run: SubagentRun, workspaceId: string): void {
+  function movedLink(value: unknown, sessionId: string) {
+    const target = typeof value === "string" ? parsePiArkLink(value) : undefined;
+    if (!target?.sessionId || target.sessionId !== sessionId || target.workspaceId === workspaceId) return;
+    const link = target.messageId
+      ? internalMessageLink(workspaceId, sessionId, target.messageId)
+      : internalSessionLink(workspaceId, sessionId);
+    return { oldWorkspaceId: target.workspaceId, link: pinnedPiArkLink(link, target.leafEntryId) };
+  }
+
+  const parent = movedLink(run.parentLink, run.parentSessionId);
+  if (parent) run.parentLink = parent.link;
+  for (const task of run.tasks) {
+    const session = movedLink(task.sessionLink, task.sessionId);
+    if (session) task.sessionLink = session.link;
+    const result = movedLink(task.resultLink, task.sessionId);
+    if (result) task.resultLink = result.link;
+
+    // References can point outside this workspace, even to a session with the same id.
+    if (!parent || !Array.isArray(task.references)) continue;
+    for (const reference of task.references) {
+      const source = movedLink(reference?.link, run.parentSessionId);
+      if (source?.oldWorkspaceId === parent.oldWorkspaceId) reference.link = source.link;
+    }
+  }
 }
 
 export class SubagentStore {
@@ -41,8 +70,7 @@ export class SubagentStore {
   private async loadWorkspace(workspace: WorkspaceDefinition): Promise<Map<string, SubagentRun>> {
     // A retried load reads the records again, so the remembered content of this workspace is stale.
     this.forgetWorkspace(workspace.path);
-    const directory = join(workspace.path, ".arkcode", "agents", "subagent-runs");
-    await mkdir(directory, { recursive: true });
+    const directory = await ensureWorkspaceAgentDirectory(workspace, "subagent-runs");
     const records = new Map<string, SubagentRun>();
     this.records.set(workspace.path, records);
     for (const name of await readdir(directory)) {
@@ -51,6 +79,7 @@ export class SubagentStore {
       const content = await readFile(path, "utf8");
       const run = JSON.parse(content) as SubagentRun;
       if (run.version !== 1 || `${run.id}.json` !== name || !Array.isArray(run.tasks)) throw new Error(`Invalid subagent record: ${name}`);
+      rebindRunLinks(run, workspace.id);
       records.set(run.id, run);
       let changed = false;
       for (const task of run.tasks) if (isSubagentActive(task.state)) {
@@ -62,7 +91,7 @@ export class SubagentStore {
         changed = true;
       }
       if (changed) await this.save(workspace, run);
-      // The stored file is the serialization of the run, so an unchanged run is not written after a restart.
+      // Compare future saves against the rebound run so link migration alone never triggers a write.
       else this.rememberWritten(`${workspace.path}\u0000${run.id}`, comparableContent(run));
     }
     return records;
