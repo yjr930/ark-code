@@ -16,6 +16,8 @@ IDE 有三个应用，分别是 Editor、Agent 与 Terminal。应用通过 `pack
 
 `ApplicationShellWithAppBar` 替换了 Theia 的 `ApplicationShell`，负责在切换应用时保留工作区栏与导航状态。`NavigationHistoryService` 记录各应用的导航状态，Agent 与 Editor 都向该服务写入状态，`NavigationHistoryContribution` 提供前进与后退入口。
 
+Editor 的导航记录以主编辑区域的当前标签页为目标。文件标签页记录资源 URI 与文本编辑器的视图状态，视图状态包含光标、选区与滚动位置。图片预览与 Markdown 编辑器按资源 URI 记录，设置页等非文件控件按控件标识记录。切换标签页时追加一条记录。关闭当前标签页时把接管显示位置的标签页追加为一条记录，因此紧接着的后退会重新打开刚关闭的文件并恢复光标位置。关闭最后一个标签页时追加一条空编辑器记录。同一文件内的跨行光标移动按 1 秒窗口合并，同一行内的光标移动、输入引起的位移与滚动位置更新当前记录。布局初始化完成前跳过记录，初始化完成后把恢复的活动标签页写入当前记录。恢复记录时优先激活已存在的标签页，标签页已关闭时重新打开文件并应用视图状态，文件不存在时跳过该记录并提示一次。鼠标侧键与 Theia 的 Go Back 与 Go Forward 命令都调用这条统一历史。
+
 设计理由。Agent 与 Terminal 需要独占整个工作区，同时保留工作区切换能力，因此外壳采用应用切换条加常驻工作区栏的结构。应用切换保留会话与页面状态，状态存储位于 React 组件树之外，见 `packages/agents/src/electron-browser/agents-app-v2.tsx` 中的 `AgentsShellSession`。
 
 ## 标题栏、菜单与窗口
