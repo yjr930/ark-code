@@ -161,7 +161,7 @@ export class ArkAboutDialog extends AbstractDialog<void> {
     protected dialogDisposed = false;
     protected refreshing = false;
     protected pollTimer: ReturnType<typeof setInterval> | undefined;
-    protected renderedConfirmKey = '';
+    protected renderedConfirmKey: string | null = null;
 
     protected versionNode!: HTMLElement;
     protected releaseNode!: HTMLElement;

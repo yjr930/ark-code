@@ -6,12 +6,15 @@ export const SESSION_LIST_CACHE_LIMIT = 100;
 export const FILE_LINK_CACHE_LIMIT = 2048;
 
 export interface CachedSessionAttachment { id: string; file: File; preview?: string }
-export interface SessionUiState { draft: string; attachments: CachedSessionAttachment[]; disclosures: Record<string, boolean> }
+export interface QuestionDraft { selected: string[]; custom: string }
+export type QuestionDraftByIndex = Record<number, QuestionDraft>;
+export type QuestionDraftMap = Record<string, QuestionDraftByIndex>;
+export interface SessionUiState { draft: string; attachments: CachedSessionAttachment[]; disclosures: Record<string, boolean>; questionDrafts: QuestionDraftMap }
 export interface SessionCacheSummary { bytes: number; entries: number; persistent: boolean }
 
 interface PersistedSnapshot { key: string; usedAt: number; snapshot: AgentSnapshot }
 interface PersistedAttachment { id: string; file: Blob; previewable: boolean }
-interface PersistedUiState { key: string; usedAt: number; draft: string; disclosures: Record<string, boolean>; attachments: PersistedAttachment[] }
+interface PersistedUiState { key: string; usedAt: number; draft: string; disclosures: Record<string, boolean>; questionDrafts?: QuestionDraftMap; attachments: PersistedAttachment[] }
 interface PersistedSessionList { key: string; usedAt: number; sessions: SessionInfo[] }
 export interface PersistedFileLinkRecord extends PersistedFileLink { key: string; usedAt: number }
 
@@ -228,7 +231,23 @@ function restoreUiState(record: PersistedUiState): SessionUiState {
     const preview = attachment.previewable && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
     attachments.push({ id: attachment.id, file, preview });
   }
-  return { draft: typeof record.draft === "string" ? record.draft : "", attachments, disclosures };
+  const questionDrafts: QuestionDraftMap = {};
+  if (record.questionDrafts && typeof record.questionDrafts === "object") {
+    for (const [toolCallId, group] of Object.entries(record.questionDrafts)) {
+      if (typeof toolCallId !== "string" || !group || typeof group !== "object") continue;
+      const drafts: QuestionDraftByIndex = {};
+      for (const [key, draft] of Object.entries(group)) {
+        if (!/^\d+$/.test(key) || !draft || typeof draft !== "object") continue;
+        const value = draft as Partial<QuestionDraft>;
+        drafts[Number(key)] = {
+          selected: Array.isArray(value.selected) ? value.selected.filter((item): item is string => typeof item === "string") : [],
+          custom: typeof value.custom === "string" ? value.custom : "",
+        };
+      }
+      questionDrafts[toolCallId] = drafts;
+    }
+  }
+  return { draft: typeof record.draft === "string" ? record.draft : "", attachments, disclosures, questionDrafts };
 }
 
 function persistedUiState(key: string, state: SessionUiState): PersistedUiState {
@@ -237,6 +256,7 @@ function persistedUiState(key: string, state: SessionUiState): PersistedUiState 
     usedAt: uiStateUsedAt.get(key) || nextUsedAt(),
     draft: state.draft,
     disclosures: state.disclosures,
+    questionDrafts: state.questionDrafts,
     attachments: state.attachments.map((attachment) => ({ id: attachment.id, file: attachment.file, previewable: Boolean(attachment.preview) })),
   };
 }
@@ -259,7 +279,7 @@ function measureSnapshot(key: string): number {
 function measureUiState(key: string): number {
   const state = uiStates.get(key);
   if (!state) return 0;
-  const metadata = { key, usedAt: uiStateUsedAt.get(key) || 0, draft: state.draft, disclosures: state.disclosures };
+  const metadata = { key, usedAt: uiStateUsedAt.get(key) || 0, draft: state.draft, disclosures: state.disclosures, questionDrafts: state.questionDrafts };
   return byteSize(metadata) + state.attachments.reduce((total, attachment) => total + (attachment.file?.size || 0), 0);
 }
 

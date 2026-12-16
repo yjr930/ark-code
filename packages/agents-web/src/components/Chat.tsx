@@ -7,7 +7,7 @@ import { buildConversationSegments, buildToolCallGroups, toolCallLabel, toolSequ
 import { conversationSticksToBottom } from "../conversation-scroll";
 import { formatMessageTime } from "../message-time";
 import { internalMessageLink, internalSessionLink, sessionPermalink } from "../permalinks";
-import { cacheSessionSnapshot, cacheSessionUiState, getCachedSessionSnapshot, getCachedSessionUiState, sessionCacheKey, type CachedSessionAttachment } from "../session-cache";
+import { cacheSessionSnapshot, cacheSessionUiState, getCachedSessionSnapshot, getCachedSessionUiState, sessionCacheKey, type CachedSessionAttachment, type QuestionDraftByIndex, type QuestionDraftMap } from "../session-cache";
 import { applyAssistantUpdate, mergeAgentSnapshot, type AssistantUpdate } from "../streaming";
 import type { AgentMessage, AgentSnapshot, ContentBlock, ModelPresetSettings, ModelSpeed, QueuedMessage, QueueState, QuestionAnswer, QuestionGroupState, SessionActivity, SessionInfo, SessionModelOption, SessionRuntimeStatus, SubagentRun, ToolApprovalRequest, Workspace } from "../types";
 import { Markdown } from "./Markdown";
@@ -32,6 +32,8 @@ const OpenMemoryContext = createContext<((proposalId: string) => void) | undefin
 interface QuestionUi {
   groups: Map<string, QuestionGroupState>;
   busyId?: string;
+  drafts: QuestionDraftMap;
+  onDraftChange: (toolCallId: string, drafts: QuestionDraftByIndex) => void;
   onAnswer: (toolCallId: string, answers: QuestionAnswer[]) => void;
   onDismiss: (toolCallId: string) => void;
 }
@@ -392,7 +394,7 @@ function ToolFeedItem({ call, callTimestamp, result, summaryMessage, messageId, 
   if (!isSummary && (call?.name === "question_background" || result?.toolName === "question_background")) return null;
   if (question) return <div className={`feed-tool-item question-tool-item ${target ? "permalink-target" : ""}`}>
     {resultMessageId && <span id={`message-${resultMessageId}`} data-message-id={resultMessageId} data-message-role="toolResult" data-entry-id={result?.entryId} className="message-inline-anchor" />}
-    <QuestionCard group={question} busy={questionUi?.busyId === question.toolCallId} onSubmit={(answers) => questionUi?.onAnswer(question.toolCallId, answers)} onDismiss={() => questionUi?.onDismiss(question.toolCallId)} />
+    <QuestionCard group={question} busy={questionUi?.busyId === question.toolCallId} drafts={questionUi?.drafts?.[question.toolCallId]} onDraftsChange={(next) => questionUi?.onDraftChange(question.toolCallId, next)} onSubmit={(answers) => questionUi?.onAnswer(question.toolCallId, answers)} onDismiss={() => questionUi?.onDismiss(question.toolCallId)} />
   </div>;
   return <div className="feed-tool-item">
     {renderResultAnchor && resultMessageId && <span id={`message-${resultMessageId}`} data-message-id={resultMessageId} data-message-role="toolResult" data-entry-id={result?.entryId} className="message-inline-anchor" />}
@@ -636,6 +638,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const [draft, setDraft] = useState(cachedUiState?.draft || "");
   const [attachments, setAttachments] = useState<PendingAttachment[]>(cachedUiState?.attachments || []);
   const [disclosures, setDisclosures] = useState<Record<string, boolean>>(cachedUiState?.disclosures || {});
+  const [questionDrafts, setQuestionDrafts] = useState<QuestionDraftMap>(cachedUiState?.questionDrafts || {});
   const [preparingAttachments, setPreparingAttachments] = useState(false);
   const [status, setStatus] = useState(cachedSnapshot ? "Refreshing conversation" : "Connecting session");
   const [commandNotice, setCommandNotice] = useState<CommandNotice | null>(null);
@@ -686,6 +689,13 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const scrolledPermalinkRef = useRef("");
   const sessionListedRef = useRef(sessions.some((item) => item.id === session.id));
   const changeDisclosure = useCallback<DisclosureChange>((key, open) => setDisclosures((current) => current[key] === open ? current : { ...current, [key]: open }), []);
+  const changeQuestionDraft = useCallback((toolCallId: string, next: QuestionDraftByIndex) => {
+    setQuestionDrafts((current) => {
+      const hasContent = Object.values(next).some((draft) => draft.selected.length > 0 || draft.custom.trim() !== "");
+      if (!hasContent) { if (!(toolCallId in current)) return current; const copy = { ...current }; delete copy[toolCallId]; return copy; }
+      return { ...current, [toolCallId]: next };
+    });
+  }, []);
 
   /** Marks the scroll events of a scripted scroll assignment as programmatic, so that they keep the follow flag untouched. */
   const markProgrammaticScroll = useCallback(() => {
@@ -728,7 +738,18 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
 
   useEffect(() => { void api.sessionModels(workspace.id).then((result) => setModels(result.models)).catch(() => setModels([])); }, [workspace.id]);
   useEffect(() => { if (snapshot) cacheSessionSnapshot(cacheKey, snapshot); }, [cacheKey, snapshot]);
-  useEffect(() => { cacheSessionUiState(cacheKey, { draft, attachments, disclosures }); }, [attachments, cacheKey, disclosures, draft]);
+  useEffect(() => { cacheSessionUiState(cacheKey, { draft, attachments, disclosures, questionDrafts }); }, [attachments, cacheKey, disclosures, draft, questionDrafts]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const active = new Set([...(snapshot.questions || []), ...(snapshot.backgroundQuestions || [])].filter((group) => group.status === "pending").map((group) => group.toolCallId));
+    setQuestionDrafts((current) => {
+      const keys = Object.keys(current);
+      if (!keys.some((key) => !active.has(key))) return current;
+      const next: QuestionDraftMap = {};
+      for (const key of keys) if (active.has(key)) next[key] = current[key];
+      return next;
+    });
+  }, [snapshot]);
   useLayoutEffect(() => {
     const textarea = composerTextareaRef.current;
     if (!textarea) return;
@@ -1078,9 +1099,11 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const questionUi = useMemo<QuestionUi>(() => ({
     groups: new Map((snapshot?.questions || []).map((group) => [group.toolCallId, group])),
     busyId: questionBusyId,
+    drafts: questionDrafts,
+    onDraftChange: changeQuestionDraft,
     onAnswer: (toolCallId, answers) => { if (!send({ type: "answer-question", toolCallId, answers })) setStatus("Connection is not ready"); else setQuestionBusyId(toolCallId); },
     onDismiss: (toolCallId) => { if (!send({ type: "dismiss-question", toolCallId })) setStatus("Connection is not ready"); else setQuestionBusyId(toolCallId); },
-  }), [snapshot?.questions, questionBusyId]);
+  }), [snapshot?.questions, questionBusyId, questionDrafts, changeQuestionDraft]);
   const pendingApprovals = snapshot?.approvals || [];
   const toolApprovalUi = useMemo<ToolApprovalUi>(() => {
     const approvals = snapshot?.approvals || [];
@@ -1445,7 +1468,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     </div>
     {!isLoading && snapshot?.subagents?.managed && !leafEntryId && <div className="subagent-managed-notice"><span>The parent is managing this task.</span><button type="button" className="stop-button" title="Stop" onClick={() => send({ type: "abort" })}><CircleStop size={18} /></button></div>}
     {!isLoading && !leafEntryId && !isSubagent && <form className="composer" onSubmit={(event) => void submit(event)} onWheel={forwardComposerWheel}>
-      {backgroundQuestions.length > 0 && <BackgroundQuestions groups={backgroundQuestions} busyId={questionBusyId} onAnswer={(toolCallId, answers) => questionUi.onAnswer(toolCallId, answers)} onDismiss={(toolCallId) => questionUi.onDismiss(toolCallId)} />}
+      {backgroundQuestions.length > 0 && <BackgroundQuestions groups={backgroundQuestions} busyId={questionBusyId} drafts={questionDrafts} onDraftChange={questionUi.onDraftChange} onAnswer={(toolCallId, answers) => questionUi.onAnswer(toolCallId, answers)} onDismiss={(toolCallId) => questionUi.onDismiss(toolCallId)} />}
       {pendingApprovals.length > 0 && <div className="tool-approval-notice" role="status"><ShieldAlert size={14} /><span>{pendingApprovals.length === 1 ? "A delete command is waiting for approval." : `${pendingApprovals.length} delete commands are waiting for approval.`}</span><button type="button" onClick={() => document.getElementById(`approval-${pendingApprovals[0].approvalId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>Show request</button></div>}
       {suggest && <ComposerSuggest kind={suggest.trigger.kind} query={suggest.trigger.query} items={suggest.items} selected={suggest.selected} loading={suggest.loading} truncated={suggest.truncated} onHover={(index) => setSuggest((current) => current ? { ...current, selected: index } : current)} onSelect={applySuggestItem} />}
       {snapshot?.rollback && <div className="rollback-restore"><span><Undo2 size={14} />Latest user message rolled back</span><button type="button" className="secondary-button" disabled={actionBusy} onClick={() => void restoreRollback()}><Undo2 size={13} />Restore message</button></div>}

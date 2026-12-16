@@ -7,7 +7,7 @@
 适用仓库：`app`（Eclipse Theia 1.74.0，electron target，自研包 `app/packages/agents`）
 
 标记约定：本文用 `现状` 标注当前代码的事实，用 `提案` 标注本次设计新增的行为；没有标注的条目属于通用规则或已确认的决策。
-源码工作区的路径以 `D:/workspace/arkcode` 为基准。文中的 `versions/` 指外部安装的 IDE 的目录。源码工作区的启动器使用 `release/`，目录与清理规则见 [项目管理规范](../standard/README.md#工作区目录与清理)。
+源码工作区的路径以 `D:/workspace/arkcode` 为基准。文中的 `versions/` 指外部安装的 IDE 的目录。源码工作区的启动器使用 `release/`，目录与清理规则见 [项目管理规范](../../standard/README.md#工作区目录与清理)。
 除 `现状` 明确标注的观察外，第 2 节到第 8 节描述的目标行为都属于本次设计的提案内容。
 
 ## 1. 目标与范围
@@ -438,7 +438,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 - `arkcode release` 只写本地产物与本地更新源，不创建 tag 与 GitHub Release。
 - `arkcode release` 一次只处理一个组件，只改动目标组件的版本字段与清单。
 - `arkcode release` 在 `<prefix>/components.json` 存在且列出目标组件时，自动把产物注入 `<prefix>/feed/<component>/<version>/` 并合并 `<prefix>/feed/index.json`，`--no-inject` 跳过这一步。
-- 在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 构建正式的 IDE 快照，再执行 `node bin/arkcode.mjs release ide --from release/stable/ide/<version> --feed <更新源>` 生成归档与 `SHA256SUMS`。正式发布的命令、发起人与产物见 [项目管理规范](../standard/README.md)。
+- 在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 构建正式的 IDE 快照，再执行 `node bin/arkcode.mjs release ide --from release/stable/ide/<version> --feed <更新源>` 生成归档与 `SHA256SUMS`。正式发布的命令、发起人与产物见 [项目管理规范](../../standard/README.md)。
 
 ### 6.2 tag 与资产命名
 
@@ -865,7 +865,7 @@ Windows 的默认安装目录为 `C:\Users\<user>\AppData\Local\ArkCode`，下�
 13. 维护界面：把维护页改为显示服务卡片、步骤表、重启区块与失败面板，接入组件接口与事件流，源码检出保持提示。
 14. 发布流程：新增 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both>` 与 `npm run release:prepare`、`npm run release:status`、`npm run release:publish`，新增按 tag 前缀触发的 GitHub workflow；阶段划分见 `docs/standard/README.md`。
 15. 规范与文档：在 `docs/standard/README.md` 中记录开发与发布流程，在本文补充组件版本规范、更新命令与最小测试范围等内容。
-16. 开发记录：按 [项目管理规范](../standard/README.md#工作区目录与清理) 在 `devlog/` 的 Markdown 记录中写明拆分基线、策略变更、验证结果与遗留事项。
+16. 开发记录：按 [项目管理规范](../../standard/README.md#工作区目录与清理) 在 `devlog/` 的 Markdown 记录中写明拆分基线、策略变更、验证结果与遗留事项。
 
 ## 10. 验收与最小测试
 

@@ -436,7 +436,7 @@ export default function App() {
       pendingNewSessionByWorkspace.current[workspace.id] = created.id;
       if (currentWorkspaceId.current !== workspace.id) return;
       selectionRevision.current += 1;
-      if (previousDraft?.trim()) cacheSessionUiState(sessionCacheKey(workspace.id, created.id), { draft: previousDraft, attachments: [], disclosures: {} });
+      if (previousDraft?.trim()) cacheSessionUiState(sessionCacheKey(workspace.id, created.id), { draft: previousDraft, attachments: [], disclosures: {}, questionDrafts: {} });
       setSessionId(created.id); setTargetMessageId(undefined); setLeafEntryId(undefined); setPage("agent"); setSidebar(false); window.history.replaceState(null, "", sessionLocation(workspace.id, created.id));
       refreshSessions();
     } catch (reason) { if (currentWorkspaceId.current === workspace.id) setError(reason instanceof Error ? reason.message : "Cannot create session"); }

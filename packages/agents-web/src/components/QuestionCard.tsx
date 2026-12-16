@@ -1,6 +1,6 @@
-import { useState } from "react";
 import { Check, MessageCircleQuestion, X } from "lucide-react";
 import type { QuestionAnswer, QuestionGroupState } from "../types";
+import type { QuestionDraft, QuestionDraftByIndex } from "../session-cache";
 
 const reasonLabels: Record<string, string> = {
   dismissed: "The user dismissed the question",
@@ -11,16 +11,10 @@ const reasonLabels: Record<string, string> = {
   rollback: "The conversation was rolled back",
 };
 
-interface Draft {
-  selected: string[];
-  custom: string;
-}
-
-export function QuestionCard({ group, busy, submitLabel = "Submit answers", dismissLabel = "Unanswered", onSubmit, onDismiss, onClose }: { group: QuestionGroupState; busy: boolean; submitLabel?: string; dismissLabel?: string; onSubmit: (answers: QuestionAnswer[]) => void; onDismiss: () => void; onClose?: () => void }) {
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
+export function QuestionCard({ group, busy, drafts, onDraftsChange, submitLabel = "Submit answers", dismissLabel = "Unanswered", onSubmit, onDismiss, onClose }: { group: QuestionGroupState; busy: boolean; drafts?: QuestionDraftByIndex; onDraftsChange: (drafts: QuestionDraftByIndex) => void; submitLabel?: string; dismissLabel?: string; onSubmit: (answers: QuestionAnswer[]) => void; onDismiss: () => void; onClose?: () => void }) {
   const pending = group.status === "pending";
-  const draftFor = (index: number): Draft => drafts[index] || { selected: [], custom: "" };
-  const update = (index: number, patch: Partial<Draft>) => setDrafts((current) => ({ ...current, [index]: { ...draftFor(index), ...patch } }));
+  const draftFor = (index: number): QuestionDraft => drafts?.[index] || { selected: [], custom: "" };
+  const update = (index: number, patch: Partial<QuestionDraft>) => onDraftsChange({ ...(drafts || {}), [index]: { ...draftFor(index), ...patch } });
   const toggle = (index: number, label: string, multiSelect: boolean) => {
     const draft = draftFor(index);
     if (multiSelect) update(index, { selected: draft.selected.includes(label) ? draft.selected.filter((item) => item !== label) : [...draft.selected, label] });

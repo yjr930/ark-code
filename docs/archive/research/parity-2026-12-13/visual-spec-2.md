@@ -1,6 +1,6 @@
 # Ark Code IDE Agent UI 视觉规格
 
-> **历史资料（2026-12-13）**：本文记录当时的项目情况。现行的开发与发布流程以[项目管理规范](../../standard/README.md)为准。
+> **历史资料（2026-12-13）**：本文记录当时的项目情况。现行的开发与发布流程以[项目管理规范](../../../standard/README.md)为准。
 
 来源范围：以下条目全部来自逐行读取的样式与组件文件，没有启动实例、没有构建、没有修改 `app/` 下的任何文件。
 读取的样式：`packages/agents/src/electron-browser/agents-shell.css`、`packages/agents/src/ui/style/agents.css`、`conversation-parity.css`、`composer-parity.css`、`settings-parity.css`、`pages-parity.css`、`terminal.css`、`packages/agents/src/ui/conversation/session-parity.css`。
