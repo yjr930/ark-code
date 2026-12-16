@@ -4,5 +4,7 @@
 
 ## 文档
 
-- [安装与运行](docs/guides/install.md)
+- [文档入口](docs/README.md)
+- [spec 总览](docs/spec/README.md)
 - [项目管理规范](docs/standard/README.md)
+- [安装与运行](docs/guides/install.md)

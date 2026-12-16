@@ -6,7 +6,9 @@
 
 本指南适用于 Ark Code IDE 与随服务一起发布的 Web UI。
 
-Ark Code 的颜色分两层：调色板负责 Agents 界面与 app 条，工作台主题负责编辑器与其余工作台部件。
+Ark Code 的颜色分两层：调色板负责颜色数据与 Agents 界面，工作台主题由调色板颜色生成，负责编辑器、侧栏、状态栏与其余工作台部件。
+
+IDE 支持自定义调色盘、主题映射偏好与 Theme Designer。Web UI 使用同一组调色板与五个固定主题，不提供主题映射偏好与 Theme Designer。
 
 ## 颜色分层
 
@@ -29,18 +31,19 @@ Ark Code 的颜色分两层：调色板负责 Agents 界面与 app 条，工作�
 - Agents app 的全部界面：会话区、会话列表、输入区、设置页与对话框。
 - app 条在 Agents app 激活时的底色。
 - Agents app 的强调色：按钮、选中行、焦点标记、运行卡片与工具卡片的描边。
+- IDE 工作台主题的颜色。`packages/ide-themes/src/browser/themes.ts` 从调色板颜色生成工作台颜色键与语法颜色，因此修改调色盘或自定义调色盘时，编辑器、侧栏、活动栏、状态栏与 Terminal 颜色一并改变。
 
 ### 工作台主题决定的范围
 
-- 编辑器的背景、前景与语法着色，由主题的 VS Code 颜色键决定。
-- 侧栏、活动栏、状态栏、菜单、文件树与其余 Theia 部件。
-- Terminal app 的界面与 ANSI 颜色，Terminal app 的 shell 读取 `--theia-*` 变量。
+- 工作台颜色键的映射方式与语法颜色的对比度修正。
+- Terminal app 的 shell 读取 `--theia-*` 变量。
 
-理由：Agents 界面需要的角色（运行卡片、工具卡片、用户气泡、强调色配对）在 VS Code 颜色键里没有对应项，因此由调色板提供。
+理由：Agents 界面需要的角色（运行卡片、工具卡片、用户气泡、强调色配对）在 VS Code 颜色键里没有对应项，因此由调色板提供这些角色，再由工作台主题把调色板颜色映射到 VS Code 颜色键，使 IDE 与 Web 显示同一套颜色。
 
 ### 选择结果的落点
 
-调色板 id 写入文档根元素的 `data-arkcode-palette` 属性，`packages/agents/src/ui/style/palette.generated.css` 依据该属性声明 `--arkcode-agents-*` 变量。
+普通主题解析得到调色板 id 后，调色板 id 写入文档根元素的 `data-arkcode-palette` 属性，`packages/agents/src/ui/style/palette.generated.css` 依据该属性声明 `--arkcode-agents-*` 变量。
+自定义调色盘主题由 `PaletteAttributeContribution` 复用基础调色板的变量，并在根元素写入内联变量。
 
 Web UI 依据文档根元素的 `data-theme` 属性声明同一组角色，变量名去掉前缀。
 
@@ -48,10 +51,11 @@ Web UI 依据文档根元素的 `data-theme` 属性声明同一组角色，变�
 
 主题到调色板的解析按以下顺序进行，命中的第一项生效：
 
-1. 主题 id 等于调色板 id 时，使用该调色板。Ark Code 自带的主题属于这一种。
-2. 偏好 `arkcode.theme.palettes` 中存在以主题 id 为键的条目时，使用该条目的调色板 id。
-3. 同一偏好中存在以主题 label 为键的条目时，使用该条目的调色板 id。
-4. 以上都没有命中时，按主题类型取默认值：`dark` 与 `hc` 类型使用 `ark-dark`，`light` 与 `hcLight` 类型使用 `snow`。
+1. 主题是自定义调色盘主题（id 以 `arkcode-custom-` 开头）时，使用该调色盘的基础调色板与自定义颜色。
+2. 主题 id 等于调色板 id 时，使用该调色板。Ark Code 自带的主题属于这一种。
+3. 偏好 `arkcode.theme.palettes` 中存在以主题 id 为键的条目时，使用该条目的调色板 id。
+4. 同一偏好中存在以主题 label 为键的条目时，使用该条目的调色板 id。
+5. 以上都没有命中时，按主题类型取默认值：`dark` 与 `hc` 类型使用 `ark-dark`，`light` 与 `hcLight` 类型使用 `snow`。
 
 偏好条目的值必须是调色板 id，脚本忽略其他值。
 
@@ -61,10 +65,12 @@ Web UI 依据文档根元素的 `data-theme` 属性声明同一组角色，变�
 
 第三方主题的 VS Code 颜色键只描述编辑器与工作台。让 Agents 界面跟随该主题的色调，需要在用户设置的 `arkcode.theme.palettes` 里增加一条映射。
 
-用户设置文件位置：
+已安装 IDE 的用户设置文件位于 Theia 配置目录，`arkcode-ide` 默认将配置目录设为 `<ARKCODE_HOME>/theia`，因此设置文件位置为：
 
-- Linux 与 macOS：`~/.theia/settings.json`
-- Windows：`%USERPROFILE%\.theia\settings.json`
+- Linux 与 macOS：`~/.arkcode/theia/settings.json`
+- Windows：`%USERPROFILE%\.arkcode\theia\settings.json`
+
+源码检出使用开发启动器启动时，设置文件位于该实例使用的 Theia 配置目录，可以通过 `THEIA_CONFIG_DIR` 查看与覆盖。
 
 示例，映射 Theia 自带的两套主题：
 
@@ -115,7 +121,7 @@ Ark 菜单的 `Theme Designer...` 打开浮动的主题设计窗口。窗口不�
 每套自定义调色盘分两部分编辑：
 
 1. 选择基础调色盘：列出 `Ark Dark`、`Graphite`、`Midnight`、`Paper`、`Snow`。选择某一套会把全部 UI 元素颜色重置为该调色盘的颜色。
-2. 指定 UI 元素颜色：按「界面与描边」「文字」「强调色」「状态」「Agents 会话卡片」分组列出 30 个颜色角色。每个角色显示名称、对应的 CSS 变量名（如 `--arkcode-agents-bg`）与具体位置说明，颜色可以用取色器或十六进制文字修改，也可以单独 `Reset` 回基础色。
+2. 指定 UI 元素颜色：按 `Surfaces & borders`、`Text`、`Accent`、`Status` 与 `Agents conversation cards` 分组列出 30 个颜色角色。每个角色显示名称、对应的 CSS 变量名（如 `--arkcode-agents-bg`）与具体位置说明，颜色可以用取色器或十六进制文字修改，也可以单独 `Reset` 回基础色。
 
 改动在拖动取色器或输入颜色时立即生效，不需要刷新：工具会为当前调色盘注册并激活一个工作台主题，工作台部件、编辑器语法色、Agents 界面与 app 条同时重绘。每套自定义调色盘都是 `Preferences: Color Theme` 里独立的一项，可以用它的名称重新选择。
 
@@ -123,7 +129,7 @@ Ark 菜单的 `Theme Designer...` 打开浮动的主题设计窗口。窗口不�
 
 ## 新增调色板或修改颜色
 
-调色板数据只有 `packages/palette/src/index.ts` 一处来源。
+调色板颜色数据只有 `packages/palette/src/index.ts` 一处来源。调色板名称、分组、说明与主题名称还出现在 `packages/agents-web/src/theme.ts` 与 `packages/ide-themes/src/browser/palette-role-info.ts` 中，新增或重命名调色板时同步修改这些位置。
 
 1. 修改已有颜色：在 `palettes` 里找到对应的调色板，改 `colors` 里的角色值。
 2. 新增调色板：在 `PALETTE_IDS` 里加入 id，并在 `palettes` 里补齐该 id 的全部角色；`Record<PaletteId, Palette>` 类型要求补齐。
@@ -141,7 +147,7 @@ Ark 菜单的 `Theme Designer...` 打开浮动的主题设计窗口。窗口不�
 
 `scripts/generate-palette-css.mjs` 生成上述文件。手工修改的内容会在下一次 `npm run build:palette` 时被覆盖，`npm run palette:check` 会报告不一致。
 
-Web 生成文件的第一行是 `:root:not([data-theme])`，它在 `packages/agents-web/src/theme.ts` 写入 `data-theme` 之前提供首次绘制的颜色。
+Web 生成文件的第一行是生成脚本的注释，第一条 CSS 规则是 `:root:not([data-theme])`，它在 `packages/agents-web/src/theme.ts` 写入 `data-theme` 之前提供首次绘制的颜色。
 
 `npm run build` 先执行 `build:palette`，再构建 `@arkcode/agents` 与 `@arkcode/agents-web`。
 

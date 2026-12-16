@@ -3,6 +3,7 @@
 ## 目录
 
 - [开发与发布流程](#开发与发布流程)
+- [文档维护](#文档维护)
 - [开发测试环境](#开发测试环境)
 - [跨平台开发规则](#跨平台开发规则)
 - [核心上游依赖管理](#核心上游依赖管理)
@@ -69,6 +70,7 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - 发起方式：改动代码后自动执行到本阶段。
 - 修改代码，然后运行包级检查与构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。
+- 提交前按[文档维护](#文档维护)规则更新受影响的文档。
 - 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `release/build/<label>/` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
 - 源码改动只能通过新快照进入正在运行的实例，`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换。会话本身运行在这个 IDE 内部，停止或重启实例会结束会话，因此验证路径交给操作者，即先执行 `build --label <label>`，再执行 `start <label>`，或者执行 `preview` 命令。
 - `release/build/<label>/lib` 是 `app/lib` 的副本，`release/build/<label>/node_modules` 链接到 `app/node_modules`。`packages/*` 的构建产物由所有快照共享，`app/lib` 的构建产物属于该快照，因此改动涉及 `app/lib` 产物时需要重新构建快照，改动只涉及 `packages/*` 时需要执行该包的构建。
@@ -124,6 +126,19 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - `app/package.json` 的 `theiaPluginsExcludeIds` 是排除插件的唯一来源。
 - 全量构建在 `theia download:plugins` 之后执行 `scripts/prune-plugins.mjs`，该脚本把匹配排除列表的插件目录移动到 `.recycle_bin`，所以全量构建不会留下被排除的插件目录。
 - 快照创建与实例启动读取对应版本的 `package.json` 排除列表，清理失效的插件链接，并把被排除的插件目录移动到 `.recycle_bin`，所以在其他机器上执行 prerelease 以及在用户安装新版本后执行更新时，排除列表都会生效。
+
+## 文档维护
+
+文档体系入口是 [docs/README.md](../README.md)。文档分为 spec、规范、指南、调研与归档，spec 位于 `docs/spec/`，规范位于 `docs/standard/`，指南位于 `docs/guides/`，通用调研位于 `docs/research/`，历史文档位于 `docs/archive/`。
+
+- 唯一权威原则：同一主题只在一处维护权威说明。规范记录流程与规则，spec 记录架构索引、设计理由与模块关联，指南记录操作步骤，其他文档引用对应条目。
+- 代码是最终权威。spec 与代码冲突时，以代码行为为准，并在本次迭代中修正 spec。
+- 每次迭代更新文档。阶段 1 开发完成前，检查受影响的 spec、规范与指南段落，把文档改动与代码改动放在同一次提交。阶段 3 prerelease 提交前，确认文档与新行为一致。
+- 新增架构关系、设计理由或跨模块约束时写入 spec。修改开发、发布或跨平台规则时更新本节文档。修改用户可见的操作方式时更新指南。行为细节变化且不影响索引、理由与规则时，spec 保持不变。
+- spec 不复制代码细节。字段清单、路由表、参数、常量与算法属于代码内容，spec 只记录代码位置与关联说明。
+- 历史设计记录与旧调研移入 `docs/archive/`，保留原文，不作为当前行为的依据。
+- 只改文档的改动按本节开头的规则直接提交并推送到 main，提交信息用 `docs: <说明>`。
+- 文档更新与代码改动不一致时，按本规则在后续迭代中修正，不把不一致的说明留作现状描述。
 
 ## 开发测试环境
 

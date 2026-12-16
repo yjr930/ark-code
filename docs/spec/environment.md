@@ -1,32 +1,30 @@
-# 当前环境
+# 当前开发环境
 
-日期：2026-08-16
+本文记录当前开发与验证所用的主机环境与工作区布局。环境信息随主机变化，更新时修改本文即可。
 
-- 开发环境：Ubuntu 26.04 LTS，WSL 2
-- Node.js：v24.19.0
-- npm：11.17.0
-- Theia：v1.74.0，代码位于工作区 `env/theia`
-- Windows 源码路径：`D:\workspace\arkcode\env\theia`
-- WSL 源码路径：`/mnt/d/workspace/arkcode/env/theia`
-- 当前阶段：桌面端优先，初步不开发 Web UI
-- Theia 桌面端示例：`~/theia/examples/electron`
-- Windows 桌面端验证环境：已建立，Theia Electron 示例已成功启动
-- Windows 原生模块工具：Visual Studio Build Tools 17.14，含 MSVC v143 x64/x86 Spectre 缓解库
-- 本项目应用目录：`app`，已建立 Theia Electron 应用骨架和 `@arkcode/app-bar` 扩展
+## 当前主机
 
-## macOS 环境
+- 操作系统：macOS 26.1，Apple Silicon（arm64）
+- 原生构建工具：Xcode Command Line Tools，Python 3.14
+- Node.js：`/opt/homebrew/opt/node@24/bin/node` 为 v24.23.0，当前 `PATH` 默认解析到 Homebrew 的 node v26.14.0
+- npm：11.x
+- Theia：以 npm 包形式使用 v1.74.0，依赖位于 `app/node_modules`，工作区没有 Theia 源码检出
 
-日期：2026-12-08
+## 工作区布局
 
-- 系统：macOS 26.1，Apple Silicon（arm64）
-- 原生模块工具：Xcode Command Line Tools，Python 3.14
-- Node.js：v24.23.0（Homebrew `node@24`，keg-only，使用前把 `/opt/homebrew/opt/node@24/bin` 放到 PATH 前面）
-- npm：11.x（随 node@24）
-- 工作区布局：`<workspace>/app` 是本仓库，开发启动器的快照与状态保存在 `<workspace>/release`，临时工作保存在 `<workspace>/.onetime`，发版凭据保存在 `<ARKCODE_HOME>/credentials/github-token`
-- 原生模块：`theia rebuild:electron` 编译 `drivelist`、`keytar`、`native-keymap`；`node-pty` 使用自带的 `prebuilds/darwin-arm64`
-- IDE 启动入口：已安装 IDE 使用 `<home>/Applications/Ark Code.app`，开发实例使用 `scripts/arkcode-dev/arkcode.mjs` 启动
+- `app/` 是本仓库，Eclipse Theia Electron 应用与自研包
+- `release/` 保存开发启动器生成的快照、更新源、状态与运行实例记录
+- `.onetime/` 保存临时日志、实验文件与一次性脚本
+- `.recycle_bin/` 保存清理程序移动的过期产物
+- `<ARKCODE_HOME>/credentials/github-token` 保存发版凭据，默认 `<ARKCODE_HOME>` 为 `~/.arkcode`
+- 已安装 IDE 位于 `<home>/Applications/Ark Code.app`，开发实例通过 `scripts/arkcode-dev/arkcode.mjs` 启动
 
-安装依赖时注意：
+## 平台验证
 
-- shell 环境里有 `NODE_ENV=production` 时，`npm ci` 会跳过 devDependencies，随后 `patch-package` 报 command not found。安装前执行 `unset NODE_ENV`。
-- 不要用 Homebrew 升级或安装其他 Node 版本时顺带升级共享库（例如 `simdjson`），否则已安装的 `node` 可能无法启动；出现时执行 `brew upgrade node` 修复。
+共享代码的检查可以在 macOS 主机执行。Windows 桌面端的构建与验证在 Windows 主机进行，macOS 桌面端的构建与验证在 macOS 主机进行。发布前的双平台验证项见 [项目管理规范](../standard/README.md#双平台冒烟清单)。
+
+## 环境注意事项
+
+- shell 环境中存在 `NODE_ENV=production` 时，`npm ci` 会跳过开发依赖，随后 `patch-package` 无法执行。安装依赖前执行 `unset NODE_ENV`。
+- 原生模块 `drivelist`、`keytar` 与 `native-keymap` 通过 `theia rebuild:electron` 编译，`node-pty` 使用 `prebuilds/darwin-arm64` 中的预编译产物。
+- 使用 Homebrew 升级 Node 时避免同时升级共享库。共享库升级后 `node` 无法启动时可以执行 `brew upgrade node` 修复。

@@ -13,15 +13,18 @@
 - 会话元数据：`<workspace>/.pi-ark/sessions-meta.json`。
 - subagent 委派记录：`<workspace>/.pi-ark/subagent-runs/<runId>.json`。
 - 附件：`<workspace>/.pi-ark/attachments/<sessionId>/`。
-- 工作区笔记本：`<workspace>/.pi-ark/notebook.md`。
+- 工作区笔记本：`<workspace>/.pi-ark/notebook.md`。当前 Ark Code 不读取 `<workspace>/.arkcode/agents/notebook.md`，工作区记忆保存在 `<ARKCODE_HOME>/memory/<workspaceMemoryStoreId>.json`，旧记录中的 `notebook` 类型条目由 `workspace-memory.ts` 转换为 Memory 条目。
 - 工作区技能：`<workspace>/.pi-ark/skills/`。
 
 全局的 pi-agent 文件不属于本文的迁移步骤。
 
-服务启动时，`app/packages/agent-service/src/config.ts` 中的 `ensurePiArkAgentState` 只在以下条件同时满足时复制全局文件：`ARKCODE_MIGRATE_AGENT_DIR` 或 `PI_CODING_AGENT_DIR` 已设置（通常指向 Pi-Ark 的 `pi-agent` 目录）；源目录与 `<ARKCODE_HOME>/pi-agent` 不同；`<ARKCODE_HOME>/pi-agent/.arkcode-migration.json` 不存在。
+服务启动时，`app/packages/agent-service/src/config.ts` 中的 `ensurePiArkAgentState` 只在以下条件同时满足时复制全局文件：`ARKCODE_MIGRATE_AGENT_DIR` 或 `PI_CODING_AGENT_DIR` 已设置（通常指向 Pi-Ark 的 `pi-agent` 目录）；源目录与目标目录不同；目标目录下的 `.arkcode-migration.json` 不存在。
+目标目录为 `<ARKCODE_HOME>/pi-agent`，可以用 `ARKCODE_AGENT_DIR` 覆盖。
 复制范围包含以下文件（`auth.json`、`settings.json`、`models.json` 与 `models-store.json`）。
-执行之后写入 `<ARKCODE_HOME>/pi-agent/.arkcode-migration.json`，之后的启动不再执行这次复制。
-Ark Code 的桌面端启动 agent 子进程时把 `PI_CODING_AGENT_DIR` 设为 `<ARKCODE_HOME>/pi-agent`，因此默认启动不满足复制条件。
+执行之后写入 `.arkcode-migration.json`，之后的启动不再执行这次复制。
+Ark Code 服务启动时在 `app/packages/agent-service/src/index.ts` 中把 `PI_CODING_AGENT_DIR` 设为 `<ARKCODE_HOME>/pi-agent`，因此默认启动不满足复制条件。
+服务启动还会执行 `migrateLegacyDesktopData`，每次启动都把旧版的 `credentials.json`、`settings.json` 与偏好迁移到 pi 目录与 `config.json`，该步骤不带标记文件。
+桌面端的 `app/packages/agents/src/electron-main/agents-migration.ts` 还负责把旧 Electron 设置中的加密凭据解密并写入 `<ARKCODE_HOME>/settings.json` 与 `<ARKCODE_HOME>/credentials.json`。
 以下文件（`mcp.json`、`mcp-auth.json`、`provider-instances.json`、`provider-model-cache.json`、`provider-plugins/`、`secrets/` 与 `trust.json`）不在复制范围内。
 需要全局数据时，操作者单独复制这些文件。
 
@@ -54,7 +57,7 @@ Pi-Ark 与 Ark Code 的可迁移数据都位于工作区目录下，两者的子
 | 会话元数据 | `<workspace>/.pi-ark/sessions-meta.json` | `<workspace>/.arkcode/agents/sessions-meta.json` | `version` 为 2 的 JSON | 合并，保留目标已有条目 |
 | subagent 委派记录 | `<workspace>/.pi-ark/subagent-runs/<runId>.json` | `<workspace>/.arkcode/agents/subagent-runs/<runId>.json` | `version` 为 1 的 JSON | 复制全部合法记录 |
 | 附件 | `<workspace>/.pi-ark/attachments/<sessionId>/` | `<workspace>/.arkcode/agents/attachments/<sessionId>/` | 原始文件 | 按会话目录复制 |
-| 工作区笔记本 | `<workspace>/.pi-ark/notebook.md` | `<workspace>/.arkcode/agents/notebook.md` | Markdown 文本 | 目标不存在时复制，内容冲突时另存 |
+| 工作区笔记本 | `<workspace>/.pi-ark/notebook.md` | `<workspace>/.arkcode/agents/notebook.md` | Markdown 文本 | 当前 Ark Code 不读取目标文件，保留该文件不会影响会话与记忆 |
 | 工作区技能 | `<workspace>/.pi-ark/skills/` | `<workspace>/.arkcode/agents/skills/` | 技能目录 | 按需复制 |
 | 全局 agent 文件 | Pi-Ark 的数据目录中的 `pi-agent/` | `<ARKCODE_HOME>/pi-agent/` | JSON | 按「文档用途与适用范围」的条件处理 |
 
@@ -415,9 +418,8 @@ cp -a "$SRC/attachments/." "$DST/attachments/"
 
 ### 工作区笔记本
 
-目标没有 `notebook.md` 时直接复制源文件。
-两侧都存在且内容不同时，把源文件另存为 `notebook.pi-ark.md`，操作者手工合并两侧的内容。
-笔记本中的工作区链接按同一映射改写。
+当前 Ark Code 不读取 `<workspace>/.arkcode/agents/notebook.md`，工作区记忆改为保存在 `<ARKCODE_HOME>/memory` 下，旧记录中的 `notebook` 类型条目由 `workspace-memory.ts` 转换为 Memory 条目。
+附录脚本对 `notebook.md` 的复制与冲突处理仅用于保留旧文件，不作为会话迁移的必要步骤。
 
 ### 链接改写
 
@@ -499,7 +501,7 @@ subagent 会话文件缺失，并且委派任务没有删除标记时，`agents.
 
 ### 设计文档的过时描述
 
-`app/docs/design/agents-migration.md` 中关于 `subagentOrigin` 来源的描述写的是会话中的 `arkcode.subagent-origin` 条目。
+归档文档 `app/docs/archive/design/agents-migration.md` 中关于 `subagentOrigin` 来源的描述写的是会话中的 `arkcode.subagent-origin` 条目。
 当前实现的来源是 `.arkcode/agents/subagent-runs/` 下的委派记录，条目名称是 `pi-ark.subagent-origin`。
 排查列表问题时以本文与源码为准。
 
