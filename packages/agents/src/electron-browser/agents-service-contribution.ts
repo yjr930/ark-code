@@ -31,10 +31,10 @@ const AGENT_SERVICE_FALLBACK_REFRESH_MS = 30_000;
 const AGENT_SERVICE_STATUS_BAR_ID = 'arkcode-agent-service-status';
 
 /**
- * Right aligned entries are sorted by priority in descending order and drawn from the right, so a
- * priority above the application version (which uses -1000) puts the service entry left of it.
+ * Left aligned entries are sorted by priority in descending order, so remoteStatus (priority 10000)
+ * is leftmost, this entry follows it, and the Agents status entry (priority 8000) follows this one.
  */
-const AGENT_SERVICE_STATUS_BAR_PRIORITY = -900;
+const AGENT_SERVICE_STATUS_BAR_PRIORITY = 9000;
 
 /** Warning color of the status bar entry for an unreachable or unauthorized service. */
 const AGENT_SERVICE_WARNING_COLOR = 'var(--theia-editorWarning-foreground, #cca700)';
@@ -215,7 +215,7 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
         const status = this.frontendStatus.current;
         const entry: StatusBarEntry = {
             text: statusBarText(status.phase),
-            alignment: StatusBarAlignment.RIGHT,
+            alignment: StatusBarAlignment.LEFT,
             priority: AGENT_SERVICE_STATUS_BAR_PRIORITY,
             command: AGENT_SERVICE_COMMANDS.status.id,
             tooltip: statusTooltip(status, this.workspaceLabel())
@@ -524,15 +524,17 @@ export class AgentsServiceContribution implements CommandContribution, FrontendA
 function statusBarText(phase: AgentServicePhase): string {
     switch (phase) {
         case 'connected':
-            return 'Agent 服务: 已连接';
+            return 'agent-service: connected';
         case 'unauthorized':
-            return 'Agent 服务: 未登录';
+            return 'agent-service: unauthorized';
         case 'stopped':
-            return 'Agent 服务: 未运行';
+            return 'agent-service: stopped';
         case 'incompatible':
-            return 'Agent 服务: 版本不兼容';
+            return 'agent-service: incompatible';
+        case 'unreachable':
+            return 'agent-service: unreachable';
         default:
-            return 'Agent 服务: 不可用';
+            return 'agent-service: unknown';
     }
 }
 

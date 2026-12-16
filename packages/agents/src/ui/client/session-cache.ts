@@ -1,4 +1,4 @@
-import type { AgentSnapshot } from '../../common/agents-types';
+import type { AgentMessage, AgentSnapshot } from '../../common/agents-types';
 
 /**
  * Snapshot cache of the Agents app.
@@ -114,6 +114,11 @@ export function readCachedSession(workspaceId: string | undefined, sessionId: st
 export function writeCachedSession(workspaceId: string | undefined, sessionId: string, snapshot: AgentSnapshot, sessionModified?: string): Promise<void> {
     if (!workspaceId || !sessionId || !snapshot || snapshot.id !== sessionId) return Promise.resolve();
     if (cachedWorkspaceId && cachedWorkspaceId !== workspaceId) return Promise.resolve();
+    if (estimateSnapshotBytes(snapshot) > SESSION_CACHE_MAX_ENTRY_BYTES) {
+        // An oversized snapshot never enters the cache, so no existing entry of this Session stays behind.
+        dropCachedSession(workspaceId, sessionId);
+        return Promise.resolve();
+    }
     const record: CachedSessionRecord = {
         key: sessionCacheKey(workspaceId, sessionId),
         workspaceId,
@@ -324,6 +329,55 @@ function measure(record: CachedSessionRecord): number {
         sessionModified: record.sessionModified,
         snapshot: record.snapshot
     });
+}
+
+/**
+ * Cheap lower-bound estimate of the serialized snapshot size. A snapshot above the entry limit is
+ * rejected before `JSON.stringify` and `Blob` would allocate the whole transcript just to measure it.
+ */
+export function estimateSnapshotBytes(snapshot: AgentSnapshot): number {
+    let bytes = 0;
+    for (const message of snapshot.messages) {
+        bytes += 64 + estimateMessageBytes(message);
+        if (bytes > SESSION_CACHE_MAX_ENTRY_BYTES) return bytes;
+    }
+    return bytes;
+}
+
+function estimateMessageBytes(message: AgentMessage): number {
+    let bytes = 0;
+    const content = message.content;
+    if (typeof content === 'string') {
+        bytes += content.length;
+    } else if (Array.isArray(content)) {
+        for (const block of content) {
+            if (typeof block.text === 'string') bytes += block.text.length;
+            if (typeof block.thinking === 'string') bytes += block.thinking.length;
+            if (typeof block.data === 'string') bytes += block.data.length;
+            if (typeof block.name === 'string') bytes += block.name.length;
+            if (typeof block.id === 'string') bytes += block.id.length;
+            if (block.arguments) bytes += estimateValueBytes(block.arguments, 1);
+        }
+    }
+    if (typeof message.summary === 'string') bytes += message.summary.length;
+    if (typeof message.errorMessage === 'string') bytes += message.errorMessage.length;
+    return bytes;
+}
+
+function estimateValueBytes(value: unknown, depth: number): number {
+    if (depth > 4) return 0;
+    if (typeof value === 'string') return value.length;
+    if (Array.isArray(value)) {
+        let bytes = 0;
+        for (const item of value) bytes += estimateValueBytes(item, depth + 1);
+        return bytes;
+    }
+    if (value && typeof value === 'object') {
+        let bytes = 0;
+        for (const item of Object.values(value as Record<string, unknown>)) bytes += estimateValueBytes(item, depth + 1);
+        return bytes;
+    }
+    return 0;
 }
 
 function byteSize(value: unknown): number {

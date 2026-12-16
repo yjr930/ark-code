@@ -15,10 +15,12 @@ import '../ui/style/composer-parity.css';
 import '../ui/style/terminal.css';
 import { AgentServiceConnection, AgentServiceFrontendStatus } from './agent-service-connection';
 import { AgentsServiceContribution } from './agents-service-contribution';
+import { AgentsStatusBarContribution } from './agents-status-bar-contribution';
 import { AgentsAppV2, AgentsService } from './agents-app-v2';
 import { AgentsConnection } from './agents-connection';
 import { AgentsPasteContribution } from './agents-paste-contribution';
 import { AgentsTerminalCopyContribution } from './agents-terminal-copy-contribution';
+import { AgentsTextEditingContribution } from './agents-text-editing-contribution';
 import { TerminalApp } from './terminal-app';
 
 export default new ContainerModule((bind: interfaces.Bind) => {
@@ -38,10 +40,16 @@ export default new ContainerModule((bind: interfaces.Bind) => {
     bind(FrontendApplicationContribution).toService(AgentsServiceContribution);
     bind(AgentsAppV2).toSelf().inSingletonScope();
     bind(AppContribution).toService(AgentsAppV2);
+    bind(FrontendApplicationContribution).toService(AgentsAppV2);
+    bind(AgentsStatusBarContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(AgentsStatusBarContribution);
     bind(AgentsPasteContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(AgentsPasteContribution);
     bind(AgentsTerminalCopyContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(AgentsTerminalCopyContribution);
+    bind(AgentsTextEditingContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(AgentsTextEditingContribution);
+    bind(CommandContribution).toService(AgentsTextEditingContribution);
     bind(TerminalApp).toSelf().inSingletonScope();
     bind(AppContribution).toService(TerminalApp);
 });

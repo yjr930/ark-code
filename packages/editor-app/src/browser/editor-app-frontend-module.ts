@@ -1,5 +1,5 @@
 import { bindRootContributionProvider, CommandContribution, MenuContribution } from '@theia/core/lib/common';
-import { FrontendApplicationContribution, OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
+import { BadgeService, FrontendApplicationContribution, OpenHandler, WidgetFactory } from '@theia/core/lib/browser';
 import { FileNavigatorWidget } from '@theia/navigator/lib/browser';
 import { KeybindingContribution } from '@theia/core/lib/browser/keybinding';
 import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
@@ -20,6 +20,9 @@ import { TabBarRendererFactory } from '@theia/core/lib/browser/shell/tab-bars';
 import { WorkspaceDeleteHandler } from '@theia/workspace/lib/browser/workspace-delete-handler';
 import { ArkExplorerCommandContribution } from './explorer/explorer-command-contribution';
 import { ArkWorkspaceDeleteHandler } from './explorer/ark-workspace-delete-handler';
+import { FileTreeDecoratorAdapter } from '@theia/filesystem/lib/browser/file-tree';
+import { ArkBadgeService } from './ark-badge-service';
+import { ArkFileTreeDecoratorAdapter } from './explorer/ark-file-tree-decorator-adapter';
 import { createArkFileNavigatorWidget } from './explorer/explorer-container';
 import { ExplorerInlineEditService } from './explorer/explorer-inline-edit';
 import '../../src/browser/style/image-preview.css';
@@ -61,6 +64,8 @@ export default new ContainerModule((
 
     bind(ExplorerInlineEditService).toSelf().inSingletonScope();
     rebind(WorkspaceDeleteHandler).to(ArkWorkspaceDeleteHandler).inSingletonScope();
+    rebind(FileTreeDecoratorAdapter).to(ArkFileTreeDecoratorAdapter).inSingletonScope();
+    rebind(BadgeService).to(ArkBadgeService).inSingletonScope();
     bind(ArkExplorerCommandContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(ArkExplorerCommandContribution);
     bind(MenuContribution).toService(ArkExplorerCommandContribution);

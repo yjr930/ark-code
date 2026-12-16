@@ -76,6 +76,9 @@ const LIGHT_ANSI_COLORS: Record<string, string> = {
     brightWhite: '#a5a5a5'
 };
 
+/** Scrollback lines per pane; hidden panes stay mounted, so a large buffer costs memory. */
+const TERMINAL_SCROLLBACK_LINES = 5000;
+
 /** Maximum pasted text length in UTF-16 code units. */
 const MAX_PASTE_LENGTH = 1048576;
 
@@ -168,7 +171,7 @@ export class TerminalClient {
             fontFamily: this.appearance.fontFamily,
             fontSize: effectiveFontSize(this.appearance.fontSize, this.appearance.zoom),
             lineHeight: 1.35,
-            scrollback: 100000,
+            scrollback: TERMINAL_SCROLLBACK_LINES,
             allowTransparency: true,
             rightClickSelectsWord: false,
             macOptionClickForcesSelection: false,

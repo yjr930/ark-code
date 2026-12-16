@@ -41,16 +41,72 @@ interface TranscriptModel {
     groupsBySegment: Map<string, ToolCallGroup[]>;
 }
 
+function sameItems<T>(left: readonly T[], right: readonly T[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < right.length; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
+function sameMapEntries<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
+    if (left === right) return true;
+    if (left.size !== right.size) return false;
+    for (const [key, value] of right) {
+        if (!left.has(key) || left.get(key) !== value) return false;
+    }
+    return true;
+}
+
+function sameSetValues<T>(left: ReadonlySet<T>, right: ReadonlySet<T>): boolean {
+    if (left === right) return true;
+    if (left.size !== right.size) return false;
+    for (const value of right) {
+        if (!left.has(value)) return false;
+    }
+    return true;
+}
+
+function sameConversationSegment(previous: ConversationSegment | undefined, next: ConversationSegment): boolean {
+    if (!previous || previous.type !== next.type || previous.key !== next.key) return false;
+    if (previous.type === 'warning' && next.type === 'warning') {
+        return previous.title === next.title && previous.detail === next.detail;
+    }
+    if (previous.type === 'message' && next.type === 'message') {
+        return previous.message === next.message && previous.aiStart === next.aiStart;
+    }
+    if (previous.type === 'collapsed' && next.type === 'collapsed') {
+        return previous.active === next.active
+            && previous.aiStart === next.aiStart
+            && previous.toolMessages === next.toolMessages
+            && previous.duration === next.duration
+            && previous.finalMessage === next.finalMessage
+            && sameItems(previous.messages, next.messages);
+    }
+    return false;
+}
+
+function sameToolGroup(previous: ToolCallGroup | undefined, next: ToolCallGroup): boolean {
+    if (!previous || previous.type !== next.type) return false;
+    if (previous.type === 'message' && next.type === 'message') return previous.message === next.message;
+    if (previous.type === 'tools' && next.type === 'tools') {
+        return sameItems(previous.messages, next.messages) && sameItems(previous.calls, next.calls);
+    }
+    return false;
+}
+
 /** Pairing, segmentation and tool grouping are derived once per snapshot instead of per render. */
-function buildTranscriptModel(messages: AgentMessage[], active: boolean): TranscriptModel {
-    const idByMessage = new Map(messages.map(message => [message, message.messageId]));
+function buildTranscriptModel(messages: AgentMessage[], active: boolean, previous?: TranscriptModel): TranscriptModel {
+    const nextIdByMessage = new Map(messages.map(message => [message, message.messageId]));
+    const idByMessage = previous && sameMapEntries(previous.idByMessage, nextIdByMessage) ? previous.idByMessage : nextIdByMessage;
     const resultByToolCallId = new Map<string, AgentMessage>();
     for (const message of messages) {
         if (message.role === 'toolResult' && message.toolCallId) resultByToolCallId.set(message.toolCallId, message);
     }
-    const resultByCall = new Map<ContentBlock, AgentMessage>();
-    const callNameByResult = new Map<AgentMessage, string | undefined>();
-    const pairedToolResults = new Set<AgentMessage>();
+    const nextResultByCall = new Map<ContentBlock, AgentMessage>();
+    const nextCallNameByResult = new Map<AgentMessage, string | undefined>();
+    const nextPairedToolResults = new Set<AgentMessage>();
     for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
         if (message.role !== 'assistant') continue;
@@ -58,16 +114,40 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean): Transc
         for (const call of calls) {
             const result = call.id ? resultByToolCallId.get(call.id) : calls.length === 1 && matchesToolResult(call, messages[index + 1]) ? messages[index + 1] : undefined;
             if (result) {
-                resultByCall.set(call, result);
-                callNameByResult.set(result, call.name);
-                pairedToolResults.add(result);
+                nextResultByCall.set(call, result);
+                nextCallNameByResult.set(result, call.name);
+                nextPairedToolResults.add(result);
             }
         }
     }
-    const segments = buildConversationSegments(messages, active);
+    const resultByCall = previous && sameMapEntries(previous.resultByCall, nextResultByCall) ? previous.resultByCall : nextResultByCall;
+    const callNameByResult = previous && sameMapEntries(previous.callNameByResult, nextCallNameByResult) ? previous.callNameByResult : nextCallNameByResult;
+    const pairedToolResults = previous && sameSetValues(previous.pairedToolResults, nextPairedToolResults) ? previous.pairedToolResults : nextPairedToolResults;
+    const nextSegments = buildConversationSegments(messages, active);
+    const previousSegmentsByKey = previous ? new Map(previous.segments.map(segment => [segment.key, segment] as const)) : undefined;
+    const segments = nextSegments.map(segment => {
+        const previousSegment = previousSegmentsByKey?.get(segment.key);
+        return previousSegment && sameConversationSegment(previousSegment, segment) ? previousSegment : segment;
+    });
     const groupsBySegment = new Map<string, ToolCallGroup[]>();
     for (const segment of segments) {
-        if (segment.type === 'collapsed') groupsBySegment.set(segment.key, buildToolCallGroups(segment.messages, pairedToolResults));
+        if (segment.type !== 'collapsed') continue;
+        const cachedGroups = previous && segment === previousSegmentsByKey?.get(segment.key) && pairedToolResults === previous.pairedToolResults
+            ? previous.groupsBySegment.get(segment.key)
+            : undefined;
+        if (cachedGroups) {
+            groupsBySegment.set(segment.key, cachedGroups);
+            continue;
+        }
+        const nextGroups = buildToolCallGroups(segment.messages, pairedToolResults);
+        const previousGroups = previous?.groupsBySegment.get(segment.key);
+        const groups = previousGroups && previousGroups.length === nextGroups.length
+            ? nextGroups.map((group, index) => {
+                const previousGroup = previousGroups[index];
+                return sameToolGroup(previousGroup, group) ? previousGroup : group;
+            })
+            : nextGroups;
+        groupsBySegment.set(segment.key, groups);
     }
     return { idByMessage, resultByCall, callNameByResult, pairedToolResults, segments, groupsBySegment };
 }
@@ -213,11 +293,21 @@ function ToolCallSequence(props: {
             for (const timer of timers) window.clearTimeout(timer);
         };
     }, [runningKeySignature]);
-    const hiddenCalls = React.useMemo(() => expanded ? undefined : new Set(collapsibleCalls.filter(call => !(isRunning(call) && slowKeys.has(callKey(call))))), [expanded, collapsibleCalls, isRunning, slowKeys, callKey]);
+    const hiddenCallKeys = React.useMemo(() => {
+        if (expanded) return undefined;
+        return JSON.stringify(collapsibleCalls
+            .filter(call => !(isRunning(call) && slowKeys.has(callKey(call))))
+            .map(callKey));
+    }, [expanded, collapsibleCalls, isRunning, slowKeys, callKey]);
+    const hiddenCalls = React.useMemo(() => {
+        if (hiddenCallKeys === undefined) return undefined;
+        const keys = new Set<string>(JSON.parse(hiddenCallKeys) as string[]);
+        return new Set(collapsibleCalls.filter(call => keys.has(callKey(call))));
+    }, [hiddenCallKeys, collapsibleCalls, callKey]);
     const hasReasoning = !props.hideReasoning && group.messages.some(message =>
         contentBlocks(message.content).some(block => block.type === 'thinking' && block.thinking?.trim()));
     const showToggle = collapsibleCalls.length > 0 || hasReasoning;
-    const toggle = showToggle ? <button
+    const toggle = React.useMemo(() => showToggle ? <button
         type="button"
         className="arkcode-agents-tool-sequence-toggle"
         aria-expanded={expanded}
@@ -227,20 +317,29 @@ function ToolCallSequence(props: {
         {collapsibleCalls.length
             ? `Ran Commands (${collapsibleCalls.length})`
             : expanded ? 'Hide reasoning' : 'Show reasoning'}
-    </button> : null;
-    const anchorCall = showToggle && collapsibleCalls.length > 0 ? toolSequenceToggleAnchor(group.messages, group.calls) : undefined;
+    </button> : null, [showToggle, expanded, collapsibleCalls.length, props.onDisclosureChange, props.stateKey]);
+    const anchorCall = React.useMemo(
+        () => showToggle && collapsibleCalls.length > 0 ? toolSequenceToggleAnchor(group.messages, group.calls) : undefined,
+        [showToggle, collapsibleCalls.length, group.messages, group.calls]
+    );
+    const sequenceToggle = React.useMemo(
+        () => anchorCall ? { call: anchorCall, node: toggle } : undefined,
+        [anchorCall, toggle]
+    );
     return <div className="arkcode-agents-tool-sequence">
         {showToggle && !anchorCall && toggle}
-        {props.children(hiddenCalls, anchorCall ? { call: anchorCall, node: toggle } : undefined)}
+        {props.children(hiddenCalls, sequenceToggle)}
     </div>;
 }
 
 export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
     const { messages, targetMessageId, hideReasoning, disclosures, onDisclosureChange } = props;
-    const model = React.useMemo(
-        () => buildTranscriptModel(messages, props.active),
-        [messages, props.active]
-    );
+    const previousModelRef = React.useRef<TranscriptModel | undefined>(undefined);
+    const model = React.useMemo(() => {
+        const next = buildTranscriptModel(messages, props.active, previousModelRef.current);
+        previousModelRef.current = next;
+        return next;
+    }, [messages, props.active]);
     const { idByMessage, resultByCall, pairedToolResults } = model;
 
     const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>, sequenceToggle?: { call: ContentBlock; node: React.ReactNode }) => {

@@ -470,6 +470,26 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 }
 
 /*
+ * The git repository version and git status interactions stay hidden in every mode. The selector
+ * repeats the area and element classes of the Theia layout rule, so its specificity wins.
+ */
+#theia-statusBar .area .element#status-bar-scm\.change\.repository,
+#theia-statusBar .area .element[id^="status-bar-scm.status."] {
+    display: none;
+}
+
+/* The editor status entries show only while the current app is Editor. */
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-status-cursor-position,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-status-encoding,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-status-tabbing-config,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-status-eol,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-status-language,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-language-status-items,
+body:not(.arkcode-editor-app-active) #theia-statusBar #status-bar-editor-formatter-status {
+    display: none;
+}
+
+/*
  * Title row menus.
  *
  * The popups of the title row are created by TitleBarDynamicMenuWidget, which marks its root menu and every submenu

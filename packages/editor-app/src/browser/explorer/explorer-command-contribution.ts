@@ -92,6 +92,8 @@ export class ArkExplorerCommandContribution implements CommandContribution, Menu
             isEnabled: uri => !this.isWorkspaceRoot(uri),
             isVisible: uri => !this.isWorkspaceRoot(uri)
         }));
+        // Ark Code removes the built-in Explorer Duplicate action.
+        registry.unregisterCommand(WorkspaceCommands.FILE_DUPLICATE.id);
     }
 
     registerMenus(menus: MenuModelRegistry): void {
@@ -103,6 +105,8 @@ export class ArkExplorerCommandContribution implements CommandContribution, Menu
             commandId: ARK_DELETE_FOLDER_CONTENTS.id,
             when: 'explorerResourceIsFolder'
         });
+        // Ark Code removes the built-in Explorer Duplicate action.
+        menus.unregisterMenuAction(WorkspaceCommands.FILE_DUPLICATE.id, NavigatorContextMenu.MODIFICATION);
     }
 
     protected canRename(uris: URI[]): boolean {

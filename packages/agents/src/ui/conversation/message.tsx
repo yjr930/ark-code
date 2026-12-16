@@ -2,8 +2,8 @@ import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import { AgentsIcon } from '../icons';
 import { contentBlocks } from './conversation-segments';
-import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMarkdown } from './conversation-format';
-import { Markdown } from './markdown';
+import { formatNumber, hasAssistantFooterContent, hasTextFeedContent } from './conversation-format';
+import { cachedMessageMarkdown, Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
 import { isImageAttachmentName, userMessageParts, type UserMessageAttachment, type UserMessagePart } from './user-message-text';
 import { MemoryReviewAction, MessageTime, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
@@ -270,7 +270,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             className={`arkcode-agents-source-message arkcode-agents-instructions-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
         >
             <ProjectInstructionsBlock
-                text={messageMarkdown(message)}
+                text={cachedMessageMarkdown(message)}
                 open={disclosures[instructionsKey] ?? false}
                 stateKey={instructionsKey}
                 onDisclosureChange={onDisclosureChange}
@@ -489,7 +489,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
 
     const hasText = hasTextFeedContent(message);
     const showFooter = hasAssistantFooterContent(message);
-    const markdown = messageMarkdown(message);
+    const markdown = cachedMessageMarkdown(message);
     const hasVisibleBlock = contentBlocksOfMessage.some(block => {
         if (block.type === 'toolCall') return !props.hiddenCalls?.has(block);
         if (block.type === 'text') return Boolean(block.text?.trim());

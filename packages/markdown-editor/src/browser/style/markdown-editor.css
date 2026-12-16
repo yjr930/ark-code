@@ -15,13 +15,13 @@
 .arkcode-markdown-header {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     min-height: 46px;
     padding: 0 18px;
     border-bottom: 1px solid var(--theia-editorWidget-border);
     background: color-mix(in srgb, var(--theia-editor-background) 94%, var(--theia-sideBar-background));
     box-sizing: border-box;
-    gap: 16px;
+    gap: 12px;
 }
 
 .arkcode-markdown-header-actions,
@@ -44,9 +44,25 @@
 .arkcode-markdown-header-actions .theia-button {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     min-width: auto;
-    padding: 4px 10px;
+    padding: 0 10px;
+    color: var(--theia-foreground);
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-markdown-header-actions .theia-button:hover:not(:disabled) {
+    color: var(--theia-foreground);
+    background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-markdown-header-actions .theia-button:disabled {
+    color: var(--theia-descriptionForeground);
+    background: transparent;
+    opacity: 0.5;
+    cursor: default;
 }
 
 .arkcode-markdown-external-change {
@@ -54,18 +70,32 @@
     font-size: 11px;
 }
 
+.arkcode-markdown-width-switch,
+.arkcode-markdown-line-breaks-toggle,
+.arkcode-markdown-header-actions .theia-button {
+    box-sizing: border-box;
+    height: 26px;
+    border: 1px solid var(--theia-editorWidget-border);
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
 .arkcode-markdown-width-switch {
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
     padding: 2px;
-    border: 1px solid var(--theia-editorWidget-border);
-    border-radius: 6px;
     white-space: nowrap;
 }
 
 .arkcode-markdown-width-option {
-    padding: 3px 8px;
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
     border: 0;
     border-radius: 4px;
     color: var(--theia-descriptionForeground);
@@ -96,15 +126,9 @@
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
-    padding: 3px 8px;
-    border: 1px solid var(--theia-editorWidget-border);
-    border-radius: 6px;
+    padding: 0 10px;
     color: var(--theia-descriptionForeground);
     background: transparent;
-    font-size: 11px;
-    font-weight: 400;
-    line-height: 16px;
-    white-space: nowrap;
     cursor: pointer;
 }
 
@@ -443,7 +467,7 @@
 
     .arkcode-markdown-width-option,
     .arkcode-markdown-line-breaks-toggle {
-        padding: 2px 6px;
+        padding: 0 6px;
         font-size: 10px;
     }
 

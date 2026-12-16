@@ -534,3 +534,51 @@ body:has(.arkcode-app-host-content-agents) #arkcode-app-bar {
 body:has(.arkcode-app-host-content-terminal) #arkcode-app-bar {
     --arkcode-app-rail-background: var(--theia-editor-background);
 }
+
+.arkcode-text-edit-menu {
+    position: fixed;
+    z-index: 10001;
+    box-sizing: border-box;
+    min-width: 180px;
+    padding: 4px;
+    border: 1px solid var(--theia-menu-border, var(--theia-widget-border, #444));
+    border-radius: 8px;
+    background: var(--theia-menu-background, var(--theia-editorWidget-background, #252526));
+    color: var(--theia-menu-foreground, var(--theia-foreground, #ddd));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+    font-size: 12px;
+    user-select: none;
+}
+.arkcode-text-edit-menu-item {
+    width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.arkcode-text-edit-menu-item:hover:not(:disabled),
+.arkcode-text-edit-menu-item.active {
+    background: var(--theia-menu-selectionBackground, var(--theia-list-activeSelectionBackground));
+}
+.arkcode-text-edit-menu-item:disabled {
+    opacity: .45;
+    cursor: default;
+}
+.arkcode-text-edit-menu-shortcut {
+    color: var(--theia-descriptionForeground, #999);
+    font-size: 11px;
+}
+.arkcode-text-edit-menu-separator {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--theia-menu-separatorBackground, var(--theia-widget-border, #444));
+}

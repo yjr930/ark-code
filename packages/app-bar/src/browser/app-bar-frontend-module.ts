@@ -14,6 +14,7 @@ import { AppHostWidget } from './app-host-widget';
 import { NavigationHistoryContribution } from './navigation-history-contribution';
 import { NavigationHistoryService } from './navigation-history-service';
 import { AppVersionContribution } from './app-version-contribution';
+import { ArkStatusBarContribution } from './ark-status-bar-contribution';
 import { AppLayoutContribution } from './app-layout-contribution';
 import { ArkGettingStartedWidget } from './ark-getting-started-widget';
 import { ArkGlobalMenusContribution } from './ark-global-menus-contribution';
@@ -69,6 +70,8 @@ export default new ContainerModule((
     bind(FrontendApplicationContribution).toService(RemoteSshConfigContribution);
     bind(AppVersionContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(AppVersionContribution);
+    bind(ArkStatusBarContribution).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(ArkStatusBarContribution);
     bindRootContributionProvider(bind, AppContribution);
 
     // The title row reads its menus from this registry, and the registry receives every title bar menu contribution.

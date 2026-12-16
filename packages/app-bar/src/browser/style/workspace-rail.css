@@ -52,6 +52,12 @@
   touch-action: none;
 }
 
+#arkcode-workspace-rail .ark-workspace-icon {
+  --ark-workspace-color: var(--theia-foreground);
+  background: color-mix(in srgb, var(--ark-workspace-color) 14%, transparent);
+  color: color-mix(in srgb, var(--ark-workspace-color) 58%, var(--theia-foreground));
+}
+
 #arkcode-workspace-rail .ark-workspace-icon[aria-pressed='true']::after {
   content: '';
   position: absolute;
@@ -103,6 +109,14 @@
 
 #arkcode-workspace-rail :is(.ark-workspace-icon, .ark-workspace-add):active {
   transform: none;
+}
+
+#arkcode-workspace-rail .ark-workspace-icon:hover {
+  background: color-mix(in srgb, var(--ark-workspace-color) 20%, transparent);
+}
+
+#arkcode-workspace-rail .ark-workspace-icon[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--ark-workspace-color) 28%, transparent);
 }
 
 #arkcode-workspace-rail .ark-workspaces.ark-workspace-reordering {

@@ -7,6 +7,7 @@ import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { StorageService } from '@theia/core/lib/browser/storage-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
 import { CommandService } from '@theia/core/lib/common/command';
+import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { inject, injectable, named } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
@@ -210,6 +211,8 @@ export class AgentsAppV2 implements AppContribution {
     @inject(CommandService)
     protected readonly commandService: CommandService;
 
+    protected readonly toDispose = new DisposableCollection();
+
     /** Store holder that outlives the React tree, because an app switch unmounts that tree. */
     protected shellSession: AgentsShellSession | undefined;
 
@@ -305,6 +308,63 @@ export class AgentsAppV2 implements AppContribution {
             window.addEventListener('pagehide', this.releaseShellSession);
         }
         return this.shellSession;
+    }
+
+    /**
+     * Warms the shared Agents store at frontend start, so status bar counts work before the Agent
+     * page is opened. Errors stay silent, because the React shell reports workspace and connection
+     * errors when it mounts.
+     */
+    onStart(): void {
+        const session = this.getShellSession();
+        const sync = async (): Promise<void> => {
+            if (this.serviceStatus.current.phase !== 'connected') {
+                return;
+            }
+            try {
+                if (!session.workspaceBound) {
+                    await selectRendererWorkspace(this.service, this.workspaceService);
+                    session.workspaceBound = true;
+                }
+                await session.store.loadInitialState();
+            } catch {
+                // The React shell reports workspace and connection errors when it mounts.
+            }
+        };
+        this.toDispose.push(this.serviceStatus.onDidChange(() => {
+            void sync();
+        }));
+        void sync();
+    }
+
+    onStop(): void {
+        this.toDispose.dispose();
+        this.releaseShellSession();
+    }
+
+    /** Counts running sessions and unread finished sessions across visible active sessions in the shared store. */
+    getSessionStatusCounts(): { running: number; finished: number } {
+        const state = this.shellSession?.store.getState();
+        if (!state) {
+            return { running: 0, finished: 0 };
+        }
+        let running = 0;
+        let finished = 0;
+        for (const session of state.sessions) {
+            if (session.subagentOrigin || session.archived) {
+                continue;
+            }
+            const status = state.statuses[session.id];
+            if (!status) {
+                continue;
+            }
+            if (status.state === 'running') {
+                running += 1;
+            } else if (status.state === 'ready' && status.unread) {
+                finished += 1;
+            }
+        }
+        return { running, finished };
     }
 
     /** Focuses the composer, so the clipboard shortcut and typing reach the draft on app switch. */

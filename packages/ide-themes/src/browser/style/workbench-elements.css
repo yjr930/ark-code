@@ -21,7 +21,7 @@ body.theia-dark {
     --arkcode-workbench-transition: var(--arkcode-agents-transition-base);
     --arkcode-workbench-tree-row: 26px;
     --arkcode-workbench-control: var(--arkcode-agents-control-default);
-    --arkcode-workbench-status-bar: 24px;
+    --arkcode-workbench-status-bar: 25px;
     --arkcode-workbench-section-title: 28px;
     --arkcode-workbench-hairline: color-mix(in srgb, var(--theia-foreground) 10%, transparent);
     --arkcode-workbench-hover: color-mix(in srgb, var(--theia-foreground) 7%, transparent);

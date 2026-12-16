@@ -1,3 +1,4 @@
+import { IDE_METRICS_CHANNEL } from '../common/ide-metrics';
 import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspacePages, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
 
 function isDirectories(value: unknown): value is string[] {
@@ -17,6 +18,19 @@ function readUpdate(value: unknown): WorkspaceUpdate | undefined {
 }
 
 export function preload(): void {
+    if (process.isMainFrame) {
+        const { contextBridge, ipcRenderer }: typeof import('electron') = require('electron');
+        contextBridge.exposeInMainWorld('arkIdeMetrics', {
+            read: async () => {
+                try {
+                    return await ipcRenderer.invoke(IDE_METRICS_CHANNEL);
+                } catch {
+                    return undefined;
+                }
+            }
+        });
+    }
+
     const url = new URL(window.location.href);
     const port = url.searchParams.get('port');
     if (!process.isMainFrame || url.protocol !== 'file:' || url.host || !url.pathname.endsWith('/index.html')

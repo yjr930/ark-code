@@ -2,7 +2,9 @@ import * as React from '@theia/core/shared/react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import type { AgentMessage } from '../../common/agents-types';
 import { AgentsUiContext } from '../platform';
+import { messageMarkdown } from './conversation-format';
 import {
     enhanceFileLinks,
     FILE_LINK_ATTRIBUTE,
@@ -113,6 +115,22 @@ function FileLinkIcon(): React.ReactElement {
     >
         <path d={FILE_LINK_ICON_PATH} />
     </svg>;
+}
+
+interface MessageMarkdownCacheEntry {
+    content: AgentMessage['content'];
+    markdown: string;
+}
+
+/** The computed markdown string of one message object; replacing its content invalidates the entry. */
+const MESSAGE_MARKDOWN_CACHE = new WeakMap<AgentMessage, MessageMarkdownCacheEntry>();
+
+export function cachedMessageMarkdown(message: AgentMessage): string {
+    const cached = MESSAGE_MARKDOWN_CACHE.get(message);
+    if (cached && cached.content === message.content) return cached.markdown;
+    const markdown = messageMarkdown(message);
+    MESSAGE_MARKDOWN_CACHE.set(message, { content: message.content, markdown });
+    return markdown;
 }
 
 export interface MarkdownProps {

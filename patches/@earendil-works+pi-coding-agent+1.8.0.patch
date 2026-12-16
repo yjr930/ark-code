@@ -23,3 +23,241 @@ index 7ef0a0d..0131cec 100644
                          });
                          const rl = createInterface({ input: child.stdout });
                          let stderr = "";
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
+index 073dcb0..7c644b3 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
+@@ -183,6 +183,92 @@ function describeTransport(entry) {
+         return config.url;
+     return [config.command, ...(config.args ?? [])].join(" ");
+ }
++const SHARED_CONNECTION_IDLE_MS = 10 * 60 * 1000;
++const SHARED_CONNECTION_CONFIG_FIELDS = [
++    "command",
++    "args",
++    "env",
++    "cwd",
++    "url",
++    "headers",
++    "timeout",
++    "protocol",
++    "oauth",
++    "auth",
++];
++/** Connections shared by all extension instances in this process, keyed by server name, session cwd, and transport config. */
++const sharedConnections = new Map();
++function stableJsonValue(value) {
++    if (Array.isArray(value))
++        return value.map(stableJsonValue);
++    if (value && typeof value === "object") {
++        const sorted = {};
++        for (const key of Object.keys(value).sort()) {
++            if (value[key] !== undefined)
++                sorted[key] = stableJsonValue(value[key]);
++        }
++        return sorted;
++    }
++    return value;
++}
++function sharedConnectionKey(serverName, cwd, config) {
++    const projection = {};
++    for (const field of SHARED_CONNECTION_CONFIG_FIELDS) {
++        if (Object.prototype.hasOwnProperty.call(config, field) && config[field] !== undefined)
++            projection[field] = config[field];
++    }
++    return JSON.stringify(stableJsonValue([serverName, cwd, projection]));
++}
++function dispatchSharedConnectionEvent(entry, method, connection) {
++    for (const listener of [...entry.listeners.values()]) {
++        try {
++            listener[method](connection);
++        }
++        catch {
++            // A failing listener must not break other sessions or the connection.
++        }
++    }
++}
++function clearSharedConnectionIdleTimer(entry) {
++    if (entry.idleTimer === undefined)
++        return;
++    clearTimeout(entry.idleTimer);
++    entry.idleTimer = undefined;
++}
++function closeSharedConnectionEntry(entry) {
++    clearSharedConnectionIdleTimer(entry);
++    if (sharedConnections.get(entry.key) === entry)
++        sharedConnections.delete(entry.key);
++    return entry.connection.close();
++}
++function scheduleSharedConnectionIdleClose(entry) {
++    clearSharedConnectionIdleTimer(entry);
++    entry.idleTimer = setTimeout(() => {
++        entry.idleTimer = undefined;
++        void closeSharedConnectionEntry(entry).catch(() => undefined);
++    }, SHARED_CONNECTION_IDLE_MS);
++    if (typeof entry.idleTimer.unref === "function")
++        entry.idleTimer.unref();
++}
++function attachSharedConnectionListener(entry, listener) {
++    clearSharedConnectionIdleTimer(entry);
++    const token = Symbol("mcp-listener");
++    entry.listeners.set(token, listener);
++    return token;
++}
++function detachSharedConnectionListener(entry, token, reason) {
++    if (!entry.listeners.delete(token))
++        return Promise.resolve();
++    if (entry.listeners.size > 0)
++        return Promise.resolve();
++    if (reason === "shutdown") {
++        scheduleSharedConnectionIdleClose(entry);
++        return Promise.resolve();
++    }
++    if (reason === "disabled" || reason === "removed" || reason === "reconfigured" || reason === "aborted")
++        return closeSharedConnectionEntry(entry);
++    return Promise.resolve();
++}
+ const MCP_USAGE = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]";
+ export function createMcpExtension(options = {}) {
+     return (pi) => {
+@@ -450,11 +536,75 @@ export function createMcpExtension(options = {}) {
+             await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
+             ensureDiscoveryActive(ctx);
+         };
+-        /** Create the server's connection, loading the MCP runtime on first use. */
++        /** Listeners this session attached to shared connections, by connection. */
++        const attachedConnections = new Map();
++        const attachSessionListener = (entry, isCurrent) => {
++            const previous = attachedConnections.get(entry.connection);
++            if (previous) {
++                previous.listener.active = false;
++                previous.entry.listeners.delete(previous.token);
++                attachedConnections.delete(entry.connection);
++            }
++            const listener = {
++                active: true,
++                onTools: (connection) => {
++                    if (listener.active && isCurrent())
++                        registerTools(connection);
++                },
++                onChange: (connection) => {
++                    if (listener.active && isCurrent())
++                        onConnectionChange(connection);
++                    else
++                        tokensAtSignIn.delete(connection);
++                },
++            };
++            const token = attachSharedConnectionListener(entry, listener);
++            attachedConnections.set(entry.connection, { entry, token, listener });
++            return listener;
++        };
++        const detachConnection = (connection, reason) => {
++            if (!connection)
++                return Promise.resolve();
++            const attachment = attachedConnections.get(connection);
++            if (!attachment)
++                return Promise.resolve();
++            attachedConnections.delete(connection);
++            attachment.listener.active = false;
++            return detachSharedConnectionListener(attachment.entry, attachment.token, reason);
++        };
++        /** Create or reuse the server's shared connection, loading the MCP runtime on first use. */
+         const createConnection = async (server, isCurrent) => {
++            const key = sharedConnectionKey(server.entry.name, sessionCwd, server.entry.config);
++            const attachExisting = (entry) => {
++                const connection = entry.connection;
++                server.connection = connection;
++                const listener = attachSessionListener(entry, isCurrent);
++                if (isCurrent() && (connection.state === "connected" || connection.tools.length > 0)) {
++                    try {
++                        listener.onTools(connection);
++                    }
++                    catch {
++                        // A failing listener must not break the attach or other sessions.
++                    }
++                }
++                emitChange();
++                return connection;
++            };
++            const existing = sharedConnections.get(key);
++            if (existing)
++                return attachExisting(existing);
+             const runtime = await loadMcpRuntime();
+             if (!isCurrent())
+                 return undefined;
++            const raced = sharedConnections.get(key);
++            if (raced)
++                return attachExisting(raced);
++            const entry = {
++                key,
++                connection: undefined,
++                listeners: new Map(),
++                idleTimer: undefined,
++            };
+             const connection = new runtime.McpServerConnection({
+                 entry: server.entry,
+                 cwd: sessionCwd,
+@@ -463,17 +613,16 @@ export function createMcpExtension(options = {}) {
+                 providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
+                 log: getServerLog(runtime),
+                 onTools: (connection) => {
+-                    if (isCurrent())
+-                        registerTools(connection);
++                    dispatchSharedConnectionEvent(entry, "onTools", connection);
+                 },
+                 onChange: (connection) => {
+-                    if (isCurrent())
+-                        onConnectionChange(connection);
+-                    else
+-                        tokensAtSignIn.delete(connection);
++                    dispatchSharedConnectionEvent(entry, "onChange", connection);
+                 },
+             });
++            entry.connection = connection;
++            sharedConnections.set(key, entry);
+             server.connection = connection;
++            attachSessionListener(entry, isCurrent);
+             emitChange();
+             return connection;
+         };
+@@ -626,8 +775,8 @@ export function createMcpExtension(options = {}) {
+                 server.connection = undefined;
+                 if (connection) {
+                     // A reconnect may already have detached its old client while awaiting transport
+-                    // shutdown. Closing the connection alone does not wait for that reconnect.
+-                    server.closing = Promise.all([connection.close(), server.ready]).then(() => undefined);
++                    // shutdown. Closing the shared connection alone does not wait for that reconnect.
++                    server.closing = Promise.all([detachConnection(connection, "disabled"), server.ready]).then(() => undefined);
+                 }
+                 const closing = server.closing;
+                 hideTools(server.entry.name);
+@@ -1090,14 +1239,14 @@ export function createMcpExtension(options = {}) {
+             servers.push(...added);
+             emitChange();
+             ensureDiscoveryActive(ctx);
+-            await Promise.all(removed.map((server) => server.connection?.close()));
++            await Promise.all(removed.map((server) => detachConnection(server.connection, next.has(server.entry.name) ? "reconfigured" : "removed")));
+             const connecting = added.filter(isEnabled);
+             if (signal.aborted || connecting.length === 0)
+                 return;
+             try {
+                 await Promise.all(connecting.map((server) => startConnection(server)));
+                 if (signal.aborted) {
+-                    await Promise.all(connecting.map((server) => server.connection?.close()));
++                    await Promise.all(connecting.map((server) => detachConnection(server.connection, "aborted")));
+                     return;
+                 }
+             }
+@@ -1111,10 +1260,10 @@ export function createMcpExtension(options = {}) {
+         });
+         pi.on("session_shutdown", async () => {
+             session.abort();
+-            const closing = connections();
++            const attached = connections();
+             servers = [];
+             emitChange();
+-            await Promise.all([...backgroundActions, ...closing.map((connection) => connection.close())]);
++            await Promise.all([...backgroundActions, ...attached.map((connection) => detachConnection(connection, "shutdown"))]);
+         });
+         pi.registerCommand("mcp", {
+             description: "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure",

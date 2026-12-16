@@ -55,15 +55,6 @@ function validIcon(value: unknown): value is WorkspaceIcon {
         && 'color' in value && typeof value.color === 'string' && /^#[0-9a-f]{6}$/i.test(value.color);
 }
 
-/** Choose the higher contrast foreground using the relative luminance of the #RRGGBB background. */
-function foreground(color: string): string {
-    const [r, g, b] = [1, 3, 5].map(offset => {
-        const value = parseInt(color.slice(offset, offset + 2), 16) / 255;
-        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000' : '#fff';
-}
-
 @injectable()
 export class WorkspaceRailContribution implements FrontendApplicationContribution, CommandContribution, MenuContribution {
     @inject(ApplicationShellWithAppBar)
@@ -345,8 +336,9 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     private applyIcon(button: HTMLButtonElement, { logo, color }: WorkspaceIcon): void {
         this.renderedIcons.set(button, { logo, color });
         button.textContent = logo;
-        button.style.backgroundColor = color;
-        button.style.color = foreground(color);
+        button.style.setProperty('--ark-workspace-color', color);
+        button.style.removeProperty('background-color');
+        button.style.removeProperty('color');
     }
 
     private navigate(event: KeyboardEvent, list: HTMLElement): void {

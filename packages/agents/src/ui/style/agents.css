@@ -386,26 +386,30 @@
 .arkcode-agents-history-page {
     margin-bottom: var(--arkcode-agents-space-md);
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--arkcode-agents-space-xs);
+    justify-content: center;
     color: var(--arkcode-agents-text-faint);
-    font-size: var(--arkcode-agents-font-caption);
+    font-size: var(--arkcode-agents-font-body);
 }
 
 .arkcode-agents-history-page button {
-    min-height: var(--arkcode-agents-control-compact);
-    padding: 0 var(--arkcode-agents-card-padx);
-    color: var(--arkcode-agents-text-body);
-    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
-    border-radius: var(--arkcode-agents-radius-medium);
-    background: var(--arkcode-agents-surface-raised);
-    font-size: var(--arkcode-agents-font-body);
+    padding: 0;
+    color: var(--arkcode-agents-text-muted);
+    border: 0;
+    background: transparent;
+    font: inherit;
+    line-height: 1.5;
     cursor: pointer;
 }
 
-.arkcode-agents-history-page button:hover:not(:disabled) { background: var(--arkcode-agents-surface-hover); }
-.arkcode-agents-history-page button:disabled { opacity: .55; cursor: default; }
+.arkcode-agents-history-page button:hover:not(:disabled) {
+    color: var(--arkcode-agents-text-body);
+    text-decoration: underline;
+}
+
+.arkcode-agents-history-page button:disabled {
+    opacity: .55;
+    cursor: default;
+}
 
 .arkcode-agents-session-loading {
     width: min(320px, 100%);
@@ -535,7 +539,14 @@
 .arkcode-agents-feed-segment { position: relative; padding: 0; }
 .arkcode-agents-feed-segment.start { padding-top: var(--arkcode-agents-space-xl); }
 .arkcode-agents-feed-content { min-width: 0; }
-.arkcode-agents-source-message { position: relative; min-width: 0; padding: 2px 0; }
+/* Offscreen message rows skip layout and paint; the conservative estimate can shift scroll height slightly. */
+.arkcode-agents-source-message {
+    position: relative;
+    min-width: 0;
+    padding: 2px 0;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 96px;
+}
 .arkcode-agents-ai-message { min-width: 0; }
 
 .arkcode-agents-ai-turn-header { min-height: var(--arkcode-agents-space-3xl); padding-bottom: var(--arkcode-agents-space-md); display: flex; align-items: center; gap: var(--arkcode-agents-space-md); }
@@ -761,7 +772,14 @@
 
 /* ----- tool rows -------------------------------------------------------- */
 
-.arkcode-agents-tool-item { position: relative; min-width: 0; margin: var(--arkcode-agents-space-2xs) 0; }
+/* Offscreen tool rows skip layout and paint; the smaller estimate keeps the scroll height tradeoff modest. */
+.arkcode-agents-tool-item {
+    position: relative;
+    min-width: 0;
+    margin: var(--arkcode-agents-space-2xs) 0;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 40px;
+}
 .arkcode-agents-tool-logo { width: 16px; height: 28px; display: grid; flex: none; place-items: center; color: var(--arkcode-agents-text-muted); }
 
 .arkcode-agents-tool-details {

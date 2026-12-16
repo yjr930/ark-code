@@ -1152,9 +1152,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                             : <div className="arkcode-agents-transcript-content">
                                 {snapshot?.hasEarlierMessages && <div className="arkcode-agents-history-page">
                                     <button type="button" disabled={loadingEarlier} onClick={showEarlier}>
-                                        {loadingEarlier ? 'Loading earlier messages' : 'Show earlier messages'}
+                                        {loadingEarlier ? 'Loading earlier messages' : 'Show earlier messages'} ({formatNumber(snapshot.messageNumberOffset)})
                                     </button>
-                                    <span>{formatNumber(snapshot.messageNumberOffset)} earlier messages</span>
                                 </div>}
                                 <TurnView
                                     messages={messages}

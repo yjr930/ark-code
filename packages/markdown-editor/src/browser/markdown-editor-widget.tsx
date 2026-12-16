@@ -163,6 +163,10 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
         <div ref={pageRef} className='arkcode-markdown-page' data-markdown-width={widthMode}>
             <header className='arkcode-markdown-header'>
                 <div className='arkcode-markdown-header-actions'>
+                    <button type='button' className='theia-button' disabled={!dirty || readOnly} onClick={onSave}>
+                        <span className='codicon codicon-save' />
+                        Save
+                    </button>
                     <div className='arkcode-markdown-width-switch' role='group' aria-label='Rendered width'>
                         {MARKDOWN_WIDTH_MODES.map(mode => (
                             <button
@@ -188,10 +192,6 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
                     </button>
                     {dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
                     {externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
-                    <button type='button' className='theia-button' disabled={!dirty || readOnly} onClick={onSave}>
-                        <span className='codicon codicon-save' />
-                        Save
-                    </button>
                 </div>
             </header>
             <main className='arkcode-markdown-document'>
