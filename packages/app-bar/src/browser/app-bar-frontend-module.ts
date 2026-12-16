@@ -7,6 +7,7 @@ import { BrowserMainMenuFactory } from '@theia/core/lib/browser/menu/browser-men
 import { GettingStartedWidget } from '@theia/getting-started/lib/browser/getting-started-widget';
 import { TerminalFrontendContribution } from '@theia/terminal/lib/browser/terminal-frontend-contribution';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
+import { ArkAboutTabContribution } from './ark-about-tab';
 import { AppContribution } from './app-bar-contribution';
 import { bindAppBarApplicationShell } from './application-shell-with-app-bar';
 import { AppBarService } from './app-bar-service';
@@ -79,6 +80,7 @@ export default new ContainerModule((
     bind(TitleBarMenuRegistry).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(TitleBarMenuRegistry);
     bindRootContributionProvider(bind, TitleBarMenuContribution);
+    bindRootContributionProvider(bind, ArkAboutTabContribution);
     bind(ArkGlobalMenusContribution).toSelf().inSingletonScope();
     bind(TitleBarMenuContribution).toService(ArkGlobalMenusContribution);
     bind(CommandContribution).toService(ArkGlobalMenusContribution);

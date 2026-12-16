@@ -11,8 +11,7 @@ export type AgentsSettingsSection =
     | 'extensions'
     | 'project-instructions'
     | 'session-automation'
-    | 'approvals'
-    | 'maintenance';
+    | 'approvals';
 
 export interface AgentsSettingsSectionProps {
     service: AgentsService;
@@ -35,9 +34,22 @@ export const agentsSettingsSections: AgentsSettingsSectionInfo[] = [
     { id: 'extensions', label: 'Extensions', description: 'User-installed extensions and the tools they register' },
     { id: 'project-instructions', label: 'Project instructions', description: 'Instruction files sent to each session, through the system prompt or a hidden message' },
     { id: 'session-automation', label: 'Session automation', description: 'Generated titles, session grouping, idle compaction, and the utility model' },
-    { id: 'approvals', label: 'Command approval', description: 'Delete command approval mode, auto-deny message, and the workspace override' },
-    { id: 'maintenance', label: 'Maintenance', description: 'Agent service release, update checks, install progress, and the confirmed restart' }
+    { id: 'approvals', label: 'Command approval', description: 'Delete command approval mode, auto-deny message, and the workspace override' }
 ];
+
+/**
+ * Whether a persisted or forwarded value names one of the current settings sections. Navigation
+ * history entries written before a section was removed still carry the old section id, so readers
+ * check the value before they store it.
+ */
+export function isAgentsSettingsSection(value: unknown): value is AgentsSettingsSection {
+    return typeof value === 'string' && agentsSettingsSections.some(section => section.id === value);
+}
+
+/** Maps any value to a current settings section; an unknown id falls back to the first section. */
+export function normalizeAgentsSettingsSection(value: unknown): AgentsSettingsSection {
+    return isAgentsSettingsSection(value) ? value : agentsSettingsSections[0].id;
+}
 
 /** A Provider and model pair used by presets and by the session automation settings. */
 export interface AgentsModelReference {

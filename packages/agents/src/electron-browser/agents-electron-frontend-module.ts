@@ -1,3 +1,4 @@
+import { ArkAboutTabContribution } from '@arkcode/app-bar/lib/browser/ark-about-tab';
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging/ws-connection-provider';
@@ -14,6 +15,7 @@ import '../ui/style/pages-parity.css';
 import '../ui/style/composer-parity.css';
 import '../ui/style/terminal.css';
 import { AgentServiceConnection, AgentServiceFrontendStatus } from './agent-service-connection';
+import { AgentServiceAboutTab } from './agent-service-about-tab';
 import { AgentsServiceContribution } from './agents-service-contribution';
 import { AgentsStatusBarContribution } from './agents-status-bar-contribution';
 import { AgentsAppV2, AgentsService } from './agents-app-v2';
@@ -41,6 +43,8 @@ export default new ContainerModule((bind: interfaces.Bind) => {
     bind(AgentsAppV2).toSelf().inSingletonScope();
     bind(AppContribution).toService(AgentsAppV2);
     bind(FrontendApplicationContribution).toService(AgentsAppV2);
+    bind(AgentServiceAboutTab).toSelf().inSingletonScope();
+    bind(ArkAboutTabContribution).toService(AgentServiceAboutTab);
     bind(AgentsStatusBarContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(AgentsStatusBarContribution);
     bind(AgentsPasteContribution).toSelf().inSingletonScope();

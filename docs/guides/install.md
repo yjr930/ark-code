@@ -406,7 +406,8 @@ arkcode-ide help
 五个步骤依次是 Check for updates、Download、Verify、Install 与 Restart。
 失败或回滚的任务显示错误文本与日志路径。
 源码检出运行时，对话框在 Release 行显示 `Source checkout`，检查更新与操作按钮不可用，命令行与后端返回 `Ark Code updates require an installed release.`。
-agent-service 与 agent-web 的版本在对话框中只读显示，服务与 Web 的更新与回滚入口位于 Agent > Settings > Maintenance。
+对话框的 Agent Service 分区显示 agent-service 与 agent-web 的版本和发行路径，同时显示更新源配置与已连接的 IDE 客户端，服务与 Web 的更新与回滚入口也位于该分区。
+该分区的 Restart now 先显示确认区与 5 秒倒计时，倒计时结束后请求服务重启，并轮询 `/api/health` 直到服务报告目标版本。Web UI 仍通过 Settings > Maintenance 页面管理服务更新。
 
 macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，Windows 上是指向 `<prefix>\bin\arkcode-ide.cmd launch` 的开始菜单快捷方式。
 源码检出的 IDE 使用仓库内的开发启动器 `app/scripts/arkcode-dev/arkcode.mjs` 启动，常用命令有 `build --label <label>`、`start <label>`、`preview` 与 `stop <name|pid>`。

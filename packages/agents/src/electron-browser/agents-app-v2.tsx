@@ -16,6 +16,7 @@ import type { AgentMessage, SessionInfo, Workspace } from '../common/agents-type
 import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
 import { pendingMemoryProposalId } from '../ui/conversation/tool-call';
 import { AgentsMemoryPage } from '../ui/pages/memory-page';
+import { normalizeAgentsSettingsSection } from '../ui/settings/settings-types';
 import {
     AgentsClientStore,
     AgentsComposer,
@@ -86,7 +87,7 @@ export function readAgentsNavigationState(value: unknown): AgentsNavigationState
     if (typeof source.message === 'string' && source.message) result.message = source.message;
     if (typeof source.leafEntryId === 'string' && source.leafEntryId) result.leafEntryId = source.leafEntryId;
     if (page) result.page = page;
-    if (typeof source.settingsSection === 'string' && source.settingsSection) result.settingsSection = source.settingsSection as AgentsSettingsSection;
+    if (typeof source.settingsSection === 'string' && source.settingsSection) result.settingsSection = normalizeAgentsSettingsSection(source.settingsSection);
     if (typeof source.memoryProposalId === 'string' && source.memoryProposalId) result.memoryProposalId = source.memoryProposalId;
     return result;
 }
@@ -415,7 +416,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const [busy, setBusy] = React.useState(false);
     const [shellState, setShellState] = React.useState<AgentsShellNavigationState>(() => ({
         page: props.initialShellState?.page ?? 'session',
-        settingsSection: props.initialShellState?.settingsSection ?? 'providers',
+        settingsSection: normalizeAgentsSettingsSection(props.initialShellState?.settingsSection),
         memoryProposalId: props.initialShellState?.memoryProposalId,
         message: props.initialShellState?.message,
         leafEntryId: props.initialShellState?.leafEntryId

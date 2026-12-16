@@ -5,10 +5,9 @@ import type {
     ComponentJobPhase,
     ComponentJobStep
 } from '../../common/agents-types';
-import { useAgentsClientState } from '../client/agents-client';
+import { useAgentsClientState, type AgentsClientStore } from '../client/agents-client';
 import { AgentsIcon } from '../icons';
-import { SectionShell, ToggleRow, errorText } from './sections';
-import type { AgentsSettingsSectionProps } from './settings-types';
+import { SectionShell, ToggleRow, errorText } from '../settings/sections';
 
 /** Statuses that end a job; `ready` is not one of them, because its restart is still pending. */
 const JOB_TERMINAL_STATUSES: ReadonlySet<ComponentJob['status']> = new Set(['succeeded', 'rolled-back', 'failed', 'cancelled']);
@@ -156,15 +155,16 @@ function failedStepLabel(job: ComponentJob): string {
 }
 
 /**
- * Maintenance of the agent service release. The service and the web bundle it serves ship as one
- * release: an update installs while the service keeps running, and the restart waits for the
- * confirmation of the user. IDE updates stay with the desktop launcher.
+ * Maintenance of the agent service release shown in the `Agent Service` tab of the About dialog.
+ * The service and the web bundle it serves ship as one release: an update installs while the service
+ * keeps running, and the restart waits for the confirmation of the user. IDE updates stay with the
+ * `Ark Code` tab of the same dialog.
  */
-export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): React.ReactElement {
-    const clientState = useAgentsClientState(props.client);
+export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore }): React.ReactElement {
+    const client = props.client;
+    const clientState = useAgentsClientState(client);
     const components = clientState.components;
     const followed = clientState.componentJob;
-    const active = props.active !== false;
     const [follow, setFollow] = React.useState(true);
     const [busy, setBusy] = React.useState<'' | 'check' | 'update' | 'rollback' | 'cancel'>('');
     const [refreshing, setRefreshing] = React.useState(false);
@@ -189,27 +189,25 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
     const refresh = React.useCallback((): void => {
         setRefreshing(true);
         setError(undefined);
-        void props.client.loadComponents()
+        void client.loadComponents()
             .catch(reason => setError(errorText(reason)))
             .finally(() => setRefreshing(false));
-    }, [props.client]);
+    }, [client]);
 
     React.useEffect(() => {
-        if (active) {
-            refresh();
-        }
-    }, [active, refresh]);
+        refresh();
+    }, [refresh]);
 
-    // The backend pumps the component change pump while the follow mode is on and the section is open.
+    // The backend pumps the component change pump while the follow mode is on and this tab is mounted.
     React.useEffect(() => {
-        if (!active || !follow) {
+        if (!follow) {
             return;
         }
-        void props.client.watchComponents(true).catch(reason => setError(errorText(reason)));
+        void client.watchComponents(true).catch(reason => setError(errorText(reason)));
         return () => {
-            void props.client.watchComponents(false).catch(() => undefined);
+            void client.watchComponents(false).catch(() => undefined);
         };
-    }, [active, follow, props.client]);
+    }, [follow, client]);
 
     const jobs = components?.jobs ?? [];
     const visibleJob = React.useMemo(() => {
@@ -235,7 +233,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
         setReadyDismissed(false);
     }, [visibleJobId]);
 
-    // The countdown runs in the page, so closing the section cancels the restart instead of running it without the user.
+    // The countdown runs in the page, so closing the tab cancels the restart instead of running it without the user.
     React.useEffect(() => {
         if (restartPhase !== 'counting') {
             return;
@@ -258,12 +256,12 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
             return;
         }
         setRestartPhase('restarting');
-        void props.client.restartComponent(visibleJobId).catch(reason => {
+        void client.restartComponent(visibleJobId).catch(reason => {
             // The service ends shortly after it answers, so a dropped connection is not a decline. The health
             // poll below decides: a service that keeps answering the previous version declined the restart.
             restartRequestError.current = errorText(reason);
         });
-    }, [props.client, restartPhase, restartCountdown, visibleJobId]);
+    }, [client, restartPhase, restartCountdown, visibleJobId]);
 
     // Polls the health of the service until it reports the target version, then re-reads the component view.
     React.useEffect(() => {
@@ -276,7 +274,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
         let timer: number | undefined;
         const schedule = (): void => {
             timer = window.setTimeout(() => {
-                void props.client.readServiceHealth().then(health => {
+                void client.readServiceHealth().then(health => {
                     if (disposed) {
                         return;
                     }
@@ -290,7 +288,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
                         done = true;
                         setRestartPhase('restarted');
                         setNotice(`The agent service now reports version ${health.version}. Reload the window to pick up the new Web bundle.`);
-                        void props.client.loadComponents().catch(() => undefined);
+                        void client.loadComponents().catch(() => undefined);
                         return;
                     }
                     if (connected && visibleJobTarget && health.version !== visibleJobTarget && restartRequestError.current) {
@@ -334,7 +332,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
                 window.clearTimeout(timer);
             }
         };
-    }, [props.client, restartPhase, visibleJobTarget]);
+    }, [client, restartPhase, visibleJobTarget]);
 
     const toggleFollow = (value: boolean): void => {
         setFollow(value);
@@ -348,7 +346,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
         setCandidateLoading(true);
         setError(undefined);
         setNotice(undefined);
-        void props.client.loadComponentCandidate(true).then(
+        void client.loadComponentCandidate(true).then(
             result => setCandidate(result),
             reason => {
                 setCandidate(undefined);
@@ -378,8 +376,8 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
         setNotice(undefined);
         setCandidate(undefined);
         resetRestartState();
-        void props.client.updateComponent('agent-service', action).then(
-            job => setNotice(`${action === 'rollback' ? 'Roll back' : 'Update'} started in job ${job.jobId}. The job continues when this page closes.`),
+        void client.updateComponent('agent-service', action).then(
+            job => setNotice(`${action === 'rollback' ? 'Roll back' : 'Update'} started in job ${job.jobId}. The job continues when this tab closes.`),
             reason => setError(errorText(reason))
         ).finally(() => setBusy(''));
     };
@@ -388,7 +386,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
         setBusy('cancel');
         setError(undefined);
         setNotice(undefined);
-        void props.client.cancelComponent(job.jobId).then(
+        void client.cancelComponent(job.jobId).then(
             () => {
                 resetRestartState();
                 setNotice('Update cancelled. The installed version stays in service.');
@@ -437,7 +435,7 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
             {!components && !error && <div className="arkcode-agents-settings-loading">Loading component versions…</div>}
             {components && <div className="arkcode-agents-settings-form">
                 <p className="arkcode-agents-settings-muted">{components.installed
-                    ? `Versions come from the installed release. Release feed: ${components.feed.configured ? components.feed.source : 'not configured'}.`
+                    ? 'This service runs from an installed release. Component updates install a new release and restart the service after your confirmation.'
                     : 'This service runs from a source checkout, so component updates are unavailable. An install requires an installed release.'}</p>
                 <div className="arkcode-agents-parity-list">
                     <div className="arkcode-agents-parity-row">
@@ -446,16 +444,9 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
                                 <strong>Agent service</strong>
                                 {serviceCompatible !== undefined && <span className={`arkcode-agents-parity-badge ${serviceCompatible ? 'compatible' : 'incompatible'}`}>{serviceCompatible ? 'Compatible' : 'Incompatible'}</span>}
                             </div>
-                            <span>{components.service.version} · serviceApi {components.service.serviceApi} · channel {components.service.channel}</span>
-                            <span><em>Current</em><code>{components.service.current || 'Source checkout'}</code></span>
-                            {components.service.previous && <span><em>Previous</em><code>{components.service.previous}</code></span>}
-                            <span><em>Web bundle</em><code>{components.web.version || 'Unknown'}</code> · ships with the service release</span>
-                            <span>
-                                <em>IDE clients</em>
-                                {clients.length === 0
-                                    ? 'No IDE client reported in the last 60 seconds'
-                                    : <><span className={`arkcode-agents-parity-badge ${serviceCompatible ? 'compatible' : 'incompatible'}`}>{serviceCompatible ? 'Compatible' : 'Incompatible'}</span>{serviceCompatible ? '' : ` ${clients.filter(client => !client.requiresServiceApi.includes(components.service.serviceApi)).map(client => `${client.id} (${client.version})`).join(', ')}`}</>}
-                            </span>
+                            <span>{`${components.service.version} · serviceApi ${components.service.serviceApi} · channel ${components.service.channel}`}</span>
+                            <span><em>Current release path</em><code>{components.service.current || 'Source checkout'}</code></span>
+                            {components.service.previous && <span><em>Previous release path</em><code>{components.service.previous}</code></span>}
                         </div>
                         <div className="arkcode-agents-parity-row-actions arkcode-agents-parity-service-actions">
                             <button
@@ -479,6 +470,27 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
                                 disabled={busy !== '' || blocking || !installed || !components.service.previous}
                                 onClick={() => runAction('rollback')}
                             ><AgentsIcon name={busy === 'rollback' ? 'loader' : 'archive-restore'} size={14} className={busy === 'rollback' ? 'arkcode-agents-parity-spinner' : undefined} />{busy === 'rollback' ? 'Rolling back…' : 'Roll back'}</button>
+                        </div>
+                    </div>
+                    <div className="arkcode-agents-parity-row">
+                        <div className="arkcode-agents-parity-row-main">
+                            <div className="arkcode-agents-parity-row-title">
+                                <strong>Web bundle</strong>
+                                <span className={`arkcode-agents-parity-badge ${components.web.compatible ? 'compatible' : 'incompatible'}`}>{components.web.compatible ? 'Compatible' : 'Incompatible'}</span>
+                            </div>
+                            <span>{`${components.web.version || 'Unknown'} · requires serviceApi ${formatServiceApi(components.web.requiresServiceApi)}`}</span>
+                            <span><em>Web current path</em><code>{components.web.current || 'Source checkout'}</code></span>
+                            {components.web.previous && <span><em>Web previous path</em><code>{components.web.previous}</code></span>}
+                        </div>
+                    </div>
+                    <div className="arkcode-agents-parity-row">
+                        <div className="arkcode-agents-parity-row-main">
+                            <div className="arkcode-agents-parity-row-title">
+                                <strong>Release feed</strong>
+                                <span className={`arkcode-agents-parity-badge ${components.feed.configured ? 'compatible' : 'incompatible'}`}>{components.feed.configured ? 'Configured' : 'Not configured'}</span>
+                            </div>
+                            <span><em>Feed source</em>{components.feed.configured ? components.feed.source : 'No feed configured'}</span>
+                            <span><em>Installation</em>{components.installed ? 'Installed release' : 'Source checkout, component updates are unavailable'}</span>
                         </div>
                     </div>
                 </div>
@@ -582,11 +594,11 @@ export function MaintenanceSettingsSection(props: AgentsSettingsSectionProps): R
                 {!visibleJob && <p className="arkcode-agents-settings-muted">No update job has run on this service.</p>}
                 <ToggleRow
                     title="Follow live updates"
-                    description="Keep the release and job rows current while this section is open. The backend forwards component changes of the service."
+                    description="Keep the release and job rows current while this tab is open. The backend forwards component changes of the service."
                     checked={follow}
                     onChange={toggleFollow}
                 />
-                <p className="arkcode-agents-settings-muted">IDE updates start from the desktop launcher. This section updates the agent service and the web bundle it serves.</p>
+                <p className="arkcode-agents-settings-muted">IDE updates are in the Ark Code tab. This tab updates the agent service and the web bundle it serves.</p>
                 {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
             </div>}
             {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}

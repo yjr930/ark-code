@@ -1,4 +1,4 @@
-import { Command, CommandContribution, CommandRegistry } from '@theia/core';
+import { Command, CommandContribution, CommandRegistry, ContributionProvider } from '@theia/core';
 import { OpenerService } from '@theia/core/lib/browser';
 import { CommonCommands } from '@theia/core/lib/browser/common-commands';
 import { CommonMenus } from '@theia/core/lib/browser/common-menus';
@@ -11,10 +11,11 @@ import { ApplicationInfo, ApplicationServer } from '@theia/core/lib/common/appli
 import { MAIN_MENU_BAR, MANAGE_MENU, MenuAction, MenuModelRegistry, MenuPath } from '@theia/core/lib/common/menu';
 import { getThemeMode, ThemeMode } from '@theia/core/lib/common/theme';
 import URI from '@theia/core/lib/common/uri';
-import { inject, injectable } from '@theia/core/shared/inversify';
+import { inject, injectable, named } from '@theia/core/shared/inversify';
 import { IdeUpdateService, IdeUpdateServiceToken } from '../common/ide-update-api';
 import { ARK_OPEN_WORKSPACE_ID, ARK_RECENT_WORKSPACE_ID } from '../common/workbench-mode';
 import { ArkAboutDialog } from './ark-about-dialog';
+import { ArkAboutTabContribution } from './ark-about-tab';
 import { REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
 import { OPEN_SSH_CONFIG_FILE_COMMAND } from './remote-ssh-config-contribution';
 import { TitleBarMenuContribution } from './title-bar-menu-contribution';
@@ -108,6 +109,10 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
     @inject(CommandRegistry)
     protected readonly commands: CommandRegistry;
 
+    @inject(ContributionProvider)
+    @named(ArkAboutTabContribution)
+    protected readonly aboutTabs: ContributionProvider<ArkAboutTabContribution>;
+
     registerTitleBarMenus(registry: TitleBarMenuRegistry): void {
         // Theia has registered its commands and menus before TitleBarMenuRegistry.onStart. Remove only the Editor
         // entries, keeping the same command handlers and keybindings available to the Ark menu and the palette.
@@ -149,7 +154,8 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
             version: info?.version?.trim() ?? '',
             openRepository: () => void this.openExternal(ARK_REPOSITORY_URL),
             ideUpdateService: this.ideUpdateService,
-            maxWidth: 600
+            tabs: this.aboutTabs.getContributions(),
+            maxWidth: 920
         });
         await dialog.open();
     }

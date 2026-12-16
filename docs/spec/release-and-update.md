@@ -66,6 +66,10 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 IDE 更新使用同一套安装与切换结构。切换阶段停止记录的旧 IDE 进程，启动目标版本并沿用记录的工作区，新进程存活后提交注册表。IDE 的界面更新入口位于 About 对话框，通过 `<prefix>/bin/arkcode.mjs` 调用更新命令。源码检出运行时不支持安装更新，对话框会显示对应提示。
 
+服务与 Web 的界面更新入口位于同一对话框的 Agent Service 分区。该分区显示服务与 Web 的版本和发行路径，同时显示更新源以及任务的步骤与日志路径，并处理更新与回滚操作，以及取消与确认重启操作。
+
+Web UI 的服务更新入口位于 Settings > Maintenance 页面。
+
 开发启动器实现的 IDE 更新与回滚操作工作区内的快照与状态文件。快照的角色轮换、回滚交换与失败恢复位于 `scripts/arkcode-dev/arkcode.mjs`。
 
 ## 正式发布

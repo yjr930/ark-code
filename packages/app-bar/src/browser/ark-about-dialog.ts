@@ -1,5 +1,7 @@
 import { Message } from '@theia/core/lib/browser/widgets/widget';
 import { AbstractDialog, Dialog, DialogProps } from '@theia/core/lib/browser/dialogs';
+import { createRoot } from '@theia/core/shared/react-dom/client';
+import { ArkAboutTabContribution } from './ark-about-tab';
 import type {
     IdeCandidate,
     IdeUpdateCheckResult,
@@ -20,6 +22,8 @@ export interface ArkAboutDialogProps extends DialogProps {
     readonly openRepository: () => void;
     /** IDE update, rollback and restart operations. */
     readonly ideUpdateService: IdeUpdateService;
+    /** Tabs that other packages add next to the built-in Ark Code tab. */
+    readonly tabs?: readonly ArkAboutTabContribution[];
 }
 
 const POLL_INTERVAL_MS = 1_000;
@@ -169,14 +173,21 @@ function isBlockingJob(job: IdeUpdateJob | null): boolean {
 /**
  * Modal dialog of the `About Ark Code` entry of the global menu.
  *
- * The dialog shows the product identity, the running IDE version, the installed prefix, IDE update
- * and rollback controls, and a read-only line for the agent service versions. It polls the backend
- * state every second while open and stops the timer when the dialog closes.
+ * The dialog shows the product identity, the running IDE version, the installed prefix and the IDE update and
+ * rollback controls in its built-in Ark Code tab. Other packages add tabs through {@link ArkAboutTabContribution}.
+ * It polls the backend state every second while open and stops the timer when the dialog closes.
  */
 export class ArkAboutDialog extends AbstractDialog<void> {
     protected readonly openRepository: () => void;
     protected readonly service: IdeUpdateService;
     protected readonly fallbackVersion: string;
+    protected readonly contributedTabs: readonly ArkAboutTabContribution[];
+    protected readonly tabButtons = new Map<string, HTMLButtonElement>();
+    protected readonly tabPanels = new Map<string, HTMLElement>();
+    protected readonly contributedMounts = new Map<string, HTMLElement>();
+    protected readonly contributedRoots = new Map<string, { unmount(): void }>();
+    protected readonly mountedContributedTabs = new Set<string>();
+    protected activeTabId = 'ide';
 
     protected state: IdeUpdateState | undefined;
     protected job: IdeUpdateJob | null = null;
@@ -206,20 +217,17 @@ export class ArkAboutDialog extends AbstractDialog<void> {
     protected confirmNode!: HTMLElement;
     protected errorNode!: HTMLElement;
     protected logNode!: HTMLElement;
-    protected agentServiceNode!: HTMLElement;
 
     constructor(props: ArkAboutDialogProps) {
         super(props);
         this.openRepository = props.openRepository;
         this.service = props.ideUpdateService;
         this.fallbackVersion = props.version;
+        this.contributedTabs = [...(props.tabs ?? [])].sort((left, right) => left.order - right.order);
         this.contentNode.classList.add(ARK_ABOUT_DIALOG_CLASS);
-        this.contentNode.append(
-            this.createAboutSection(props),
-            this.createUpdatesSection(),
-            this.createAgentServiceSection()
-        );
+        this.contentNode.append(this.createTabbedShell(props));
         this.addCloseAction(this.appendCloseButton(Dialog.OK));
+        this.activateTab(this.activeTabId);
         this.render();
     }
 
@@ -240,7 +248,159 @@ export class ArkAboutDialog extends AbstractDialog<void> {
     override dispose(): void {
         this.dialogDisposed = true;
         this.stopPolling();
+        this.unmountContributedTabs();
         super.dispose();
+    }
+
+    protected createTabbedShell(props: ArkAboutDialogProps): HTMLElement {
+        const shell = document.createElement('div');
+        shell.classList.add('arkcode-about-shell');
+        const showTabBar = this.contributedTabs.length > 0;
+        if (showTabBar) {
+            shell.append(this.createTabBar());
+        }
+        const panels = document.createElement('div');
+        panels.classList.add('arkcode-about-panels');
+        panels.append(this.createIdePanel(props));
+        for (const contribution of this.contributedTabs) {
+            if (this.tabPanels.has(contribution.id)) {
+                continue;
+            }
+            panels.append(this.createContributedPanel(contribution));
+        }
+        shell.append(panels);
+        return shell;
+    }
+
+    protected createTabBar(): HTMLElement {
+        const tabBar = document.createElement('div');
+        tabBar.classList.add('arkcode-about-tabs');
+        tabBar.setAttribute('role', 'tablist');
+        tabBar.setAttribute('aria-label', 'About sections');
+        const entries: ArkAboutTabContribution[] = [
+            { id: 'ide', label: 'Ark Code', order: 0, render: () => undefined },
+            ...this.contributedTabs
+        ];
+        for (const entry of entries) {
+            if (this.tabButtons.has(entry.id)) {
+                continue;
+            }
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.classList.add('arkcode-about-tab');
+            button.id = `arkcode-about-tab-${entry.id}`;
+            button.setAttribute('role', 'tab');
+            button.setAttribute('aria-selected', entry.id === this.activeTabId ? 'true' : 'false');
+            button.setAttribute('aria-controls', `arkcode-about-panel-${entry.id}`);
+            button.dataset.tabId = entry.id;
+            button.tabIndex = entry.id === this.activeTabId ? 0 : -1;
+            button.textContent = entry.label;
+            button.addEventListener('click', () => this.activateTab(entry.id));
+            button.addEventListener('keydown', event => this.handleTabKeydown(event, entry.id));
+            this.tabButtons.set(entry.id, button);
+            tabBar.append(button);
+        }
+        return tabBar;
+    }
+
+    protected createIdePanel(props: ArkAboutDialogProps): HTMLElement {
+        const panel = this.createTabPanel('ide');
+        const scroll = document.createElement('div');
+        scroll.classList.add('arkcode-about-panel-scroll');
+        scroll.append(this.createAboutSection(props), this.createUpdatesSection());
+        panel.append(scroll);
+        this.tabPanels.set('ide', panel);
+        return panel;
+    }
+
+    protected createContributedPanel(contribution: ArkAboutTabContribution): HTMLElement {
+        const panel = this.createTabPanel(contribution.id);
+        const scroll = document.createElement('div');
+        scroll.classList.add('arkcode-about-panel-scroll');
+        const mount = document.createElement('div');
+        mount.classList.add('arkcode-about-contributed-tab');
+        mount.dataset.tabId = contribution.id;
+        scroll.append(mount);
+        panel.append(scroll);
+        this.tabPanels.set(contribution.id, panel);
+        this.contributedMounts.set(contribution.id, mount);
+        return panel;
+    }
+
+    protected createTabPanel(id: string): HTMLElement {
+        const panel = document.createElement('div');
+        panel.classList.add('arkcode-about-tab-panel');
+        panel.id = `arkcode-about-panel-${id}`;
+        panel.setAttribute('role', 'tabpanel');
+        panel.setAttribute('aria-labelledby', `arkcode-about-tab-${id}`);
+        panel.dataset.tabId = id;
+        this.setVisible(panel, id === this.activeTabId);
+        return panel;
+    }
+
+    protected handleTabKeydown(event: KeyboardEvent, id: string): void {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+            return;
+        }
+        const ids = Array.from(this.tabButtons.keys());
+        const index = ids.indexOf(id);
+        if (index < 0 || ids.length === 0) {
+            return;
+        }
+        event.preventDefault();
+        const offset = event.key === 'ArrowRight' ? 1 : -1;
+        const nextId = ids[(index + offset + ids.length) % ids.length];
+        this.activateTab(nextId);
+        this.tabButtons.get(nextId)?.focus();
+    }
+
+    protected activateTab(id: string): void {
+        if (!this.tabPanels.has(id)) {
+            return;
+        }
+        this.activeTabId = id;
+        for (const [tabId, button] of this.tabButtons) {
+            const active = tabId === id;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+            button.tabIndex = active ? 0 : -1;
+        }
+        for (const [tabId, panel] of this.tabPanels) {
+            this.setVisible(panel, tabId === id);
+        }
+        this.mountContributedTab(id);
+    }
+
+    protected mountContributedTab(id: string): void {
+        if (this.mountedContributedTabs.has(id)) {
+            return;
+        }
+        const contribution = this.contributedTabs.find(tab => tab.id === id);
+        const mount = this.contributedMounts.get(id);
+        if (!contribution || !mount) {
+            return;
+        }
+        this.mountedContributedTabs.add(id);
+        try {
+            const root = createRoot(mount);
+            this.contributedRoots.set(id, root);
+            root.render(contribution.render());
+        } catch (error) {
+            this.mountedContributedTabs.delete(id);
+            mount.replaceChildren(this.createNote(`Unable to render the ${contribution.label} tab: ${this.describeError(error)}`));
+        }
+    }
+
+    protected unmountContributedTabs(): void {
+        this.mountedContributedTabs.clear();
+        for (const root of this.contributedRoots.values()) {
+            try {
+                root.unmount();
+            } catch {
+                // A root that is already unmounted has nothing left to clean up.
+            }
+        }
+        this.contributedRoots.clear();
     }
 
     protected createAboutSection(props: ArkAboutDialogProps): HTMLElement {
@@ -314,17 +474,6 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         this.logNode = document.createElement('div');
         this.logNode.classList.add('arkcode-about-log');
         section.append(this.logNode);
-        return section;
-    }
-
-    protected createAgentServiceSection(): HTMLElement {
-        const section = this.createSection('arkcode-about-agent-service', 'Agent Service');
-        this.agentServiceNode = this.createText('arkcode-about-agent-versions', 'Loading component versions…');
-        const note = this.createText(
-            'arkcode-about-note',
-            'Updates and rollbacks of the agent service live in Agent > Settings > Maintenance.'
-        );
-        section.append(this.agentServiceNode, note);
         return section;
     }
 
@@ -848,10 +997,6 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         this.logNode.textContent = logPath ? `Log: ${logPath}` : '';
         this.logNode.title = logPath ?? '';
         this.setVisible(this.logNode, Boolean(logPath));
-
-        const serviceVersion = this.state?.agentService.version ?? 'unknown';
-        const webVersion = this.state?.agentWeb.version ?? 'unknown';
-        this.agentServiceNode.textContent = `Agent service ${serviceVersion} · Web bundle ${webVersion}`;
     }
 
     protected createNote(text: string): HTMLElement {

@@ -11,10 +11,9 @@ import {
     SkillsSettingsSection
 } from './sections';
 import { ApprovalSettingsSection } from './approval-section';
-import { MaintenanceSettingsSection } from './maintenance-section';
 import { ProjectInstructionsSettingsSection } from './project-instructions-section';
 import { SessionAutomationSettingsSection } from './session-automation-section';
-import { agentsSettingsSections, type AgentsSettingsSection } from './settings-types';
+import { agentsSettingsSections, normalizeAgentsSettingsSection, type AgentsSettingsSection } from './settings-types';
 
 export interface AgentsSettingsDialogProps {
     service: AgentsService;
@@ -35,39 +34,39 @@ const sectionIcons: Record<AgentsSettingsSection, React.ComponentProps<typeof Ag
     extensions: 'puzzle',
     'project-instructions': 'file',
     'session-automation': 'clock',
-    approvals: 'warning',
-    maintenance: 'package'
+    approvals: 'warning'
 };
 
 /** Settings shell shared by both platforms; the desktop uses the page mode. */
 export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.ReactElement {
     const sectionProps = { service: props.service, platform: props.platform, client: props.client };
+    const section = normalizeAgentsSettingsSection(props.section);
     const dialogRef = React.useRef<HTMLDivElement>(null);
     const contentRef = React.useRef<HTMLDivElement>(null);
     const scrollPositions = React.useRef<Partial<Record<AgentsSettingsSection, number>>>({});
-    const [visited, setVisited] = React.useState<ReadonlySet<AgentsSettingsSection>>(() => new Set([props.section]));
+    const [visited, setVisited] = React.useState<ReadonlySet<AgentsSettingsSection>>(() => new Set([section]));
     const [reloadToken, setReloadToken] = React.useState(0);
     React.useEffect(() => {
         dialogRef.current?.focus();
     }, []);
     React.useEffect(() => {
-        setVisited(current => current.has(props.section) ? current : new Set([...current, props.section]));
+        setVisited(current => current.has(section) ? current : new Set([...current, section]));
         const frame = window.requestAnimationFrame(() => {
-            contentRef.current?.scrollTo({ top: scrollPositions.current[props.section] ?? 0 });
+            contentRef.current?.scrollTo({ top: scrollPositions.current[section] ?? 0 });
         });
         return () => window.cancelAnimationFrame(frame);
-    }, [props.section]);
-    const switchSection = (section: AgentsSettingsSection): void => {
-        scrollPositions.current[props.section] = contentRef.current?.scrollTop ?? 0;
-        props.onSectionChange(section);
+    }, [section]);
+    const switchSection = (next: AgentsSettingsSection): void => {
+        scrollPositions.current[section] = contentRef.current?.scrollTop ?? 0;
+        props.onSectionChange(next);
     };
-    const sectionPanel = (section: AgentsSettingsSection, content: React.ReactNode): React.ReactElement => <div key={`${section}:${reloadToken}`} hidden={section !== props.section}>
+    const sectionPanel = (panelSection: AgentsSettingsSection, content: React.ReactNode): React.ReactElement => <div key={`${panelSection}:${reloadToken}`} hidden={panelSection !== section}>
         {content}
     </div>;
-    const currentSection = agentsSettingsSections.find(section => section.id === props.section) ?? agentsSettingsSections[0];
-    const sectionEyebrow = props.section === 'skills' || props.section === 'mcp' || props.section === 'extensions'
+    const currentSection = agentsSettingsSections.find(item => item.id === section) ?? agentsSettingsSections[0];
+    const sectionEyebrow = section === 'skills' || section === 'mcp' || section === 'extensions'
         ? 'Agent resources'
-        : props.section === 'providers'
+        : section === 'providers'
             ? 'Global and Workspace settings'
             : 'Global settings';
     const content = <>
@@ -88,16 +87,16 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
         <div className="arkcode-agents-settings-layout">
             <nav className="arkcode-agents-settings-tabs" aria-label="Settings sections">
                 {props.mode === 'page' && <span className="arkcode-agents-settings-nav-label">Preferences</span>}
-                {agentsSettingsSections.map(section => <button
+                {agentsSettingsSections.map(item => <button
                     type="button"
-                    className={section.id === props.section ? 'active' : ''}
-                    aria-current={section.id === props.section ? 'page' : undefined}
-                    onClick={() => switchSection(section.id)}
-                    key={section.id}
+                    className={item.id === section ? 'active' : ''}
+                    aria-current={item.id === section ? 'page' : undefined}
+                    onClick={() => switchSection(item.id)}
+                    key={item.id}
                 >
-                    {props.mode === 'page' && <AgentsIcon name={sectionIcons[section.id]} size={16} />}
-                    <span>{section.label}</span>
-                    {props.mode !== 'page' && <small>{section.description}</small>}
+                    {props.mode === 'page' && <AgentsIcon name={sectionIcons[item.id]} size={16} />}
+                    <span>{item.label}</span>
+                    {props.mode !== 'page' && <small>{item.description}</small>}
                 </button>)}
             </nav>
             <div className="arkcode-agents-settings-content" ref={contentRef}>
@@ -107,14 +106,13 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
                     <p>{currentSection.description}</p>
                 </div>}
                 {visited.has('general') && sectionPanel('general', <GeneralSettingsSection {...sectionProps} />)}
-                {visited.has('providers') && sectionPanel('providers', <ProvidersSettingsSection {...sectionProps} active={props.section === 'providers'} />)}
+                {visited.has('providers') && sectionPanel('providers', <ProvidersSettingsSection {...sectionProps} active={section === 'providers'} />)}
                 {visited.has('skills') && sectionPanel('skills', <SkillsSettingsSection {...sectionProps} />)}
-                {visited.has('mcp') && sectionPanel('mcp', <McpSettingsSection {...sectionProps} active={props.section === 'mcp'} />)}
+                {visited.has('mcp') && sectionPanel('mcp', <McpSettingsSection {...sectionProps} active={section === 'mcp'} />)}
                 {visited.has('extensions') && sectionPanel('extensions', <ExtensionsSettingsSection {...sectionProps} />)}
                 {visited.has('project-instructions') && sectionPanel('project-instructions', <ProjectInstructionsSettingsSection {...sectionProps} />)}
                 {visited.has('session-automation') && sectionPanel('session-automation', <SessionAutomationSettingsSection {...sectionProps} />)}
                 {visited.has('approvals') && sectionPanel('approvals', <ApprovalSettingsSection {...sectionProps} />)}
-                {visited.has('maintenance') && sectionPanel('maintenance', <MaintenanceSettingsSection {...sectionProps} active={props.section === 'maintenance'} />)}
             </div>
         </div>
     </>;

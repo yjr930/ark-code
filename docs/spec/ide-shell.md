@@ -32,6 +32,8 @@ Electron 侧的模块分布如下。
 
 `WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
+`ark-about-dialog.ts` 中的 About 对话框包含内置的 Ark Code 分区，其他包通过 `ark-about-tab.ts` 的 `ArkAboutTabContribution` 贡献分区，对话框按 `order` 排序并惰性挂载分区的 React 内容。`packages/agents` 通过 `agent-service-about-tab.tsx` 贡献 `Agent Service` 分区。
+
 ## 状态栏资源指标
 
 状态栏最右侧的资源读数按固定间隔轮询，显示当前分组的 CPU 百分比与内存大小。条目可以点击，点击后在 IDE 进程树与 agent-service 进程树之间切换，所选分组保存在 `localStorage`。悬浮提示列出两个分组的 CPU、内存与进程数，并标出当前显示的分组。渲染侧实现在 `packages/app-bar/src/browser/ark-status-bar-contribution.ts`，协议定义位于 `packages/app-bar/src/common/ide-metrics.ts`。
