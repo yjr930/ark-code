@@ -28,7 +28,7 @@
   - Problems 面板与 Outline 面板。
   - VS Code 扩展市场、扩展安装与扩展更新。
 - 语言服务与显示扩展采用“内置扩展集”：Editor 后端保留 `@theia/plugin-ext` 与 `@theia/plugin-ext-vscode`，部署一组随应用发布的 VSIX；Editor 前端不包含 `@theia/vsx-registry`，用户不能在 Editor 内安装扩展。
-- 关键取舍：`@theia/plugin-ext` 会传递引入 AI、bulk-edit、callhierarchy、debug、notebook、output、scm、task、terminal、test、timeline、typehierarchy 等前端模块；Editor 的裁剪发生在界面与命令层，依赖层仍包含这些模块。
+- 关键取舍：`@theia/plugin-ext` 会传递引入以下前端模块（AI、bulk-edit、callhierarchy、debug、notebook、output、scm、task、terminal、test、timeline 与 typehierarchy）。Editor 的裁剪发生在界面与命令层。2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），其余模块仍随 plugin-ext 加载，见 8.1 节。
 - 推荐路线：先实施方案 B，即独立 Editor 应用加内置扩展集，保留现有语言与显示扩展能力；方案 C 的自建语言与显示层作为后续独立项目。
 
 ## 1. 目标与边界
@@ -65,7 +65,7 @@
 
 ### 1.3 关键约束
 
-- Theia 1.74.0 的前端扩展集合由 `theiaExtensions` 递归收集；应用依赖 `@theia/plugin-ext` 后，无法只通过 `package.json` 排除它的传递依赖。
+- Theia 1.74.0 的前端扩展集合由 `theiaExtensions` 递归收集。应用依赖 `@theia/plugin-ext` 后，无法只通过 `package.json` 排除它的传递依赖。2026-12-16 起本地 `packages/plugin-ext` 修改依赖声明，见 8.1 节。
 - CSV 与 XSL 扩展如果是 VS Code 扩展，必须保留插件宿主；如果去掉插件宿主，需要移植为一等 Theia 扩展或自建显示层。
 - Editor 的 iframe 前端运行在浏览器 target；原生 Electron 菜单与原生文件对话框不能直接使用。
 - Editor 与 VSC 是两个独立前端与两个独立后端；未保存状态、布局与偏好需要分别管理。
@@ -89,7 +89,7 @@
 
 - 保留 `@theia/plugin-ext` 可以复用现有 VS Code 语言扩展与自定义编辑器扩展，语言服务、CSV 与 XSL 显示能力可以直接继承。
 - 去掉 `@theia/plugin-ext` 可以得到更小的依赖集合，但现有 VS Code 扩展不能运行；需要自建 TextMate grammar 注册、LSP 客户端、语言服务器管理与显示查看器。
-- Theia 1.74.0 没有独立的“只含语言服务”的插件宿主包；`@theia/plugin-ext` 的前端模块依赖 debug、terminal、task、scm、output、notebook、test 等包。
+- Theia 1.74.0 没有独立的“只含语言服务”的插件宿主包。上游 `@theia/plugin-ext` 的前端模块依赖以下包（debug、terminal、task、scm、output、notebook 与 test）。2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），见 8.1 节。
 
 因此本设计把拆分分为两个层次：
 
@@ -117,7 +117,7 @@
 
 - 需要独立 Editor 应用与独立插件集。
 - 需要保留现有 VS Code 语言与显示扩展。
-- 可以接受 Editor 依赖集合包含 plugin-ext 的传递依赖。
+- 可以接受 Editor 依赖集合包含 plugin-ext 的其余传递依赖。
 - 可以接受 iframe 与第二后端带来的集成工作。
 
 ### 4.3 方案 C 的适用条件
@@ -247,7 +247,7 @@ app/packages/editor-app/
 - `@theia/scm`、`@theia/scm-extra`、`@theia/debug`、`@theia/task`、`@theia/terminal`、`@theia/output`、`@theia/console`。
 - `@theia/ai-core`、`@theia/ai-mcp`、`@theia/bulk-edit`、`@theia/timeline`、`@theia/test`、`@theia/notebook`、`@theia/vsx-registry`、`@theia/plugin-dev`。
 
-传递依赖：`@theia/plugin-ext` 会带入上述包的前端模块；由 Editor 的布局、菜单、命令与状态栏过滤隐藏。
+传递依赖：`@theia/plugin-ext` 会带入上述包的前端模块，由 Editor 的布局、菜单、命令与状态栏过滤隐藏。2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），见 8.1 节。
 
 开发阶段，`app/apps/editor/node_modules` 使用目录联接指向 `app/node_modules`，与现有 probe 的做法一致；CI 与发布阶段在 `app/apps/editor` 执行独立 `npm install`，生成裁剪后的依赖，并执行 `theia rebuild:electron` 重建原生模块。
 
@@ -370,10 +370,24 @@ plugin-dev.
 ## 8. 依赖裁剪的边界
 
 - Editor 的直接依赖已经排除 Git、Debug、Task、Terminal、Output、Test 与 Notebook。
-- `@theia/plugin-ext` 的传递依赖仍包含这些包，以及 AI、bulk-edit、callhierarchy、timeline、typehierarchy 等包；Editor 前端会加载它们的前端模块。
+- 上游 `@theia/plugin-ext` 的传递依赖包含这些包，以及以下模块（AI、bulk-edit、callhierarchy、timeline 与 typehierarchy）。
+- Editor 前端会加载上述包的前端模块。
 - 界面层通过无 bottom 与 right 的布局、菜单过滤、命令过滤与状态栏过滤隐藏这些能力。
-- 依赖层裁剪需要替换 `@theia/plugin-ext`，属于方案 C；首版不做。
-- 首版接受“功能裁剪、依赖不裁剪”；如果安装包体积或启动内存成为硬指标，再启动方案 C。
+- 2026-12-16 起，本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），详见 8.1 节。
+- 完全依赖层裁剪需要替换 `@theia/plugin-ext` 的其余部分，属于方案 C 的范围，首版不做。
+- 2026-12-16 之前首版接受“功能裁剪、依赖不裁剪”。本地 plugin-ext 已经部分完成依赖裁剪，如果安装包体积或启动内存成为硬指标，再启动方案 C。
+
+### 8.1 依赖裁剪更新（2026-12-16）
+
+- 本地 workspace 包 `packages/plugin-ext` 维护 `@theia/plugin-ext` 1.74.0，并从依赖与代码中移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`）。
+- 插件 API 命名空间 `vscode.debug` 与 `vscode.tasks` 已移除。
+- 已安装 `@theia` 包的数量从 51 降到 48，`src-gen` 不再收集已移除的模块。
+- `@theia/plugin-ext-headless` 与 `@theia/plugin-ext-vscode` 通过 workspace link 解析 `@theia/plugin-ext`。
+- `app/package.json` 的 `theiaPluginsExcludeIds` 排除以下扩展（`ms-vscode.js-debug`、`ms-vscode.js-debug-companion`、`ms-vscode.vscode-js-profile-table`、`vscode.debug-auto-launch`、`vscode.debug-server-ready`、`vscode.npm`、`vscode.grunt`、`vscode.gulp` 与 `vscode.jake`）。
+- `scripts/patch-plugins.mjs` 在构建期间于插件下载之后运行，移除 TypeScript 语言功能扩展的任务提供者注册以及剩余的调试与任务清单声明。
+- 升级 Theia 需要重新复制 plugin-ext 并重新应用这些修改。
+- `@theia/terminal` 继续保留，因为 `@theia/plugin-ext`、`@theia/plugin-ext-headless` 与 `@theia/plugin-ext-vscode` 依赖它。
+- Editor 的过滤清单继续覆盖其余非编辑器功能。
 
 ## 9. 方案 C：自建语言与显示层
 
@@ -451,7 +465,7 @@ plugin-dev.
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| plugin-ext 传递依赖可能使 Editor 体积接近 VSC | 与轻量目标冲突 | 首版接受；阶段 0 测量；必要时启动方案 C |
+| plugin-ext 的其余传递依赖可能使 Editor 体积接近 VSC | 与轻量目标冲突 | 首版接受；阶段 0 测量；必要时启动方案 C |
 | CSV 或 XSL 的 VS Code 扩展在 Theia 不兼容 | 显示功能缺失 | 逐个验证；换版本、移植或自建 |
 | iframe 焦点、快捷键、主题与工作区同步 | 交互不一致 | 父窗口 `postMessage`；阶段 0 验证 |
 | 两个后端的内存与启动时间 | 资源占用 | 懒启动；退出时停止；记录启动耗时 |
@@ -476,5 +490,5 @@ plugin-dev.
 
 - 推荐方案 B：独立 Editor Theia 应用、内置扩展集、app-bar iframe 承载。
 - 方案 B 保留语言服务与 CSV、XSL 显示扩展，界面上去掉 Git、Debug、Task、Terminal、Output、Problems 与 Outline，满足当前功能要求。
-- 方案 B 不能实现依赖层的最小化，因为 `@theia/plugin-ext` 会带入非编辑器模块；如果依赖层最小化是硬指标，选择方案 C 并单独立项。
+- 方案 B 不能完全实现依赖层的最小化，因为 `@theia/plugin-ext` 会带入非编辑器模块。2026-12-16 起本地 `packages/plugin-ext` 已移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），其余非编辑器模块仍存在，见 8.1 节。如果依赖层最小化是硬指标，选择方案 C 并单独立项。
 - 先完成阶段 0 的技术验证，再进入阶段 1 的实现。

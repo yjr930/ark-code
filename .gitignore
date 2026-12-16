@@ -39,3 +39,7 @@ logs/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 本地维护的 @theia/plugin-ext 发布产物
+!packages/plugin-ext/lib/
+!packages/plugin-ext/lib/**

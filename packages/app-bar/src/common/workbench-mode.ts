@@ -17,8 +17,6 @@ export const EDITOR_LEFT_VIEW_CONTAINERS: readonly string[] = Object.freeze([
  */
 const EDITOR_BLOCKED_FEATURES: readonly string[] = Object.freeze([
     'svn',
-    'debug',
-    'task',
     'terminal',
     'output',
     'console',
@@ -37,33 +35,21 @@ const EDITOR_BLOCKED_FEATURES: readonly string[] = Object.freeze([
 
 /** Extra prefixes for commands whose feature name comes after a workbench action prefix. */
 const EDITOR_BLOCKED_ACTION_PREFIXES: readonly string[] = Object.freeze([
-    'workbench.action.debug.',
-    'editor.debug.',
-    'workbench.action.tasks.',
     'workbench.action.terminal.',
     'workbench.action.output.',
     'workbench.action.problems.',
     'workbench.action.extensions.',
     'workbench.extensions.',
-    'workbench.view.debug',
     'workbench.view.extensions',
     'workbench.view.extension.'
 ]);
 
 /** Commands that the built-in plugins register for features the Editor does not show. */
 const EDITOR_BLOCKED_PLUGIN_PREFIXES: readonly string[] = Object.freeze([
-    'editor.action.debug',
-    'extension.js-debug.',
-    'extension.jsProfileVisualizer.',
-    'extension.node-debug.',
-    'extension.pwa-node-debug.',
     'ipynb.',
-    'jsDebugNetworkTree.',
     'notebookActions.',
-    'npm.',
     'openInTerminal',
     'plugin.view-container.',
-    'select.debug.',
     'test-view-container:',
     'testing.',
     'workbench.action.showAllTerminals'
@@ -101,8 +87,6 @@ export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
     'core.openView',
     'core.toggle.bottom.panel',
     'callhierarchy:toggle',
-    'debug:toggle',
-    'debug:console:toggle',
     'memory-inspector-command',
     'outlineView:toggle',
     'output:toggle',
@@ -127,8 +111,6 @@ export const EDITOR_BLOCKED_COMMANDS: readonly string[] = Object.freeze([
 export const EDITOR_BLOCKED_STATUS_BAR_ENTRIES: readonly string[] = Object.freeze([
     'problem-marker-status',
     'bottom-panel-toggle',
-    'debug-status',
-    'task-status',
     'terminal-status',
     'output-status',
     'test-status',
@@ -144,8 +126,6 @@ export const EDITOR_BLOCKED_STATUS_BAR_ENTRIES: readonly string[] = Object.freez
  */
 export const EDITOR_BLOCKED_VIEWS: readonly string[] = Object.freeze([
     'vsx-extensions-view-container',
-    'debug',
-    'debug-view-container',
     'test-view-container',
     'notebooks',
     'outputView',

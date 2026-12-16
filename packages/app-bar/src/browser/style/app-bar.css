@@ -454,8 +454,6 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 /* Editor mode keeps only the core status bar entries: remote status and notifications. */
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-problem-marker-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-bottom-panel-toggle,
-.arkcode-workbench-mode-editor #theia-statusBar #status-bar-debug-status,
-.arkcode-workbench-mode-editor #theia-statusBar #status-bar-task-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-terminal-status,
 .arkcode-workbench-mode-editor #theia-statusBar #status-bar-output-status {
     display: none;

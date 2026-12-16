@@ -1,6 +1,6 @@
 # Ark Code Editor 最终形态设计（VSC 移除前提）
 
-状态：已实现。Editor 是唯一的 shell 应用，VSC 入口与模式已删除；D1 删除 18 个直接依赖，9 个仍随 plugin-ext 传递加载
+状态：已实现。Editor 是唯一的 shell 应用，VSC 入口与模式已删除。D1 删除 18 个直接依赖。2026-12-16 起本地 plugin-ext 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），其余模块继续传递加载，见 6.4 节。
 
 日期：2026-11-16
 
@@ -17,7 +17,7 @@
 - Editor 保留语言服务与显示扩展，Markdown 编辑与预览继续可用，`Ctrl+P` 与 `Ctrl+Shift+F` 保留。
 - Editor 不显示非编辑器界面。
 - 语言与显示扩展采用内置扩展集；最终版本移除扩展市场与用户扩展安装入口。
-- 依赖裁剪分两档：D1 保留 `@theia/plugin-ext`，接受它的传递依赖，完成功能裁剪；D2 改为自建语言与显示层，完成依赖裁剪。首版推荐 D1。
+- 依赖裁剪分两档：D1 保留 `@theia/plugin-ext`，接受它的传递依赖，完成功能裁剪。D2 改为自建语言与显示层，完成依赖裁剪。首版推荐 D1。2026-12-16 的本地 plugin-ext 更新见 6.4 节。
 
 ## 1. 为什么修改前一版方案
 
@@ -236,8 +236,9 @@ app/packages/app-bar/
 - 移除 `@theia/vsx-registry` 与 `@theia/plugin-dev`。
 - 使用固定 VSIX 集，随应用发布。
 - 最终版本使用独立的 `plugins` 目录；后端只部署该目录内的扩展，不读取 VSC 的用户扩展目录。
-- Editor 界面只保留编辑器能力；plugin-ext 的传递模块继续加载，但界面被过滤。
-- 这是功能裁剪方案，依赖层仍包含 Git、Debug、Task、Terminal 等模块。
+- Editor 界面只保留编辑器能力，plugin-ext 的传递模块继续加载，界面由过滤规则隐藏。
+- 这是功能裁剪方案，D1 最初的依赖层仍包含 Git、Debug、Task、Terminal 等模块。
+- 2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），见 6.4 节。
 
 ### 5.3 最终版本 D2：自建语言与显示层
 
@@ -265,7 +266,7 @@ app/packages/app-bar/
 删除已于 2026-11-15 完成。实际执行与设计顺序有两处差异：
 
 - 先删除 `app/package.json` 的直接依赖，再删除 `VscApp` 与模式代码；过滤规则在删除依赖前已经生效，顺序调整不影响结果。
-- `@theia/plugin-ext` 的 `dependencies` 仍包含 `@theia/scm`、`@theia/debug`、`@theia/task`、`@theia/terminal`、`@theia/output`、`@theia/console`、`@theia/callhierarchy`、`@theia/typehierarchy`、`@theia/timeline`。`ExtensionPackageCollector` 会递归收集依赖包，这 9 个模块仍随 plugin-ext 加载并安装；界面与命令由过滤规则处理。真正移除这些模块需要 D2，或者修改 plugin-ext 的依赖声明。
+- `@theia/plugin-ext` 的 `dependencies` 原包含以下模块（`@theia/scm`、`@theia/debug`、`@theia/task`、`@theia/terminal`、`@theia/output`、`@theia/console`、`@theia/callhierarchy`、`@theia/typehierarchy` 与 `@theia/timeline`）。`ExtensionPackageCollector` 会递归收集依赖包，这些模块原随 plugin-ext 加载并安装。2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`），其余模块继续随 plugin-ext 加载，界面与命令由过滤规则处理，详见 6.4 节。
 
 ### 6.1 删除顺序
 
@@ -284,7 +285,7 @@ app/packages/app-bar/
    - `@theia/console`。
    - `@theia/test`。
    - `@theia/notebook`。
-   - D1 仍保留 `@theia/plugin-ext` 的传递依赖。
+   - D1 仍保留 `@theia/plugin-ext` 的其余传递依赖。
 6. 保留 `@theia/plugin-ext` 与内置扩展集，或按 D2 替换。
 7. 清理 VSC 的布局、偏好与扩展入口，更新用户文档。
 
@@ -302,6 +303,18 @@ app/packages/app-bar/
 - 通知用户扩展市场与任意扩展安装能力将移除。
 - 用户设置与快捷键可以迁移；扩展专属设置是否继续生效取决于内置扩展集。
 - VSC 的布局不迁移；Editor 使用新的默认布局。
+
+### 6.4 依赖裁剪更新（2026-12-16）
+
+- 本地 workspace 包 `packages/plugin-ext` 维护 `@theia/plugin-ext` 1.74.0，并从依赖与代码中移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`）。
+- 插件 API 命名空间 `vscode.debug` 与 `vscode.tasks` 已移除。
+- 已安装 `@theia` 包的数量从 51 降到 48，`src-gen` 不再收集已移除的模块。
+- `@theia/plugin-ext-headless` 与 `@theia/plugin-ext-vscode` 通过 workspace link 解析 `@theia/plugin-ext`。
+- `app/package.json` 的 `theiaPluginsExcludeIds` 排除以下扩展（`ms-vscode.js-debug`、`ms-vscode.js-debug-companion`、`ms-vscode.vscode-js-profile-table`、`vscode.debug-auto-launch`、`vscode.debug-server-ready`、`vscode.npm`、`vscode.grunt`、`vscode.gulp` 与 `vscode.jake`）。
+- `scripts/patch-plugins.mjs` 在构建期间于插件下载之后运行，移除 TypeScript 语言功能扩展的任务提供者注册以及剩余的调试与任务清单声明。
+- 升级 Theia 需要重新复制 plugin-ext 并重新应用这些修改。
+- `@theia/terminal` 继续保留，因为 `@theia/plugin-ext`、`@theia/plugin-ext-headless` 与 `@theia/plugin-ext-vscode` 依赖它。
+- Editor 的过滤清单继续覆盖其余非编辑器功能。
 
 ## 7. 与前一版方案 B 的对比
 
@@ -372,7 +385,7 @@ app/packages/app-bar/
 | 隐藏右侧与底部面板后布局残留空白或拖拽区域 | 界面异常 | 阶段 0 验证；禁用边缘拖拽；必要时调整 `TheiaSplitPanel` 尺寸 |
 | 过渡期共享插件宿主，Editor 看到用户扩展 | 行为不一致 | 过渡期接受；最终移除扩展市场并使用内置扩展集 |
 | VSC 删除后用户依赖的扩展不可用 | 用户流失 | 提前盘点语言与显示扩展；加入内置扩展集；发布迁移说明 |
-| plugin-ext 传递依赖使最终包体偏大 | 与轻量目标冲突 | D1 接受；阶段 4 测量；必要时启动 D2 |
+| plugin-ext 的其余传递依赖使最终包体偏大 | 与轻量目标冲突 | D1 接受；阶段 4 测量；必要时启动 D2 |
 | CSV 或 XSL 扩展在 Theia 不兼容 | 显示功能缺失 | 逐项验证；换版本、移植或自建 |
 | 模式切换重置 VSC 布局 | 过渡期体验下降 | 过渡期接受；VSC 最终删除；文档说明 |
 | 删除 VSC 时遗漏依赖或代码 | 构建或运行失败 | 按阶段 3 清单删除；构建与冒烟测试 |
@@ -395,5 +408,5 @@ app/packages/app-bar/
 - 在 VSC 最终移除的前提下，推荐方案 D：在当前主应用内原地改造，Editor 成为主工作台模式，VSC 作为过渡模式，最终删除。
 - 方案 D 不需要 iframe、第二前端或第二后端；过渡期成本低，最终结构直接。
 - 语言与显示扩展在过渡期共享现有插件宿主，最终统一为内置扩展集。
-- 首版采用 D1，保留 `@theia/plugin-ext` 与内置扩展集；如果包体或内存成为硬指标，再启动 D2。
+- 首版采用 D1，保留 `@theia/plugin-ext` 与内置扩展集。2026-12-16 起本地 `packages/plugin-ext` 移除以下模块（`@theia/debug`、`@theia/task` 与 `@theia/console`）。如果包体或内存成为硬指标，再启动 D2。
 - 先完成阶段 0 的原型验证，再进入过渡版本与 VSC 删除。

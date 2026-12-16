@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.27",
+  "version": "0.8.0-dev.28",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && node scripts/prune-plugins.mjs && theia build --mode development && node scripts/copy-electron-start.mjs",
+    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && node scripts/prune-plugins.mjs && node scripts/patch-plugins.mjs && theia build --mode development && node scripts/copy-electron-start.mjs",
     "build:palette": "npm run build --workspace @arkcode/palette && node scripts/generate-palette-css.mjs",
     "palette:check": "node scripts/generate-palette-css.mjs --check",
     "build:app-bar": "npm run build --workspace @arkcode/app-bar",
@@ -121,7 +121,16 @@
   "theiaPluginsDir": "plugins",
   "theiaPluginsExcludeIds": [
     "vscode.markdown-language-features",
-    "vscode.extension-editing"
+    "vscode.extension-editing",
+    "ms-vscode.js-debug",
+    "ms-vscode.js-debug-companion",
+    "ms-vscode.vscode-js-profile-table",
+    "vscode.debug-auto-launch",
+    "vscode.debug-server-ready",
+    "vscode.npm",
+    "vscode.grunt",
+    "vscode.gulp",
+    "vscode.jake"
   ],
   "theiaPlugins": {
     "vscode-builtin-extensions": "https://github.com/eclipse-theia/vscode-builtin-extensions/releases/download/1.108.2/vscode-builtin-extensions-1.108.2.tar.gz",
