@@ -142,9 +142,10 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
     /** Opens the about dialog with the name and the version of the running application. */
     protected async showAbout(): Promise<void> {
         const info = await this.readApplicationInfo();
+        const applicationName = this.normalizeApplicationName(info?.name);
         const dialog = new ArkAboutDialog({
-            title: `About ${info?.name?.trim() || FALLBACK_APPLICATION_NAME}`,
-            applicationName: info?.name?.trim() || FALLBACK_APPLICATION_NAME,
+            title: `About ${applicationName}`,
+            applicationName,
             version: info?.version?.trim() ?? '',
             openRepository: () => void this.openExternal(ARK_REPOSITORY_URL),
             ideUpdateService: this.ideUpdateService,
@@ -177,6 +178,15 @@ export class ArkGlobalMenusContribution implements TitleBarMenuContribution, Com
     protected openExternal(url: string): Promise<object | undefined> {
         const options: HttpOpenHandlerOptions = { openExternal: true };
         return openUri(this.openerService, new URI(url), options);
+    }
+
+    /** Replaces the package name with the product name for the about dialog. */
+    protected normalizeApplicationName(name: string | undefined): string {
+        const trimmed = name?.trim() ?? '';
+        if (trimmed.length === 0 || trimmed.toLowerCase() === 'ark-code') {
+            return FALLBACK_APPLICATION_NAME;
+        }
+        return trimmed;
     }
 
     /** Reads the application info and lets a backend failure leave the dialog with its fallback text. */

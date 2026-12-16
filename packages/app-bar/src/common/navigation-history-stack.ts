@@ -117,6 +117,25 @@ export class NavigationHistoryStack {
         return target >= 0 && target < this.items.length ? this.items[target] : undefined;
     }
 
+    /**
+     * Removes the entry at the index and returns whether the index was in range. Removing an entry
+     * before the pointer decreases the pointer, and removing the current entry keeps the pointer on
+     * the entry that follows it.
+     */
+    removeAt(index: number): boolean {
+        if (index < 0 || index >= this.items.length) {
+            return false;
+        }
+        this.items.splice(index, 1);
+        if (index < this.pointer) {
+            this.pointer -= 1;
+        }
+        if (this.pointer > this.items.length - 1) {
+            this.pointer = this.items.length - 1;
+        }
+        return true;
+    }
+
     /** Moves the pointer by the offset and returns the entry that becomes current. */
     step(offset: number): NavigationHistoryEntry | undefined {
         const target = this.pointer + offset;

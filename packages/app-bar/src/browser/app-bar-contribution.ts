@@ -16,6 +16,9 @@ export interface AppContribution {
     render?(): React.ReactNode;
     /** Captures the navigation state that the unified history stores for this app. */
     captureNavigationState?(): unknown;
-    /** Restores a navigation state after the unified history switched to this app. */
-    restoreNavigationState?(state: unknown): void | Promise<void>;
+    /**
+     * Restores a navigation state after the unified history switched to this app. Returning false
+     * means the entry cannot be restored, and the history skips that entry.
+     */
+    restoreNavigationState?(state: unknown): boolean | void | Promise<boolean | void>;
 }

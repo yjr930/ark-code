@@ -1,6 +1,7 @@
 import { Command, CommandContribution, CommandRegistry, DisposableCollection } from '@theia/core';
 import { FrontendApplicationContribution, isRemote } from '@theia/core/lib/browser';
 import { StatusBar, StatusBarAlignment } from '@theia/core/lib/browser/status-bar/status-bar-types';
+import type { AccessibilityInformation } from '@theia/core/lib/common/accessibility';
 import { MarkdownStringImpl } from '@theia/core/lib/common/markdown-rendering/markdown-string';
 import { getCurrentPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
 import { RemoteStatusService } from '@theia/remote/lib/electron-common/remote-status-service';
@@ -178,11 +179,17 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
         }
         this.lastMetricsText = text;
         this.lastMetricsTooltip = tooltip;
+        // The status bar joins tooltip objects into aria-label when accessibilityInformation is
+        // absent, so the plain label carries the text, both groups and the click hint directly.
+        const accessibilityInformation: AccessibilityInformation = {
+            label: buildMetricsAccessibilityLabel(text, metrics)
+        };
         await this.statusBar.setElement(IDE_METRICS_ELEMENT_ID, {
             text,
             alignment: StatusBarAlignment.RIGHT,
             priority: IDE_METRICS_PRIORITY,
             command: IDE_METRICS_TOGGLE_COMMAND.id,
+            accessibilityInformation,
             tooltip: new MarkdownStringImpl(tooltip)
         });
     }
@@ -240,9 +247,21 @@ function formatMetricsLine(
     selectedScope: IdeMetricsScope
 ): string {
     const shownLabel = groupScope === selectedScope ? `**${label} (shown)**` : label;
+    return `${shownLabel}: ${formatGroupSummary(group)}`;
+}
+
+function formatGroupSummary(group: IdeMetricsGroup | undefined): string {
     if (!group) {
-        return `${shownLabel}: process tree was not found`;
+        return 'process tree was not found';
     }
-    const processCount = group.processCount === 1 ? '1 process' : `${group.processCount} processes`;
-    return `${shownLabel}: ${formatCpu(group)} CPU, ${formatMemory(group)} memory, ${processCount}`;
+    return `${formatCpu(group)} CPU, ${formatMemory(group)} memory, ${formatProcessCount(group.processCount)}`;
+}
+
+function formatProcessCount(count: number): string {
+    return count === 1 ? '1 process' : `${count} processes`;
+}
+
+/** Builds the plain screen reader label with the visible text, both groups and the click hint. */
+function buildMetricsAccessibilityLabel(text: string, metrics: IdeMetrics): string {
+    return `${text}. IDE: ${formatGroupSummary(metrics.ide)}. Agent service: ${formatGroupSummary(metrics.agentService)}. Click to switch the displayed resource usage.`;
 }

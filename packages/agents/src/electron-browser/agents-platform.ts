@@ -142,6 +142,11 @@ export class AgentsPlatform implements AgentsUiPlatform {
         await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
         const activate: WidgetOpenerOptions = { mode: 'activate' };
         await open(this.services.openerService, uri, activate);
+        if (navigationHistory) {
+            // The activation can settle the editor cursor and scroll after the entry was pushed; fill the
+            // current Editor entry with the complete captured state.
+            navigationHistory.refreshCurrentEntryState();
+        }
     }
 
     async openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void> {

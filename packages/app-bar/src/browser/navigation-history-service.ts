@@ -1,9 +1,6 @@
-import { ContributionProvider, DisposableCollection, Emitter, MessageService } from '@theia/core';
-import { open, OpenerService } from '@theia/core/lib/browser';
+import { ContributionProvider, DisposableCollection, Emitter } from '@theia/core';
 import type { FrontendApplicationContribution } from '@theia/core/lib/browser';
-import { URI } from '@theia/core/lib/common';
 import { inject, injectable, named } from '@theia/core/shared/inversify';
-import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import {
     NavigationHistoryEntry,
     NavigationHistoryStack
@@ -13,12 +10,16 @@ import { AppBarService } from './app-bar-service';
 
 export const NAVIGATION_HISTORY_MAX_DEPTH = 50;
 
-/** Editor state recorded when a file is opened from another app. */
+/** Editor state recorded for an Editor history entry. */
 export interface EditorNavigationState {
     /** `file://` URI of the opened file. */
     fileUri?: string;
     /** Host path of the opened file. */
     path?: string;
+    /** Theia widget id of editor-area widgets without a file resource, such as the settings page. */
+    widgetId?: string;
+    /** Opaque Theia text editor view state carrying cursor, selection and scroll. */
+    viewState?: unknown;
 }
 
 /**
@@ -39,15 +40,6 @@ export class NavigationHistoryService implements FrontendApplicationContribution
 
     @inject(ContributionProvider) @named(AppContribution)
     protected readonly apps: ContributionProvider<AppContribution>;
-
-    @inject(OpenerService)
-    protected readonly openerService: OpenerService;
-
-    @inject(FileService)
-    protected readonly fileService: FileService;
-
-    @inject(MessageService)
-    protected readonly messageService: MessageService;
 
     protected readonly toDispose = new DisposableCollection();
     protected restoring = false;
@@ -147,10 +139,12 @@ export class NavigationHistoryService implements FrontendApplicationContribution
     }
 
     /**
-     * Records an editor file visit while the Editor app is current. Restoring and suppression are
-     * ignored. Consecutive deduplication is handled by the stack.
+     * Records an Editor visit while the Editor app is current. Restoring and suppression are
+     * ignored. The `update` mode replaces the current Editor entry when it targets the same file or
+     * widget, and falls back to a push when the current entry targets something else. Consecutive
+     * deduplication is handled by the stack.
      */
-    recordEditorFile(state: EditorNavigationState): boolean {
+    recordEditorState(state: EditorNavigationState, mode: 'push' | 'update' = 'push'): boolean {
         if (this.restoring || this.suppressionDepth > 0) {
             return false;
         }
@@ -161,6 +155,12 @@ export class NavigationHistoryService implements FrontendApplicationContribution
         const entries = this.stack.entries;
         if (entries.length === 1 && entries[0].appId === 'editor' && entries[0].state === undefined) {
             return this.replaceCurrentState('editor', state);
+        }
+        if (mode === 'update') {
+            const current = this.stack.current;
+            if (current && current.appId === 'editor' && sameEditorTarget(current.state, state)) {
+                return this.replaceCurrentState('editor', state);
+            }
         }
         return this.push({ appId: 'editor', state });
     }
@@ -192,37 +192,67 @@ export class NavigationHistoryService implements FrontendApplicationContribution
         return run;
     }
 
+    /**
+     * Moves the pointer by the delta and restores the target entry. Entries whose app is missing or
+     * whose restore reports failure are removed and the scan continues in the same direction.
+     */
     protected async travel(delta: -1 | 1): Promise<boolean> {
         this.ensureInitialized();
         if (this.restoring) {
             return false;
         }
-        const target = this.stack.peek(delta);
-        if (!target) {
-            return false;
-        }
-        const app = this.findApp(target.appId);
-        if (!app) {
-            return false;
-        }
-        this.stack.step(delta);
-        this.notify();
+        let moved = false;
+        let stackChanged = false;
         this.restoring = true;
         try {
-            if (this.appBarService.currentApp !== app) {
-                this.appBarService.setCurrentApp(app);
+            while (true) {
+                const targetIndex = this.stack.index + delta;
+                const target = this.stack.peek(delta);
+                if (!target) {
+                    break;
+                }
+                const app = this.findApp(target.appId);
+                if (!app) {
+                    stackChanged = this.stack.removeAt(targetIndex) || stackChanged;
+                    continue;
+                }
+                if (this.appBarService.currentApp !== app) {
+                    this.appBarService.setCurrentApp(app);
+                }
+                const restored = await this.restoreAppState(app, target.state);
+                if (!restored) {
+                    stackChanged = this.stack.removeAt(targetIndex) || stackChanged;
+                    continue;
+                }
+                this.stack.step(delta);
+                moved = true;
+                stackChanged = true;
+                break;
             }
-            if (app.restoreNavigationState) {
-                await app.restoreNavigationState(target.state);
-            } else if (app.id === 'editor') {
-                await this.restoreEditorState(target.state);
-            }
-        } catch (reason) {
-            console.warn(`[navigation-history] cannot restore ${target.appId}: ${describeError(reason)}`);
         } finally {
             this.restoring = false;
         }
-        return true;
+        if (moved || stackChanged) {
+            this.notify();
+        }
+        return moved;
+    }
+
+    /**
+     * Restores the state of one app through its contribution. The result is false when the restore
+     * reports failure or throws, and true when the app has no restore hook.
+     */
+    protected async restoreAppState(app: AppContribution, state: unknown): Promise<boolean> {
+        if (!app.restoreNavigationState) {
+            return true;
+        }
+        try {
+            const result = await app.restoreNavigationState(state);
+            return result !== false;
+        } catch (reason) {
+            console.warn(`[navigation-history] cannot restore ${app.id}: ${describeError(reason)}`);
+            return false;
+        }
     }
 
     protected onCurrentAppChanged(app: AppContribution | undefined): void {
@@ -252,36 +282,6 @@ export class NavigationHistoryService implements FrontendApplicationContribution
         }
     }
 
-    /**
-     * Restores an Editor history entry. The editor app has no contribution code of its own for this,
-     * so the history uses the opener on the file URI. A missing file keeps the Editor current and
-     * reports a warning.
-     */
-    protected async restoreEditorState(state: unknown): Promise<void> {
-        const editorState = readEditorNavigationState(state);
-        if (!editorState?.fileUri) {
-            return;
-        }
-        let uri: URI;
-        try {
-            uri = new URI(editorState.fileUri);
-        } catch (reason) {
-            this.messageService.warn(`Cannot restore the file of the history entry: ${describeError(reason)}`);
-            return;
-        }
-        try {
-            const exists = await this.fileService.exists(uri);
-            if (!exists) {
-                const label = editorState.path || uri.path.fsPath();
-                this.messageService.warn(`The file ${label} no longer exists.`);
-                return;
-            }
-            await open(this.openerService, uri, { mode: 'activate' });
-        } catch (reason) {
-            this.messageService.warn(`Cannot restore ${editorState.path || uri.toString()}: ${describeError(reason)}`);
-        }
-    }
-
     protected notify(): void {
         this.onDidChangeEmitter.fire();
     }
@@ -299,7 +299,31 @@ export function readEditorNavigationState(state: unknown): EditorNavigationState
     if (typeof source.path === 'string' && source.path) {
         result.path = source.path;
     }
-    return result.fileUri || result.path ? result : undefined;
+    if (typeof source.widgetId === 'string' && source.widgetId) {
+        result.widgetId = source.widgetId;
+    }
+    if (typeof source.viewState === 'object' && source.viewState !== null) {
+        result.viewState = source.viewState;
+    }
+    return result.fileUri || result.path || result.widgetId ? result : undefined;
+}
+
+/**
+ * Compares the Editor target of the recorded state with the target of a current entry. The file URI
+ * takes precedence when the recorded state has one, and the widget id identifies the target otherwise.
+ */
+function sameEditorTarget(current: unknown, state: EditorNavigationState): boolean {
+    const currentState = readEditorNavigationState(current);
+    if (!currentState) {
+        return false;
+    }
+    if (state.fileUri) {
+        return currentState.fileUri === state.fileUri;
+    }
+    if (!state.widgetId) {
+        return false;
+    }
+    return currentState.widgetId === state.widgetId;
 }
 
 function describeError(reason: unknown): string {

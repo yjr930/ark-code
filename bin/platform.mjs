@@ -1860,6 +1860,7 @@ export async function materializeReleaseArchive(candidate, tmpDir, onProgress = 
 function runCommand(command, argumentsList, options = {}) {
     const result = spawnSync(command, argumentsList, {
         encoding: 'utf8',
+        maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
         timeout: options.timeout ?? 300000,
         windowsHide: true,
         cwd: options.cwd,
@@ -1957,13 +1958,24 @@ export async function readManifestFromArchive(archivePath, destination) {
             runCommand('powershell.exe', powershellScript(script), { timeout: 120000 });
         }
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
-        const listing = runCommand(tarExecutable(), ['-tzf', archivePath]);
-        const entries = listing.stdout.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
-        const entry = entries.find(name => name === 'RELEASE.json' || name === './RELEASE.json');
-        if (!entry) {
+        let extracted = false;
+        try {
+            runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, 'RELEASE.json']);
+            extracted = true;
+        } catch {
+            extracted = false;
+        }
+        if (!extracted) {
+            try {
+                runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, './RELEASE.json']);
+                extracted = true;
+            } catch {
+                extracted = false;
+            }
+        }
+        if (!extracted) {
             throw new Error(`RELEASE.json is missing from the archive root of ${archivePath}.`);
         }
-        runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, entry]);
     } else {
         throw new Error(`Unsupported archive type: ${archivePath}.`);
     }
@@ -2099,6 +2111,7 @@ function nativeModulesCheck(directory, log) {
     const result = spawnSync(process.execPath, ['-e', "require('node-pty')"], {
         cwd: directory,
         encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
         timeout: 30000,
         windowsHide: true,
         env: { ...process.env, NODE_PATH: join(directory, 'node_modules') }

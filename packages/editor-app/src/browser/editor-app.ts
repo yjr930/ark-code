@@ -18,4 +18,8 @@ export class EditorApp implements AppContribution {
     captureNavigationState(): EditorNavigationState | undefined {
         return this.navigationHistoryState.captureState();
     }
+
+    restoreNavigationState(state: unknown): Promise<boolean> {
+        return this.navigationHistoryState.restoreState(state);
+    }
 }

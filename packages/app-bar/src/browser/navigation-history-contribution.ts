@@ -10,6 +10,10 @@ import {
 } from '../common/navigation-events';
 import { NavigationHistoryService } from './navigation-history-service';
 
+/** Theia editor navigation command ids whose default handlers walk Theia's separate location stack. */
+const TEXT_EDITOR_BACK_COMMAND_ID = 'textEditor.commands.go.back';
+const TEXT_EDITOR_FORWARD_COMMAND_ID = 'textEditor.commands.go.forward';
+
 /** Mouse buttons that browsers reserve for back and forward. */
 const MOUSE_BACK_BUTTON = 3;
 const MOUSE_FORWARD_BUTTON = 4;
@@ -49,6 +53,9 @@ export class NavigationHistoryContribution implements FrontendApplicationContrib
     @inject(NavigationHistoryService)
     protected readonly history: NavigationHistoryService;
 
+    @inject(CommandRegistry)
+    protected readonly commands: CommandRegistry;
+
     protected readonly toDispose = new DisposableCollection();
     protected lastTrigger: NavigationTrigger | undefined;
 
@@ -62,6 +69,22 @@ export class NavigationHistoryContribution implements FrontendApplicationContrib
     }
 
     onStart(): void {
+        // CommandRegistry.onStart runs before this contribution's onStart, so registerHandler
+        // unshifts these handlers ahead of Theia's own EditorNavigationContribution handlers.
+        // isEnabled stays true so execution stays inside the unified history and cannot fall
+        // through to Theia's separate editor location stack when the unified history cannot move.
+        this.toDispose.push(this.commands.registerHandler(TEXT_EDITOR_BACK_COMMAND_ID, {
+            execute: () => {
+                void this.history.back();
+            },
+            isEnabled: () => true
+        }));
+        this.toDispose.push(this.commands.registerHandler(TEXT_EDITOR_FORWARD_COMMAND_ID, {
+            execute: () => {
+                void this.history.forward();
+            },
+            isEnabled: () => true
+        }));
         window.addEventListener('mousedown', this.onMouseDown, true);
         window.addEventListener('mouseup', this.onMouseUp, true);
         window.addEventListener('auxclick', this.onAuxClick, true);
