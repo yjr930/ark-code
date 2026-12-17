@@ -82,6 +82,7 @@ function fixture(t, join = true) {
         setTitle(title) { this.title = title; }, hide() { this.hidden = true; }, close() { this.emit('closed'); }
     });
     host.globals = { THEIA_FRONTEND_HTML_PATH: frontend };
+    host.config = { applicationName: 'Ark Code' };
     host.options = { webPreferences: {} };
     host.trackApplicationState();
     host.attachReloadListener();
@@ -95,8 +96,7 @@ function fixture(t, join = true) {
     return { host, win, a, views, active: () => activeWorkspaceContents(win) };
 }
 
-async function pair(t) {
-    const frame = fixture(t);
+async function pair(t, frame = fixture(t)) {
     const opening = frame.a.request({ type: 'open', directory: B });
     const [view] = frame.views;
     const b = view.webContents;
@@ -109,6 +109,28 @@ async function pair(t) {
     assert.equal(await opening, true);
     return { ...frame, b };
 }
+
+test('Windows keeps the Ark Code taskbar label across page titles and workspace switches', async t => {
+    const windows = process.platform === 'win32';
+    const frame = fixture(t);
+    const { win, a } = frame;
+    let prevented = false;
+    win.emit('page-title-updated', { preventDefault() { prevented = true; } }, 'arkcode');
+    assert.equal(prevented, windows);
+    if (!prevented) {
+        win.setTitle('arkcode');
+    }
+    assert.equal(win.title, windows ? 'Ark Code' : 'arkcode');
+
+    const { b } = await pair(t, frame);
+    assert.equal(win.title, windows ? 'Ark Code' : b.getTitle());
+    b.emit('page-title-updated', {}, 'Workspace B');
+    assert.equal(win.title, windows ? 'Ark Code' : 'Workspace B');
+    assert.equal(await b.request({ type: 'open', directory: A }), true);
+    assert.equal(win.title, windows ? 'Ark Code' : a.getTitle());
+    assert.equal(await a.request({ type: 'open', directory: B }), true);
+    assert.equal(win.title, windows ? 'Ark Code' : b.getTitle());
+});
 
 test('cold page stays offscreen through join, readiness and paint; warm A-B-A reuses both renderers', async t => {
     const { a, views, active } = fixture(t);

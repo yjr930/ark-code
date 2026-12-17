@@ -13,6 +13,8 @@ import { statSync } from 'node:fs';
 import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
 import { readWindowSession, writeWindowSession } from './workspace-session-store';
 
+// Windows uses the native window title as the taskbar button label.
+const useApplicationTitle = process.platform === 'win32';
 const foreground = new WeakMap<BrowserWindow, WebContents>();
 const afterPaint = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
 
@@ -66,9 +68,12 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
 
     protected override trackApplicationState(): void {
         this.active = this.register(this.window.webContents);
+        if (useApplicationTitle && this.options.title !== this.config.applicationName) {
+            this.window.setTitle(this.config.applicationName);
+        }
         createDisposableListener(this.window, 'resize', () => this.layout(), this.toDispose);
         createDisposableListener<Electron.Event>(this.window, 'page-title-updated', event => {
-            if (this.active.view) {
+            if (useApplicationTitle || this.active.view) {
                 event.preventDefault();
             }
         }, this.toDispose);
@@ -129,11 +134,13 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         }
         if (view) {
             this.attachReloadListener(page);
-            createDisposableListener(wc, 'page-title-updated', (_event, title) => {
-                if (this.active === page && typeof title === 'string') {
-                    this.window.setTitle(title);
-                }
-            }, listeners);
+            if (!useApplicationTitle) {
+                createDisposableListener(wc, 'page-title-updated', (_event, title) => {
+                    if (this.active === page && typeof title === 'string') {
+                        this.window.setTitle(title);
+                    }
+                }, listeners);
+            }
         }
         return page;
     }
@@ -466,7 +473,9 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         this.active = page;
         foreground.set(this.window, page.wc);
         this.layout();
-        this.window.setTitle(page.wc.getTitle());
+        if (!useApplicationTitle) {
+            this.window.setTitle(page.wc.getTitle());
+        }
         page.wc.focus();
         if (page.view) {
             TheiaRendererAPI.sendWindowEvent(page.wc, this.window.isMaximized() ? 'maximize' : 'unmaximize');

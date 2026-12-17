@@ -30,6 +30,8 @@ Electron 侧的模块分布如下。
 - 电子前端模块 `packages/app-bar/src/electron-browser/app-bar-electron-frontend-module.ts` 替换原生上下文菜单渲染器，使所有菜单共用同一外观，并注册 macOS 应用菜单工厂。
 - 预加载脚本 `packages/app-bar/src/electron-browser/workspace-preload.ts` 为本地页面暴露工作区页面接口、性能指标接口与剪贴板写入接口 `window.arkClipboard`，主进程处理器位于 `packages/app-bar/src/electron-main/clipboard-contribution.ts`。
 
+Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工作区页面的标题与原生窗口的标题分开。`windows-main-application.ts` 与 `windows-taskbar.ts` 为安装版的进程、窗口及默认快捷方式指定相同的 AppUserModelID。开发快照使用独立的标识，避免覆盖安装版的菜单。`windows-jump-list.ts` 负责注册任务和最近工作区。
+
 `WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
 `ark-about-dialog.ts` 实现 About Ark Code 对话框，`ark-about-tab.ts` 定义 `ArkAboutTabContribution`，其他包通过该接口贡献标签页，对话框按 `order` 排序并惰性挂载标签页的 React 内容。`packages/agents` 通过 `agent-service-about-tab.tsx` 贡献 `Agent Service` 标签页，详细内容见 [About Ark Code 对话框](#about-ark-code-对话框)。

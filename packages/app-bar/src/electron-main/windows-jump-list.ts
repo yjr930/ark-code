@@ -6,18 +6,20 @@ import type { IpcMainEvent, JumpListCategory, JumpListItem } from '@theia/electr
 import { basename } from 'node:path';
 import { NEW_WINDOW_ARGUMENT } from './ark-main-application';
 import { DEFAULT_CATEGORY_NAME, resolveRecentWorkspacePaths } from './recent-workspaces-dock-menu';
+import { getWindowsTaskbarIdentity } from './windows-taskbar';
 
 /** Title of the task that opens an empty window. */
 export const NEW_WINDOW_TITLE = 'New Window';
 /** Maximum length of the title and description attributes of a jump list task. */
 export const MAX_JUMP_LIST_ATTRIBUTE_LENGTH = 255;
 
-/** Launch settings the jump list item arguments depend on. */
+/** Launch and icon settings for jump list tasks. */
 export interface WindowsJumpListLaunchOptions {
     /** Whether the application runs from an installed package. */
     isPackaged: boolean;
     /** Application directory reported by `app.getAppPath()`. */
     appPath: string;
+    iconPath?: string;
 }
 
 /** Quotes a path so that Windows keeps spaces in one argument. */
@@ -60,7 +62,7 @@ function buildTask(workspacePath: string | undefined, options: WindowsJumpListLa
         type: 'task',
         title: title.substring(0, MAX_JUMP_LIST_ATTRIBUTE_LENGTH),
         program: process.execPath,
-        iconPath: process.execPath,
+        iconPath: options.iconPath ?? process.execPath,
         iconIndex: 0,
     };
     if (workspacePath) {
@@ -95,17 +97,24 @@ export function buildWindowsJumpList(
         }
         recentItems.push(item);
     }
-    return [
-        {
-            type: 'tasks',
-            items: [buildTask(undefined, options)],
-        },
-        {
-            type: 'custom',
-            name: categoryLabel(categoryName),
-            items: recentItems,
-        },
-    ];
+    const categories: JumpListCategory[] = [{ type: 'tasks', items: [buildTask(undefined, options)] }];
+    if (recentItems.length > 0) {
+        categories.push({ type: 'custom', name: categoryLabel(categoryName), items: recentItems });
+    }
+    return categories;
+}
+
+function trySetJumpList(categories: JumpListCategory[]): boolean {
+    try {
+        const result = app.setJumpList(categories);
+        if (result === 'ok') {
+            return true;
+        }
+        console.warn('[jump-list] cannot set the Windows jump list:', result);
+    } catch (error) {
+        console.warn('[jump-list] cannot set the Windows jump list:', error);
+    }
+    return false;
 }
 
 /**
@@ -154,16 +163,18 @@ export class WindowsJumpListContribution implements ElectronMainApplicationContr
             const options: WindowsJumpListLaunchOptions = {
                 isPackaged: app.isPackaged,
                 appPath: app.getAppPath(),
+                iconPath: getWindowsTaskbarIdentity().iconPath,
             };
-            const categories = buildWindowsJumpList(
-                this.workspaceUris,
-                this.categoryName,
-                options,
-                app.getJumpListSettings().removedItems
-            );
-            const result = app.setJumpList(categories);
-            if (result !== 'ok') {
-                console.warn(`[jump-list] cannot set the Windows jump list (result = "${result}")`);
+            let removedItems: JumpListItem[] | undefined;
+            try {
+                removedItems = app.getJumpListSettings().removedItems;
+            } catch (error) {
+                console.warn('[jump-list] cannot read removed items, skipping recent workspaces:', error);
+            }
+            const categories = buildWindowsJumpList(removedItems ? this.workspaceUris : [], this.categoryName, options, removedItems);
+            // Windows privacy settings can block custom categories while still allowing tasks.
+            if (!trySetJumpList(categories) && categories.length > 1) {
+                trySetJumpList(categories.filter(category => category.type === 'tasks'));
             }
         });
     }

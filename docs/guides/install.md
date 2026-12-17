@@ -174,6 +174,8 @@ Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin
 - Windows：安装器在开始菜单的 Programs 目录创建 `Ark Code.lnk`。快捷方式的目标是 `<prefix>\bin\arkcode-ide.exe`，参数是 `launch`，工作目录是安装目录。快捷方式使用该程序内嵌的 Ark Code 图标。升级 IDE 时，启动器会将指向本安装目录中 `arkcode-ide.cmd` 的默认快捷方式更新为上述入口。快捷方式创建失败时，安装器会输出警告并继续安装。
 - Linux：安装器不创建桌面入口。
 
+在 Windows 的任务栏上右键单击 Ark Code 图标，选择 `New Window` 即可打开空窗口。Windows 允许显示最近项目时，`Recent Workspaces` 列出最近使用且仍存在的工作区目录。如果菜单只显示 `New Window`，请检查 Windows 设置中“个性化 > 开始”的最近项目选项。该选项也会影响其他应用。
+
 安装完成后，用户执行下面的命令确认 `arkcode` 可用：
 
 ```sh
