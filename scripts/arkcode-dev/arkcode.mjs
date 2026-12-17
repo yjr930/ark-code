@@ -16,10 +16,13 @@
  *                                `npm run release:publish`. --component is required. The IDE label
  *                                starts from app/package.json and the service label starts from
  *                                packages/agent-service/package.json, so the two version axes keep
- *                                their own numbering. Without --bump the label increases that
- *                                component dev iteration, so 0.8.0-dev.4 becomes 0.8.0-dev.5, and a
- *                                stable label becomes <current>-dev.1. --bump moves the core version
- *                                and writes <new core>-dev.1. --label wins over both. The ide work
+ *                                their own numbering. Without --bump the label increments the PATCH
+ *                                component of the current version core and writes plain SemVer,
+ *                                so 0.8.0-dev.40 becomes 0.8.1 and 0.8.0 becomes 0.8.1. --bump moves
+ *                                the requested core component and writes plain SemVer; a major
+ *                                bump stays an explicit operator choice. --label wins over both
+ *                                and accepts any valid SemVer for preview or test labels such as
+ *                                <core>-dev.<n>. The ide work
  *                                runs the fast build, snapshots release/prerelease/ide/<ide label>, writes the IDE
  *                                release manifest, marks the snapshot good, rotates latest and
  *                                backup, then applies retention. The service work builds
@@ -43,7 +46,7 @@
  *   preview [workspace] [--cdp <port>] [--label <name>]
  *                                Snapshot the current app/lib build as release/preview/<label> and start it
  *                                as a second instance beside the running one. The default label is
- *                                <app version>-preview, for example 0.6.2-dev.1-preview. The command
+ *                                <app version>-preview, for example 0.8.1-preview. The command
  *                                leaves the running instances in place and prints the stop command.
  *   rollback [--to <name>] [--cdp <port>]
  *                                Start the backup version (or the chosen version).
@@ -632,19 +635,14 @@ function componentVersion(component) {
 
 function nextSemver(version, bump = null) {
     const parsed = parseSemver(version);
-    if (bump === null) {
-        const iteration = devIteration(parsed.prerelease);
-        return iteration > 0
-            ? `${parsed.major}.${parsed.minor}.${parsed.patch}-dev.${iteration + 1}`
-            : `${parsed.major}.${parsed.minor}.${parsed.patch}-dev.1`;
+    const component = bump ?? 'patch';
+    if (component === 'major') {
+        return `${parsed.major + 1}.0.0`;
     }
-    if (bump === 'major') {
-        return `${parsed.major + 1}.0.0-dev.1`;
+    if (component === 'minor') {
+        return `${parsed.major}.${parsed.minor + 1}.0`;
     }
-    if (bump === 'patch') {
-        return `${parsed.major}.${parsed.minor}.${parsed.patch + 1}-dev.1`;
-    }
-    return `${parsed.major}.${parsed.minor + 1}.0-dev.1`;
+    return `${parsed.major}.${parsed.minor}.${parsed.patch + 1}`;
 }
 
 /** Splits a SemVer version into numbers plus the prerelease and build identifiers. */
@@ -660,12 +658,6 @@ function parseSemver(version) {
         prerelease: match[4] ?? null,
         build: match[5] ?? null
     };
-}
-
-/** Returns the dev iteration of a prerelease such as dev.2, and 0 for every other version. */
-function devIteration(prerelease) {
-    const match = prerelease ? /^dev\.(0|[1-9]\d*)$/.exec(prerelease) : null;
-    return match ? Number(match[1]) : 0;
 }
 
 function readPackageLock() {
@@ -1142,7 +1134,7 @@ async function runBuildScript({ steps, name, mode, stageRoot }) {
 }
 
 async function runBuild(options, stage = options.stable ? 'stable/ide' : 'build') {
-    const name = options.label ?? (options.stable ? appVersion() : nextSemver(appVersion(), 'minor'));
+    const name = options.label ?? (options.stable ? appVersion() : nextSemver(appVersion(), 'patch'));
     requireSemver(name, 'The build label');
     if (stage === 'stable/ide' && !isStableVersion(name)) {
         fail('build --stable needs a stable SemVer label like 0.1.0.');
@@ -1196,10 +1188,11 @@ function parsePrereleaseOptions(options) {
 }
 
 /**
- * Computes the next development label of one version axis from that axis package.json. Without a
- * bump the label increases the axis dev iteration, so 0.8.0-dev.4 becomes 0.8.0-dev.5, and a
- * stable label becomes <current>-dev.1. A bump moves the core version and writes <new core>-dev.1.
- * --label wins over both.
+ * Computes the next prerelease label of one version axis from that axis package.json. Without a
+ * bump the label increments the PATCH component of the current version core and writes plain
+ * SemVer, so 0.8.0-dev.40 becomes 0.8.1 and 0.8.0 becomes 0.8.1. A bump moves the requested core
+ * component and writes plain SemVer. --label wins over both and accepts any valid SemVer for
+ * preview or test labels such as <core>-dev.<n>.
  */
 function nextComponentLabel(component, { bump, label }) {
     const current = componentVersion(component);
@@ -1345,8 +1338,9 @@ async function prereleaseIde(label) {
  * The builder receives release/prerelease/service/stage/<label> as its output directory.
  * --no-archive skips a redundant archive; the final stdout line identifies the staged payload.
  *
- * The builder runs with --no-smoke: the smoke check installs into a temporary prefix and starts a
- * service, which belongs to verification and not to a prerelease run.
+ * The builder runs with --no-smoke and --allow-dirty: the smoke check installs into a temporary
+ * prefix and starts a service, which belongs to verification and not to a prerelease run, and the
+ * prerelease command writes the package versions before building.
  */
 async function prereleaseService(label) {
     writeServiceVersions(label);
@@ -1362,7 +1356,7 @@ async function prereleaseService(label) {
     const feed = join(serviceRoot, 'feed');
     const stageRoot = join(serviceRoot, 'stage', label);
     const releaseBuilder = join(appRoot, 'scripts', 'build-release.mjs');
-    const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke', '--no-archive'], {
+    const staging = spawnSync(process.execPath, [releaseBuilder, '--component', 'service', '--output', stageRoot, '--no-smoke', '--no-archive', '--allow-dirty'], {
         cwd: appRoot,
         encoding: 'utf8'
     });

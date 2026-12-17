@@ -59,12 +59,17 @@
 
 ### 版本号
 
-IDE 与 agent service 各有一个版本号，两个版本号各自独立递增。
+IDE 与 agent service 各有一个版本号，两个版本号各自独立递增。版本号采用 `MAJOR.MINOR.PATCH` 三段形式。
 
 - IDE 版本号写在 `app/package.json`，用于生成 IDE 快照的版本号和 `ide-<version>` 通道名。
 - agent service 版本号写在 `app/packages/agent-service/package.json`。
 - `app/packages/agents-web/package.json` 跟随 agent service 的版本号，Web UI 随 agent service 归档发布，文档与命令中不单独出现 agents-web 的版本号。
 - 一次改动只涉及其中一个组件时，只递增该组件的版本号。
+- prerelease 递增当前版本数字核心的 PATCH 位并写入不带后缀的 SemVer，例如 `0.8.0-dev.40` 的下一个 prerelease 版本是 `0.8.1`，`0.8.0` 的下一个 prerelease 版本是 `0.8.1`。
+- release 递增当前版本数字核心的 MINOR 位并将 PATCH 位置为 0，例如服务版本 `0.8.2` 的下一个正式版本是 `0.9.0`。
+- MAJOR 位只在操作者明确要求大版本发布时递增，例如从 `0.9.0` 发布 `1.0.0`。正式服务发布流程接受下一个 MINOR 版本或下一个 MAJOR 版本，拒绝任意 PATCH 版本与跨版本的 MAJOR 递增。
+- `-dev.<n>` 后缀只用于 preview 与其他测试构建，由操作者通过 `--label <version>` 显式指定。正常 prerelease 版本采用不带后缀的 SemVer。
+- prerelease 不要求 CI，release 要求 CI。
 
 ### 阶段 1 开发
 
@@ -86,10 +91,11 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 ### 阶段 3 prerelease
 
 - 发起方式：操作者主动发起。
-- 生成开发版本号之前，先读取本次要递增的组件的正式版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
-- 版本号由脚本推导，会话不向操作者询问版本号的选取方式。不带 `--bump` 的 `prerelease` 递增开发迭代号，所以 `0.8.0-dev.7` 变成 `0.8.0-dev.8`，`--bump` 与 `--label` 只在操作者明确要求移动核心版本号或指定标签时使用。
+- 生成 prerelease 版本号之前，先读取本次要递增的组件的当前版本号。IDE 版本读 `app/package.json`，服务版本读 `app/packages/agent-service/package.json`。
+- 版本号由脚本推导，会话不向操作者询问版本号的选取方式。不带 `--bump` 的 `prerelease` 递增当前版本数字核心的 PATCH 位并写入纯 SemVer，所以 `0.8.0-dev.40` 变成 `0.8.1`，`0.8.0` 变成 `0.8.1`。`--bump` 与 `--label` 只在操作者明确要求移动版本号或指定标签时使用，`--bump major` 由操作者明确要求时使用，`--label` 可以指定任意合法 SemVer 并用于 preview 与其他测试构建的 `-dev.<n>` 标签。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]`。
-- 该命令只递增指定组件的版本号，新版本号写为 `<version>-dev.<n>`。该命令接着构建该组件的产物，然后提交并推送到 main。
+- 该命令只递增指定组件的版本号，新版本号采用脚本推导的纯 SemVer。该命令接着构建该组件的产物，然后提交并推送到 main。
+- prerelease 不要求 CI。
 - IDE 的产物是 `release/prerelease/ide/<label>/` 快照。构建快照时，启动器轮换 `latest` 与 `backup` 角色。
 - 非旧版布局下，IDE 快照创建完成后，启动器执行 `node bin/arkcode.mjs release ide --from <快照目录> --feed release/prerelease/ide/feed`，将归档与 `SHA256SUMS` 写入 `release/prerelease/ide/feed/ide/<label>/` 并合并索引 `release/prerelease/ide/feed/index.json`。旧版布局跳过 IDE 打包，只保留快照。
 - 服务的构建流程在 `release/prerelease/service/stage/<version>/` 暂存产物，将归档写入 `release/prerelease/service/feed`，并合并更新源的索引 `release/prerelease/service/feed/index.json`。
@@ -109,9 +115,11 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - 发起方式：操作者主动发起。
 - 发布范围：操作者说明本次发布的是 agent service 还是 IDE。
-- agent service：正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。执行 `npm run release:prepare -- --version <稳定版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。正式版本的服务更新源写入 `release/stable/service/feed`，已安装前缀存在该组件时通过同一个 `arkcode release` 命令注入 `<prefix>/feed`。
-- IDE：在 `app/package.json` 递增正式版本号，用 `node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 在 `release/stable/ide/<version>/` 下构建快照，再执行 `node bin/arkcode.mjs release ide --from release/stable/ide/<version> --feed <更新源>` 生成 `arkcode-ide-<version>-<platform>-<arch>.tar.gz` 或 `.zip` 与 `SHA256SUMS`，最后创建 `ide-<version>` tag 与附带归档和 `SHA256SUMS` 的 GitHub Release。IDE 归档当前没有 CI 作业，归档在本地构建。
-- 正式版本号只在本阶段修改。
+- 正式版本号递增当前版本数字核心的 MINOR 位并将 PATCH 位置为 0，例如 `0.8.2` 的下一个正式版本是 `0.9.0`。操作者明确要求大版本发布时，正式版本号递增 MAJOR 位，例如从 `0.9.0` 发布 `1.0.0`。
+- 正式版本发布要求 CI 验证。`scripts/release-process.mjs` 校验请求的版本号属于下一个 MINOR 版本或下一个 MAJOR 版本，并校验 Release Agent 工作流上传的候选产物。
+- agent service：正式发布流程在 `release/stable/service/process/<version>/` 下维护候选版本的 Git worktree 和发布状态。执行 `npm run release:prepare -- --version <正式版本>`，等待 CI 工作流完成。接着执行 `npm run release:status -- --version <version> --watch`，再执行 `npm run release:publish -- --version <version>`。最后一条命令创建 `service-<version>` tag 与附带 `SHA256SUMS` 的 GitHub Release。正式版本的服务更新源写入 `release/stable/service/feed`，已安装前缀存在该组件时通过同一个 `arkcode release` 命令注入 `<prefix>/feed`。
+- IDE：在 `app/package.json` 递增正式版本号。IDE 正式发布同样要求 CI 验证。当前仓库还没有产出 IDE 归档的 CI 作业，`node scripts/arkcode-dev/arkcode.mjs build --stable --label <version>` 在 `release/stable/ide/<version>/` 下构建快照，`node bin/arkcode.mjs release ide --from release/stable/ide/<version> --feed <更新源>` 生成 `arkcode-ide-<version>-<platform>-<arch>.tar.gz` 或 `.zip` 与 `SHA256SUMS`，这些本地归档命令用于 prerelease 与本地验证，直到 IDE CI 作业建立并产出通过验证的正式 IDE 归档。
+- 正式版本的版本号只在阶段 4 确定。
 
 ### 发版凭据
 

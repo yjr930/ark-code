@@ -33,6 +33,21 @@ function seed(base, component, versions) {
     return { ...paths, index };
 }
 
+function seedChannel(base, channel, component, versions) {
+    const family = component === 'ide' ? 'ide' : 'service';
+    const directory = join(base, 'release', channel, family);
+    const feed = join(directory, 'feed');
+    const index = join(feed, 'index.json');
+    const data = readFeedIndex(index);
+    data.components[component] = versions;
+    for (const version of versions) {
+        mkdir(join(feed, component, version));
+        mkdir(join(directory, 'stage', version));
+    }
+    save(index, data);
+    return { directory, feed, index };
+}
+
 test('local defaults separate channels and IDE feeds; CI and explicit outputs take precedence', () => {
     const base = fixture();
     const app = join(base, 'app');
@@ -93,13 +108,29 @@ test('an explicit managed feed publishes, then removes expired versions and stal
     assert.equal(existsSync(paths.stage), false);
 });
 
-test('stage-only builds are bounded; malformed directories and other channels stay intact', () => {
+test('stage-only builds are bounded and malformed directories stay intact', () => {
     const base = fixture();
     const stage = dirname(packagePaths(base, 'service', dev[0]).stage);
-    for (const version of [...dev, stable[0], '.work', '1.2.3-dev.01']) mkdir(join(stage, version));
+    for (const version of [...dev, '.work', '1.2.3-dev.01']) mkdir(join(stage, version));
     const report = pruneFeeds(base);
     assert.deepEqual(report.moves.map(move => move.source), [join(stage, dev[0])]);
-    assert.equal(readdirSync(stage).length, 6);
+    assert.equal(readdirSync(stage).length, 5);
+});
+
+test('plain SemVer prerelease versions use prerelease retention while the stable channel stays separate', () => {
+    const base = fixture();
+    const prerelease = seedChannel(base, 'prerelease', 'agent-service', ['0.8.1', '0.8.2', '0.8.3', '0.8.4']);
+    const stable = seedChannel(base, 'stable', 'agent-service', ['0.9.0', '0.9.1', '0.9.2']);
+    const report = pruneFeeds(base);
+    assert.deepEqual(report.skipped, []);
+    assert.deepEqual(report.moves.map(move => move.source).sort(), [
+        join(prerelease.directory, 'feed', 'agent-service', '0.8.1'),
+        join(prerelease.directory, 'stage', '0.8.1'),
+        join(stable.directory, 'feed', 'agent-service', '0.9.0'),
+        join(stable.directory, 'stage', '0.9.0'),
+    ].sort());
+    assert.deepEqual(readFeedIndex(prerelease.index).components['agent-service'], ['0.8.2', '0.8.3', '0.8.4']);
+    assert.deepEqual(readFeedIndex(stable.index).components['agent-service'], ['0.9.1', '0.9.2']);
 });
 
 test('unsafe indexes, links and redirected recycle locations leave original payloads intact', () => {

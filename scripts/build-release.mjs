@@ -13,11 +13,12 @@
  * with the installer and runs the installed `arkcode` command afterwards.
  *
  * CLI (run from the app repository):
- *   node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive]
+ *   node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive] [--allow-dirty]
  *
  * The native service build needs ARKCODE_TARGET_PLATFORM and ARKCODE_TARGET_ARCH to match the host
  * when they are set. With --no-archive the script writes only the staging directory and prints
- * that directory as its final stdout line.
+ * that directory as its final stdout line. Formal release builds require committed source; the
+ * prerelease build passes --allow-dirty and records sourceDirty=true.
  */
 import { execFile } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -43,7 +44,7 @@ const installerFiles = ["install.mjs", "install.sh", "install.ps1", "install.cmd
 const help = `Ark Code agent release build
 
 Usage:
-  node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive]
+  node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive] [--allow-dirty]
 
 Options:
   --component <name>    Build the service archive
@@ -51,9 +52,11 @@ Options:
                         CI default: dist/release
   --no-smoke            Skip the release smoke check
   --no-archive          Skip the archive and print the staging directory
+  --allow-dirty         Allow a dirty checkout and record sourceDirty=true for a development build
   --help                Show this help
 
-Run npm run build:agent-service and npm run build:agents-web before building an archive.
+Formal release builds require committed source. Run npm run build:agent-service and
+npm run build:agents-web before building an archive.
 `;
 
 function readJson(path) {
@@ -61,7 +64,7 @@ function readJson(path) {
 }
 
 function parseArgs(argv) {
-  const options = { smoke: true, archive: true };
+  const options = { smoke: true, archive: true, allowDirty: false };
   // The defaults above must not count as explicit arguments, so a flag is rejected only when the
   // same name appears twice on the command line.
   const given = new Set();
@@ -78,6 +81,12 @@ function parseArgs(argv) {
       if (given.has("archive")) throw new Error("Duplicate argument: --no-archive");
       given.add("archive");
       options.archive = false;
+      continue;
+    }
+    if (name === "--allow-dirty") {
+      if (given.has("allowDirty")) throw new Error("Duplicate argument: --allow-dirty");
+      given.add("allowDirty");
+      options.allowDirty = true;
       continue;
     }
     if (!["--component", "--output"].includes(name)) throw new Error(`Unknown argument: ${name}`);
@@ -481,10 +490,10 @@ async function writeManifest(directory, manifest) {
   return path;
 }
 
-async function runSmoke(archive, component) {
+async function runSmoke(archive, component, { allowDirty = false } = {}) {
   const script = join(root, "scripts/check-release.mjs");
   try {
-    const result = await exec(process.execPath, [script, "--archive", archive, "--component", component], {
+    const result = await exec(process.execPath, [script, "--archive", archive, "--component", component, ...(allowDirty ? ["--allow-dirty"] : [])], {
       cwd: root,
       timeout: 30 * 60 * 1000,
       maxBuffer: 16 * 1024 * 1024,
@@ -512,7 +521,7 @@ async function buildService(options) {
   const piCoreVersion = servicePackage.dependencies?.["@earendil-works/pi-coding-agent"];
   if (typeof piCoreVersion !== "string" || !piCoreVersion) throw new Error("packages/agent-service/package.json has no @earendil-works/pi-coding-agent dependency");
   const initialSource = await readBuildSource(root);
-  verifyBuildSource(initialSource, initialSource, version);
+  verifyBuildSource(initialSource, initialSource, { requireClean: !options.allowDirty });
 
   const name = `arkcode-service-${version}-${triple.platform}-${triple.architecture}`;
   const staging = join(options.output, name);
@@ -542,7 +551,7 @@ async function buildService(options) {
     if (!existsSync(path)) throw new Error(`The staged service payload is missing ${path}`);
   }
 
-  const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
+  const source = verifyBuildSource(initialSource, await readBuildSource(root), { requireClean: !options.allowDirty });
   await writeManifest(staging, {
     schemaVersion: 1,
     component: "agent-service",
@@ -571,7 +580,7 @@ async function buildService(options) {
     zip: triple.platform === "win32",
   });
   console.log(`Staged ${moduleCount} dependency trees and wrote ${archiveName}`);
-  if (options.smoke) await runSmoke(archive, "service");
+  if (options.smoke) await runSmoke(archive, "service", { allowDirty: options.allowDirty });
   return archive;
 }
 

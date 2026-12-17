@@ -9,7 +9,9 @@
  *            verifies the five uploaded artifacts or the published GitHub Release.
  *   publish  Verifies the candidate run and creates the annotated service-<version> tag.
  *
- * The script uses git and the GitHub REST API only. It does not call the `gh` command.
+ * The script uses git and the GitHub REST API only. It does not call the `gh` command. Formal
+ * service releases require the Release Agent CI workflow; prerelease builds run locally and do not
+ * require CI.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -24,6 +26,7 @@ const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultRepository = "yjr930/ark-code";
 const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const sourceVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.(?:0|[1-9]\d*))?$/;
 const commitPattern = /^[a-f0-9]{40,64}$/;
 const servicePackage = "packages/agent-service/package.json";
 const webPackage = "packages/agents-web/package.json";
@@ -40,7 +43,9 @@ Usage:
   npm run release:publish -- --version <version> [--watch] [--interval <seconds>]
 
 Options:
-  --version <version>    Stable SemVer version, for example 0.5.0
+  --version <version>    Formal SemVer version: the next MINOR of the source version with PATCH 0,
+                        for example 0.8.2 -> 0.9.0, or the next MAJOR when the operator asks for
+                        a major release
   --source <ref>         Source commit for prepare; defaults to HEAD
   --refresh              Rebuild the candidate commit from --source and replace the branch
   --dry-run              Prepare the candidate locally without pushing or checking the remote tag
@@ -53,6 +58,7 @@ Options:
 Candidate worktrees and state live in <workspace>/release/stable/service/process/<version>.
 Set ARKCODE_RELEASE_WORKSPACE to override the workspace.
 The GitHub API reads GH_TOKEN, GITHUB_TOKEN or <ARKCODE_HOME>/credentials/github-token in that order; git push uses the existing git configuration.
+Formal service releases require the Release Agent CI workflow; prerelease builds run locally and do not require CI.
 `;
 
 const rawToken = githubToken();
@@ -146,10 +152,6 @@ async function jsonAt(commit, file) {
   return JSON.parse(await git(["show", `${commit}:${file}`]));
 }
 
-function coreOf(version) {
-  return version.split("-")[0];
-}
-
 function versionedPackage(original, version) {
   const value = structuredClone(original);
   value.version = version;
@@ -165,19 +167,37 @@ function versionedLock(original, version) {
   return value;
 }
 
+/**
+ * Validates the requested formal service release version against a source version. A formal
+ * service release increments MINOR with PATCH 0, or increments MAJOR when the operator explicitly
+ * requests a major release.
+ */
+export function validateServiceReleaseVersion(sourceVersion, requestedVersion) {
+  const match = sourceVersionPattern.exec(sourceVersion || "");
+  if (!match) throw new Error(`The source version ${sourceVersion} must be plain SemVer or the legacy -dev.<n> form.`);
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const nextMinor = `${major}.${minor + 1}.0`;
+  const nextMajor = `${major + 1}.0.0`;
+  if (requestedVersion !== nextMinor && requestedVersion !== nextMajor) {
+    throw new Error(`The requested release version ${requestedVersion} must be the next MINOR ${nextMinor} or the next MAJOR ${nextMajor} of the source version ${sourceVersion}.`);
+  }
+  return requestedVersion;
+}
+
 async function assertSourceVersions(commit, version) {
   const currentVersions = [];
   for (const [file, expectedName] of [[servicePackage, "@arkcode/agent-service"], [webPackage, "@arkcode/agents-web"]]) {
     const manifest = await jsonAt(commit, file);
     if (manifest.name !== expectedName) throw new Error(`${file} at ${commit} is not ${expectedName}.`);
     const current = manifest.version;
-    if (coreOf(current) !== version) throw new Error(`${file} at ${commit} has version ${current}; the requested release version is ${version}.`);
-    if (current !== version && !current.startsWith(`${version}-dev.`)) throw new Error(`${file} at ${commit} has version ${current}; a release candidate needs ${version} or ${version}-dev.<n>.`);
+    if (!sourceVersionPattern.test(current || "")) throw new Error(`${file} at ${commit} has version ${current}; a service release source needs plain SemVer or the legacy -dev.<n> suffix.`);
     currentVersions.push({ file, current });
   }
   if (currentVersions[0].current !== currentVersions[1].current) {
-    throw new Error(`The agent packages at ${commit} do not share one development version: ${currentVersions.map((entry) => `${entry.file} ${entry.current}`).join(", ")}. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component service to align them before preparing a release.`);
+    throw new Error(`The agent packages at ${commit} do not share one version: ${currentVersions.map((entry) => `${entry.file} ${entry.current}`).join(", ")}. Run node scripts/arkcode-dev/arkcode.mjs prerelease --component service to align them before preparing a release.`);
   }
+  validateServiceReleaseVersion(currentVersions[0].current, version);
 }
 
 async function assertWorkflow(commit, dryRun) {

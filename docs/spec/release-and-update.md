@@ -22,7 +22,7 @@
 
 IDE 与服务各自递增版本号。`packages/agents-web/package.json` 跟随 `packages/agent-service/package.json` 的版本，发布脚本检查两者相等，Web UI 不单独占用版本号。
 
-开发版本号采用 `<核心版本>-dev.<序号>` 形式，序号由启动器递增。正式版本在发布阶段确定。
+版本号采用 `MAJOR.MINOR.PATCH` 三段形式。prerelease 递增当前版本数字核心的 PATCH 位并写入纯 SemVer，例如 `0.8.0-dev.40` 的下一个 prerelease 版本是 `0.8.1`。正式发布递增 MINOR 位并将 PATCH 位置为 0，例如 `0.8.2` 的下一个正式版本是 `0.9.0`。MAJOR 位只在操作者明确要求大版本发布时递增，正式服务发布流程接受下一个 MINOR 版本或下一个 MAJOR 版本。`-dev.<序号>` 后缀用于 preview 与其他测试构建，由操作者通过 `--label` 显式指定。版本号推导与校验位于 `scripts/arkcode-dev/arkcode.mjs` 与 `scripts/release-process.mjs`。prerelease 不要求 CI，正式发布要求 CI。
 
 ## 工作区布局与快照
 
@@ -81,9 +81,11 @@ Web UI 的服务更新入口位于 Settings > Maintenance 页面，该页面继�
 
 ## 正式发布
 
+正式发布要求 CI 验证，prerelease 由开发启动器在本地完成并且不要求 CI。正式服务版本的版本号递增 MINOR 位，MAJOR 位只在操作者明确要求大版本发布时递增，`scripts/release-process.mjs` 校验请求的版本号属于下一个 MINOR 版本或下一个 MAJOR 版本。
+
 服务正式发布使用候选工作区与 CI 工作流。`scripts/release-process.mjs` 负责准备候选版本、查询 CI 状态与发布标签，候选版本的构建与归档由 `scripts/build-release.mjs` 产生，产物校验由 `scripts/check-release.mjs` 执行。判定候选版本可用需要全部发布产物通过校验。`.github/workflows/release-agent.yml` 的 `build-service` 作业先构建 `agents-web` 再构建 `agent-service`，上传五个平台的 `arkcode-service-*` 归档，发布作业校验这五个归档并写入 `SHA256SUMS`，工作流不构建或上传独立的 Web 归档。
 
-IDE 正式版本使用工作区快照构建，再由 `bin/arkcode.mjs release ide` 生成归档与 `SHA256SUMS`。IDE 归档当前在本地构建。
+IDE 正式发布同样要求 CI 验证。当前仓库还没有产出 IDE 归档的 CI 作业，`scripts/arkcode-dev/arkcode.mjs build --stable` 与 `bin/arkcode.mjs release ide` 生成的本地归档用于 prerelease 与本地验证，IDE CI 作业建立后，正式 IDE 归档由该作业产出并通过验证。
 
 发版凭据的存放与权限规则见 [项目管理规范](../standard/README.md#发版凭据)。
 

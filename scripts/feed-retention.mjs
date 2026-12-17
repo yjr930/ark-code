@@ -125,7 +125,6 @@ function pruneFamily({ workspace, channel, family, directory }, report, current)
         const available = [];
         const missing = new Set();
         for (const version of versions) {
-            if (channelFor(version) !== channel) continue;
             const payload = join(feed, component, version);
             if (checkDirectory(workspace, payload)) available.push(version);
             else missing.add(version);
@@ -142,11 +141,11 @@ function pruneFamily({ workspace, channel, family, directory }, report, current)
             index.components[component] = keep;
         }
     }
-    // Stage-only builds have no feed entry.
+    // Stage-only builds have no feed entry. The directory channel decides the retention limit.
     if (checkDirectory(workspace, stage)) {
         const versions = readdirSync(stage, { withFileTypes: true }).filter(entry => {
             if (!entry.isDirectory()) return false;
-            try { return channelFor(entry.name) === channel; } catch { return false; }
+            try { validateVersion(entry.name); return true; } catch { return false; }
         }).map(entry => entry.name);
         const stale = expired(versions.slice(), limit, current);
         for (const version of versions) {

@@ -11,7 +11,6 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
-const STABLE_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /**
  * Reads the committed source state of a Git checkout.
@@ -35,13 +34,14 @@ export async function readBuildSource(root, { execute = exec } = {}) {
 }
 
 /**
- * Verifies that a build still runs on the same source commit and that a stable release was built
- * from committed source. A dev build may record sourceDirty=true.
+ * Verifies that a build still runs on the same source commit. With requireClean (the default), it
+ * also rejects a dirty source because formal release builds require committed source. A prerelease
+ * build passes { requireClean: false } so it can record sourceDirty=true.
  */
-export function verifyBuildSource(initial, current, version) {
+export function verifyBuildSource(initial, current, { requireClean = true } = {}) {
   if (!COMMIT_PATTERN.test(initial?.sourceCommit || "")) throw new Error("The initial build source has no source commit");
   if (initial.sourceCommit !== current?.sourceCommit) throw new Error("The source commit changed during the build; build again from the fixed release worktree");
   const source = { sourceCommit: initial.sourceCommit, sourceDirty: initial.sourceDirty === true || current.sourceDirty === true };
-  if (STABLE_VERSION_PATTERN.test(version || "") && source.sourceDirty) throw new Error("Formal release builds require committed source; commit the tracked changes and build from the fixed release worktree");
+  if (requireClean && source.sourceDirty) throw new Error("Formal release builds require committed source; commit the tracked changes and build from the fixed release worktree");
   return source;
 }

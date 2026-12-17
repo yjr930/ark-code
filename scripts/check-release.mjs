@@ -15,7 +15,10 @@
  * cleanup then moves the temporary prefix, home and workspace to the workspace recycle directory.
  *
  * CLI (run from the app repository):
- *   node scripts/check-release.mjs --archive <file> [--component service]
+ *   node scripts/check-release.mjs --archive <file> [--component service] [--allow-dirty]
+ *
+ * Formal release verification requires manifest.sourceDirty to be false. --allow-dirty skips
+ * that assertion for development builds that record sourceDirty=true.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -39,19 +42,25 @@ const smokePassword = "temporary-release-smoke-password";
 const help = `Ark Code release archive check
 
 Usage:
-  node scripts/check-release.mjs --archive <file> [--component service]
+  node scripts/check-release.mjs --archive <file> [--component service] [--allow-dirty]
 
 Options:
   --archive <file>       Release archive to verify
   --component <name>     service; the default and only supported component
+  --allow-dirty          Skip the committed-source assertion for a development build
   --help                 Show this help
 `;
 
 function parseArgs(argv) {
-  const options = {};
+  const options = { allowDirty: false };
   for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index];
     if (name === "--help" || name === "-h") return { help: true };
+    if (name === "--allow-dirty") {
+      if (options.allowDirty) throw new Error("Duplicate argument: --allow-dirty");
+      options.allowDirty = true;
+      continue;
+    }
     if (!["--archive", "--component"].includes(name)) throw new Error(`Unknown argument: ${name}`);
     if (options[name.slice(2)]) throw new Error(`Duplicate argument: ${name}`);
     const value = argv[index + 1];
@@ -396,7 +405,7 @@ async function stopSmokeService({ wrapper, env, home, statePath, port }) {
   throw new Error(`The smoke service is still answering at https://127.0.0.1:${port} after arkcode stop.`);
 }
 
-async function checkService(archive) {
+async function checkService(archive, { allowDirty = false } = {}) {
   const match = serviceArchivePattern.exec(basename(archive));
   assert.ok(match, `The service archive name does not follow arkcode-service-<version>-<platform>-<arch>: ${basename(archive)}`);
   const version = match[1];
@@ -441,7 +450,7 @@ async function checkService(archive) {
     assert.ok(typeof manifest.piCoreVersion === "string" && manifest.piCoreVersion.length > 0, "agent-service RELEASE.json needs piCoreVersion");
     assert.match(manifest.sourceCommit || "", /^[a-f0-9]{40,64}$/, "agent-service RELEASE.json needs a full sourceCommit");
     assert.equal(typeof manifest.sourceDirty, "boolean", "agent-service RELEASE.json needs sourceDirty");
-    if (stableVersionPattern.test(version)) assert.equal(manifest.sourceDirty, false, "A stable release must be built from committed source");
+    if (!allowDirty && stableVersionPattern.test(version)) assert.equal(manifest.sourceDirty, false, "A formal release must be built from committed source");
 
     for (const [path, label] of [
       ["dist/index.js", "dist/index.js"],
@@ -532,7 +541,7 @@ async function main() {
     console.log(help);
     return;
   }
-  await checkService(options.archive);
+  await checkService(options.archive, { allowDirty: options.allowDirty });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
