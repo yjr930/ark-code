@@ -58,8 +58,11 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 `packages/editor-app/src/browser/editor-app-frontend-module.ts` 绑定 Editor 应用及其配套服务。
 
-- `EditorApp` 声明应用入口，工作台左侧只保留 Explorer 与 Search，不显示右侧与底部面板。
+- `EditorApp` 声明应用入口，工作台左侧只保留 Explorer、Search 与 Source Control 三个视图，不显示右侧与底部面板。
 - Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
+- 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
+- Editor 应用激活时，`ctrlcmd+b` 绑定到 `core.toggle.left.panel` 命令，用于折叠与展开左侧边栏，在 macOS 上对应 Cmd+B，在 Windows 与 Linux 上对应 Ctrl+B。快捷键通过上下文键 `arkcodeEditorAppActive` 限定在 Editor 应用内生效。折叠时左侧边栏宽度收为 0 并完全隐藏，主区域占据释放的空间，展开时恢复之前的宽度。
+- Editor 主内容区域标签栏的最左侧固定显示一个用于折叠与展开左侧边栏的小图标按钮，按钮图标与提示随左侧边栏状态变化。没有打开文件标签时，主内容区域保留同样样式的常驻标签栏行并显示该按钮。
 - 标签栏由 `ArkTabBarRenderer` 与 `ArkTabBarToolbarRegistry` 定制。`TabIconActionContribution` 与 `TabBarToolbarItemFilter` 是对外扩展点，`markdown-editor` 通过这些扩展点向 Markdown 标签加入切换与工具栏项。
 - 图片预览由 `ImagePreviewOpenHandler`、预览组件与后端端点组成。后端 `packages/editor-app/src/node/image-preview-endpoint.ts` 提供 `/arkcode-image` 端点，Markdown 编辑器复用该端点的 URL 生成函数。
 - `QuickInputPasteContribution` 处理快速输入框的粘贴。代码注释说明核心的捕获阶段快捷键会截获粘贴事件，因此这里注册透传的快捷键与粘贴处理器。
@@ -75,6 +78,8 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 3. `MarkdownViewSwitcher` 在渲染视图与 Theia 源码编辑器之间切换。
 
 块解析使用 `unified` 与 `remark-parse`、`remark-gfm`、`remark-frontmatter`，Mermaid 图表由 `markdown-mermaid.tsx` 渲染，文档内查找与替换由 `markdown-find-contribution.ts` 与 `markdown-find.ts` 实现。偏好项在 `markdown-width.ts` 与 `markdown-line-breaks.ts` 中声明。
+
+目录由 `markdown-outline.ts` 解析 Markdown 源文本中的标题层级、源码偏移与纯文本，目录侧边栏由 `markdown-outline-panel.tsx` 渲染。渲染视图工具栏包含 Save 与 Contents 两个图标按钮，两个按钮的文字说明位于 tooltip，Contents 按钮控制目录侧边栏的显示，Reading 文字菜单由 `markdown-view-menu.tsx` 渲染，菜单包含宽度选项 Compact、Wide、Full 与 Keep line breaks 开关。面板顶部按钮切换目录停靠到左侧或右侧，并把选择保存到 `markdown-toc-side.ts` 中声明的偏好 `arkcode.markdown.tocSide`（默认值为 `left`）。点击目录条目后，渲染视图滚动到对应的标题。目录面板与文档之间的分隔条可以拖动以调整目录宽度，宽度保存到 `markdown-toc-width.ts` 中声明的偏好 `arkcode.markdown.tocWidth`（范围为 160 到 480 像素，默认值为 240）。
 
 设计理由。这样可以在保留 Markdown 源文本的同时提供近似阅读器的排版，单块编辑让源码修改与渲染结果保持同步。选型依据见 [调研文档](../research/markdown-editor-selection.md)。
 
@@ -97,4 +102,4 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 ## 构建与快照的关系
 
-`lib/` 存放 Theia 构建产物与 Web UI 构建产物。开发启动器创建快照时复制 `app/lib` 与 `app/package.json`，并让快照的 `node_modules` 指向 `app/node_modules`。`packages/*` 的构建产物不进入快照，因此只改动 `app/lib` 产物的改动需要重建快照，只改动 `packages/*` 的改动只需构建对应包。详细流程见 [release-and-update.md](release-and-update.md) 与 [项目管理规范](../standard/README.md)。
+`lib/` 存放 Theia 构建产物与 Web UI 构建产物。开发启动器创建快照时复制 `app/lib` 与 `app/package.json`，并让快照的 `node_modules` 指向 `app/node_modules`。Theia 扩展包的源码由 `npx theia build --mode development` 打包进 `app/lib/frontend` 与 `app/lib/backend`，这些产物属于快照，改动后需要重新打包并重建快照。只存在于 `packages/<包>/lib` 的构建产物由所有快照共享。详细流程见 [release-and-update.md](release-and-update.md) 与 [项目管理规范](../standard/README.md)。

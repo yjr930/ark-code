@@ -11,6 +11,7 @@
 - [component-release-model.md](design/component-release-model.md)
 - [editor-app-final.md](design/editor-app-final.md)
 - [editor-app-split.md](design/editor-app-split.md)
+- [fragment-reference.md](design/fragment-reference.md)
 - [macos-support.md](design/macos-support.md)
 - [terminal-interaction.md](design/terminal-interaction.md)
 

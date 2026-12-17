@@ -65,6 +65,8 @@ Agent 应用的外壳结构如下。
 
 界面组件与 Web UI 的对应组件在交互上保持一致。桌面界面使用 `--arkcode-agents-*` 前缀的调色板变量，Web 界面使用不带前缀的同一组角色，生成来源都在 `packages/palette`。
 
+输入框的撤销与重做由 `src/ui/conversation/composer-history.ts` 记录草稿快照与纯文本光标位置。浏览器的原生撤销栈会把脚本插入的粘贴并入相邻步骤，并且 `src/ui/conversation/composer.tsx` 重建引用与附件节点后该栈失效，所以输入框拥有焦点时 `agents-text-editing-contribution.ts` 把快捷键、编辑菜单与右键菜单的撤销与重做交给这份历史，其他输入控件继续使用浏览器原生命令。
+
 ## 会话与数据流
 
 会话数据由 `AgentsBackendService` 通过 WebSocket 驱动，见 `src/backend/agent-service/session-stream.ts`。连接参数支持快照、起始偏移、历史消息定位与仅快照模式。

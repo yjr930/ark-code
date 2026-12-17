@@ -15,136 +15,362 @@
 .arkcode-markdown-header {
     display: flex;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: space-between;
     min-height: 46px;
-    padding: 0 18px;
+    padding: 0 14px;
     border-bottom: 1px solid var(--theia-editorWidget-border);
     background: color-mix(in srgb, var(--theia-editor-background) 94%, var(--theia-sideBar-background));
     box-sizing: border-box;
     gap: 12px;
 }
 
-.arkcode-markdown-header-actions,
-.arkcode-markdown-source-toolbar {
+.arkcode-markdown-toolbar {
     display: flex;
     align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.arkcode-markdown-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    min-width: 0;
 }
 
 .arkcode-markdown-dirty {
+    flex: 0 0 auto;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--theia-notificationsInfoIcon-foreground);
 }
 
-.arkcode-markdown-header-actions {
-    gap: 8px;
-}
-
-.arkcode-markdown-header-actions .theia-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-width: auto;
-    padding: 0 10px;
-    color: var(--theia-foreground);
-    background: transparent;
-    cursor: pointer;
-}
-
-.arkcode-markdown-header-actions .theia-button:hover:not(:disabled) {
-    color: var(--theia-foreground);
-    background: var(--theia-toolbar-hoverBackground);
-}
-
-.arkcode-markdown-header-actions .theia-button:disabled {
-    color: var(--theia-descriptionForeground);
-    background: transparent;
-    opacity: 0.5;
-    cursor: default;
-}
-
 .arkcode-markdown-external-change {
     color: var(--theia-notificationsWarningIcon-foreground);
     font-size: 11px;
+    white-space: nowrap;
 }
 
-.arkcode-markdown-width-switch,
-.arkcode-markdown-line-breaks-toggle,
-.arkcode-markdown-header-actions .theia-button {
-    box-sizing: border-box;
-    height: 26px;
-    border: 1px solid var(--theia-editorWidget-border);
+.arkcode-markdown-toolbar-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
     border-radius: 6px;
-    font-size: 11px;
-    font-weight: 400;
-    line-height: 16px;
-    white-space: nowrap;
+    color: var(--theia-descriptionForeground);
+    background: transparent;
+    cursor: pointer;
 }
 
-.arkcode-markdown-width-switch {
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-    padding: 2px;
-    white-space: nowrap;
+.arkcode-markdown-toolbar-button:hover:not(:disabled) {
+    color: var(--theia-foreground);
+    background: var(--theia-toolbar-hoverBackground);
 }
 
-.arkcode-markdown-width-option {
+.arkcode-markdown-toolbar-button.active {
+    color: var(--theia-foreground);
+    background: var(--theia-list-activeSelectionBackground);
+}
+
+.arkcode-markdown-toolbar-button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.arkcode-markdown-toolbar-button:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
+.arkcode-markdown-toolbar-button .codicon {
+    font-size: 16px;
+}
+
+.arkcode-markdown-menu {
+    position: relative;
+    z-index: 33;
+    display: flex;
+    align-items: center;
+}
+
+.arkcode-markdown-menu-trigger {
+    position: relative;
+    z-index: 2;
     display: inline-flex;
     align-items: center;
-    height: 20px;
+    gap: 4px;
+    height: 28px;
     padding: 0 8px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 6px;
     color: var(--theia-descriptionForeground);
     background: transparent;
-    font-size: 11px;
-    font-weight: 400;
-    line-height: 16px;
-    text-transform: none;
+    font: inherit;
+    font-size: 12px;
     cursor: pointer;
 }
 
-.arkcode-markdown-width-option:hover {
+.arkcode-markdown-menu-trigger:hover,
+.arkcode-markdown-menu-trigger.active {
     color: var(--theia-foreground);
     background: var(--theia-toolbar-hoverBackground);
 }
 
-.arkcode-markdown-width-option.active {
-    color: var(--theia-foreground);
-    background: var(--theia-list-activeSelectionBackground);
-}
-
-.arkcode-markdown-width-option:focus-visible {
+.arkcode-markdown-menu-trigger:focus-visible {
     outline: 1px solid var(--theia-focusBorder);
     outline-offset: -1px;
 }
 
-.arkcode-markdown-line-breaks-toggle {
+.arkcode-markdown-menu-trigger .codicon {
+    font-size: 12px;
+}
+
+.arkcode-markdown-menu-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+.arkcode-markdown-menu-popup {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 2;
+    min-width: 200px;
+    padding: 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--theia-menu-border);
+    border-radius: 8px;
+    background: var(--theia-menu-background);
+    color: var(--theia-menu-foreground);
+    box-shadow:
+        0 1px 2px var(--theia-widget-shadow),
+        0 8px 24px var(--theia-widget-shadow);
+    box-shadow:
+        0 1px 2px var(--theia-widget-shadow),
+        0 8px 24px color-mix(in srgb, var(--theia-widget-shadow) 80%, transparent);
+    outline: none;
+}
+
+.arkcode-markdown-menu-heading {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px;
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-markdown-menu-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--theia-menu-foreground);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-markdown-menu-item:hover,
+.arkcode-markdown-menu-item:focus-visible {
+    background: var(--theia-menu-selectionBackground);
+    color: var(--theia-menu-selectionForeground);
+    outline: 0;
+}
+
+.arkcode-markdown-menu-icon {
     display: inline-flex;
     align-items: center;
-    flex-shrink: 0;
-    padding: 0 10px;
+    justify-content: center;
+    flex: 0 0 24px;
+    width: 24px;
+    height: 28px;
+    font-size: 14px;
+}
+
+.arkcode-markdown-menu-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 12px 0 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.arkcode-markdown-menu-separator {
+    height: 1px;
+    margin: 5px 8px;
+    background: var(--theia-menu-separatorBackground);
+}
+
+.arkcode-markdown-source-toolbar {
+    display: flex;
+    align-items: center;
+}
+
+.arkcode-markdown-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+}
+
+.arkcode-markdown-body > .arkcode-markdown-document {
+    flex: 1;
+    min-width: 0;
+}
+
+.arkcode-markdown-outline {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 240px;
+    width: 240px;
+    max-width: 60%;
+    min-height: 0;
+    overflow: hidden;
+    border-right: 0 solid var(--theia-editorWidget-border);
+    border-left: 0 solid var(--theia-editorWidget-border);
+    background: color-mix(in srgb, var(--theia-sideBar-background) 55%, var(--theia-editor-background));
+}
+
+.arkcode-markdown-outline-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 2;
+    background: transparent;
+}
+
+.arkcode-markdown-outline-resizer:hover,
+.arkcode-markdown-outline-resizer.active,
+.arkcode-markdown-outline-resizer:focus-visible {
+    background: color-mix(in srgb, var(--theia-focusBorder) 45%, transparent);
+}
+
+.arkcode-markdown-outline-resizer:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
+.arkcode-markdown-outline[data-side='left'] .arkcode-markdown-outline-resizer {
+    right: 0;
+}
+
+.arkcode-markdown-outline[data-side='right'] .arkcode-markdown-outline-resizer {
+    left: 0;
+}
+
+.arkcode-markdown-outline[data-side='left'] {
+    border-right-width: 1px;
+}
+
+.arkcode-markdown-outline[data-side='right'] {
+    border-left-width: 1px;
+}
+
+.arkcode-markdown-outline-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 8px 8px 14px;
+}
+
+.arkcode-markdown-outline-title {
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+.arkcode-markdown-outline-side {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
     color: var(--theia-descriptionForeground);
     background: transparent;
     cursor: pointer;
 }
 
-.arkcode-markdown-line-breaks-toggle:hover {
+.arkcode-markdown-outline-side:hover {
     color: var(--theia-foreground);
     background: var(--theia-toolbar-hoverBackground);
 }
 
-.arkcode-markdown-line-breaks-toggle.active {
-    color: var(--theia-foreground);
-    background: var(--theia-list-activeSelectionBackground);
-}
-
-.arkcode-markdown-line-breaks-toggle:focus-visible {
+.arkcode-markdown-outline-side:focus-visible {
     outline: 1px solid var(--theia-focusBorder);
     outline-offset: -1px;
+}
+
+.arkcode-markdown-outline-list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    overflow: auto;
+    padding: 0 6px 16px;
+}
+
+.arkcode-markdown-outline-item {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 5px;
+    color: var(--theia-foreground);
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.arkcode-markdown-outline-item:hover {
+    background: var(--theia-toolbar-hoverBackground);
+}
+
+.arkcode-markdown-outline-item:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
+.arkcode-markdown-outline-empty {
+    padding: 10px 12px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
 }
 
 .arkcode-markdown-document {
@@ -444,14 +670,6 @@
         padding: 0 10px;
     }
 
-    .arkcode-markdown-header-actions .theia-button {
-        font-size: 0;
-    }
-
-    .arkcode-markdown-header-actions .theia-button .codicon {
-        font-size: 14px;
-    }
-
     .arkcode-markdown-page[data-markdown-width='compact'] .arkcode-markdown-content,
     .arkcode-markdown-page[data-markdown-width='wide'] .arkcode-markdown-content {
         width: calc(100% - 32px);
@@ -465,10 +683,8 @@
         padding-top: 30px;
     }
 
-    .arkcode-markdown-width-option,
-    .arkcode-markdown-line-breaks-toggle {
-        padding: 0 6px;
-        font-size: 10px;
+    .arkcode-markdown-outline {
+        max-width: 45%;
     }
 
     .arkcode-markdown-block {

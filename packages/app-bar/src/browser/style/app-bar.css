@@ -10,6 +10,79 @@
   pointer-events: none;
 }
 
+/*
+ * The sidebar toggle sits at the left end of the main tab bar and of the placeholder row. It keeps a fixed size, so the
+ * tabs of the real tab bar scroll under the content container without moving the button.
+ */
+.arkcode-editor-layout-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: var(--theia-horizontal-toolbar-height, 35px);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--theia-icon-foreground);
+  cursor: pointer;
+  outline: none;
+}
+
+.arkcode-editor-layout-toggle:hover {
+  background: var(--theia-toolbar-hoverBackground);
+  color: var(--theia-foreground);
+}
+
+.arkcode-editor-layout-toggle:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+}
+
+.arkcode-editor-layout-toggle .codicon {
+  font-size: 16px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.theia-tabBar-tab-row > .arkcode-editor-layout-toggle {
+  flex: 0 0 auto;
+}
+
+/*
+ * The placeholder row shows the same button when the main panel has no file tabs, so the tab strip keeps its height
+ * and the sidebar stays reachable. It paints the same background and bottom border as the center tab bar.
+ */
+.arkcode-editor-tab-bar-placeholder {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--theia-horizontal-toolbar-height, 35px);
+  background: var(--theia-editorGroupHeader-tabsBackground);
+  pointer-events: auto;
+}
+
+.arkcode-editor-tab-bar-placeholder::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
+  background-color: var(--theia-editorGroupHeader-tabsBorder);
+}
+
+.arkcode-editor-tab-bar-placeholder.lm-mod-hidden {
+  display: none;
+}
+
 /* Equal outer columns center the switcher on the window. Gaps remain available for window dragging. */
 #arkcode-title-row {
   --arkcode-window-controls-width: 144px;
@@ -289,24 +362,22 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 }
 
 /*
- * The collapsed panel keeps the icon strip only: the row keeps its height, because the side panel layout gives the row
- * the height of the hidden dock panel while the panel is collapsed. The strip shrinks to the content width of the row,
- * so the collapsed width that `updateLeftPanelCollapse()` reads from `scrollWidth` matches the icons that stay in the
- * row instead of the expanded panel width. The empty part below the row is painted like the side panel, so the
- * collapsed panel reads as one rail.
+ * The collapsed panel is hidden completely. The width, maximum width and minimum width override the inline width limits
+ * that the split layout keeps on the container, so the panel reaches zero width even before the split move finishes,
+ * and overflow hidden clips the header row. The side panel background stays painted for the short moment before the
+ * split move finishes.
  */
 #theia-left-content-panel.theia-mod-collapsed {
-  max-width: var(--arkcode-left-panel-collapsed-width, var(--theia-private-sidebar-tab-width));
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  overflow: hidden;
   background: var(--theia-sideBar-background);
 }
 
 #theia-left-content-panel.theia-mod-collapsed .theia-sidepanel-toolbar {
   height: var(--theia-horizontal-toolbar-height) !important;
   max-height: var(--theia-horizontal-toolbar-height);
-}
-
-#theia-left-content-panel.theia-mod-collapsed .arkcode-activity-bar-strip {
-  flex: 0 0 auto;
 }
 
 #arkcode-app-bar {

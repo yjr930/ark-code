@@ -3,8 +3,9 @@
  *
  * The Theia keybinding registry cancels the browser default for the clipboard shortcut, so the
  * browser never emits the native paste event on its own. The desktop frontend therefore routes
- * the shortcut back into the composer through this registry. The module holds no dependencies
- * and no state until a composer registers, so the Web build shares it without a shell.
+ * the shortcut back into the composer through this registry. The desktop frontend also routes
+ * undo and redo into the composer history through the same registry. The module holds no
+ * dependencies and no state until a composer registers, so the Web build shares it without a shell.
  */
 export interface ComposerEditingTarget {
     /** The editable composer input that holds the draft. */
@@ -13,6 +14,10 @@ export interface ComposerEditingTarget {
     focus(): void;
     /** Appends files to the composer attachments. */
     addFiles(files: readonly File[]): void;
+    /** Applies one composer undo step and returns false when no step is available. */
+    undo(): boolean;
+    /** Applies one composer redo step and returns false when no step is available. */
+    redo(): boolean;
 }
 
 let current: ComposerEditingTarget | undefined;

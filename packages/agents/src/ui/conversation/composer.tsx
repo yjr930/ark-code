@@ -7,6 +7,16 @@ import { AgentsIcon, type AgentsIconName } from '../icons';
 import { readStored, useAgentsUi, writeStored } from '../platform';
 import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, revokeAttachmentPreview, type PendingAttachment } from './attachments';
 import { registerComposerEditingTarget } from './composer-editing';
+import {
+    createComposerHistory,
+    recordComposerHistory,
+    redoComposerHistory,
+    resetComposerHistory,
+    undoComposerHistory,
+    type ComposerHistoryKind,
+    type ComposerHistorySnapshot,
+    type ComposerHistoryState
+} from './composer-history';
 import { ComposerQueue, normalizeQueuedText, queuedTextMatches, type PendingQueuedMessage } from './composer-queue';
 import { errorText } from './conversation-format';
 import {
@@ -575,6 +585,35 @@ function resizeEditor(editor: HTMLElement): void {
     editor.style.height = `${Math.min(editor.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
 }
 
+/** Input types of deletions, which merge into one undo step. `deleteByCut` and `deleteByDrag` stay out. */
+const DELETE_INPUT_TYPES = new Set([
+    'deleteContentBackward',
+    'deleteContentForward',
+    'deleteWordBackward',
+    'deleteWordForward',
+    'deleteSoftLineBackward',
+    'deleteSoftLineForward',
+    'deleteHardLineBackward',
+    'deleteHardLineForward'
+]);
+
+/** Input types of typed insertions, which merge into one undo step. */
+const TYPE_INPUT_TYPES = new Set([
+    'insertText',
+    'insertCompositionText',
+    'insertReplacementText'
+]);
+
+/**
+ * History kind of an input event. Typing and deleting each merge into one step, because the browser
+ * fires one input event per character, and every other input takes its own step.
+ */
+function composerHistoryKind(inputType: string): ComposerHistoryKind {
+    if (DELETE_INPUT_TYPES.has(inputType)) return 'delete';
+    if (TYPE_INPUT_TYPES.has(inputType)) return 'type';
+    return 'other';
+}
+
 export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const { client, sessionId } = props;
     const { platform } = useAgentsUi();
@@ -622,6 +661,14 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     sessionRef.current = sessionId;
     const segmentsRef = React.useRef<ComposerSegment[]>(segments);
     segmentsRef.current = segments;
+    // The composer keeps its own snapshot history, because the browser undo stack merges scripted
+    // inserts into one step and the DOM rebuild of a programmatic change breaks it.
+    const historyRef = React.useRef<ComposerHistoryState>(createComposerHistory({ segments: [], caret: 0 }));
+    // True while a programmatic insert runs, so its input event records no second entry.
+    const historySuppressRef = React.useRef(false);
+    // Reads the undo and redo handlers of the latest render, because the editing registry outlives a render.
+    const undoRef = React.useRef<() => boolean>(() => false);
+    const redoRef = React.useRef<() => boolean>(() => false);
     const attachmentsRef = React.useRef<PendingAttachment[]>(attachments);
     attachmentsRef.current = attachments;
     const suggestionCacheRef = React.useRef<ComposerSuggestionCache>({});
@@ -643,8 +690,10 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
      * Replaces the draft and rebuilds the editable DOM. Typing bypasses this path, because the DOM
      * is the source of truth while the user edits; programmatic changes (chips, draft load, send)
      * rebuild the nodes so the chips, their numbers and the placeholder follow the new draft.
+     * The optional history argument records the new draft in the composer history. A programmatic
+     * replacement of the whole draft passes 'reset', because it leaves no step to undo to.
      */
-    const applySegments = (next: readonly ComposerSegment[], caret?: number, caretAfterChips = false): void => {
+    const applySegments = (next: readonly ComposerSegment[], caret?: number, caretAfterChips = false, history?: ComposerHistoryKind | 'reset'): void => {
         const merged = mergeTextSegments(next);
         segmentsRef.current = merged;
         setSegments(merged);
@@ -659,6 +708,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         setFileMatches([]);
         setCommandMatches([]);
         setRevision(value => value + 1);
+        if (history === 'reset') resetComposerHistory(historyRef.current, { segments: merged, caret: caret ?? totalTextLength(merged) });
+        else if (history) recordComposerHistory(historyRef.current, { segments: merged, caret: caret ?? totalTextLength(merged) }, history);
     };
 
     const applyAttachments = (next: PendingAttachment[]): void => {
@@ -721,7 +772,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     React.useEffect(() => {
         let cancelled = false;
         for (const attachment of attachmentsRef.current) revokeAttachmentPreview(attachment.preview);
-        applySegments([]);
+        applySegments([], undefined, false, 'reset');
         applyAttachments([]);
         setTakeBack(undefined);
         setPendingQueue([]);
@@ -737,7 +788,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             // Stored drafts keep text and file references. Attachments live only in this session, so a
             // restored attachment chip stays only when its pending attachment still exists.
             const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
-            applySegments(parseDraft(value).filter(segment => segment.kind !== 'attachment' || held.has(segment.id)));
+            applySegments(parseDraft(value).filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), undefined, false, 'reset');
             setLoadedKey(key);
         });
         return () => {
@@ -774,8 +825,9 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
         const content = segmentsRef.current;
         if (content.some(segment => segment.kind === 'attachment' && !held.has(segment.id))) {
-            // A chip whose attachment left the pending list has nothing to reference.
-            applySegments(content.filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), liveCaret);
+            // A chip whose attachment left the pending list has nothing to reference. The history is
+            // reset too, so no step keeps a removed attachment id.
+            applySegments(content.filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), liveCaret, false, 'reset');
             return;
         }
         renderEditorContent();
@@ -848,7 +900,9 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         return registerComposerEditingTarget({
             element: editorElement,
             focus: () => editorElement.focus(),
-            addFiles: files => addFilesRef.current(files)
+            addFiles: files => addFilesRef.current(files),
+            undo: () => undoRef.current(),
+            redo: () => redoRef.current()
         });
     }, [editorElement]);
 
@@ -916,7 +970,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     };
 
     /** Reads the editable content after an input and keeps the suggestion lists in step with it. */
-    const syncFromDom = (clearEmptyPlaceholder = false): void => {
+    const syncFromDom = (clearEmptyPlaceholder = false, history?: ComposerHistoryKind): void => {
         const editor = editorRef.current;
         if (!editor) return;
         const next = readSegmentsFromDom(editor);
@@ -937,6 +991,10 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             setCommandMatches([]);
         }
         resizeEditor(editor);
+        // A scripted insert records its own step, so the input event that it fires records none.
+        if (history && !historySuppressRef.current) {
+            recordComposerHistory(historyRef.current, { segments: next, caret: caret ?? totalTextLength(next) }, history);
+        }
     };
 
     const loadCommandSuggestions = async (trigger: '/' | '$', query: string, sequence: number): Promise<void> => {
@@ -1053,7 +1111,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         // following character that is not whitespace gets a space, and so does the end of the draft,
         // where a text position also keeps the caret usable. An existing whitespace already separates.
         if (!following || !/\s/.test(following)) next = replaceTextRange(next, afterChip, afterChip, ' ');
-        applySegments(next, afterChip + 1);
+        applySegments(next, afterChip + 1, false, 'other');
         editor.focus();
     };
 
@@ -1065,7 +1123,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const caret = caretPlainOffset(editor) ?? totalTextLength(segmentsRef.current);
         const start = Math.max(0, Math.min(trigger.start, caret));
         const insertion = `${item.insert} `;
-        applySegments(replaceTextRange(segmentsRef.current, start, caret, insertion), start + insertion.length);
+        applySegments(replaceTextRange(segmentsRef.current, start, caret, insertion), start + insertion.length, false, 'other');
         editor.focus();
     };
 
@@ -1125,7 +1183,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     const keepSubmittedDraft = (submitted: string): void => {
         if (serializeDraft(segmentsRef.current) === submitted) {
-            applySegments([]);
+            applySegments([], undefined, false, 'reset');
             void writeStored(platform, key, '');
         }
         editorRef.current?.focus();
@@ -1226,7 +1284,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             if (serializeDraft(segmentsRef.current) === submittedSerialized) {
                 // A remount, a session switch or an app switch reads the stored draft, so the accepted
                 // text leaves storage together with the field instead of waiting for the debounce.
-                applySegments([]);
+                applySegments([], undefined, false, 'reset');
                 void writeStored(platform, key, '');
             }
             // A draft that survived the send keeps its text, and its chips for the sent attachments
@@ -1238,7 +1296,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             applyAttachments(attachmentsRef.current.filter(attachment => !submittedIds.includes(attachment.id)));
             if (stale) {
                 const kept = remaining.filter(segment => segment.kind !== 'attachment' || !submittedIds.includes(segment.id));
-                applySegments(kept, caret ?? totalTextLength(kept));
+                applySegments(kept, caret ?? totalTextLength(kept), false, 'reset');
             }
             editorRef.current?.focus();
             props.onSend?.();
@@ -1255,7 +1313,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             // AgentsClientStore records the service error and the conversation view shows it.
             // A rejected prompt puts the text and the attachments back into the same conversation.
             if (sessionRef.current === sessionId) {
-                if (segmentsRef.current.length === 0) applySegments(submittedDraft, totalTextLength(submittedDraft));
+                if (segmentsRef.current.length === 0) applySegments(submittedDraft, totalTextLength(submittedDraft), false, 'reset');
                 if (submittedAttachments.length > 0) {
                     // The strip regains the sent files in their former positions, so the restored chips
                     // keep the numbers they had before the send.
@@ -1318,7 +1376,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             segmentsRef.current,
             offset,
             added.map(attachment => ({ kind: 'attachment' as const, id: attachment.id }))
-        ), offset, true);
+        ), offset, true, 'other');
     };
     addFilesRef.current = addFiles;
 
@@ -1340,7 +1398,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const insertAttachmentChip = (id: string): void => {
         const editor = editorRef.current;
         const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
-        applySegments(insertSegmentsAt(segmentsRef.current, offset, [{ kind: 'attachment', id }]), offset, true);
+        applySegments(insertSegmentsAt(segmentsRef.current, offset, [{ kind: 'attachment', id }]), offset, true, 'other');
         editor?.focus();
     };
 
@@ -1364,7 +1422,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const index = segmentIndexForChip(content, chip);
         if (index < 0) return;
         // Dropping a chip drops the reference only; its attachment stays in the strip.
-        applySegments(removeSegmentAt(content, index), segmentStartOffset(content, index));
+        applySegments(removeSegmentAt(content, index), segmentStartOffset(content, index), false, 'other');
         setChipMenu(undefined);
         editorRef.current?.focus();
     };
@@ -1461,7 +1519,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const content = segmentsRef.current;
         if (menu.segmentIndex >= 0 && menu.segmentIndex < content.length) {
             // Dropping a chip drops the reference only; its attachment stays in the strip.
-            applySegments(removeSegmentAt(content, menu.segmentIndex), segmentStartOffset(content, menu.segmentIndex));
+            applySegments(removeSegmentAt(content, menu.segmentIndex), segmentStartOffset(content, menu.segmentIndex), false, 'other');
         }
         setChipMenu(undefined);
         editorRef.current?.focus();
@@ -1580,9 +1638,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         if (event.key === 'Enter' && event.shiftKey) {
             event.preventDefault();
             // A plain text insert keeps the draft a text run instead of a browser-created line block.
+            // The input event of the scripted insert runs inside the suppression window, so the line
+            // break records one step together with the caret and the suggestions.
+            historySuppressRef.current = true;
             const inserted = document.execCommand('insertText', false, '\n');
             if (!inserted) insertPlainText('\n');
-            syncFromDom();
+            historySuppressRef.current = false;
+            syncFromDom(false, 'other');
         }
     };
 
@@ -1590,7 +1652,14 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         // The DOM is the source of truth while the user types; composition writes state once at its end.
         if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) return;
         const inputType = (event.nativeEvent as InputEvent).inputType || '';
-        syncFromDom(inputType.startsWith('delete'));
+        // The composer applies its own undo and redo through historyRef, so a native history step is
+        // only synced and leaves the history alone.
+        if (inputType === 'historyUndo' || inputType === 'historyRedo') {
+            syncFromDom();
+            return;
+        }
+        const kind = composerHistoryKind(inputType);
+        syncFromDom(inputType.startsWith('delete'), historySuppressRef.current ? undefined : kind);
     };
 
     /** Inserts pasted chip segments at the caret and reports attachments that are gone. */
@@ -1604,7 +1673,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         if (inserted.length === 0) return;
         const editor = editorRef.current;
         const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
-        applySegments(insertSegmentsAt(segmentsRef.current, offset, inserted), offset + totalTextLength(inserted), true);
+        applySegments(insertSegmentsAt(segmentsRef.current, offset, inserted), offset + totalTextLength(inserted), true, 'other');
         editor?.focus();
     };
 
@@ -1635,9 +1704,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         event.preventDefault();
         const text = data.getData('text/plain').replace(/\r\n?/g, '\n');
         if (!text) return;
+        // Chromium merges the scripted insert into one browser undo step that the rebuild breaks, so
+        // the paste records one step of its own and the input event of the insert records none.
+        historySuppressRef.current = true;
         const inserted = document.execCommand('insertText', false, text);
         if (!inserted) insertPlainText(text);
-        syncFromDom();
+        historySuppressRef.current = false;
+        syncFromDom(false, 'other');
     };
 
     const handleEditorClick = (event: React.MouseEvent<HTMLDivElement>): void => {
@@ -1652,7 +1725,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         try {
             const taken = await client.takeQueuedMessage(sessionId, item.id);
             if (sessionRef.current === sessionId) {
-                applySegments([{ kind: 'text', text: taken.text }], taken.text.length);
+                applySegments([{ kind: 'text', text: taken.text }], taken.text.length, false, 'reset');
                 setTakeBack(undefined);
                 editorRef.current?.focus();
             }
@@ -1689,6 +1762,36 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         }
         void performTake(item);
     };
+
+    /**
+     * Applies one recorded step. The snapshot rebuilds the editable DOM through applySegments, which
+     * puts the caret back, so undo and redo never touch the native undo stack. A chip whose
+     * attachment left the pending list drops out of the restored draft.
+     */
+    const applyHistorySnapshot = (snapshot: ComposerHistorySnapshot | undefined): boolean => {
+        if (!snapshot) return false;
+        const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
+        const restored = snapshot.segments.filter(segment => segment.kind !== 'attachment' || held.has(segment.id));
+        applySegments(restored, snapshot.caret);
+        setChipMenu(undefined);
+        editorRef.current?.focus();
+        return true;
+    };
+
+    const undo = (): boolean => {
+        const editor = editorRef.current;
+        const liveCaret = editor ? caretPlainOffset(editor) : undefined;
+        return applyHistorySnapshot(undoComposerHistory(historyRef.current, liveCaret));
+    };
+
+    const redo = (): boolean => {
+        const editor = editorRef.current;
+        const liveCaret = editor ? caretPlainOffset(editor) : undefined;
+        return applyHistorySnapshot(redoComposerHistory(historyRef.current, liveCaret));
+    };
+
+    undoRef.current = undo;
+    redoRef.current = redo;
 
     const menuItems = chipMenu ? chipMenuItems(chipMenu) : [];
     const menuIndex = Math.max(0, Math.min(chipMenuIndex, menuItems.length - 1));
@@ -1807,7 +1910,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => {
                 composingRef.current = false;
-                syncFromDom();
+                syncFromDom(false, 'type');
             }}
             onKeyDown={handleEditorKeyDown}
             onPaste={handleEditorPaste}

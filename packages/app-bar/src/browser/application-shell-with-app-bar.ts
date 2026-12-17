@@ -1,8 +1,13 @@
 import { ApplicationShell, Layout, TheiaSplitPanel, ViewContainer } from '@theia/core/lib/browser';
+import { CommonCommands } from '@theia/core/lib/browser/common-commands';
+import { ContextKey } from '@theia/core/lib/browser/context-key-service';
+import { KeybindingContribution, KeybindingRegistry } from '@theia/core/lib/browser/keybinding';
+import { SideTabBar } from '@theia/core/lib/browser/shell/tab-bars';
+import { ViewContainerPart } from '@theia/core/lib/browser/view-container';
 import { TheiaDockPanel } from '@theia/core/lib/browser/shell/theia-dock-panel';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
 import { Message } from '@theia/core/shared/@lumino/messaging';
-import { BoxPanel, Panel, Widget } from '@theia/core/shared/@lumino/widgets';
+import { BoxPanel, Panel, TabBar, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
 import { WidgetManager } from '@theia/core/lib/browser/widget-manager';
 import { AppBarWidget, AppBarWidgetFactory } from './app-bar-widget';
@@ -28,14 +33,32 @@ export const EDITOR_DEFAULT_LEFT_VIEWS: readonly { id: string; rank: number }[] 
     { id: 'scm-view-container', rank: 300 }
 ]);
 
+/** View container id of the Source Control view. */
+const SCM_VIEW_CONTAINER_ID = 'scm-view-container';
+
+/** Widget id of the repositories bar of the Source Control view. */
+const SCM_REPOSITORIES_WIDGET_ID = 'scm-repositories-widget';
+
+/** Shape of the protected members of `SideTabBar` that the shell overrides. */
+interface LeftActivityBarOverrides {
+    tabsMovable: boolean;
+    mouseData?: { pressX: number; pressY: number; mouseDownTabIndex: number };
+    onMouseUp(event: MouseEvent): void;
+    hideOverflowingTabs(): number;
+    revealTab(index: number): Promise<void>;
+}
+
+/** A `ViewContainerPart` whose visibility the shell keeps fixed. */
+type FixedVisibleViewContainerPart = ViewContainerPart & { fixedVisible?: boolean };
+
+/** A Source Control `ViewContainer` whose `restoreState` method the shell wraps. */
+type FixedVisibleScmContainer = ViewContainer & { restoreStateWrapped?: boolean };
+
 /** Class name that `SidePanelHandler` gives to the activity bar container. */
 const ACTIVITY_BAR_CONTAINER_CLASS = 'theia-app-sidebar-container';
 
 /** Class name that marks the activity bar as the horizontal strip of the side panel header row. */
 const ACTIVITY_BAR_STRIP_CLASS = 'arkcode-activity-bar-strip';
-
-/** Custom property that holds the width of the collapsed left panel. */
-const COLLAPSED_WIDTH_PROPERTY = '--arkcode-left-panel-collapsed-width';
 
 const WORKSPACE_RAIL_WIDTH = 48;
 
@@ -89,7 +112,7 @@ const WINDOW_CONTROLS_ID = 'window-controls';
 const ACCOUNTS_MENU_ID = 'accounts-menu';
 
 @injectable()
-export class ApplicationShellWithAppBar extends ApplicationShell {
+export class ApplicationShellWithAppBar extends ApplicationShell implements KeybindingContribution {
     @inject(AppBarWidgetFactory)
     protected readonly appBarFactory: AppBarWidgetFactory;
 
@@ -123,6 +146,12 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     protected editorLeftPanelWidth = readEditorLeftPanelWidth();
     /** Pending timer that writes the resized left panel width to local storage. */
     protected editorLeftPanelWidthTimer: number | undefined;
+    /** Context key that is true while the Editor (shell app) is active. */
+    protected editorAppActiveKey: ContextKey<boolean> | undefined;
+    /** Placeholder tab bar row shown in the main area while no file tabs are open. */
+    protected editorTabBarPlaceholder: HTMLDivElement;
+    /** Sidebar toggle buttons installed in the main panel tab bars and the placeholder. */
+    protected readonly editorLayoutToggleButtons = new Set<HTMLButtonElement>();
 
     @postConstruct()
     protected override init(): void {
@@ -136,6 +165,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         this.windowControlsHost.id = WINDOW_CONTROLS_HOST_ID;
         this.titleRow.node.appendChild(this.windowControlsHost);
         super.init();
+        this.editorAppActiveKey = this.contextKeyService.createKey('arkcodeEditorAppActive', false);
         this.hideAccountsMenu();
         this.watchTopPanelForWindowControls();
         this.watchTitleRowHeight();
@@ -147,17 +177,124 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         // The strip is moved into the header row after the shell is attached: a widget can only be attached to a host
         // node that is part of the document.
         this.leftPanelHandler.tabBar.orientation = 'horizontal';
+        this.configureLeftActivityBar();
         this.widgetManager.onWillCreateWidget(event => this.onWillCreateWidget(event.widget));
         this.leftPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onLeftViewAdded(widget));
         this.leftPanelHandler.tabBar.currentChanged.connect(() => {
             this.ensureAllowedLeftView();
             this.updateLeftPanelCollapse();
+            this.updateEditorLayoutToggleButtons();
         });
         this.rightPanelHandler.dockPanel.widgetAdded.connect((_, widget) => this.onRightViewAdded(widget));
         this.updateAppAreaVisibility(this.appBarService.currentApp);
         this.appBarService.onDidChangeCurrentApp(app => this.updateAppAreaVisibility(app));
         this.appBar.update();
         this.appHostWidget.update();
+        this.editorTabBarPlaceholder = document.createElement('div');
+        this.editorTabBarPlaceholder.classList.add('arkcode-editor-tab-bar-placeholder');
+        this.editorTabBarPlaceholder.appendChild(this.createEditorLayoutToggleButton());
+        this.mainPanel.node.insertBefore(this.editorTabBarPlaceholder, this.mainPanel.node.firstChild);
+        this.mainPanel.widgetAdded.connect(() => this.syncEditorTabBarChrome());
+        this.mainPanel.widgetRemoved.connect(() => this.syncEditorTabBarChrome());
+        this.mainPanel.layoutModified.connect(() => this.syncEditorTabBarChrome());
+        this.syncEditorTabBarChrome();
+    }
+
+    protected createEditorLayoutToggleButton(): HTMLButtonElement {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'arkcode-editor-layout-toggle';
+        const icon = document.createElement('span');
+        icon.className = 'codicon codicon-layout-sidebar-left';
+        button.appendChild(icon);
+        const expanded = !!this.leftPanelHandler.tabBar.currentTitle;
+        const label = expanded ? 'Collapse Left Sidebar' : 'Expand Left Sidebar';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', String(expanded));
+        button.addEventListener('pointerdown', event => event.stopPropagation());
+        button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.toggleEditorLeftPanel();
+        });
+        this.editorLayoutToggleButtons.add(button);
+        return button;
+    }
+
+    protected toggleEditorLeftPanel(): void {
+        if (this.isExpanded('left')) {
+            void this.collapsePanel('left');
+        } else {
+            this.expandPanel('left');
+        }
+    }
+
+    protected updateEditorLayoutToggleButtons(): void {
+        const expanded = !!this.leftPanelHandler.tabBar.currentTitle;
+        const label = expanded ? 'Collapse Left Sidebar' : 'Expand Left Sidebar';
+        const iconClass = expanded ? 'codicon codicon-layout-sidebar-left' : 'codicon codicon-layout-sidebar-left-off';
+        for (const button of this.editorLayoutToggleButtons) {
+            button.title = label;
+            button.setAttribute('aria-label', label);
+            button.setAttribute('aria-pressed', String(expanded));
+            const icon = button.querySelector<HTMLSpanElement>('.codicon');
+            if (icon) {
+                icon.className = iconClass;
+            }
+        }
+    }
+
+    protected decorateMainTabBar(tabBar: TabBar<Widget>): void {
+        const row = tabBar.node.querySelector<HTMLElement>(':scope > .theia-tabBar-tab-row');
+        if (!row || row.querySelector(':scope > .arkcode-editor-layout-toggle')) {
+            return;
+        }
+        const button = this.createEditorLayoutToggleButton();
+        const contentContainer = row.querySelector<HTMLElement>(':scope > .lm-TabBar-content-container');
+        if (contentContainer) {
+            row.insertBefore(button, contentContainer);
+        } else {
+            row.prepend(button);
+        }
+        tabBar.disposed.connect(() => {
+            this.editorLayoutToggleButtons.delete(button);
+            button.remove();
+        });
+    }
+
+    protected syncEditorTabBarChrome(): void {
+        const tabBars = [...this.mainPanel.tabBars()];
+        tabBars.forEach(tabBar => this.decorateMainTabBar(tabBar));
+        this.editorTabBarPlaceholder?.classList.toggle('lm-mod-hidden', tabBars.length > 0);
+        this.updateEditorLayoutToggleButtons();
+    }
+
+    registerKeybindings(keybindings: KeybindingRegistry): void {
+        keybindings.registerKeybinding({
+            command: CommonCommands.TOGGLE_LEFT_PANEL.id,
+            keybinding: 'ctrlcmd+b',
+            when: 'arkcodeEditorAppActive'
+        });
+    }
+
+    /**
+     * Keeps the left activity strip fixed.
+     *
+     * The strip shows the three Editor views at fixed positions, so dragging a tab or moving an overflowing tab is
+     * disabled. Clicking the selected tab normally emits `collapseRequested` and collapses the left panel, so the
+     * mouse-up handling of the strip drops the mouse state without emitting that signal. Programmatic collapse through
+     * the side panel handler is unchanged.
+     */
+    protected configureLeftActivityBar(): void {
+        const tabBar: SideTabBar = this.leftPanelHandler.tabBar;
+        const overrides = tabBar as unknown as LeftActivityBarOverrides;
+        overrides.tabsMovable = false;
+        overrides.hideOverflowingTabs = () => -1;
+        overrides.revealTab = () => Promise.resolve();
+        overrides.onMouseUp = () => {
+            overrides.mouseData = undefined;
+        };
     }
 
     /**
@@ -184,12 +321,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
      * Moves the activity bar into the header row once the shell is attached.
      *
      * A layout restored with a collapsed left panel reaches this point with the class of the collapsed panel already
-     * set, so the strip width is applied here as well.
+     * set, so the collapsed layout is applied here as well.
      */
     protected override onAfterAttach(msg: Message): void {
         super.onAfterAttach(msg);
         this.moveActivityBarToHeaderRow();
         this.updateLeftPanelCollapse();
+        this.syncEditorTabBarChrome();
     }
 
     /**
@@ -283,6 +421,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
     protected updateAppAreaVisibility(app: AppContribution | undefined): void {
         const showOriginalShell = !app || app.area === 'shell';
+        this.editorAppActiveKey?.set(showOriginalShell);
         this.appHostWidget.setHidden(showOriginalShell);
         this.panelForSideAreas.setHidden(!showOriginalShell);
         this.applyEditorLayout();
@@ -376,7 +515,25 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             return;
         }
         this.watchViewParts(widget);
+        this.enforceLeftViewOrder();
         this.ensureLeftView();
+    }
+
+    /**
+     * Keeps the tabs of the left activity strip in the order of `EDITOR_DEFAULT_LEFT_VIEWS`.
+     *
+     * A restored layout stores its tab order, and a view docked later is appended after the current tabs. Moving each
+     * existing title to the index of its view in `EDITOR_DEFAULT_LEFT_VIEWS` restores the fixed order.
+     */
+    protected enforceLeftViewOrder(): void {
+        const tabBar = this.leftPanelHandler.tabBar;
+        EDITOR_DEFAULT_LEFT_VIEWS.forEach(({ id }, desiredIndex) => {
+            const title = tabBar.titles.find(candidate => candidate.owner.id === id);
+            if (!title || tabBar.titles.indexOf(title) === desiredIndex) {
+                return;
+            }
+            tabBar.insertTab(desiredIndex, title);
+        });
     }
 
     /**
@@ -397,16 +554,68 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             if (this.workbenchMode.isViewPartBlocked(toAdd.id)) {
                 return new DisposableCollection();
             }
-            return addWidget(toAdd, options, originalContainerId, originalContainerTitle);
+            const disposable = addWidget(toAdd, options, originalContainerId, originalContainerTitle);
+            this.ensureScmRepositoriesVisible(widget);
+            return disposable;
         };
-        const toDispose = widget.onDidChangeTrackableWidgets(() => this.removeViewParts(widget));
+        const toDispose = widget.onDidChangeTrackableWidgets(() => {
+            this.removeViewParts(widget);
+            this.ensureScmRepositoriesVisible(widget);
+        });
         widget.disposed.connect(() => {
             toDispose.dispose();
             this.watchedViewContainers.delete(widget);
         });
+        this.ensureScmRepositoriesVisible(widget);
         // The parts of a restored container receive their sizes in an asynchronous split move, so the cleanup runs
         // after that move instead of interrupting it.
-        window.setTimeout(() => this.removeViewParts(widget), 0);
+        window.setTimeout(() => {
+            this.removeViewParts(widget);
+            this.ensureScmRepositoriesVisible(widget);
+        }, 0);
+    }
+
+    /**
+     * Keeps the repositories bar of the Source Control view visible and expanded.
+     *
+     * `ScmFrontendModule` adds the repositories widget with `initiallyHidden: true` and shows it only when the workspace
+     * has at least two repositories, and the layout restore applies the stored hidden and collapsed states after adding
+     * the parts. The `setHidden` method of the part is wrapped to show the part on every call, a hidden part is shown as
+     * soon as it exists, and a collapsed part is expanded again. The `restoreState` method of the container is wrapped
+     * to run the same enforcement after a layout restore. The boolean flags stop a second wrap of either method.
+     */
+    protected ensureScmRepositoriesVisible(container: ViewContainer): void {
+        if (container.id !== SCM_VIEW_CONTAINER_ID) {
+            return;
+        }
+        const scmContainer = container as unknown as FixedVisibleScmContainer;
+        if (!scmContainer.restoreStateWrapped) {
+            scmContainer.restoreStateWrapped = true;
+            const restoreState = container.restoreState.bind(container);
+            container.restoreState = (state: ViewContainer.State) => {
+                restoreState(state);
+                this.ensureScmRepositoriesVisible(container);
+            };
+        }
+        const part = container
+            .getParts()
+            .find(candidate => candidate.wrapped.id === SCM_REPOSITORIES_WIDGET_ID) as
+            | FixedVisibleViewContainerPart
+            | undefined;
+        if (!part) {
+            return;
+        }
+        if (!part.fixedVisible) {
+            part.fixedVisible = true;
+            const setHidden = part.setHidden.bind(part);
+            part.setHidden = () => setHidden(false);
+        }
+        if (part.isHidden) {
+            part.setHidden(false);
+        }
+        if (part.collapsed) {
+            part.collapsed = false;
+        }
     }
 
     /**
@@ -434,6 +643,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */
     refreshEditorLayout(): void {
         this.applyEditorLayout();
+        this.syncEditorTabBarChrome();
         void this.ensureDefaultLeftViews().finally(() => window.requestAnimationFrame(() => this.restoreLeftPanelWidth()));
     }
 
@@ -446,9 +656,8 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
      * through the widget manager and docked on the same path that `AbstractViewContribution.openView` uses, with the
      * rank of its Theia contribution.
      *
-     * The docking keeps the selected view, because the container is added without activation. The collapse width is
-     * updated afterwards, because the collapsed panel takes its width from the strip, which holds one icon more per
-     * added container.
+     * The docking keeps the selected view, because the container is added without activation. The collapsed state is
+     * applied afterwards, so a panel restored in its collapsed state keeps its hidden layout.
      */
     protected async ensureDefaultLeftViews(): Promise<void> {
         if (this.ensuringDefaultLeftViews) {
@@ -477,6 +686,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
         } finally {
             this.ensuringDefaultLeftViews = false;
         }
+        this.enforceLeftViewOrder();
         this.updateLeftPanelCollapse();
     }
 
@@ -497,24 +707,26 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
     }
 
     /**
-     * Collapses the left panel down to the icon strip of its header row.
+     * Fully collapses the left panel and restores its saved width when it expands again.
      *
-     * The strip stays visible in the collapsed panel, so the views can be reopened from it. The side panel handler
-     * shrinks the panel on its own, and the CSS max-width limits it to the width of the strip.
+     * The collapsed class hides the panel with zero width, so the split layout is fit again before the side panel size
+     * moves to zero. The fit lets the split layout measure the collapsed minimum and maximum width of the container and
+     * lets the main area take the space. On expansion the fit measures the normal width limits again before the saved
+     * width is restored.
      */
     protected updateLeftPanelCollapse(): void {
         const handler = this.leftPanelHandler;
-        const strip = this.activityBar;
         const collapsed = !handler.tabBar.currentTitle;
-        const width = strip && collapsed ? Math.ceil(strip.node.scrollWidth) : 0;
-        if (width > 0) {
-            // The width is stored as a custom property instead of an inline `max-width`, so the style is gone as soon as
-            // the collapsed class is removed. An inline limit would still clamp the panel while it expands again.
-            handler.container.node.style.setProperty(COLLAPSED_WIDTH_PROPERTY, `${width}px`);
+        // The split layout measures the width limits of its widgets during a fit, so the fit runs while the collapsed
+        // class is present on collapse and after it is removed on expansion.
+        this.panelForSideAreas?.fit();
+        if (collapsed) {
+            void this.splitPositionHandler
+                .setSidePanelSize(handler.container, 0, { side: 'left', duration: 0 })
+                .catch(() => undefined);
+            return;
         }
-        if (!collapsed) {
-            this.restoreLeftPanelWidth();
-        }
+        this.restoreLeftPanelWidth();
     }
 
     /**
@@ -526,7 +738,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
      */
     protected restoreLeftPanelWidth(): void {
         const handler = this.leftPanelHandler;
-        let width = handler.state.lastPanelSize || this.editorLeftPanelWidth || DEFAULT_LEFT_PANEL_WIDTH;
+        let width = this.editorLeftPanelWidth || handler.state.lastPanelSize || DEFAULT_LEFT_PANEL_WIDTH;
         if (!handler.tabBar.currentTitle || handler.container.isHidden) {
             return;
         }
@@ -592,7 +804,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
             if (!shellApp || !this.leftPanelHandler.tabBar.currentTitle || width < MIN_LEFT_PANEL_WIDTH) {
                 return;
             }
-            this.editorLeftPanelWidth = Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, Math.round(width)));
+            const clamped = Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, Math.round(width)));
+            this.editorLeftPanelWidth = clamped;
+            this.leftPanelHandler.state.lastPanelSize = clamped;
             this.scheduleEditorLeftPanelWidthPersist();
         });
         observer.observe(container.node);
@@ -697,5 +911,6 @@ export class ApplicationShellWithAppBar extends ApplicationShell {
 
 export const bindAppBarApplicationShell = (bind: interfaces.Bind, rebind: interfaces.Rebind): void => {
     bind(ApplicationShellWithAppBar).toSelf().inSingletonScope();
+    bind(KeybindingContribution).toService(ApplicationShellWithAppBar);
     rebind(ApplicationShell).toService(ApplicationShellWithAppBar);
 };

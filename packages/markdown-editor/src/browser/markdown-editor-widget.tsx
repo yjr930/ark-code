@@ -15,11 +15,14 @@ import { MarkdownFindBar } from './markdown-find-bar';
 import { DEFAULT_MARKDOWN_LINE_BREAKS, MARKDOWN_LINE_BREAKS_PREFERENCE, resolveMarkdownLineBreaks } from './markdown-line-breaks';
 import { resolveMarkdownLink, revealMarkdownFragment } from './markdown-links';
 import { MermaidDiagram, mermaidCodeFromNode } from './markdown-mermaid';
+import { MarkdownOutlineEntry, parseMarkdownOutline } from './markdown-outline';
+import { MarkdownOutlinePanel } from './markdown-outline-panel';
 import { MarkdownBlock } from './markdown-parser';
+import { DEFAULT_MARKDOWN_TOC_SIDE, MARKDOWN_TOC_SIDE_PREFERENCE, MarkdownTocSide, resolveMarkdownTocSide } from './markdown-toc-side';
+import { DEFAULT_MARKDOWN_TOC_WIDTH, MARKDOWN_TOC_WIDTH_PREFERENCE, resolveMarkdownTocWidth } from './markdown-toc-width';
+import { MarkdownViewMenu } from './markdown-view-menu';
 import {
     DEFAULT_MARKDOWN_WIDTH_MODE,
-    MARKDOWN_WIDTH_LABELS,
-    MARKDOWN_WIDTH_MODES,
     MARKDOWN_WIDTH_PREFERENCE,
     MarkdownWidthMode,
     resolveMarkdownWidthMode
@@ -42,11 +45,15 @@ interface MarkdownEditorPageProps {
     openerService: OpenerService;
     widthMode: MarkdownWidthMode;
     lineBreaks: boolean;
+    tocSide: MarkdownTocSide;
+    tocWidth: number;
     dirty: boolean;
     externalChange: boolean;
     readOnly: boolean;
     onSelectWidth(mode: MarkdownWidthMode): void;
     onToggleLineBreaks(enabled: boolean): void;
+    onSelectTocSide(side: MarkdownTocSide): void;
+    onSelectTocWidth(width: number): void;
     onSave(): void;
     onDidRequestFind: Event<void>;
     onFocusEditor(): void;
@@ -70,7 +77,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         this.toDispose.push(model);
         this.toDispose.push(model.onDidChange(() => this.update()));
         this.toDispose.push(this.preferenceService.onPreferenceChanged(event => {
-            if (event.preferenceName === MARKDOWN_WIDTH_PREFERENCE || event.preferenceName === MARKDOWN_LINE_BREAKS_PREFERENCE) {
+            if (event.preferenceName === MARKDOWN_WIDTH_PREFERENCE || event.preferenceName === MARKDOWN_LINE_BREAKS_PREFERENCE || event.preferenceName === MARKDOWN_TOC_SIDE_PREFERENCE || event.preferenceName === MARKDOWN_TOC_WIDTH_PREFERENCE) {
                 this.update();
             }
         }));
@@ -91,6 +98,22 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 
     protected setLineBreaks(enabled: boolean): void {
         void this.preferenceService.set(MARKDOWN_LINE_BREAKS_PREFERENCE, enabled, PreferenceScope.User);
+    }
+
+    protected get tocSide(): MarkdownTocSide {
+        return resolveMarkdownTocSide(this.preferenceService.get(MARKDOWN_TOC_SIDE_PREFERENCE, DEFAULT_MARKDOWN_TOC_SIDE));
+    }
+
+    protected setTocSide(side: MarkdownTocSide): void {
+        void this.preferenceService.set(MARKDOWN_TOC_SIDE_PREFERENCE, side, PreferenceScope.User);
+    }
+
+    protected get tocWidth(): number {
+        return resolveMarkdownTocWidth(this.preferenceService.get(MARKDOWN_TOC_WIDTH_PREFERENCE, DEFAULT_MARKDOWN_TOC_WIDTH));
+    }
+
+    protected setTocWidth(width: number): void {
+        void this.preferenceService.set(MARKDOWN_TOC_WIDTH_PREFERENCE, width, PreferenceScope.User);
     }
 
     get saveable(): MarkdownDocumentModel {
@@ -126,11 +149,15 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
                 openerService={this.openerService}
                 widthMode={this.widthMode}
                 lineBreaks={this.lineBreaks}
+                tocSide={this.tocSide}
+                tocWidth={this.tocWidth}
                 dirty={this.model.dirty}
                 externalChange={this.model.externalChange}
                 readOnly={this.model.readOnly}
                 onSelectWidth={mode => this.setWidthMode(mode)}
                 onToggleLineBreaks={enabled => this.setLineBreaks(enabled)}
+                onSelectTocSide={side => this.setTocSide(side)}
+                onSelectTocWidth={width => this.setTocWidth(width)}
                 onSave={() => void this.model.save()}
                 onDidRequestFind={this.onDidRequestFind}
                 onFocusEditor={() => this.focusEditor()}
@@ -144,9 +171,15 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 }
 
 function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement {
-    const { model, openerService, widthMode, lineBreaks, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSave, onDidRequestFind, onFocusEditor } = props;
+    const { model, openerService, widthMode, lineBreaks, tocSide, tocWidth, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSelectTocSide, onSelectTocWidth, onSave, onDidRequestFind, onFocusEditor } = props;
     const [findOpen, setFindOpen] = React.useState(false);
+    const [outlineWidth, setOutlineWidth] = React.useState(tocWidth);
+    React.useEffect(() => {
+        setOutlineWidth(tocWidth);
+    }, [tocWidth]);
     const [findRequest, setFindRequest] = React.useState(0);
+    const [outlineOpen, setOutlineOpen] = React.useState(false);
+    const outline = React.useMemo(() => parseMarkdownOutline(model.source), [model.source]);
     const pageRef = React.useRef<HTMLDivElement>(null);
     React.useEffect(() => {
         const disposable = onDidRequestFind(() => {
@@ -159,44 +192,91 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
         setFindOpen(false);
         onFocusEditor();
     }, [onFocusEditor]);
+    const toggleTocSide = React.useCallback(() => {
+        onSelectTocSide(tocSide === 'left' ? 'right' : 'left');
+    }, [onSelectTocSide, tocSide]);
+    const selectOutlineEntry = React.useCallback((entry: MarkdownOutlineEntry) => {
+        const page = pageRef.current;
+        if (!page) {
+            return;
+        }
+        const heading = page.querySelector<HTMLElement>(`.arkcode-markdown-content [data-markdown-outline-offset="${entry.offset}"]`);
+        if (!heading) {
+            return;
+        }
+        const scroller = heading.closest<HTMLElement>('.arkcode-markdown-document');
+        if (!scroller) {
+            heading.scrollIntoView({ block: 'start' });
+            return;
+        }
+        const rect = heading.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        scroller.scrollTop += rect.top - scrollerRect.top - 24;
+    }, []);
     return (
         <div ref={pageRef} className='arkcode-markdown-page' data-markdown-width={widthMode}>
             <header className='arkcode-markdown-header'>
-                <div className='arkcode-markdown-header-actions'>
-                    <button type='button' className='theia-button' disabled={!dirty || readOnly} onClick={onSave}>
-                        <span className='codicon codicon-save' />
-                        Save
-                    </button>
-                    <div className='arkcode-markdown-width-switch' role='group' aria-label='Rendered width'>
-                        {MARKDOWN_WIDTH_MODES.map(mode => (
-                            <button
-                                key={mode}
-                                type='button'
-                                className={`arkcode-markdown-width-option${mode === widthMode ? ' active' : ''}`}
-                                aria-pressed={mode === widthMode}
-                                title={`${MARKDOWN_WIDTH_LABELS[mode]} width`}
-                                onClick={() => onSelectWidth(mode)}
-                            >
-                                {MARKDOWN_WIDTH_LABELS[mode]}
-                            </button>
-                        ))}
-                    </div>
+                <div className='arkcode-markdown-toolbar'>
                     <button
                         type='button'
-                        className={`arkcode-markdown-line-breaks-toggle${lineBreaks ? ' active' : ''}`}
-                        aria-pressed={lineBreaks}
-                        title='Keep line breaks'
-                        onClick={() => onToggleLineBreaks(!lineBreaks)}
+                        className='arkcode-markdown-toolbar-button'
+                        disabled={!dirty || readOnly}
+                        title='Save'
+                        aria-label='Save'
+                        onClick={onSave}
                     >
-                        Keep line breaks
+                        <span className='codicon codicon-save' aria-hidden='true' />
                     </button>
-                    {dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' />}
+                    <button
+                        type='button'
+                        className={`arkcode-markdown-toolbar-button${outlineOpen ? ' active' : ''}`}
+                        aria-pressed={outlineOpen}
+                        title={outlineOpen ? 'Hide contents' : 'Show contents'}
+                        aria-label={outlineOpen ? 'Hide contents' : 'Show contents'}
+                        onClick={() => setOutlineOpen(open => !open)}
+                    >
+                        <span className='codicon codicon-list-tree' aria-hidden='true' />
+                    </button>
+                    <MarkdownViewMenu widthMode={widthMode} lineBreaks={lineBreaks} onSelectWidth={onSelectWidth} onToggleLineBreaks={onToggleLineBreaks} />
+                </div>
+                <div className='arkcode-markdown-status'>
+                    {dirty && <span className='arkcode-markdown-dirty' title='Unsaved changes' aria-label='Unsaved changes' />}
                     {externalChange && <span className='arkcode-markdown-external-change'>File changed on disk</span>}
                 </div>
             </header>
-            <main className='arkcode-markdown-document'>
-                <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} />
-            </main>
+            <div className='arkcode-markdown-body'>
+                {outlineOpen && tocSide === 'left' && (
+                    <MarkdownOutlinePanel
+                        entries={outline}
+                        side={tocSide}
+                        width={outlineWidth}
+                        onToggleSide={toggleTocSide}
+                        onSelectEntry={selectOutlineEntry}
+                        onWidthPreview={width => setOutlineWidth(width)}
+                        onWidthCommit={width => {
+                            setOutlineWidth(width);
+                            onSelectTocWidth(width);
+                        }}
+                    />
+                )}
+                <main className='arkcode-markdown-document'>
+                    <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} />
+                </main>
+                {outlineOpen && tocSide === 'right' && (
+                    <MarkdownOutlinePanel
+                        entries={outline}
+                        side={tocSide}
+                        width={outlineWidth}
+                        onToggleSide={toggleTocSide}
+                        onSelectEntry={selectOutlineEntry}
+                        onWidthPreview={width => setOutlineWidth(width)}
+                        onWidthCommit={width => {
+                            setOutlineWidth(width);
+                            onSelectTocWidth(width);
+                        }}
+                    />
+                )}
+            </div>
             <MarkdownFindBar open={findOpen} pageRef={pageRef} requestKey={findRequest} onClose={closeFind} />
         </div>
     );
@@ -253,6 +333,16 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
     const createBlockElement = (tagName: keyof React.JSX.IntrinsicElements) => {
         const Component = ({ node, children, ...props }: ElementProps): React.ReactElement => {
             const content = React.createElement(tagName, props, children);
+            const block = findBlockForNode(model, node);
+            return block ? renderBlock(model, block, content, getEditorCache) : content;
+        };
+        return Component;
+    };
+    const createHeadingElement = (tagName: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => {
+        const Component = ({ node, children, ...props }: ElementProps): React.ReactElement => {
+            const offset = node?.position?.start.offset;
+            const headingProps = offset === undefined ? props : { ...props, 'data-markdown-outline-offset': offset };
+            const content = React.createElement(tagName, headingProps, children);
             const block = findBlockForNode(model, node);
             return block ? renderBlock(model, block, content, getEditorCache) : content;
         };
@@ -363,12 +453,12 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
     };
     return {
         p: createBlockElement('p') as Components['p'],
-        h1: createBlockElement('h1') as Components['h1'],
-        h2: createBlockElement('h2') as Components['h2'],
-        h3: createBlockElement('h3') as Components['h3'],
-        h4: createBlockElement('h4') as Components['h4'],
-        h5: createBlockElement('h5') as Components['h5'],
-        h6: createBlockElement('h6') as Components['h6'],
+        h1: createHeadingElement('h1') as Components['h1'],
+        h2: createHeadingElement('h2') as Components['h2'],
+        h3: createHeadingElement('h3') as Components['h3'],
+        h4: createHeadingElement('h4') as Components['h4'],
+        h5: createHeadingElement('h5') as Components['h5'],
+        h6: createHeadingElement('h6') as Components['h6'],
         blockquote: createBlockElement('blockquote') as Components['blockquote'],
         ul: createBlockElement('ul') as Components['ul'],
         ol: createBlockElement('ol') as Components['ol'],

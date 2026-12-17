@@ -33,7 +33,7 @@ IDE 与服务各自递增版本号。`packages/agents-web/package.json` 跟随 `
 - 更新源按通道与组件族存放在 `release/<通道>/<族>/feed`，暂存目录为 `stage/<版本>`。
 - 状态文件保存在 `release/state`，记录快照索引、角色、运行实例与插件集合。
 
-快照包含 `app/lib` 的副本、`package.json`、指向 `app/node_modules` 的链接与插件目录。`packages/*` 的构建产物由源码目录共享。快照的角色包含 `latest` 与 `backup`，发布与更新命令会轮换角色。
+快照包含 `app/lib` 的副本、`package.json`、指向 `app/node_modules` 的链接与插件目录。Theia 扩展包经 `npx theia build --mode development` 打包进 `app/lib` 的产物随快照复制，直接位于 `packages/<包>/lib` 的构建产物由源码目录共享。快照的角色包含 `latest` 与 `backup`，发布与更新命令会轮换角色。
 
 IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源，只有非旧版布局会执行打包。旧版布局保留快照与旧状态的兼容处理。
 

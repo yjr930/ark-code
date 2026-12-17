@@ -74,17 +74,20 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 ### 阶段 1 开发
 
 - 发起方式：改动代码后自动执行到本阶段。
-- 修改代码，然后运行包级检查与构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。
+- 修改代码，然后按改动所属的包类型执行检查和构建。服务与 Node 侧包按包构建，例如 `npm run check --workspace @arkcode/agent-service` 与 `npm run build:agent-service`。Theia 扩展包（例如 `packages/markdown-editor`、`packages/editor-app`、`packages/app-bar`、`packages/ide-themes`）编译后还需要执行 `npx theia build --mode development` 才会打包进 `app/lib`，执行 `npm run build --workspace <包名>` 只更新 `packages/<包名>/lib`。
 - 提交前按[文档维护](#文档维护)规则更新受影响的文档。
-- 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `release/build/<label>/` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。
-- 源码改动只能通过新快照进入正在运行的实例，`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换。会话本身运行在这个 IDE 内部，停止或重启实例会结束会话，因此验证路径交给操作者，即先执行 `build --label <label>`，再执行 `start <label>`，或者执行 `preview` 命令。
-- `release/build/<label>/lib` 是 `app/lib` 的副本，`release/build/<label>/node_modules` 链接到 `app/node_modules`。`packages/*` 的构建产物由所有快照共享，`app/lib` 的构建产物属于该快照，因此改动涉及 `app/lib` 产物时需要重新构建快照，改动只涉及 `packages/*` 时需要执行该包的构建。
+- 构建本地测试实例：先执行 `node scripts/arkcode-dev/arkcode.mjs build --label <label>` 生成 `release/build/<label>/` 快照，再执行 `node scripts/arkcode-dev/arkcode.mjs start <label>` 启动该快照。`build --label` 会先执行全部包的构建、`npx theia build --mode development` 与 Electron 入口复制，再快照 `app/lib`。
+- 源码改动只能通过新快照进入正在运行的实例，`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换。会话本身运行在这个 IDE 内部，停止或重启实例会结束会话，因此验证路径交给操作者，即先执行 `build --label <label>`，再执行 `start <label>`，或者先更新 `app/lib` 再执行 `preview` 命令。
+- `release/build/<label>/lib` 是 `app/lib` 的副本，`release/build/<label>/node_modules` 链接到 `app/node_modules`。`create` 与 `preview` 只复制当前 `app/lib`，不执行编译。执行 `preview` 前必须确认 `app/lib` 已由本次构建更新。Theia 扩展包打包进 `app/lib/frontend` 与 `app/lib/backend` 的产物属于快照，改动后需要先执行 `npx theia build --mode development` 或 `build --label <label>`，再重建快照。直接位于 `packages/<包>/lib` 的构建产物由所有快照共享。
+- 改动界面代码后，在把 `preview` 或 `start` 命令交给操作者之前，确认 `app/lib/frontend/bundle.js` 与 `app/lib/frontend/bundle.css` 的修改时间不早于源码改动，并确认它们包含本次改动。
 - 本阶段不执行 `git commit`，也不执行 `git push`。
 
 ### 阶段 2 preview
 
 - 发起方式：操作者主动发起。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs preview [workspace] [--label <name>]`。启动器在 `release/preview/<label>/` 下生成快照，默认标签为 `<version>-preview`。启动器启动预览实例，供操作者与当前实例并行验证。
+- `preview` 只快照现有 `app/lib`，不执行编译。执行前确认阶段 1 的构建已更新 `app/lib`。
+- 同一标签的预览实例正在运行时，`preview` 返回 already-running 并保留旧快照。需要刷新预览时先执行 `stop <label>`，再重新执行 `preview`。
 - 执行 `node scripts/arkcode-dev/arkcode.mjs stop <label>` 结束该实例。
 - 本阶段不提交代码。
 

@@ -3,6 +3,7 @@ import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { CommonCommands } from '@theia/core/lib/browser/common-commands';
 import { CommandContribution, CommandRegistry } from '@theia/core/lib/common/command';
 import { inject, injectable } from '@theia/core/shared/inversify';
+import { activeComposerEditingTarget } from '../ui/conversation/composer-editing';
 import { IS_MAC_CLIENT } from '../ui/keyboard';
 
 /** Editors that own their text editing shortcuts and context menus. */
@@ -212,11 +213,21 @@ export class AgentsTextEditingContribution implements FrontendApplicationContrib
 
     protected undo(target: HTMLElement): void {
         target.focus();
+        const composer = activeComposerEditingTarget();
+        if (composer && composer.element === target) {
+            composer.undo();
+            return;
+        }
         document.execCommand('undo');
     }
 
     protected redo(target: HTMLElement): void {
         target.focus();
+        const composer = activeComposerEditingTarget();
+        if (composer && composer.element === target) {
+            composer.redo();
+            return;
+        }
         document.execCommand('redo');
     }
 

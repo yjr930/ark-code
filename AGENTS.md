@@ -6,7 +6,7 @@
 
 ## 不可协商的规则
 
-1. 加载源码改动：源码改动只能通过新快照进入正在运行的实例，可用的操作序列有三种（先执行 `build --label <label>`，再执行 `start <label>`；执行 `preview` 命令；执行 `prerelease --component ide` 之后，启动器构建归档并注入 `<prefix>/feed`，操作者在 Ark 菜单 > About Ark Code 中更新并重启，或者执行 `arkcode update ide --to <version> --allow-prerelease` 后重启）。`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换，不会把源码改动带进正在运行的实例；会话本身运行在这个 IDE 内部，停止或重启实例会结束会话。
+1. 加载源码改动：源码改动只能通过新快照进入正在运行的实例，可用的操作序列有三种（先执行 `build --label <label>`，再执行 `start <label>`；执行 `preview` 命令；执行 `prerelease --component ide` 之后，启动器构建归档并注入 `<prefix>/feed`，操作者在 Ark 菜单 > About Ark Code 中更新并重启，或者执行 `arkcode update ide --to <version> --allow-prerelease` 后重启）。`preview` 只复制当前 `app/lib`，不执行编译。改动 Theia 扩展包后先执行 `npx theia build --mode development` 或 `build --label <label>`。`restart`、`switch` 与 `rollback` 只在已存在的快照之间切换，不会把源码改动带进正在运行的实例；会话本身运行在这个 IDE 内部，停止或重启实例会结束会话。
 2. 版本号：启动脚本推导 prerelease 的版本号，不带 `--bump` 的 `prerelease` 递增开发迭代号。会话不向操作者询问版本号的选取方式，`--bump` 与 `--label` 只在操作者明确要求移动核心版本号或指定标签时使用。
 3. 只改文档的改动：这类改动不占用组件版本号，直接提交并推送到 `main`，提交信息用 `docs: <说明>`。
 4. 每次迭代更新文档：改动代码的会话在完成前按 `docs/standard/README.md` 的文档维护规则更新受影响的 spec、规范与指南，并把文档改动与代码改动放在同一次提交。文档体系入口是 `docs/README.md`，代码是最终权威，spec 只记录索引、设计理由与模块关联。
