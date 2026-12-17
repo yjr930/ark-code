@@ -761,63 +761,71 @@ export class AgentsBackendService implements AgentsService {
     }
 
     async getComponentCandidate(refresh?: boolean, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
-        const installed = this.resolveInstalledCli();
-        if (!installed) {
-            return this.api().getComponentCandidate(refresh, allowPrerelease);
-        }
-        const args = ['update', 'service', '--check', '--json'];
-        if (allowPrerelease !== false) {
-            args.push('--allow-prerelease');
-        }
-        const result = await this.runInstalledCli(installed.prefix, args);
-        if (result.spawnFailed) {
-            return this.api().getComponentCandidate(refresh, allowPrerelease);
-        }
-        if (result.exitCode !== 0) {
-            throw new Error(result.stderr.trim() || result.stdout.trim() || result.errorMessage || `arkcode update service --check exited with status ${result.exitCode}.`);
-        }
-        let parsed: unknown;
+        let serviceResult: ComponentCandidateResponse | undefined;
+        let serviceError: unknown;
         try {
-            parsed = JSON.parse(result.stdout.trim());
-        } catch {
-            throw new Error('arkcode update service --check returned invalid JSON.');
+            serviceResult = await this.api().getComponentCandidate(refresh, allowPrerelease);
+        } catch (error) {
+            serviceError = error;
         }
-        if (!isRecord(parsed)) {
-            throw new Error('arkcode update service --check returned an invalid answer.');
+        if (serviceResult && (serviceResult.installed === false || allowPrerelease === false || serviceResult.candidate)) {
+            return serviceResult;
         }
-        const reason = typeof parsed.reason === 'string' && parsed.reason.length > 0 ? parsed.reason : undefined;
-        if (parsed.installed === false) {
-            return {
-                installed: false,
-                current: null,
-                checkedAt: new Date().toISOString(),
-                candidate: null,
-                ...(reason ? { reason } : {})
-            };
-        }
-        const current = typeof parsed.current === 'string' ? parsed.current : null;
-        const rawCandidate = isRecord(parsed.candidate) ? parsed.candidate : undefined;
-        const candidate = rawCandidate && typeof rawCandidate.version === 'string'
-            ? {
-                version: rawCandidate.version,
-                size: typeof rawCandidate.size === 'number' && Number.isFinite(rawCandidate.size) ? rawCandidate.size : null,
-                source: typeof rawCandidate.source === 'string' ? rawCandidate.source : '',
-                archive: typeof rawCandidate.archive === 'string' ? rawCandidate.archive : '',
-                compatible: rawCandidate.compatible === true
+        const installed = allowPrerelease !== false ? this.resolveConnectedLocalCli() : undefined;
+        if (installed) {
+            const result = await this.runInstalledCli(installed.prefix, ['update', 'service', '--check', '--json', '--allow-prerelease']);
+            if (!result.spawnFailed) {
+                if (result.exitCode !== 0) {
+                    throw new Error(result.stderr.trim() || result.stdout.trim() || result.errorMessage || `arkcode update service --check exited with status ${result.exitCode}.`);
+                }
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(result.stdout.trim());
+                } catch {
+                    throw new Error('arkcode update service --check returned invalid JSON.');
+                }
+                if (!isRecord(parsed)) {
+                    throw new Error('arkcode update service --check returned an invalid answer.');
+                }
+                const reason = typeof parsed.reason === 'string' && parsed.reason.length > 0 ? parsed.reason : undefined;
+                if (parsed.installed === false) {
+                    return {
+                        installed: false,
+                        current: null,
+                        checkedAt: new Date().toISOString(),
+                        candidate: null,
+                        ...(reason ? { reason } : {})
+                    };
+                }
+                const current = typeof parsed.current === 'string' ? parsed.current : null;
+                const rawCandidate = isRecord(parsed.candidate) ? parsed.candidate : undefined;
+                const candidate = rawCandidate && typeof rawCandidate.version === 'string'
+                    ? {
+                        version: rawCandidate.version,
+                        size: typeof rawCandidate.size === 'number' && Number.isFinite(rawCandidate.size) ? rawCandidate.size : null,
+                        source: typeof rawCandidate.source === 'string' ? rawCandidate.source : '',
+                        archive: typeof rawCandidate.archive === 'string' ? rawCandidate.archive : '',
+                        compatible: rawCandidate.compatible === true
+                    }
+                    : null;
+                return {
+                    installed: parsed.installed !== false,
+                    current,
+                    checkedAt: new Date().toISOString(),
+                    candidate,
+                    ...(reason ? { reason } : {})
+                };
             }
-            : null;
-        return {
-            installed: parsed.installed !== false,
-            current,
-            checkedAt: new Date().toISOString(),
-            candidate,
-            ...(reason ? { reason } : {})
-        };
+        }
+        if (serviceResult) {
+            return serviceResult;
+        }
+        throw serviceError;
     }
 
     async updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart> {
         if (component === 'agent-service') {
-            const installed = this.resolveInstalledCli();
+            const installed = this.resolveConnectedLocalCli();
             if (installed) {
                 const args = action === 'rollback'
                     ? ['rollback', 'service', ...(version ? ['--to', version] : []), '--no-restart']
@@ -1304,6 +1312,44 @@ export class AgentsBackendService implements AgentsService {
         return existsSync(cli) ? { prefix, cli } : undefined;
     }
 
+    /**
+     * Resolves the local installed CLI only when the connected service is the installed service on
+     * this host. A remote service, a source service, or a version mismatch uses the service API.
+     */
+    protected resolveConnectedLocalCli(): { prefix: string; cli: string } | undefined {
+        const installed = this.resolveInstalledCli();
+        if (!installed) {
+            return undefined;
+        }
+        const status = this.connection.currentStatus;
+        if (status.phase !== 'connected') {
+            return undefined;
+        }
+        const reportedHome = typeof status.home === 'string' ? status.home.trim() : '';
+        if (!reportedHome || normalizeComparablePath(reportedHome) !== normalizeComparablePath(this.connection.home)) {
+            return undefined;
+        }
+        const reportedVersion = typeof status.version === 'string' ? status.version.trim() : '';
+        if (!reportedVersion) {
+            return undefined;
+        }
+        let installedVersion: unknown;
+        try {
+            const parsed: unknown = JSON.parse(readFileSync(join(installed.prefix, 'components.json'), 'utf8'));
+            if (!isRecord(parsed) || !isRecord(parsed.components)) {
+                return undefined;
+            }
+            const entry = parsed.components['agent-service'];
+            installedVersion = isRecord(entry) ? entry.version : undefined;
+        } catch {
+            return undefined;
+        }
+        if (typeof installedVersion !== 'string' || installedVersion !== reportedVersion) {
+            return undefined;
+        }
+        return installed;
+    }
+
     protected resolveInstalledPrefix(): string | undefined {
         const explicit = process.env.ARKCODE_INSTALL_PREFIX?.trim();
         if (explicit) {
@@ -1513,6 +1559,17 @@ function samePath(left: string, right: string): boolean {
     return process.platform === 'win32'
         ? canonicalLeft.toLowerCase() === canonicalRight.toLowerCase()
         : canonicalLeft === canonicalRight;
+}
+
+function normalizeComparablePath(path: string): string {
+    const resolved = resolve(path);
+    let canonical = resolved;
+    try {
+        canonical = realpathSync(resolved);
+    } catch {
+        canonical = resolved;
+    }
+    return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
 function canonicalPath(path: string): string {

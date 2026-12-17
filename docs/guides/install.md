@@ -355,6 +355,7 @@ Web UI 位于服务归档的 `dist/agents-web/`，Web UI 的安装、更新、�
 `arkcode update service --cancel [--job <id>]` 丢弃等待重启的暂存更新，注册表清空等待中的事务，服务继续提供当前版本。
 `arkcode update service --check --json` 打印更新源里的候选版本与兼容性判断，命令执行前后注册表保持相同的值。
 Agent Service 的候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。About 对话框与 Web UI 的 Include pre-releases 复选框默认勾选，并把取值传给服务接口。
+当 IDE 连接到远程 Agent Service 时，候选版本查询与更新通过已连接服务的 API 执行，并使用远程服务器的安装目录；IDE 本机的安装目录命令行只用于已连接服务是同一台主机上的安装版服务。
 `arkcode status --json` 打印当前版本、安装方式与等待中的更新。
 `arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
 

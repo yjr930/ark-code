@@ -67,6 +67,7 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 切换阶段的接管逻辑位于 `bin/arkcode.mjs` 与 `packages/agent-service/src/components.ts`。服务收到切换请求后启动切换进程，等待切换进程记录接管信息。只有接管记录出现且切换进程存活时，服务才结束自身进程，代码注释说明了这一顺序的目的。
 
 服务更新只安装一个 `agent-service` 发行目录，Web UI 随该目录的 `dist/agents-web/` 在同一个事务中切换，没有单独的 Web 归档、组件条目或任务组件。回滚到旧版分体发行时，如果目标服务发行目录没有 `dist/agents-web/`，运行时使用 `<prefix>/releases/agents-web/<同一版本>/` 作为 Web UI 目录。Agent Service 的候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。
+当 IDE 连接到远程 Agent Service 时，候选版本查询与更新通过已连接服务的 API 执行，并使用远程服务器的安装目录；IDE 本机的安装目录命令行只用于已连接服务是同一台主机上的安装版服务。
 
 IDE 更新使用同一套安装与切换结构。切换阶段停止记录的旧 IDE 进程，启动目标版本并沿用记录的工作区，新进程存活后提交注册表。IDE 的界面更新入口位于 About 对话框，通过 `<prefix>/bin/arkcode.mjs` 调用更新命令。源码检出运行时不支持安装更新，对话框会显示对应提示。
 
