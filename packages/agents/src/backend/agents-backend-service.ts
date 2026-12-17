@@ -1,5 +1,7 @@
-import { realpathSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import type { Disposable } from '@theia/core/lib/common/disposable';
 import type {
     AgentsClient,
@@ -106,6 +108,17 @@ const STATUS_FALLBACK_INTERVAL_MS = 30_000;
 
 /** Delay that folds a burst of status events into one read of the statuses route. */
 const STATUS_EVENT_DEBOUNCE_MS = 250;
+
+const INSTALLED_CLI_TIMEOUT_MS = 30_000;
+const INSTALLED_CLI_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+
+interface InstalledCliResult {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    spawnFailed?: boolean;
+    errorMessage?: string;
+}
 
 const AUTH_POLL_INTERVAL_MS = 1_000;
 /** At most one `warning` frame for a failing statuses poll within this interval. */
@@ -747,11 +760,85 @@ export class AgentsBackendService implements AgentsService {
         return this.api().getComponentJob(jobId);
     }
 
-    getComponentCandidate(refresh?: boolean, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
-        return this.api().getComponentCandidate(refresh, allowPrerelease);
+    async getComponentCandidate(refresh?: boolean, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
+        const installed = this.resolveInstalledCli();
+        if (!installed) {
+            return this.api().getComponentCandidate(refresh, allowPrerelease);
+        }
+        const args = ['update', 'service', '--check', '--json'];
+        if (allowPrerelease !== false) {
+            args.push('--allow-prerelease');
+        }
+        const result = await this.runInstalledCli(installed.prefix, args);
+        if (result.spawnFailed) {
+            return this.api().getComponentCandidate(refresh, allowPrerelease);
+        }
+        if (result.exitCode !== 0) {
+            throw new Error(result.stderr.trim() || result.stdout.trim() || result.errorMessage || `arkcode update service --check exited with status ${result.exitCode}.`);
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(result.stdout.trim());
+        } catch {
+            throw new Error('arkcode update service --check returned invalid JSON.');
+        }
+        if (!isRecord(parsed)) {
+            throw new Error('arkcode update service --check returned an invalid answer.');
+        }
+        const reason = typeof parsed.reason === 'string' && parsed.reason.length > 0 ? parsed.reason : undefined;
+        if (parsed.installed === false) {
+            return {
+                installed: false,
+                current: null,
+                checkedAt: new Date().toISOString(),
+                candidate: null,
+                ...(reason ? { reason } : {})
+            };
+        }
+        const current = typeof parsed.current === 'string' ? parsed.current : null;
+        const rawCandidate = isRecord(parsed.candidate) ? parsed.candidate : undefined;
+        const candidate = rawCandidate && typeof rawCandidate.version === 'string'
+            ? {
+                version: rawCandidate.version,
+                size: typeof rawCandidate.size === 'number' && Number.isFinite(rawCandidate.size) ? rawCandidate.size : null,
+                source: typeof rawCandidate.source === 'string' ? rawCandidate.source : '',
+                archive: typeof rawCandidate.archive === 'string' ? rawCandidate.archive : '',
+                compatible: rawCandidate.compatible === true
+            }
+            : null;
+        return {
+            installed: parsed.installed !== false,
+            current,
+            checkedAt: new Date().toISOString(),
+            candidate,
+            ...(reason ? { reason } : {})
+        };
     }
 
-    updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart> {
+    async updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart> {
+        if (component === 'agent-service') {
+            const installed = this.resolveInstalledCli();
+            if (installed) {
+                const args = action === 'rollback'
+                    ? ['rollback', 'service', ...(version ? ['--to', version] : []), '--no-restart']
+                    : ['update', 'service', ...(version ? ['--to', version] : []), ...(allowPrerelease !== false ? ['--allow-prerelease'] : []), '--no-restart'];
+                const result = await this.runInstalledCli(installed.prefix, args);
+                if (result.spawnFailed) {
+                    return this.api().updateComponent(component, action, version, allowPrerelease);
+                }
+                if (result.exitCode !== 0) {
+                    throw new Error(result.stderr.trim() || result.stdout.trim() || result.errorMessage || `arkcode ${action} service exited with status ${result.exitCode}.`);
+                }
+                const jobIdMatch = /^jobId\s+(\S+)/m.exec(result.stdout);
+                if (!jobIdMatch) {
+                    throw new Error(result.stderr.trim() || result.stdout.trim() || 'arkcode did not return a job id.');
+                }
+                const jobId = jobIdMatch[1];
+                const logPathMatch = /^logPath\s+(.+)$/m.exec(result.stdout);
+                const logPath = logPathMatch ? logPathMatch[1].trim() : join(installed.prefix, 'logs', `update-${jobId}.log`);
+                return { jobId, logPath, component, action };
+            }
+        }
         return this.api().updateComponent(component, action, version, allowPrerelease);
     }
 
@@ -1203,6 +1290,74 @@ export class AgentsBackendService implements AgentsService {
 
     // ----- Helpers -----------------------------------------------------------------------
 
+    /**
+     * Resolves the installed agent service prefix and its CLI entry point. The update endpoints of
+     * an older service ignore `allowPrerelease`, so the IDE reads the candidate and starts jobs
+     * through the installed CLI directly when the prefix is available.
+     */
+    protected resolveInstalledCli(): { prefix: string; cli: string } | undefined {
+        const prefix = this.resolveInstalledPrefix();
+        if (!prefix) {
+            return undefined;
+        }
+        const cli = join(prefix, 'bin', 'arkcode.mjs');
+        return existsSync(cli) ? { prefix, cli } : undefined;
+    }
+
+    protected resolveInstalledPrefix(): string | undefined {
+        const explicit = process.env.ARKCODE_INSTALL_PREFIX?.trim();
+        if (explicit) {
+            return resolve(explicit);
+        }
+        const configuredHome = process.env.ARKCODE_HOME?.trim();
+        const home = configuredHome ? resolve(configuredHome) : join(homedir(), '.arkcode');
+        try {
+            const parsed: unknown = JSON.parse(readFileSync(join(home, 'install.json'), 'utf8'));
+            if (isRecord(parsed)) {
+                const servicePrefix = parsed.servicePrefix;
+                if (typeof servicePrefix === 'string' && servicePrefix.trim()) {
+                    return resolve(servicePrefix.trim());
+                }
+            }
+        } catch {
+            // A missing or unreadable install record leaves the service API as the only source.
+        }
+        return undefined;
+    }
+
+    protected runInstalledCli(prefix: string, args: string[]): Promise<InstalledCliResult> {
+        const cli = join(prefix, 'bin', 'arkcode.mjs');
+        const env: NodeJS.ProcessEnv = { ...process.env, ARKCODE_INSTALL_PREFIX: prefix };
+        if (process.versions.electron) {
+            env.ELECTRON_RUN_AS_NODE = '1';
+        }
+        return new Promise(resolvePromise => {
+            execFile(process.execPath, [cli, ...args], {
+                cwd: prefix,
+                env,
+                timeout: INSTALLED_CLI_TIMEOUT_MS,
+                maxBuffer: INSTALLED_CLI_MAX_BUFFER_BYTES,
+                encoding: 'utf8',
+                windowsHide: true
+            }, (error, stdout, stderr) => {
+                const out = typeof stdout === 'string' ? stdout : String(stdout ?? '');
+                const err = typeof stderr === 'string' ? stderr : String(stderr ?? '');
+                if (!error) {
+                    resolvePromise({ exitCode: 0, stdout: out, stderr: err });
+                    return;
+                }
+                const rawCode = (error as NodeJS.ErrnoException & { code?: number | string }).code;
+                resolvePromise({
+                    exitCode: typeof rawCode === 'number' ? rawCode : 1,
+                    stdout: out,
+                    stderr: err,
+                    spawnFailed: rawCode === 'ENOENT',
+                    errorMessage: error.message
+                });
+            });
+        });
+    }
+
     protected api(): AgentServiceClient {
         return this.clientFor(this.connection.requireHttp());
     }
@@ -1285,6 +1440,10 @@ export class AgentsBackendService implements AgentsService {
             console.warn(`[agent-service] frame delivery failed: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function toServiceAttachment(attachment: PromptAttachment): { name: string; mimeType: string; data: string } {

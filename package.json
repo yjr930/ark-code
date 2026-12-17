@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.0-dev.38",
+  "version": "0.8.0-dev.39",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
