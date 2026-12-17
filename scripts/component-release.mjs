@@ -27,6 +27,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkDirectory, packagePaths, publishFiles, readFeedIndex, withPackageWork } from './feed-retention.mjs';
+import { patchElectronIcon } from './patch-electron-icon.mjs';
 import { excludedPluginDirectories, readPluginExcludeIds } from './plugin-excludes.mjs';
 import {
     atomicJson,
@@ -911,6 +912,7 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
             stageIdeElectronApp(sourceDirectory, stage);
             stageIdeBin(appRoot, stage);
             if (process.platform === 'win32') {
+                patchElectronIcon(stage);
                 buildWindowsIdeLauncher(appRoot, join(stage, 'bin'), work);
             }
             stageIdePlugins(appRoot, stage);

@@ -56,7 +56,9 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 `components.json` 是安装状态的主要记录，包含当前版本、上一版本、服务接口版本、安装时间、失败状态与等待重启的事务。注册表只包含 `agent-service` 与 `ide` 两个组件条目，IDE 的版本状态同样记录在 `components.json`，IDE 启动与更新读取该记录。旧版分体发行的注册表中的 `agent-web` 条目与 `pending.webPayload` 字段仍然可以读取，并在下一次注册表写入时移除。
 
-安装器负责校验清单、暂存发行内容、写入注册表与创建用户级启动入口。安装器不会启动服务。系统安装入口的差异集中在 `install.mjs`，macOS 从发行版复制 Electron 应用 bundle 并改写应用信息，Windows 创建开始菜单快捷方式，Linux 不创建桌面入口。
+安装器负责校验清单、暂存发行内容、写入注册表与创建用户级启动入口。安装器不会启动服务。系统安装入口的差异集中在 `install.mjs`，macOS 从发行版复制 Electron 应用 bundle 并改写应用信息，Windows 的安装器与更新器共用 `bin/platform.mjs` 中的 `createWindowsShortcut`，让开始菜单的快捷方式使用 `arkcode-ide.exe` 及其内嵌的图标，Linux 不创建桌面入口。
+
+Windows 的启动器和 Electron 窗口共用 `packaging/icons/arkcode-ide.ico`。该图标保留蓝色标志，背景与内部空隙透明。`scripts/component-release.mjs` 在归档前同步窗口图标，避免本机缓存的旧资源与启动器内嵌的图标不同。macOS 继续使用带白色底板的图标。
 
 默认安装目录存在两处实现，`install.mjs` 与 `bin/platform.mjs` 的默认值在 macOS 与 Linux 上不同。安装时以安装器打印的路径为准，或者通过 `--prefix` 显式指定目录，避免依赖默认值推断。
 

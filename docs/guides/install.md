@@ -144,7 +144,7 @@ install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 
 ### 命令目录与 PATH
 
-安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 的命令提示符和 PowerShell 使用 `arkcode.cmd` 与 `arkcode-ide.cmd`。服务 CLI 还提供别名 `arkcode-agent.cmd`。Git Bash 使用安装目录中同名的无扩展名脚本（`arkcode`、`arkcode-agent`）。
+安装器始终在安装目录的 `bin` 目录生成 `arkcode` 与 `arkcode-ide` 启动入口。Windows 的服务 CLI 使用 `arkcode.cmd`。安装 IDE 后，用户可以直接运行带有 Ark Code 图标的 `arkcode-ide.exe`。服务 CLI 还提供别名 `arkcode-agent.cmd`。Git Bash 使用安装目录中同名的无扩展名脚本（`arkcode`、`arkcode-agent`）。
 
 安装器不会修改 `PATH`。省略 `--bin-dir` 时，用户需要把实际安装目录的 `bin` 目录加入 `PATH`。例如在 `~/.profile` 或 `~/.zshrc` 中加入下面的行：
 
@@ -171,7 +171,7 @@ Windows 用户需要在用户变量 `Path` 中新增 `%LOCALAPPDATA%\ArkCode\bin
 归档包含 IDE 时，安装器创建用户级启动入口。
 
 - macOS：安装器把发行版中的 `Electron.app` 复制到 `<home>/Applications/Ark Code.app`，改写应用名称、标识 `com.arkcode.ide` 与图标，修复框架链接并做 ad-hoc 签名。复制或签名校验失败时安装失败，签名过程中的警告会打印到输出。已有的 `Ark Code.app` 不是 Ark Code bundle 时，安装器拒绝替换。
-- Windows：安装器在开始菜单的 Programs 目录创建 `Ark Code.lnk`，目标为 `<prefix>\bin\arkcode-ide.cmd`，参数为 `launch`，工作目录为安装目录。快捷方式创建失败时安装器打印警告并继续安装。
+- Windows：安装器在开始菜单的 Programs 目录创建 `Ark Code.lnk`。快捷方式的目标是 `<prefix>\bin\arkcode-ide.exe`，参数是 `launch`，工作目录是安装目录。快捷方式使用该程序内嵌的 Ark Code 图标。升级 IDE 时，启动器会将指向本安装目录中 `arkcode-ide.cmd` 的默认快捷方式更新为上述入口。快捷方式创建失败时，安装器会输出警告并继续安装。
 - Linux：安装器不创建桌面入口。
 
 安装完成后，用户执行下面的命令确认 `arkcode` 可用：
@@ -449,7 +449,7 @@ Installation details 默认折叠，展开后显示版本、来源、通道、�
 Agent Service 的 Cancel update 直接执行，失败任务显示失败步骤、错误文本、日志路径与 Try again 按钮。
 Web UI 仍通过 Settings > Maintenance 页面管理服务更新，该页面显示 Web UI 随 Agent Service 一同发布。
 
-macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，Windows 上是指向 `<prefix>\bin\arkcode-ide.cmd launch` 的开始菜单快捷方式。
+macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，Windows 上是指向 `<prefix>\bin\arkcode-ide.exe launch` 的开始菜单快捷方式。
 源码检出的 IDE 使用仓库内的开发启动器 `app/scripts/arkcode-dev/arkcode.mjs` 启动，常用命令有 `build --label <label>`、`start <label>`、`preview` 与 `stop <name|pid>`。
 
 ## 故障排查

@@ -45,6 +45,7 @@ import {
     componentReleaseDir,
     copyWindowsIdeLauncher,
     createCommandShim,
+    createWindowsShortcut,
     platformTriple,
     readComponents,
     readInstallRecord,
@@ -891,41 +892,6 @@ async function createMacBundle({ homeDirectory, prefix, version, releaseDirector
         await rm(temporaryBundle, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
         throw error;
     }
-}
-
-function windowsLiteral(value) {
-    return `'${String(value).replaceAll("'", "''")}'`;
-}
-
-/** Creates the Windows Start Menu shortcut that launches the installed IDE. */
-async function createWindowsShortcut({ prefix, env = process.env, homeDirectory = homedir() }) {
-    const appData = typeof env.APPDATA === 'string' && env.APPDATA.trim() ? env.APPDATA.trim() : join(homeDirectory, 'AppData', 'Roaming');
-    const programs = join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
-    const shortcut = join(programs, 'Ark Code.lnk');
-    const target = join(prefix, 'bin', WINDOWS_IDE_LAUNCHER);
-    await mkdir(programs, { recursive: true });
-    const script = [
-        "$ErrorActionPreference = 'Stop'",
-        '$shell = New-Object -ComObject WScript.Shell',
-        `$shortcut = $shell.CreateShortcut(${windowsLiteral(shortcut)})`,
-        `$shortcut.TargetPath = ${windowsLiteral(target)}`,
-        "$shortcut.Arguments = 'launch'",
-        `$shortcut.WorkingDirectory = ${windowsLiteral(prefix)}`,
-        `$shortcut.IconLocation = ${windowsLiteral(`${target},0`)}`,
-        '$shortcut.Save()'
-    ].join('\n');
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-        encoding: 'utf8',
-        timeout: 120000,
-        windowsHide: true
-    });
-    if (result.error || result.status !== 0) {
-        const detail = result.error ? result.error.message : `${result.stderr ?? ''}${result.stdout ?? ''}`.trim() || `exit ${result.status}`;
-        warn(`cannot create the Start Menu shortcut ${shortcut}: ${detail}`);
-        return null;
-    }
-    return shortcut;
 }
 
 async function installIdeSystemEntry({ platform = process.platform, homeDirectory = homedir(), prefix, version, releaseDirectory }) {

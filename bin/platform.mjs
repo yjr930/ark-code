@@ -2501,6 +2501,53 @@ async function renameBootstrapFile(temporary, target) {
     }
 }
 
+/** Creates the Start Menu entry, or updates only an existing shortcut owned by this prefix. */
+export async function createWindowsShortcut({ prefix, env = process.env, homeDirectory = homedir(), existingOnly = false }) {
+    const appData = typeof env.APPDATA === 'string' && env.APPDATA.trim() ? env.APPDATA.trim() : join(homeDirectory, 'AppData', 'Roaming');
+    const programs = join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+    const shortcut = join(programs, 'Ark Code.lnk');
+    const target = join(prefix, 'bin', WINDOWS_IDE_LAUNCHER);
+    if (existingOnly) {
+        if (!(await pruneLstat(shortcut))?.isFile()) {
+            return null;
+        }
+    } else {
+        await mkdir(programs, { recursive: true });
+    }
+    const script = [
+        "$ErrorActionPreference = 'Stop'",
+        '$shell = New-Object -ComObject WScript.Shell',
+        `$shortcut = $shell.CreateShortcut(${powershellLiteral(shortcut)})`,
+        `$target = ${powershellLiteral(target)}`,
+        `$prefix = ${powershellLiteral(prefix)}`,
+        "$icon = $target + ',0'"
+    ];
+    if (existingOnly) {
+        script.push(
+            `$legacy = ${powershellLiteral(join(prefix, 'bin', 'arkcode-ide.cmd'))}`,
+            "if ($shortcut.TargetPath -ine $legacy -and $shortcut.TargetPath -ine $target) { return 'skip' }",
+            "if ($shortcut.Arguments -and $shortcut.Arguments -cne 'launch') { return 'skip' }",
+            // WScript.Shell can insert a space before the icon index.
+            "$currentIcon = $shortcut.IconLocation -replace ',\\s+0$', ',0'",
+            "if ($shortcut.TargetPath -ieq $target -and $shortcut.Arguments -ceq 'launch' -and $shortcut.WorkingDirectory -ieq $prefix -and $currentIcon -ieq $icon) { return 'skip' }"
+        );
+    }
+    script.push(
+        '$shortcut.TargetPath = $target',
+        "$shortcut.Arguments = 'launch'",
+        '$shortcut.WorkingDirectory = $prefix',
+        '$shortcut.IconLocation = $icon',
+        '$shortcut.Save()'
+    );
+    try {
+        const result = runCommand('powershell.exe', powershellScript(script.join('\n')), { timeout: 120000 });
+        return result.stdout.trim() === 'skip' ? null : shortcut;
+    } catch (error) {
+        process.stderr.write(`${existingOnly ? 'bootstrap' : 'install'}: warning: cannot create the Start Menu shortcut ${shortcut}: ${error.message}\n`);
+        return null;
+    }
+}
+
 /** Installs the native launcher, or keeps the running binary during an optional refresh. */
 export async function copyWindowsIdeLauncher(source, destination, { optional = false } = {}) {
     const info = await pruneLstat(source);
@@ -2588,9 +2635,18 @@ export async function refreshPrefixBootstrap(prefix, sourceDirectory) {
         }
     }
     if (process.platform === 'win32') {
+        const source = join(sourceBin, WINDOWS_IDE_LAUNCHER);
         const destination = join(targetBin, WINDOWS_IDE_LAUNCHER);
-        if (await copyWindowsIdeLauncher(join(sourceBin, WINDOWS_IDE_LAUNCHER), destination, { optional: true })) {
+        if (await copyWindowsIdeLauncher(source, destination, { optional: true })) {
             refreshed.push(destination);
+        }
+        // An earlier update may have installed the launcher without migrating the shortcut.
+        try {
+            if ((await pruneLstat(source))?.isFile() && (await pruneLstat(destination))?.isFile()) {
+                await createWindowsShortcut({ prefix: prefixRoot, existingOnly: true });
+            }
+        } catch (error) {
+            process.stderr.write(`bootstrap: warning: cannot refresh the Start Menu shortcut: ${error.message}\n`);
         }
     }
     return refreshed;
