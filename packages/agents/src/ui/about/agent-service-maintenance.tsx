@@ -113,7 +113,11 @@ function bundledWebPath(current: string): string {
 }
 
 function isUpToDateReason(reason: string): boolean {
-    return /^No\b.*\brelease newer than/i.test(reason) || /up to date/i.test(reason) || /no newer release/i.test(reason);
+    const normalized = reason.replace(/\s+/g, ' ').trim();
+    return /^No\b.*\brelease newer than/i.test(normalized)
+        || /up to date/i.test(normalized)
+        || /no newer release/i.test(normalized)
+        || /^the release feed lists no .+ versions\.?$/i.test(normalized);
 }
 
 function elapsedText(job: ComponentJob, now: number): string {

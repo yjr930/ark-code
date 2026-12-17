@@ -1546,7 +1546,8 @@ function validateCandidateManifest(candidate, expectation, options) {
  * Selects a feed release. Entries strictly newer than currentVersion are considered; stable
  * versions are required unless allowPrerelease is true. The compatibility callback receives the
  * release manifest and returns a rejection message or null.
- * An explicit version must exist in the feed and pass the same checks.
+ * An explicit version must exist in the feed and pass the same checks. An empty component
+ * list in the feed is treated as no newer candidate.
  */
 export async function selectReleaseCandidate(options) {
     const {
@@ -1563,9 +1564,6 @@ export async function selectReleaseCandidate(options) {
     }
     validateVersion(currentVersion);
     const versions = await listReleaseVersions(feed, component);
-    if (versions.length === 0) {
-        throw new Error(`The release feed lists no ${component} versions.`);
-    }
     const ordered = versions.slice().sort((left, right) => compareVersions(right.version, left.version));
     if (explicitVersion !== null && explicitVersion !== undefined) {
         validateVersion(explicitVersion);
