@@ -607,7 +607,13 @@ export class ComponentService {
 
   feedView(): { configured: boolean; source: "local" | "github" } {
     const feed = typeof process.env.ARKCODE_RELEASE_FEED === "string" ? process.env.ARKCODE_RELEASE_FEED.trim() : "";
-    return { configured: Boolean(feed), source: feed ? "local" : "github" };
+    const installedLocalFeed = Boolean(
+      this.installed &&
+      this.prefix &&
+      existsSync(join(this.prefix, "feed", "index.json")),
+    );
+    const configured = Boolean(feed) || installedLocalFeed;
+    return { configured, source: configured ? "local" : "github" };
   }
 
   /**

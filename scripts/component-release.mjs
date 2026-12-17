@@ -670,14 +670,17 @@ function archiveMembers(source) {
 
 // The service release carries the Web UI under dist/agents-web. A release directory built by
 // build-release.mjs already holds the directory; a source tree build copies app/lib/agents-web here.
+// The legacy agents-web manifest belongs to the split release model, so the merged service payload
+// keeps only the root agent-service RELEASE.json.
 function stageServiceWeb(appRoot, stage) {
-    if (existsSync(join(stage, 'dist', 'agents-web', 'index.html'))) {
-        return;
+    const target = join(stage, 'dist', 'agents-web');
+    if (!existsSync(join(target, 'index.html'))) {
+        const webSource = join(appRoot, 'lib', 'agents-web');
+        requireDirectory(webSource, 'Web build directory');
+        requireWebBuildFiles(webSource);
+        copyPayload(webSource, target);
     }
-    const webSource = join(appRoot, 'lib', 'agents-web');
-    requireDirectory(webSource, 'Web build directory');
-    requireWebBuildFiles(webSource);
-    copyPayload(webSource, join(stage, 'dist', 'agents-web'));
+    rmSync(join(target, 'RELEASE.json'), { force: true });
 }
 
 // The service reads its builtin skills from its own release root, so every service payload carries
@@ -887,7 +890,9 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         && statSync(skillsSource).isDirectory();
     // The IDE payload needs the bootstrap CLI inside bin/, so it always goes through the staged
     // copy path even when --from points at an explicit release directory.
-    const useDirect = direct && !needsStagedSkills && spec.component !== 'ide';
+    const legacyWebManifest = spec.component === 'agent-service'
+        && existsSync(join(sourceDirectory, 'dist', 'agents-web', 'RELEASE.json'));
+    const useDirect = direct && !needsStagedSkills && !legacyWebManifest && spec.component !== 'ide';
     const sourceRoot = realpathSync(sourceDirectory);
     const feedPath = existsSync(feed) ? realpathSync(feed) : resolve(feed);
     if (isInside(sourceRoot, feedPath)) {

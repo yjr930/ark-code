@@ -212,6 +212,7 @@ test('service release archives include dist/agents-web and keep only current fee
     writeFileSync(join(from, 'dist', 'agents-web', 'index.html'), '<html></html>');
     writeFileSync(join(from, 'dist', 'agents-web', 'arkcode.svg'), '<svg></svg>');
     writeFileSync(join(from, 'dist', 'agents-web', 'assets', 'app.js'), '');
+    writeFileSync(join(from, 'dist', 'agents-web', 'RELEASE.json'), JSON.stringify({ schemaVersion: 1, component: 'agent-web', version }));
     const feed = join(base, 'feed');
     save(join(feed, 'index.json'), { schemaVersion: 1, components: { 'agent-web': ['0.9.0'] } });
     const result = await releaseComponent({ appRoot, component: 'service', from, feed });
@@ -221,9 +222,43 @@ test('service release archives include dist/agents-web and keep only current fee
     assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'arkcode.svg')).isFile(), true);
     assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'assets')).isDirectory(), true);
     assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'RELEASE.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(JSON.parse(readFileSync(join(extracted, 'RELEASE.json'), 'utf8')).component, 'agent-service');
+    assert.equal(JSON.parse(readFileSync(join(from, 'dist', 'agents-web', 'RELEASE.json'), 'utf8')).component, 'agent-web');
     const index = readFeedIndex(result.index);
     assert.equal(index.components['agent-web'], undefined);
     assert.deepEqual(index.components['agent-service'], [version]);
+});
+
+test('service source builds stage the Web UI without the legacy agents-web manifest', async () => {
+    const base = fixture();
+    const appRoot = join(base, 'app');
+    const version = stable[0];
+    save(join(appRoot, 'package.json'), { version: '9.9.9' });
+    for (const name of ['agent-service', 'agents-web']) save(join(appRoot, 'packages', name, 'package.json'), { version });
+    const service = join(appRoot, 'packages', 'agent-service');
+    save(join(service, 'package.json'), { version });
+    save(join(service, 'node_modules', 'node-pty', 'package.json'), { name: 'node-pty', version: '1.0.0' });
+    save(join(service, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json'), { version: '1.0.0' });
+    const web = join(appRoot, 'lib', 'agents-web');
+    mkdir(join(web, 'assets'));
+    writeFileSync(join(web, 'index.html'), '<html></html>');
+    writeFileSync(join(web, 'arkcode.svg'), '<svg></svg>');
+    writeFileSync(join(web, 'assets', 'app.js'), '');
+    writeFileSync(join(web, 'RELEASE.json'), JSON.stringify({ schemaVersion: 1, component: 'agent-web', version }));
+    const feed = join(base, 'feed');
+    save(join(feed, 'index.json'), { schemaVersion: 1, components: {} });
+    const build = async name => {
+        assert.equal(name, 'build:agent-service');
+        mkdir(join(service, 'dist'));
+        writeFileSync(join(service, 'dist', 'index.js'), '');
+    };
+    const result = await releaseComponent({ appRoot, component: 'service', feed, build });
+    const extracted = join(base, 'extracted');
+    await extractArchive(result.archive, extracted);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'index.html')).isFile(), true);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'RELEASE.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(JSON.parse(readFileSync(join(extracted, 'RELEASE.json'), 'utf8')).component, 'agent-service');
+    assert.equal(JSON.parse(readFileSync(join(web, 'RELEASE.json'), 'utf8')).component, 'agent-web');
 });
 
 test('the IDE copy materializes launcher links and rejects unrelated external links', () => {

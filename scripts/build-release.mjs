@@ -20,7 +20,7 @@
  * that directory as its final stdout line.
  */
 import { execFile } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { arch, platform } from "node:os";
@@ -519,6 +519,9 @@ async function buildService(options) {
   await mkdir(staging, { recursive: true });
   await cp(join(serviceDir, "dist"), join(staging, "dist"), { recursive: true });
   await cp(join(root, "lib/agents-web"), join(staging, "dist/agents-web"), { recursive: true });
+  // The merged service payload carries only the root agent-service manifest; the legacy agents-web
+  // manifest belongs to the split release model and must not reach dist/agents-web.
+  rmSync(join(staging, "dist/agents-web/RELEASE.json"), { force: true });
   await cp(join(serviceDir, "package.json"), join(staging, "package.json"));
   await mkdir(join(staging, "scripts"), { recursive: true });
   await cp(join(serviceDir, "scripts/setup.mjs"), join(staging, "scripts/setup.mjs"));
