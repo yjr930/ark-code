@@ -1023,6 +1023,7 @@ function buildSteps(full) {
         return [npmBuildStep('build'), electronEntryStep];
     }
     return [
+        npmBuildStep('build:references'),
         npmBuildStep('build:palette'),
         npmBuildStep('build:app-bar'),
         npmBuildStep('build:ide-themes'),
