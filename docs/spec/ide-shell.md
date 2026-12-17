@@ -32,7 +32,19 @@ Electron 侧的模块分布如下。
 
 `WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
-`ark-about-dialog.ts` 中的 About 对话框包含内置的 Ark Code 分区，其他包通过 `ark-about-tab.ts` 的 `ArkAboutTabContribution` 贡献分区，对话框按 `order` 排序并惰性挂载分区的 React 内容。`packages/agents` 通过 `agent-service-about-tab.tsx` 贡献 `Agent Service` 分区。
+`ark-about-dialog.ts` 实现 About Ark Code 对话框，`ark-about-tab.ts` 定义 `ArkAboutTabContribution`，其他包通过该接口贡献标签页，对话框按 `order` 排序并惰性挂载标签页的 React 内容。`packages/agents` 通过 `agent-service-about-tab.tsx` 贡献 `Agent Service` 标签页，详细内容见 [About Ark Code 对话框](#about-ark-code-对话框)。
+
+## About Ark Code 对话框
+
+About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高度为 `84vh`，顶部提供 `Ark Code` 与 `Agent Service` 两个标签页。标签页内容位于 `packages/app-bar/src/browser/ark-about-dialog.ts` 与 `packages/agents/src/ui/about/agent-service-maintenance.tsx`，样式位于 `packages/app-bar/src/browser/style/app-bar.css`。
+
+两个标签页共用同一套卡片结构。顶部卡片显示版本、来源标识与一行来源说明，来源标识显示 `Installed release` 或 `Source build`，安装方式显示 `Runs from a packaged release installed on this computer.`，源码方式显示 `Runs from local source files. Source changes or removal cannot affect an installed release.`。Updates 卡片提供 Check for updates 按钮、默认勾选的 Include pre-releases 复选框、候选版本卡片与更新按钮，候选版本卡片显示版本、大小、来源、归档名称与兼容性说明，存在兼容问题时更新按钮不可用。回滚入口位于 Updates 卡片的次要操作区，点击后展开内联确认区，确认按钮显示目标版本。任务卡片显示任务标题、状态标签、目标版本、实时耗时与下载进度条，并列出 Check、Download、Verify、Install、Restart 五个步骤及各步骤的起止时间与状态。每个标签页都有默认折叠的 Installation details 区域；`Agent Service` 的详情显示版本、来源、Service API、当前与上一发行路径、随服务捆绑的 Web UI 路径、更新源配置、已连接的 IDE 客户端与最新任务日志。
+
+`Ark Code` 标签页的 Installation details 显示版本、来源、通道、安装前缀、发行路径或源码路径与上一发行路径。IDE 后端根据实际运行的发行目录是否位于 `<prefix>/releases/ide/` 下，并结合注册表中的 `ide` 条目与安装启动标记判断来源，源码快照报告 `installed: false` 与 `origin: "source"`，安装前缀为空，即使进程继承了安装版的环境变量也按源码方式显示。`Installed release` 下检查更新、更新与回滚入口可用，`Source build` 下界面显示源码提示并禁用这些入口，命令行与后端返回 `Ark Code updates require an installed release.`。
+
+`Ark Code` 标签页的任务进入 ready 状态后显示版本就绪卡片与 Restart to Update 按钮，点击后在卡片内展开重启确认区，确认后请求重启并关闭窗口。等待重启的任务可以取消，失败或回滚的任务显示失败步骤、错误文本、日志路径与 Try again 按钮。
+
+`Agent Service` 标签页显示单个 Agent Service 组件条目，Web UI 包含在 Agent Service 发行内容中。Updates 卡片检查预发布版本与更新请求会把 Include pre-releases 的取值传给服务接口，该复选框默认勾选，使 IDE 可以更新 agent-service 的预发布版本。任务进入 ready 状态后显示重启确认区，勾选确认项后 Restart now 开始 5 秒倒计时，倒计时结束后请求重启并轮询 `/api/health` 直到服务报告目标版本，界面显示 `Reload to use the updated Web UI.`。Agent Service 的重启与取消沿用服务的任务状态与错误提示，失败时显示失败步骤、错误文本、日志路径与 Try again 按钮。
 
 ## 状态栏资源指标
 

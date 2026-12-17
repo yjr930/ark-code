@@ -113,44 +113,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  build-web:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      TMPDIR: ${{ github.workspace }}/.tmp
-      TMP: ${{ github.workspace }}/.tmp
-      TEMP: ${{ github.workspace }}/.tmp
-      RUNNER_TEMP: ${{ github.workspace }}/.tmp/native-runner
-    steps:
-      - uses: actions/checkout@v4
-      - name: Prepare project-local temporary storage
-        run: |
-          node -e "require('node:fs').mkdirSync(process.env.RUNNER_TEMP, { recursive: true })"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: npm
-      - name: Install Linux native build prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libx11-dev libxkbfile-dev libsecret-1-dev libudev-dev
-      - run: npm ci
-      - run: npm run build:palette
-      - run: npm run build:agents-web
-      - name: Build and smoke the web archive
-        run: npm run release:build -- --component web
-      - name: Upload the web artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: arkcode-web
-          path: dist/release/*.tar.gz
-          if-no-files-found: error
-          retention-days: 30
-
   publish:
     if: startsWith(github.ref, 'refs/tags/service-')
     runs-on: ubuntu-24.04

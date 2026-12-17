@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { injectable } from '@theia/core/shared/inversify';
 import type {
     IdeCancelResult,
@@ -36,6 +36,7 @@ interface InstallInspection {
     registryPath: string;
     registry: Record<string, unknown> | null;
     installed: boolean;
+    runningRoot: string | null;
     message?: string;
 }
 
@@ -54,20 +55,35 @@ export class IdeUpdateBackendService implements IdeUpdateService {
             const inspection = await this.inspectInstall();
             const { prefix, registry } = inspection;
             const version = await this.readRunningVersion();
+            if (!inspection.installed) {
+                return {
+                    installed: false,
+                    origin: 'source',
+                    version,
+                    releasePath: inspection.runningRoot ?? null,
+                    installPrefix: null,
+                    channel: null,
+                    ide: this.emptyComponent(),
+                    agentService: this.emptyComponent(),
+                    pending: null,
+                    job: null,
+                    message: inspection.message ?? null
+                };
+            }
             const components = this.readComponents(registry);
             const ideEntry = components.ide;
             const pending = this.readPending(registry);
             const job = await this.readLatestIdeJob(prefix, pending);
-            const releasePath = this.envText('ARKCODE_IDE_RELEASE') ?? ideEntry.current ?? null;
+            const releasePath = this.envText('ARKCODE_IDE_RELEASE') ?? ideEntry.current ?? inspection.runningRoot ?? null;
             return {
-                installed: inspection.installed,
+                installed: true,
+                origin: 'installed',
                 version,
                 releasePath,
-                installPrefix: inspection.installed ? prefix : null,
-                channel: inspection.installed ? this.channelFor(version) : null,
+                installPrefix: prefix,
+                channel: this.channelFor(version),
                 ide: ideEntry,
                 agentService: components.agentService,
-                agentWeb: components.agentWeb,
                 pending,
                 job,
                 message: inspection.message ?? null
@@ -75,13 +91,13 @@ export class IdeUpdateBackendService implements IdeUpdateService {
         } catch (error) {
             return {
                 installed: false,
+                origin: 'source',
                 version: await this.readRunningVersion().catch(() => '0.0.0'),
-                releasePath: this.envText('ARKCODE_IDE_RELEASE') ?? null,
+                releasePath: this.resolveRunningRoot(),
                 installPrefix: null,
                 channel: null,
                 ide: this.emptyComponent(),
                 agentService: this.emptyComponent(),
-                agentWeb: this.emptyComponent(),
                 pending: null,
                 job: null,
                 message: this.describeError(error)
@@ -416,14 +432,15 @@ export class IdeUpdateBackendService implements IdeUpdateService {
     protected async inspectInstall(): Promise<InstallInspection> {
         const prefix = await this.resolvePrefix();
         const registryPath = join(prefix, 'components.json');
+        const runningRoot = this.resolveRunningRoot();
         if (!existsSync(registryPath)) {
-            return { prefix, registryPath, registry: null, installed: false };
+            return { prefix, registryPath, registry: null, installed: false, runningRoot };
         }
         let registry: unknown;
         try {
             registry = await this.readJsonFile(registryPath);
         } catch (error) {
-            return { prefix, registryPath, registry: null, installed: false, message: this.describeError(error) };
+            return { prefix, registryPath, registry: null, installed: false, runningRoot, message: this.describeError(error) };
         }
         if (!this.isRecord(registry)) {
             return {
@@ -431,14 +448,104 @@ export class IdeUpdateBackendService implements IdeUpdateService {
                 registryPath,
                 registry: null,
                 installed: false,
+                runningRoot,
                 message: `Invalid JSON in ${registryPath}.`
             };
         }
         const components = this.isRecord(registry.components) ? registry.components : undefined;
         const ide = components && this.isRecord(components.ide) ? components.ide : undefined;
-        const current = ide ? this.text(ide.current as string | undefined) : undefined;
-        const installed = process.env.ARKCODE_IDE_INSTALLED === '1' && Boolean(current);
-        return { prefix, registryPath, registry, installed };
+        const installed = this.isInstalledIdeRoot(prefix, ide, runningRoot);
+        return { prefix, registryPath, registry, installed, runningRoot };
+    }
+
+    /** True only when the running IDE backend executes from the installed IDE releases tree. */
+    protected isInstalledIdeRoot(prefix: string, ide: Record<string, unknown> | undefined, runningRoot: string | null): boolean {
+        if (process.env.ARKCODE_IDE_INSTALLED !== '1' || !ide || !runningRoot) {
+            return false;
+        }
+        const current = this.text(ide.current as string | undefined);
+        if (!current) {
+            return false;
+        }
+        const releasesRoot = join(prefix, 'releases', 'ide');
+        const runningResolved = this.realPathOrResolved(runningRoot);
+        if (!this.isPathInside(releasesRoot, runningResolved)) {
+            return false;
+        }
+        // The registry current path and version normally name this directory; the tree check also
+        // accepts a running previous release after a committed update.
+        const currentResolved = this.realPathOrResolved(current);
+        if (this.samePath(currentResolved, runningResolved)) {
+            return true;
+        }
+        const version = this.text(ide.version as string | undefined);
+        if (version) {
+            const versionPath = this.realPathOrResolved(join(releasesRoot, version));
+            if (this.samePath(versionPath, runningResolved)) {
+                return true;
+            }
+        }
+        return this.isPathInside(releasesRoot, runningResolved);
+    }
+
+    /** Resolves the running IDE application root from the backend entry point or the project path. */
+    protected resolveRunningRoot(): string | null {
+        const entry = process.argv[1];
+        if (entry) {
+            const resolvedEntry = resolve(entry);
+            const candidates = [resolvedEntry, this.realPathOrResolved(resolvedEntry)];
+            for (const candidate of candidates) {
+                const root = this.releaseRootFromBackendEntry(candidate);
+                if (root) {
+                    return root;
+                }
+            }
+        }
+        const projectPath = this.envText('THEIA_APP_PROJECT_PATH');
+        if (projectPath) {
+            return this.realPathOrResolved(projectPath);
+        }
+        try {
+            return this.realPathOrResolved(process.cwd());
+        } catch {
+            return null;
+        }
+    }
+
+    protected releaseRootFromBackendEntry(entry: string): string | null {
+        const normalized = entry.replace(/\\/g, '/');
+        const marker = '/lib/backend/main.js';
+        if (!normalized.endsWith(marker)) {
+            return null;
+        }
+        const root = normalized.slice(0, -marker.length);
+        if (!root) {
+            return null;
+        }
+        return this.realPathOrResolved(root);
+    }
+
+    protected realPathOrResolved(value: string): string {
+        const resolved = resolve(value);
+        try {
+            return realpathSync(resolved);
+        } catch {
+            return resolved;
+        }
+    }
+
+    protected pathKey(value: string): string {
+        const resolved = this.realPathOrResolved(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    }
+
+    protected samePath(left: string, right: string): boolean {
+        return this.pathKey(left) === this.pathKey(right);
+    }
+
+    protected isPathInside(parent: string, candidate: string): boolean {
+        const nested = relative(this.pathKey(parent), this.pathKey(candidate));
+        return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
     }
 
     protected async resolvePrefix(): Promise<string> {
@@ -490,8 +597,18 @@ export class IdeUpdateBackendService implements IdeUpdateService {
         }
     }
 
-    /** Runs version: ARKCODE_IDE_VERSION, else THEIA_APP_PROJECT_PATH package.json, else 0.0.0. */
+    /** Runs version: running root package.json, else ARKCODE_IDE_VERSION, else THEIA_APP_PROJECT_PATH package.json, else 0.0.0. */
     protected async readRunningVersion(): Promise<string> {
+        const runningRoot = this.resolveRunningRoot();
+        if (runningRoot) {
+            const parsed = await this.readJsonFile(join(runningRoot, 'package.json')).catch(() => undefined);
+            if (this.isRecord(parsed)) {
+                const version = this.text(parsed.version as string | undefined);
+                if (version) {
+                    return version;
+                }
+            }
+        }
         const configured = this.envText('ARKCODE_IDE_VERSION');
         if (configured) {
             return configured;
@@ -512,25 +629,21 @@ export class IdeUpdateBackendService implements IdeUpdateService {
     protected readComponents(registry: Record<string, unknown> | null): {
         ide: IdeComponentSummary;
         agentService: IdeComponentSummary;
-        agentWeb: IdeComponentSummary;
     } {
         const raw = registry && this.isRecord(registry.components) ? registry.components : undefined;
         if (!raw) {
             return {
                 ide: this.emptyComponent(),
-                agentService: this.emptyComponent(),
-                agentWeb: this.emptyComponent()
+                agentService: this.emptyComponent()
             };
         }
         const ide = this.isRecord(raw.ide) ? raw.ide : {};
         const agentService = this.isRecord(raw['agent-service']) ? raw['agent-service'] : {};
-        const agentWeb = this.isRecord(raw['agent-web']) ? raw['agent-web'] : {};
         // The registry validates `components.ide.serviceApi` as null, so read it only for the service.
         const serviceApi = typeof agentService.serviceApi === 'number' ? agentService.serviceApi : null;
         return {
             ide: this.componentSummary(ide, null),
-            agentService: this.componentSummary(agentService, serviceApi),
-            agentWeb: this.componentSummary(agentWeb, null)
+            agentService: this.componentSummary(agentService, serviceApi)
         };
     }
 

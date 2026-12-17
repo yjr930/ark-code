@@ -625,6 +625,8 @@ export interface ProviderPluginsReloadResult extends ProviderInstanceResult {
   plugins: ProviderPluginsResponse;
 }
 
+export type ComponentOrigin = "installed" | "source";
+
 export interface ComponentServiceState {
   version: string;
   serviceApi: number;
@@ -632,14 +634,7 @@ export interface ComponentServiceState {
   previous: string | null;
   channel: string;
   installedRelease: boolean;
-}
-
-export interface ComponentWebState {
-  version: string | null;
-  current: string | null;
-  previous: string | null;
-  requiresServiceApi: number[];
-  compatible: boolean;
+  origin: ComponentOrigin;
 }
 
 export interface ComponentClient {
@@ -692,7 +687,7 @@ export interface ComponentJobStart {
   action: ComponentAction;
 }
 
-export type ComponentName = "agent-service" | "agent-web";
+export type ComponentName = "agent-service";
 
 export type ComponentAction = "update" | "rollback";
 
@@ -715,6 +710,7 @@ export interface ComponentCandidateResponse {
   checkedAt: string;
   candidate: ComponentCandidateRelease | null;
   reason?: string;
+  allowPrerelease?: boolean;
 }
 
 /** Answer of the restart route; the service ends once the helper owns the takeover. */
@@ -745,8 +741,8 @@ export interface ComponentsFeed {
 
 export interface ComponentsResponse {
   installed: boolean;
+  origin: ComponentOrigin;
   service: ComponentServiceState;
-  web: ComponentWebState;
   clients: ComponentClient[];
   pending: Record<string, unknown> | null;
   jobs: ComponentJob[];

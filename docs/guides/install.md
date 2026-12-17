@@ -4,11 +4,11 @@
 
 ## 适用范围
 
-本指南适用于 `agent-service`、随服务一起发布的 Web UI（`agent-web`）与桌面 IDE。服务与 IDE 安装到同一个安装目录，共享组件注册表与本地更新源。
+本指南适用于 `agent-service`（内含随服务发布的 Web UI）与桌面 IDE。服务与 IDE 安装到同一个安装目录，共享组件注册表与本地更新源。
 
 发行归档通过安装脚本提供以下命令：
 
-- `arkcode`：管理 `agent-service` 与 Web UI，并提供组件发布与注入命令。
+- `arkcode`：管理 `agent-service`（含随服务发布的 Web UI），并提供组件发布与注入命令。
 - `arkcode-ide`：启动已安装的 IDE 发行版本，并把组件管理命令转发给 `arkcode`。
 
 ## 前置条件
@@ -50,7 +50,7 @@ https://github.com/yjr930/ark-code/releases
 - `arkcode-service-<version>-darwin-arm64.tar.gz`
 - `arkcode-service-<version>-win32-x64.zip`
 
-服务归档已经包含 Web UI，首次安装使用服务归档即可。Web 归档 `arkcode-web-<version>.tar.gz` 用于组件更新源。
+服务归档已经包含 Web UI，Web UI 位于服务载荷的 `dist/agents-web/`，首次安装与组件更新都使用服务归档。发布流程不提供独立的 Web 归档。
 
 IDE 归档的名称如下，用于单独安装 IDE 或者放入更新源：
 
@@ -60,7 +60,7 @@ IDE 归档的名称如下，用于单独安装 IDE 或者放入更新源：
 - `arkcode-ide-<version>-darwin-arm64.tar.gz`
 - `arkcode-ide-<version>-win32-x64.zip`
 
-服务归档的根目录带有 `ide/` 目录时，该归档是组合归档，安装时同时安装服务、Web UI 与 IDE。安装器支持这种组合归档，当前发布脚本分别构建服务归档与 IDE 归档。
+服务归档的根目录带有 `ide/` 目录时，该归档是组合归档，安装时同时安装服务（含 Web UI）与 IDE。安装器支持这种组合归档，当前发布脚本分别构建服务归档与 IDE 归档。
 单独下载 IDE 归档时，解压后运行其中的安装脚本，安装器只安装 IDE 组件与启动入口。
 
 同一个 Release 提供 `SHA256SUMS` 校验文件。下载 `SHA256SUMS` 后，计算所下载归档的 SHA-256，并与 `SHA256SUMS` 中对应文件名前的摘要比对。
@@ -139,7 +139,7 @@ Windows 在 `install.ps1` 或 `install.cmd` 后使用相同的选项：
 install.cmd --prefix "%LOCALAPPDATA%\ArkCode"
 ```
 
-安装器把服务写入 `<prefix>/releases/agent-service/<version>/`，把 Web UI 写入 `<prefix>/releases/agents-web/<version>/`，把 IDE 写入 `<prefix>/releases/ide/<version>/`，并合并 `<prefix>/components.json` 中已有的组件条目。
+安装器把服务与随服务发布的 Web UI 写入 `<prefix>/releases/agent-service/<version>/`，Web UI 位于该目录下的 `dist/agents-web/`，把 IDE 写入 `<prefix>/releases/ide/<version>/`，并合并 `<prefix>/components.json` 中已有的组件条目。
 重复运行同一个归档的安装器会复用已经暂存的相同发行目录，只刷新注册表与启动入口。
 
 ### 命令目录与 PATH
@@ -312,15 +312,17 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
     <component>/<version>/
   releases/
     agent-service/<version>/
-    agents-web/<version>/
+      dist/agents-web/
     ide/<version>/
   run/
   logs/
 ```
 
-`run/` 与 `logs/` 在服务或 IDE 启动后出现。各平台的启动入口见[命令目录与 PATH](#命令目录与-path)。Web 组件的目录名为 `agents-web`，组件名为 `agent-web`。
+`run/` 与 `logs/` 在服务或 IDE 启动后出现。各平台的启动入口见[命令目录与 PATH](#命令目录与-path)。
 
-`components.json` 记录三个组件的管理数据（当前版本、上一版本、服务接口版本与待处理事务）。`feed/` 是安装目录下的本地更新源，`feed/index.json` 按组件列出可用版本。
+`components.json` 记录两个组件的管理数据（当前版本、上一版本、服务接口版本与待处理事务），组件为 `agent-service` 与 `ide`。`feed/` 是安装目录下的本地更新源，`feed/index.json` 按组件列出可用版本。
+
+旧版分体发行的安装目录可能包含 `releases/agents-web/<version>/`、`feed/agent-web/` 以及 `components.json` 中的 `agent-web` 条目或 `pending.webPayload` 字段。这些旧条目仍然可以读取，并在下一次写入 `components.json` 或 `feed/index.json` 时移除，旧版 `releases/agents-web` 与 `feed/agent-web` 目录保持原样，供回滚到旧版本使用。
 
 `<ARKCODE_HOME>/install.json` 记录 `servicePrefix` 与 `ideRoot`。服务运行数据（配置、证书、进程状态与日志）位于 `<ARKCODE_HOME>`，默认值为 `~/.arkcode`。
 
@@ -339,12 +341,12 @@ arkcode rollback ide
 这些命令属于安装方式的管理命令。
 首次安装不执行这些命令。
 命令从更新源读取组件归档，校验清单与 SHA-256 后安装目标版本。
-`update ide` 与 `rollback ide` 的参数不完全相同。`--allow-prerelease` 只用于 `update ide`，`--check` 与 `--json` 只用于 `update ide`，`rollback ide` 不接受这些选项，`update ide --cancel` 也不受支持。
+`update` 与 `rollback` 接受 `service` 与 `ide` 两个组件。`update service` 与 `update ide` 都接受 `--allow-prerelease`、`--check` 与 `--json`，其中 `--json` 需要与 `--check` 一起使用。`rollback` 不接受 `--allow-prerelease`、`--check`、`--json` 与 `--cancel`，`update ide --cancel` 也不受支持。
 更新源的选择顺序如下：优先使用 `ARKCODE_RELEASE_FEED` 指定的本地目录或 HTTP 地址；未设置 `ARKCODE_RELEASE_FEED` 时使用 `<prefix>/feed/index.json` 存在时的本地更新源 `<prefix>/feed`；两者都不存在时使用 GitHub Releases，仓库由 `ARKCODE_RELEASE_REPOSITORY` 指定，默认仓库为 `yjr930/ark-code`。
 使用前先确认目标版本已经出现在更新源中。
 
-agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切换跟随服务一起完成。
-`update` 与 `rollback` 命令接受 `service` 与 `ide` 两个组件，更新源内同版本的服务归档与 Web 归档在同一个事务里安装。
+Web UI 位于服务归档的 `dist/agents-web/`，Web UI 的安装、更新、回滚与切换跟随 `agent-service` 一起完成。更新源中的独立 `agent-web` 条目在读取时忽略，并在下一次写入索引时移除。
+回滚到旧版分体发行时，如果目标服务发行目录没有 `dist/agents-web/`，运行时使用 `<prefix>/releases/agents-web/<同一版本>/` 作为 Web UI 目录。
 
 服务更新分两个步骤。
 `arkcode update service [--to <version>] [--wait]` 下载并安装目标版本，同时在 `<prefix>/components.json` 写入等待重启的事务；不加 `--no-restart` 时，这条命令安装完成后接着执行第二步的切换。
@@ -352,6 +354,7 @@ agent web 的产物随服务归档一起发布，Web UI 的安装、回滚与切
 `arkcode restart` 完成第二步：它停止旧进程，启动目标版本，检查健康状态，提交注册表；新版本启动失败或者健康检查不通过时，它恢复上一版本。
 `arkcode update service --cancel [--job <id>]` 丢弃等待重启的暂存更新，注册表清空等待中的事务，服务继续提供当前版本。
 `arkcode update service --check --json` 打印更新源里的候选版本与兼容性判断，命令执行前后注册表保持相同的值。
+Agent Service 的候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。About 对话框与 Web UI 的 Include pre-releases 复选框默认勾选，并把取值传给服务接口。
 `arkcode status --json` 打印当前版本、安装方式与等待中的更新。
 `arkcode update` 与 `arkcode rollback` 默认在后台启动更新进程；需要等待完成时加 `--wait`，命令会打印更新任务的日志路径。
 
@@ -376,10 +379,10 @@ IDE 的等待事务通过 `arkcode __switch --job <jobId>` 或 About 对话框�
 0.5.0 安装的更新器使用旧的 `agent-` tag 前缀。升级到使用 `service-` 前缀的版本时，重新运行新归档中的安装脚本覆盖安装。开发者可以在 `app/` 中执行 `node bin/arkcode.mjs source build` 来构建源码，已有的安装记录保持原样。
 
 本地更新源使用 `<更新源>/<component>/<version>/` 目录与 `<更新源>/index.json` 索引。
-安装目录下的本地更新源是 `<prefix>/feed`，`<component>` 取值为 `agent-service`、`agent-web` 或 `ide`，每个版本目录放置归档与 `SHA256SUMS` 文件。
-`arkcode release <service|web|ide> [--from <releaseDir>] [--feed <dir>] [--no-inject] [--notes <text>] [--no-publish]` 在源码检出中生成一个组件的归档与 `SHA256SUMS`，并合并本地更新源。`--no-publish` 被接受且不执行发布。
+安装目录下的本地更新源是 `<prefix>/feed`，`<component>` 取值为 `agent-service` 或 `ide`，每个版本目录放置归档与 `SHA256SUMS` 文件。旧版 `feed/agent-web/<version>/` 目录保持原样，`feed/index.json` 中的 `agent-web` 数组在下一次写入时移除。
+`arkcode release <service|ide> [--from <releaseDir>] [--feed <dir>] [--no-inject] [--notes <text>] [--no-publish]` 在源码检出中生成一个组件的归档与 `SHA256SUMS`，并合并本地更新源。`--no-publish` 被接受且不执行发布。`release web`、`update web`、`rollback web` 与 `inject web` 会提示 Web UI 随 `agent-service` 发布，并给出对应的 `service` 命令。
 `arkcode release` 在 `<prefix>/components.json` 列出该组件时，自动把产物注入 `<prefix>/feed/<component>/<version>/` 并合并 `<prefix>/feed/index.json`，`--no-inject` 跳过注入。
-`arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]` 把更新源里的一个组件版本目录复制到 `<prefix>/feed/<component>/<version>/`，并合并 `<prefix>/feed/index.json`。
+`arkcode inject <service|ide> --from <feed-dir> [--version <version>] [--prefix <path>]` 把更新源里的一个组件版本目录复制到 `<prefix>/feed/<component>/<version>/`，并合并 `<prefix>/feed/index.json`。
 
 在源码工作区的 `app/` 中执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component service` 时，启动器将服务归档和合并后的 `index.json` 写入工作区的 `release/prerelease/service/feed`。
 执行 `node scripts/arkcode-dev/arkcode.mjs prerelease --component ide` 时，非旧版布局的启动器在创建快照后把 IDE 归档和 `index.json` 写入 `release/prerelease/ide/feed/ide/<version>/`，旧版布局只创建快照。
@@ -390,11 +393,11 @@ IDE 的等待事务通过 `arkcode __switch --job <jobId>` 或 About 对话框�
 
 安装目录会保存发行目录、本地更新源、更新任务记录、更新日志与临时文件。更新与回滚不会自动删除这些内容，安装目录会随着更新持续增长。`arkcode prune` 按固定规则清理安装目录，`arkcode update`、`arkcode rollback` 与 `arkcode __switch` 在任务成功结束后也会自动执行同一套清理。
 
-清理保护由 `<prefix>/components.json` 引用的全部路径，包括每个组件的 `current` 与 `previous` 路径，以及 `pending` 事务的 `targetPath`、`rollbackPath`、`previousPath` 与 `pending.webPayload` 的 `targetPath` 和 `rollbackPath`。当前版本、上一版本与等待提交的目标版本目录不会被删除，回滚与切换所需的发行目录因此始终保留。
+清理保护由 `<prefix>/components.json` 引用的全部路径，包括 `agent-service` 与 `ide` 两个组件的 `current` 与 `previous` 路径，以及 `pending` 事务的 `targetPath`、`rollbackPath` 与 `previousPath`。当前版本、上一版本与等待提交的目标版本目录不会被删除，回滚与切换所需的发行目录因此始终保留。旧版 `pending.webPayload` 在读取时忽略，并在下一次注册表写入时移除。
 
-`releases/agent-service`、`releases/agents-web` 与 `releases/ide` 下只删除名称符合 SemVer 且未被保护的版本目录。名称不符合 SemVer 的目录与普通文件保持原样，符号链接条目会被跳过。清理不会删除 `<prefix>/releases/<componentDir>`、`<prefix>/feed/<component>`、`<prefix>/run/jobs`、`<prefix>/logs` 与 `<prefix>/.tmp` 之外的任何路径。
+`releases/agent-service` 与 `releases/ide` 下只删除名称符合 SemVer 且未被保护的版本目录。名称不符合 SemVer 的目录与普通文件保持原样，符号链接条目会被跳过。旧版 `releases/agents-web` 与 `feed/agent-web` 目录保持原样，供回滚到旧版本使用。清理不会删除 `<prefix>/releases/<componentDir>`、`<prefix>/feed/<component>`、`<prefix>/run/jobs`、`<prefix>/logs` 与 `<prefix>/.tmp` 之外的任何路径。
 
-`feed/index.json` 按组件清理版本数组与 `<prefix>/feed/<component>/<version>` 目录。每个组件保留一个严格高于当前版本的最高版本作为更新候选，并保留该组件在 `pending` 事务中的目标版本。当前版本尚未记录时保留最新的一个版本。其余版本条目从索引移除，对应版本目录也会删除，包括与当前版本相等的归档。索引中的其他顶层字段与其他组件数组保持原样，写入使用临时文件与原子重命名，所有组件数组为空时仍然保留 `index.json`。
+`feed/index.json` 按组件清理版本数组与 `<prefix>/feed/<component>/<version>` 目录。每个组件保留一个严格高于当前版本的最高版本作为更新候选，并保留该组件在 `pending` 事务中的目标版本。当前版本尚未记录时保留最新的一个版本。其余版本条目从索引移除，对应版本目录也会删除，包括与当前版本相等的归档。索引中的其他顶层字段保持原样，旧版 `agent-web` 数组在下一次写入时移除，清理程序不删除 `<prefix>/feed/agent-web` 目录。写入使用临时文件与原子重命名，所有组件数组为空时仍然保留 `index.json`。
 
 `run/jobs` 按文件修改时间保留最新的 20 个任务记录。`logs/update-<jobId>.log` 在对应任务记录不存在时删除。`logs/ide-launch.log` 大于 5 MB 时重命名为 `logs/ide-launch.log.1` 并替换已有的 `.1` 文件，当前文件在重命名后不存在。服务自身的日志不会被清理。`<prefix>/.tmp` 中超过 24 小时的条目与空目录会被删除，等待中的任务目录与包含锁文件的目录会被跳过。
 
@@ -429,12 +432,21 @@ arkcode-ide help
 `arkcode-ide` 的其他子命令转发给 `<prefix>/bin/arkcode.mjs`，包括 `update`、`rollback`、`inject`、`release`、`components` 与 `status`。
 
 在 Ark Code 的 Ark 菜单中打开 About Ark Code 对话框更新 IDE。
-对话框显示运行中的 IDE 版本、发行目录或 Source checkout、安装前缀、候选版本检查（Include pre-releases 默认勾选）、更新进度与五个步骤，以及 Update、Cancel update、Restart to Update 与 Roll back 操作。Restart to Update 与 Roll back 有确认区，Cancel update 直接执行。
-五个步骤依次是 Check for updates、Download、Verify、Install 与 Restart。
-失败或回滚的任务显示错误文本与日志路径。
-源码检出运行时，对话框在 Release 行显示 `Source checkout`，检查更新与操作按钮不可用，命令行与后端返回 `Ark Code updates require an installed release.`。
-对话框的 Agent Service 分区显示 agent-service 与 agent-web 的版本和发行路径，同时显示更新源配置与已连接的 IDE 客户端，服务与 Web 的更新与回滚入口也位于该分区。
-该分区的 Restart now 先显示确认区与 5 秒倒计时，倒计时结束后请求服务重启，并轮询 `/api/health` 直到服务报告目标版本。Web UI 仍通过 Settings > Maintenance 页面管理服务更新。
+对话框包含 `Ark Code` 与 `Agent Service` 两个标签页，内容宽度最大约 920 px，最大高度约 84vh。
+两个标签页共用顶部卡片，卡片显示版本、来源标识与来源说明，来源标识显示 `Installed release` 或 `Source build`。
+Updates 卡片提供 Check for updates 按钮、默认勾选的 Include pre-releases 复选框、候选版本卡片与更新按钮，候选版本卡片显示版本、大小、来源、归档名称与兼容性说明，更新按钮在 Ark Code 标签页显示 `Update to <version>`，在 Agent Service 标签页显示 `Update`。
+回滚入口位于 Updates 卡片的次要操作区，点击后展开内联确认区，确认按钮显示目标版本。
+任务卡片显示实时耗时、下载进度条与 Check、Download、Verify、Install、Restart 五个步骤，步骤显示各自的起止时间与状态。
+`Ark Code` 标签页的 Restart to Update 与 Roll back 都有内联确认区，Cancel update 直接执行。
+Restart to Update 的确认区确认后请求重启并关闭窗口。
+失败或回滚的任务显示失败步骤、错误文本、日志路径与 Try again 按钮。
+Installation details 默认折叠，展开后显示版本、来源、通道、安装前缀、发行路径或源码路径与上一发行路径。
+`Source build` 下界面显示 `Updates require an installed release. This copy runs from local source files.`，检查更新、更新与回滚按钮不可用，命令行与后端返回 `Ark Code updates require an installed release.`。
+`Agent Service` 标签页显示单个服务组件、服务版本、来源、Service API、当前与上一发行路径、随服务捆绑的 Web UI 路径、更新源、已连接 IDE 客户端与最新任务日志。
+该标签页的 Include pre-releases 复选框默认勾选，检查更新与更新请求会把取值传给服务接口，使 IDE 可以更新 agent-service 的预发布版本。
+该标签页的 Restart now 在勾选确认项后开始 5 秒倒计时，倒计时结束后请求服务重启，并轮询 `/api/health` 直到服务报告目标版本，界面提示重新加载以使用更新后的 Web UI。
+Agent Service 的 Cancel update 直接执行，失败任务显示失败步骤、错误文本、日志路径与 Try again 按钮。
+Web UI 仍通过 Settings > Maintenance 页面管理服务更新，该页面显示 Web UI 随 Agent Service 一同发布。
 
 macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，Windows 上是指向 `<prefix>\bin\arkcode-ide.cmd launch` 的开始菜单快捷方式。
 源码检出的 IDE 使用仓库内的开发启动器 `app/scripts/arkcode-dev/arkcode.mjs` 启动，常用命令有 `build --label <label>`、`start <label>`、`preview` 与 `stop <name|pid>`。
@@ -486,7 +498,7 @@ Linux 归档在 Ubuntu 24.04 环境中构建，并在该环境验证。归档中
 
 ### 并行运行源码版与安装版
 
-在源码工作区的 `app/` 中执行以下命令。`source` 命令使用本地的服务和 Web 构建产物，即使当前终端继承了安装版的环境变量，也会使用源码版的目录。
+在源码工作区的 `app/` 中执行以下命令。`source` 命令使用本地的服务和 Web 构建产物、独立的默认配置目录与源码模式标记。配置与环境变量可以在源码版与安装版之间共享，来源标识以实际运行的发行路径为准，即使终端继承了安装版的环境变量，源码版仍报告 `installed: false` 与 `origin: "source"`，About 对话框显示 `Source build`。安装版发行目录包含独立文件，源码目录的删除、移动或故障不会影响安装版。
 
 ```sh
 node bin/arkcode.mjs source build

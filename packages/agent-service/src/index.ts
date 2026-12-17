@@ -48,6 +48,7 @@ await componentService.initializeWebRoot({
   envDir: process.env.ARKCODE_WEB_DIR,
   bundledDir: bundledWebDist,
   sourceDir: sourceWebDist,
+  packageVersion,
 });
 
 const previousAgentDir = process.env.ARKCODE_MIGRATE_AGENT_DIR || process.env.PI_CODING_AGENT_DIR;
@@ -334,7 +335,7 @@ async function startComponentJob(action: ComponentAction, body: { version?: unkn
     throw Object.assign(new Error("version must be a SemVer version"), { statusCode: 400 });
   }
   const targetVersion = typeof requested === "string" && requested.length > 0 ? requested : undefined;
-  const allowPrerelease = action === "update" && body.allowPrerelease === true;
+  const allowPrerelease = action === "update" && body.allowPrerelease !== false;
   const job = await componentService.createJob({ component: "agent-service", action, targetVersion, allowPrerelease });
   const logPath = job.logPath;
   if (!logPath) throw Object.assign(new Error("The component job has no log path"), { statusCode: 500 });
@@ -409,9 +410,10 @@ app.post<{ Body: { version?: unknown } }>("/api/components/agent-service/rollbac
  * Reports the release feed candidate of the agent service. A feed failure answers 502 with the CLI
  * error in `reason`, and the previous cached answer stays in place for later reads.
  */
-app.get<{ Querystring: { refresh?: string } }>("/api/components/agent-service/candidate", async (request, reply) => {
+app.get<{ Querystring: { refresh?: string; allowPrerelease?: string } }>("/api/components/agent-service/candidate", async (request, reply) => {
   try {
-    return await componentService.candidateView(packageVersion, { refresh: request.query.refresh === "true" });
+    const allowPrerelease = request.query.allowPrerelease === undefined ? true : request.query.allowPrerelease !== "false";
+    return await componentService.candidateView(packageVersion, { refresh: request.query.refresh === "true", allowPrerelease });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return reply.code(502).send({ error: "The release feed could not be read", reason });

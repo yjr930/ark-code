@@ -443,18 +443,20 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   min-width: 0;
   max-width: min(920px, 92vw) !important;
   max-height: 84vh;
-  border-radius: 8px;
+  border-radius: 10px;
+  overflow: hidden;
 }
 
 .lm-Widget.dialogOverlay .dialogBlock:has(> .arkcode-about-dialog) .dialogTitle {
-  min-height: 40px;
-  padding-left: 20px;
+  min-height: 42px;
+  padding: 10px 20px;
   font-size: var(--theia-ui-font-size2);
   font-weight: 600;
 }
 
 .lm-Widget.dialogOverlay .dialogBlock:has(> .arkcode-about-dialog) .dialogControl {
-  padding: 12px 20px;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--theia-widget-border, color-mix(in srgb, var(--theia-foreground) 12%, transparent));
 }
 
 .lm-Widget.dialogOverlay .dialogContent.arkcode-about-dialog {
@@ -464,8 +466,34 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   padding: 0;
   overflow: hidden;
   color: var(--theia-foreground);
-  background: var(--theia-editorWidget-background);
+  background: var(--theia-editorWidget-background, var(--theia-editor-background));
   font-size: var(--theia-ui-font-size1);
+}
+
+.arkcode-about-dialog {
+  --arkcode-about-surface: var(--theia-editorWidget-background, var(--theia-editor-background, #1e1e1e));
+  --arkcode-about-surface-raised: color-mix(in srgb, var(--arkcode-about-surface) 94%, var(--theia-foreground) 6%);
+  --arkcode-about-surface-sunken: var(--theia-input-background, color-mix(in srgb, var(--arkcode-about-surface) 90%, var(--theia-foreground) 10%));
+  --arkcode-about-border: var(--theia-widget-border, color-mix(in srgb, var(--theia-foreground) 15%, transparent));
+  --arkcode-about-border-soft: color-mix(in srgb, var(--theia-foreground) 9%, transparent);
+  --arkcode-about-text: var(--theia-foreground, #d4d4d4);
+  --arkcode-about-text-muted: var(--theia-descriptionForeground, color-mix(in srgb, var(--theia-foreground) 68%, transparent));
+  --arkcode-about-accent: var(--theia-focusBorder, var(--theia-button-background, var(--theia-textLink-foreground, #4f8ff7)));
+  --arkcode-about-link: var(--theia-textLink-foreground, var(--arkcode-about-accent));
+  --arkcode-about-success: var(--theia-testing-iconPassed, var(--theia-terminal-ansiGreen, #2f8a5c));
+  --arkcode-about-warning: var(--theia-editorWarning-foreground, var(--theia-charts-yellow, #b26a00));
+  --arkcode-about-danger: var(--theia-errorForeground, #c94b5c);
+  --arkcode-about-primary-bg: var(--theia-button-background, var(--arkcode-about-accent));
+  --arkcode-about-primary-fg: var(--theia-button-foreground, #ffffff);
+  --arkcode-about-secondary-bg: var(--theia-button-secondaryBackground, transparent);
+  --arkcode-about-secondary-fg: var(--theia-button-secondaryForeground, var(--arkcode-about-text));
+  --arkcode-about-code-bg: color-mix(in srgb, var(--arkcode-about-text) 7%, transparent);
+  --arkcode-about-radius: 10px;
+}
+
+.arkcode-about-dialog,
+.arkcode-about-dialog * {
+  box-sizing: border-box;
 }
 
 .arkcode-about-dialog .arkcode-about-shell {
@@ -480,10 +508,10 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   display: flex;
   flex: none;
   align-items: stretch;
-  gap: 2px;
+  gap: 4px;
   padding: 0 20px;
-  border-bottom: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
-  background: color-mix(in srgb, var(--theia-editorWidget-background) 90%, var(--theia-foreground) 10%);
+  border-bottom: 1px solid var(--arkcode-about-border-soft);
+  background: color-mix(in srgb, var(--arkcode-about-surface) 94%, var(--theia-foreground) 6%);
   overflow-x: auto;
   overflow-y: hidden;
 }
@@ -492,12 +520,12 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   position: relative;
   flex: none;
   margin: 0 0 -1px;
-  padding: 10px 14px 9px;
+  padding: 11px 14px 9px;
   border: none;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  color: var(--theia-descriptionForeground);
+  color: var(--arkcode-about-text-muted);
   font: inherit;
   font-weight: 500;
   white-space: nowrap;
@@ -506,19 +534,25 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
 }
 
 .arkcode-about-dialog .arkcode-about-tab:hover {
-  color: var(--theia-foreground);
-  background: color-mix(in srgb, var(--theia-foreground) 6%, transparent);
+  color: var(--arkcode-about-text);
+  background: color-mix(in srgb, var(--theia-foreground) 5%, transparent);
 }
 
 .arkcode-about-dialog .arkcode-about-tab.active {
-  color: var(--theia-foreground);
-  border-bottom-color: var(--theia-focusBorder, var(--theia-button-background, var(--theia-foreground)));
+  color: var(--arkcode-about-text);
+  border-bottom-color: var(--arkcode-about-accent);
   font-weight: 600;
 }
 
+.arkcode-about-dialog .arkcode-about-tab:focus {
+  outline: none;
+}
+
 .arkcode-about-dialog .arkcode-about-tab:focus-visible {
-  outline: 1px solid var(--theia-focusBorder, var(--theia-widget-border));
-  outline-offset: -2px;
+  outline: 1px solid color-mix(in srgb, var(--arkcode-about-accent) 55%, transparent);
+  outline-offset: -3px;
+  border-radius: 4px 4px 0 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--arkcode-about-accent) 16%, transparent);
 }
 
 .arkcode-about-dialog .arkcode-about-panels {
@@ -539,21 +573,22 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
   min-width: 0;
-  max-height: 68vh;
-  padding: 20px 24px;
+  max-height: calc(84vh - 148px);
+  padding: 18px 22px 20px;
   overflow-x: hidden;
   overflow-y: auto;
   overflow-wrap: anywhere;
+  background: var(--arkcode-about-surface);
 }
 
 .arkcode-about-dialog .arkcode-about-contributed-tab {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -564,275 +599,1041 @@ body.mac:not(.arkcode-mac-full-screen) #arkcode-title-row .lm-MenuBar {
   max-width: 100%;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.arkcode-about-dialog .arkcode-about-section {
+.arkcode-about-agent-service {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--theia-editorWidget-background) 94%, var(--theia-foreground) 6%);
-}
-
-.arkcode-about-dialog .arkcode-about-heading {
-  margin: 0;
-  font-size: var(--theia-ui-font-size1);
-  font-weight: 600;
-  text-transform: none;
-  color: var(--theia-foreground);
-}
-
-.arkcode-about-dialog .arkcode-about-section .arkcode-about-heading:not(:first-child) {
-  margin-top: 4px;
-}
-
-.arkcode-about-dialog .arkcode-about-dialog-name {
-  font-size: var(--theia-ui-font-size2);
-  font-weight: 600;
-}
-
-.arkcode-about-dialog .arkcode-about-dialog-version {
-  color: var(--theia-descriptionForeground);
-}
-
-.arkcode-about-dialog .arkcode-about-row {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-}
-
-.arkcode-about-dialog .arkcode-about-label {
-  flex: none;
-  min-width: 108px;
-  color: var(--theia-descriptionForeground);
-}
-
-.arkcode-about-dialog .arkcode-about-value {
+  gap: 14px;
+  width: 100%;
   min-width: 0;
+  color: var(--arkcode-about-text);
+  font-family: var(--theia-font-family, var(--theia-ui-font-family));
+  font-size: var(--theia-ui-font-size1);
+  line-height: 1.45;
+}
+
+.arkcode-about-agent-service button,
+.arkcode-about-agent-service input {
+  font: inherit;
+}
+
+/* Cards and shared building blocks. */
+.arkcode-about-dialog .arkcode-about-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--arkcode-about-border);
+  border-radius: var(--arkcode-about-radius);
+  background: var(--arkcode-about-surface-raised);
+  color: var(--arkcode-about-text);
   overflow-wrap: anywhere;
-  font-family: var(--theia-code-font-family, monospace);
-  font-size: var(--theia-code-font-size, var(--theia-ui-font-size1));
 }
 
-.arkcode-about-dialog .arkcode-about-dialog-repository {
-  align-self: flex-start;
-  margin-top: 4px;
+.arkcode-about-dialog .arkcode-about-hero {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 14px 18px;
+  border-color: color-mix(in srgb, var(--arkcode-about-accent) 24%, var(--arkcode-about-border));
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--arkcode-about-surface) 90%, var(--arkcode-about-accent) 10%),
+      color-mix(in srgb, var(--arkcode-about-surface) 95%, var(--theia-foreground) 5%)
+    );
 }
 
-.arkcode-about-dialog .arkcode-about-update-controls {
+.arkcode-about-dialog .arkcode-about-hero-main {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-hero-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
+  min-width: 0;
 }
 
-.arkcode-about-dialog .arkcode-about-prerelease {
+.arkcode-about-dialog .arkcode-about-title,
+.arkcode-about-dialog .arkcode-about-dialog-name {
+  margin: 0;
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size2, 13px) * 1.35);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.arkcode-about-dialog .arkcode-about-version,
+.arkcode-about-dialog .arkcode-about-dialog-version {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.95);
+  font-variant-numeric: tabular-nums;
+}
+
+.arkcode-about-dialog .arkcode-about-hero-description {
+  margin: 0;
+  max-width: 640px;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.92);
+  line-height: 1.5;
+}
+
+.arkcode-about-dialog .arkcode-about-hero-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.arkcode-about-dialog .arkcode-about-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--arkcode-about-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--theia-foreground) 5%, transparent);
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.82);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.arkcode-about-dialog .arkcode-about-badge.origin-installed,
+.arkcode-about-dialog .arkcode-about-badge.badge-success {
+  border-color: color-mix(in srgb, var(--arkcode-about-success) 42%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-success) 13%, transparent);
+  color: var(--arkcode-about-success);
+}
+
+.arkcode-about-dialog .arkcode-about-badge.origin-source,
+.arkcode-about-dialog .arkcode-about-badge.badge-warning {
+  border-color: color-mix(in srgb, var(--arkcode-about-warning) 48%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-warning) 14%, transparent);
+  color: var(--arkcode-about-warning);
+}
+
+.arkcode-about-dialog .arkcode-about-badge.badge-error {
+  border-color: color-mix(in srgb, var(--arkcode-about-danger) 45%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-danger) 12%, transparent);
+  color: var(--arkcode-about-danger);
+}
+
+.arkcode-about-dialog .arkcode-about-badge.origin-pending,
+.arkcode-about-dialog .arkcode-about-badge.badge-neutral {
+  color: var(--arkcode-about-text-muted);
+}
+
+.arkcode-about-dialog .arkcode-about-status-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--theia-descriptionForeground);
-  cursor: pointer;
+  padding: 3px 10px;
+  border: 1px solid var(--arkcode-about-border-soft);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.82);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
-.arkcode-about-dialog .arkcode-about-prerelease input {
+.arkcode-about-dialog .arkcode-about-status-chip::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+
+.arkcode-about-dialog .arkcode-about-status-chip.running {
+  border-color: color-mix(in srgb, var(--arkcode-about-success) 36%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-success) 10%, transparent);
+  color: var(--arkcode-about-success);
+}
+
+.arkcode-about-dialog .arkcode-about-status-chip.error {
+  border-color: color-mix(in srgb, var(--arkcode-about-danger) 36%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-danger) 10%, transparent);
+  color: var(--arkcode-about-danger);
+}
+
+/* Buttons. */
+.arkcode-about-dialog .arkcode-about-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--arkcode-about-text);
+  font: inherit;
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.94);
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, filter 120ms ease;
+}
+
+.arkcode-about-dialog .arkcode-about-button.primary {
+  background: var(--arkcode-about-primary-bg);
+  color: var(--arkcode-about-primary-fg);
+  border-color: color-mix(in srgb, var(--arkcode-about-primary-bg) 85%, var(--theia-foreground) 15%);
+  font-weight: 600;
+}
+
+.arkcode-about-dialog .arkcode-about-button.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.arkcode-about-dialog .arkcode-about-button.secondary {
+  background: var(--arkcode-about-secondary-bg);
+  color: var(--arkcode-about-secondary-fg);
+  border-color: var(--arkcode-about-border);
+}
+
+.arkcode-about-dialog .arkcode-about-button.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theia-foreground) 7%, transparent);
+  border-color: color-mix(in srgb, var(--theia-foreground) 24%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-button.ghost,
+.arkcode-about-dialog .arkcode-about-link-button {
+  padding: 0 9px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--arkcode-about-link);
+  font-weight: 550;
+}
+
+.arkcode-about-dialog .arkcode-about-button.ghost:hover:not(:disabled),
+.arkcode-about-dialog .arkcode-about-link-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--arkcode-about-link) 10%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.arkcode-about-dialog .arkcode-about-button.danger {
+  border-color: color-mix(in srgb, var(--arkcode-about-danger) 36%, var(--arkcode-about-border));
+  background: color-mix(in srgb, var(--arkcode-about-danger) 4%, transparent);
+  color: var(--arkcode-about-danger);
+}
+
+.arkcode-about-dialog .arkcode-about-button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--arkcode-about-danger) 12%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-button.primary.danger {
+  background: var(--arkcode-about-danger);
+  color: var(--theia-button-foreground, #ffffff);
+  border-color: transparent;
+}
+
+.arkcode-about-dialog .arkcode-about-button:focus-visible,
+.arkcode-about-dialog .arkcode-about-checkbox input:focus-visible,
+.arkcode-about-dialog .arkcode-about-details > summary:focus-visible {
+  outline: 2px solid var(--arkcode-about-accent);
+  outline-offset: 2px;
+}
+
+.arkcode-about-dialog .arkcode-about-button:disabled,
+.arkcode-about-dialog .arkcode-about-button.primary:disabled,
+.arkcode-about-dialog .arkcode-about-button.secondary:disabled,
+.arkcode-about-dialog .arkcode-about-button.ghost:disabled,
+.arkcode-about-dialog .arkcode-about-button.danger:disabled,
+.arkcode-about-dialog .arkcode-about-button.primary.danger:disabled,
+.arkcode-about-dialog .arkcode-about-link-button:disabled {
+  opacity: 1;
+  cursor: default;
+  filter: none;
+  color: color-mix(in srgb, var(--arkcode-about-text-muted) 84%, var(--arkcode-about-text));
+  background: color-mix(in srgb, var(--theia-foreground) 5%, transparent);
+  border-color: color-mix(in srgb, var(--theia-foreground) 14%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-icon {
+  flex: none;
+}
+
+.arkcode-about-dialog .arkcode-about-spinner {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: arkcode-about-spin 0.8s linear infinite;
+}
+
+.arkcode-about-dialog .arkcode-about-spin-icon {
+  animation: arkcode-about-spin 0.9s linear infinite;
+}
+
+@keyframes arkcode-about-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Card headings and update controls. */
+.arkcode-about-dialog .arkcode-about-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-card-title {
   margin: 0;
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 1.08);
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.arkcode-about-dialog .arkcode-about-card-description {
+  margin: 0;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+}
+
+.arkcode-about-dialog .arkcode-about-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  cursor: pointer;
+  user-select: none;
+}
+
+.arkcode-about-dialog .arkcode-about-checkbox input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--arkcode-about-accent);
+}
+
+.arkcode-about-dialog .arkcode-about-checkbox.disabled,
+.arkcode-about-dialog .arkcode-about-ack:has(input:disabled) {
+  opacity: 1;
+  cursor: default;
+  color: color-mix(in srgb, var(--arkcode-about-text-muted) 84%, var(--arkcode-about-text));
+}
+
+.arkcode-about-dialog .arkcode-about-checkbox input:disabled,
+.arkcode-about-dialog .arkcode-about-ack input:disabled {
+  opacity: 1;
+  accent-color: color-mix(in srgb, var(--arkcode-about-text-muted) 72%, var(--arkcode-about-surface));
+  filter: grayscale(1);
+}
+
+.arkcode-about-dialog .arkcode-about-note,
+.arkcode-about-dialog .arkcode-about-muted {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-source-note {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-warning) 34%, var(--arkcode-about-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--arkcode-about-warning) 9%, transparent);
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+}
+
+.arkcode-about-dialog .arkcode-about-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 
 .arkcode-about-dialog .arkcode-about-candidate {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
-  background: var(--theia-editorWidget-background, var(--theia-editor-background, transparent));
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-accent) 42%, var(--arkcode-about-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--arkcode-about-accent) 7%, var(--arkcode-about-surface));
   overflow-wrap: anywhere;
 }
 
-.arkcode-about-dialog .arkcode-about-candidate-line {
+.arkcode-about-dialog .arkcode-about-candidate-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  align-items: baseline;
+  align-items: center;
+  gap: 6px 10px;
 }
 
-.arkcode-about-dialog .arkcode-about-badge {
-  align-self: flex-start;
-  padding: 1px 6px;
+.arkcode-about-dialog .arkcode-about-candidate-title {
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 1.02);
+  font-weight: 650;
+}
+
+.arkcode-about-dialog .arkcode-about-candidate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.88);
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-warning-box {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-warning) 38%, var(--arkcode-about-border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--arkcode-about-warning) 10%, transparent);
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.88);
+  line-height: 1.45;
+}
+
+.arkcode-about-dialog .arkcode-about-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-inline-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--arkcode-about-border);
   border-radius: 8px;
-  font-size: calc(var(--theia-ui-font-size1) * 0.9);
+  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
-.arkcode-about-dialog .arkcode-about-badge.incompatible {
-  color: var(--theia-errorForeground);
-  border: 1px solid var(--theia-errorForeground);
+.arkcode-about-dialog .arkcode-about-inline-message > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.arkcode-about-dialog .arkcode-about-actions {
+.arkcode-about-dialog .arkcode-about-inline-message.success {
+  border-color: color-mix(in srgb, var(--arkcode-about-success) 36%, var(--arkcode-about-border));
+  background: color-mix(in srgb, var(--arkcode-about-success) 9%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-inline-message.success .arkcode-about-inline-icon {
+  color: var(--arkcode-about-success);
+}
+
+.arkcode-about-dialog .arkcode-about-inline-message.warning {
+  border-color: color-mix(in srgb, var(--arkcode-about-warning) 36%, var(--arkcode-about-border));
+  background: color-mix(in srgb, var(--arkcode-about-warning) 9%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-inline-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--arkcode-about-accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.arkcode-about-dialog .arkcode-about-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+}
+
+.arkcode-about-dialog .arkcode-about-error-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-danger) 42%, var(--arkcode-about-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--arkcode-about-danger) 9%, var(--arkcode-about-surface));
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-error-title {
+  color: var(--arkcode-about-danger);
+  font-weight: 650;
+}
+
+.arkcode-about-dialog .arkcode-about-error-text {
+  color: var(--arkcode-about-text);
+  overflow-wrap: anywhere;
+}
+
+/* Rollback footer and confirmation panels. */
+.arkcode-about-dialog .arkcode-about-card-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--arkcode-about-border-soft);
+}
+
+.arkcode-about-dialog .arkcode-about-footer-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm,
+.arkcode-about-dialog .arkcode-about-confirm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px 13px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-danger) 38%, var(--arkcode-about-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--arkcode-about-danger) 7%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-text {
+  margin: 0;
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.92);
+  line-height: 1.5;
+}
+
+.arkcode-about-dialog .arkcode-about-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
-.arkcode-about-dialog .arkcode-about-actions .theia-button {
-  margin: 0;
-}
-
-.arkcode-about-dialog .arkcode-about-job {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
-  overflow-wrap: anywhere;
-}
-
-.arkcode-about-dialog .arkcode-about-job.active {
-  border-color: var(--theia-focusBorder, var(--theia-widget-border, rgba(128, 128, 128, 0.35)));
+/* Job card, progress, steps, ready and failure states. */
+.arkcode-about-dialog .arkcode-about-job-card {
+  gap: 11px;
 }
 
 .arkcode-about-dialog .arkcode-about-job-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 14px;
+  min-width: 0;
 }
 
-.arkcode-about-dialog .arkcode-about-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.arkcode-about-dialog .arkcode-about-step {
+.arkcode-about-dialog .arkcode-about-job-head-main {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  color: var(--theia-descriptionForeground);
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
-.arkcode-about-dialog .arkcode-about-step.active {
-  color: var(--theia-foreground);
+.arkcode-about-dialog .arkcode-about-job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.85);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.arkcode-about-dialog .arkcode-about-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--arkcode-about-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--theia-foreground) 4%, transparent);
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.78);
   font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
-.arkcode-about-dialog .arkcode-about-step.done .arkcode-about-step-state {
-  color: var(--theia-successForeground, var(--theia-terminal-ansiGreen, var(--theia-foreground)));
+.arkcode-about-dialog .arkcode-about-chip.active {
+  border-color: color-mix(in srgb, var(--arkcode-about-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-accent) 11%, transparent);
+  color: var(--arkcode-about-accent);
 }
 
-.arkcode-about-dialog .arkcode-about-step.active .arkcode-about-step-state {
-  color: var(--theia-focusBorder, var(--theia-foreground));
+.arkcode-about-dialog .arkcode-about-chip.success {
+  border-color: color-mix(in srgb, var(--arkcode-about-success) 40%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-success) 10%, transparent);
+  color: var(--arkcode-about-success);
 }
 
-.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-state {
-  color: var(--theia-errorForeground);
+.arkcode-about-dialog .arkcode-about-chip.warning {
+  border-color: color-mix(in srgb, var(--arkcode-about-warning) 42%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-warning) 11%, transparent);
+  color: var(--arkcode-about-warning);
 }
 
-.arkcode-about-dialog .arkcode-about-step-name {
-  min-width: 112px;
+.arkcode-about-dialog .arkcode-about-chip.error {
+  border-color: color-mix(in srgb, var(--arkcode-about-danger) 42%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-danger) 10%, transparent);
+  color: var(--arkcode-about-danger);
 }
 
-.arkcode-about-dialog .arkcode-about-step-state {
-  min-width: 56px;
-  font-size: calc(var(--theia-ui-font-size1) * 0.9);
-}
-
-.arkcode-about-dialog .arkcode-about-step-message {
-  flex: 1 1 100%;
-  color: var(--theia-descriptionForeground);
+.arkcode-about-dialog .arkcode-about-job-message {
+  margin: 0;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .arkcode-about-dialog .arkcode-about-progress {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
 .arkcode-about-dialog .arkcode-about-progress-track {
-  flex: 1 1 auto;
-  height: 4px;
-  border-radius: 2px;
+  flex: 1 1 180px;
+  min-width: 120px;
+  height: 6px;
+  border-radius: 999px;
   overflow: hidden;
-  background: var(--theia-input-background, var(--theia-widget-border, rgba(128, 128, 128, 0.35)));
+  background: color-mix(in srgb, var(--arkcode-about-text) 12%, transparent);
 }
 
 .arkcode-about-dialog .arkcode-about-progress-fill {
   display: block;
   height: 100%;
   width: 0;
-  background: var(--theia-progressBar-background, var(--theia-button-background, var(--theia-focusBorder)));
+  border-radius: inherit;
+  background: var(--arkcode-about-accent);
+  transition: width 180ms linear;
+}
+
+.arkcode-about-dialog .arkcode-about-progress.indeterminate .arkcode-about-progress-fill {
+  width: 35%;
+  animation: arkcode-about-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes arkcode-about-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(290%); }
 }
 
 .arkcode-about-dialog .arkcode-about-progress-text {
   flex: none;
-  color: var(--theia-descriptionForeground);
-  font-size: calc(var(--theia-ui-font-size1) * 0.9);
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.84);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.arkcode-about-dialog .arkcode-about-confirm {
+.arkcode-about-dialog .arkcode-about-steps {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--theia-errorForeground);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--theia-errorForeground) 8%, transparent);
-  overflow-wrap: anywhere;
-}
-
-.arkcode-about-dialog .arkcode-about-confirm-text {
+  gap: 0;
   margin: 0;
-  overflow-wrap: anywhere;
+  padding: 2px 0;
+  list-style: none;
+  border-top: 1px solid var(--arkcode-about-border-soft);
+  border-bottom: 1px solid var(--arkcode-about-border-soft);
 }
 
-.arkcode-about-dialog .arkcode-about-confirm-actions {
+.arkcode-about-dialog .arkcode-about-step {
   display: flex;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 2px;
+  min-width: 0;
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.4;
 }
 
-.arkcode-about-dialog .arkcode-about-confirm-actions .theia-button {
+.arkcode-about-dialog .arkcode-about-step + .arkcode-about-step {
+  border-top: 1px solid color-mix(in srgb, var(--theia-foreground) 5%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-step-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1.5px solid color-mix(in srgb, var(--arkcode-about-text) 28%, transparent);
+  border-radius: 50%;
+  color: transparent;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.arkcode-about-dialog .arkcode-about-step.done .arkcode-about-step-icon {
+  border-color: color-mix(in srgb, var(--arkcode-about-success) 65%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-success) 15%, transparent);
+  color: var(--arkcode-about-success);
+}
+
+.arkcode-about-dialog .arkcode-about-step.done .arkcode-about-step-icon::after {
+  content: "✓";
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-icon {
+  border-color: color-mix(in srgb, var(--arkcode-about-danger) 65%, transparent);
+  background: color-mix(in srgb, var(--arkcode-about-danger) 15%, transparent);
+  color: var(--arkcode-about-danger);
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-icon::after {
+  content: "✕";
+}
+
+.arkcode-about-dialog .arkcode-about-step.active .arkcode-about-step-icon {
+  border-color: color-mix(in srgb, var(--arkcode-about-accent) 35%, transparent);
+  border-top-color: var(--arkcode-about-accent);
+  animation: arkcode-about-spin 0.9s linear infinite;
+}
+
+.arkcode-about-dialog .arkcode-about-step.active {
+  color: var(--arkcode-about-text);
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed {
+  color: var(--arkcode-about-text);
+}
+
+.arkcode-about-dialog .arkcode-about-step-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-step-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-step-label {
+  color: var(--arkcode-about-text);
+  font-weight: 550;
+}
+
+.arkcode-about-dialog .arkcode-about-step.pending .arkcode-about-step-label {
+  color: var(--arkcode-about-text-muted);
+  font-weight: 500;
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-label {
+  color: var(--arkcode-about-danger);
+  font-weight: 600;
+}
+
+.arkcode-about-dialog .arkcode-about-step-times {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.78);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.arkcode-about-dialog .arkcode-about-step-message {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.84);
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-step.failed .arkcode-about-step-message {
+  color: var(--arkcode-about-danger);
+}
+
+.arkcode-about-dialog .arkcode-about-ready-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in srgb, var(--arkcode-about-success) 42%, var(--arkcode-about-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--arkcode-about-success) 9%, var(--arkcode-about-surface));
+  overflow-wrap: anywhere;
+}
+
+.arkcode-about-dialog .arkcode-about-ready-title {
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 1.04);
+  font-weight: 650;
+}
+
+.arkcode-about-dialog .arkcode-about-ready-warning {
   margin: 0;
+  color: var(--arkcode-about-warning);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
 }
 
-.arkcode-about-dialog .arkcode-about-confirm-restart,
-.arkcode-about-dialog .arkcode-about-confirm-rollback {
-  color: var(--theia-button-foreground, #fff);
-  background: var(--theia-errorForeground, #a93649);
-  border-color: transparent;
+.arkcode-about-dialog .arkcode-about-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
+  cursor: pointer;
 }
 
-.arkcode-about-dialog .arkcode-about-cancel,
-.arkcode-about-dialog .arkcode-about-rollback {
-  color: var(--theia-button-secondaryForeground, var(--theia-foreground));
-  background: var(--theia-button-secondaryBackground, transparent);
-  border: 1px solid var(--theia-widget-border, rgba(128, 128, 128, 0.35));
+.arkcode-about-dialog .arkcode-about-ack input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--arkcode-about-accent);
 }
 
-.arkcode-about-dialog .arkcode-about-error {
-  color: var(--theia-errorForeground);
+.arkcode-about-dialog .arkcode-about-ready-panel .arkcode-about-inline-message {
+  background: color-mix(in srgb, var(--arkcode-about-success) 7%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-ready-success {
+  color: var(--arkcode-about-text);
+  font-weight: 550;
+}
+
+.arkcode-about-dialog .arkcode-about-failure-card {
+  margin-top: 2px;
+}
+
+.arkcode-about-dialog .arkcode-about-log-line {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.82);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.arkcode-about-dialog .arkcode-about-log {
-  color: var(--theia-descriptionForeground);
+.arkcode-about-dialog .arkcode-about-path {
+  display: inline;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--arkcode-about-code-bg);
+  color: var(--arkcode-about-text);
   font-family: var(--theia-code-font-family, monospace);
-  font-size: var(--theia-code-font-size, var(--theia-ui-font-size1));
+  font-size: var(--theia-code-font-size, calc(var(--theia-ui-font-size1, 13px) * 0.9));
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.arkcode-about-dialog .arkcode-about-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Installation details. */
+.arkcode-about-dialog .arkcode-about-details {
+  min-width: 0;
+  border: 1px solid var(--arkcode-about-border);
+  border-radius: var(--arkcode-about-radius);
+  background: color-mix(in srgb, var(--arkcode-about-surface) 62%, transparent);
   overflow-wrap: anywhere;
 }
 
-.arkcode-about-dialog .arkcode-about-note {
-  color: var(--theia-descriptionForeground);
+.arkcode-about-dialog .arkcode-about-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: var(--arkcode-about-radius);
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.94);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.arkcode-about-dialog .arkcode-about-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.arkcode-about-dialog .arkcode-about-details > summary:hover {
+  background: color-mix(in srgb, var(--theia-foreground) 5%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-details-chevron {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid var(--arkcode-about-text-muted);
+  border-bottom: 1.5px solid var(--arkcode-about-text-muted);
+  transform: rotate(-45deg);
+  transition: transform 120ms ease;
+}
+
+.arkcode-about-dialog .arkcode-about-details[open] > summary .arkcode-about-details-chevron {
+  transform: rotate(45deg);
+}
+
+.arkcode-about-dialog .arkcode-about-details[open] > summary {
+  border-bottom: 1px solid var(--arkcode-about-border-soft);
+  border-radius: var(--arkcode-about-radius) var(--arkcode-about-radius) 0 0;
+}
+
+.arkcode-about-dialog .arkcode-about-details-body {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 16px 12px;
+}
+
+.arkcode-about-dialog .arkcode-about-detail-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 176px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 16px;
+  min-width: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--theia-foreground) 7%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-detail-row:last-child {
+  border-bottom: none;
+}
+
+.arkcode-about-dialog .arkcode-about-detail-label {
+  color: var(--arkcode-about-text-muted);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.88);
+  line-height: 1.45;
+}
+
+.arkcode-about-dialog .arkcode-about-detail-value {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--arkcode-about-text);
+  font-size: calc(var(--theia-ui-font-size1, 13px) * 0.9);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.arkcode-about-dialog .theia-button[disabled] {
-  opacity: 0.5;
-  cursor: default;
+.arkcode-about-dialog .arkcode-about-client-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.arkcode-about-dialog .arkcode-about-client-row + .arkcode-about-client-row {
+  margin-top: 3px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--theia-foreground) 6%, transparent);
+}
+
+.arkcode-about-dialog .arkcode-about-client-version {
+  color: var(--arkcode-about-text);
+  font-weight: 600;
+}
+
+/* Responsive behaviour: cards stack and detail rows become one column. */
+@media (max-width: 640px) {
+  .arkcode-about-dialog .arkcode-about-panel-scroll {
+    padding: 14px 14px 16px;
+  }
+
+  .arkcode-about-dialog .arkcode-about-hero {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px 15px;
+  }
+
+  .arkcode-about-dialog .arkcode-about-hero-actions {
+    width: 100%;
+  }
+
+  .arkcode-about-dialog .arkcode-about-card {
+    padding: 14px 14px;
+  }
+
+  .arkcode-about-dialog .arkcode-about-detail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
 }
 
 /* Editor mode keeps only the file explorer, the search view and the source control view in the left activity bar. */

@@ -6,7 +6,7 @@ import { themes } from "../theme";
 import { FONT_LEVELS, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, levelPixels } from "../typography";
 import type { AppearanceSettings } from "../appearance";
 import type { GlobalSettings, ModelPreferences, ModelPresetsResponse, ModelPresetSettings, ProjectInstructionsResponse, ProviderPluginsResponse, ReleaseInfo, SubscriptionAuthFlow, GlobalPreferences, Workspace, ComponentCandidateResponse, ComponentJob, ComponentsResponse } from "../types";
-import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "../version";
+import { WEB_SERVICE_API, formatServiceApiRange, supportsServiceApi } from "../version";
 import { Select } from "./Select";
 import { ModelPresetEditor } from "./ModelPresetSettings";
 import { McpSettings } from "./McpSettings";
@@ -921,7 +921,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
           </div>
           <div className="settings-category" hidden={category !== "maintenance"}>
           <section className="settings-section components-section">
-            <div className="settings-section-title"><Layers size={17} /><div><h3>Agent service</h3><p>The agent service and the web bundle it serves ship as one release. An update installs while the service keeps running, and the restart waits for your confirmation.</p></div></div>
+            <div className="settings-section-title"><Layers size={17} /><div><h3>Agent service</h3><p>The agent service and the Web UI it serves ship as one release. An update installs while the service keeps running, and the restart waits for your confirmation.</p></div></div>
             {componentsNotice && <div role="status" className={`settings-notice ${componentsNotice.kind}`}>{componentsNotice.kind === "success" ? <Check size={15} /> : <CircleAlert size={15} />}{componentsNotice.text}</div>}
             {!components && <div className="settings-inline-loading">{componentsLoading ? <><LoaderCircle size={16} />Loading component versions</> : <button type="button" className="secondary-button" onClick={() => { setComponentsLoading(true); void api.components().then(setComponents).catch(() => undefined).finally(() => setComponentsLoading(false)); }}>Load component versions</button>}</div>}
             {components && <>
@@ -935,7 +935,7 @@ export function Settings({ active, appearance, onAppearanceChange, memoryCategor
                       <span>Channel <code>{components.service.channel}</code></span>
                       <span>Current <code>{components.service.current || "Source checkout"}</code></span>
                       {components.service.previous && <span>Previous <code>{components.service.previous}</code></span>}
-                      <span>Web bundle <code>{components.web.version || WEB_VERSION}</code> · ships with the service release</span>
+                      <span>Bundled Web UI: Included in the Agent Service release</span>
                       {commandPrefix && <span>CLI <code>{commandPrefix}</code></span>}
                     </div>
                     <div className="components-meta">

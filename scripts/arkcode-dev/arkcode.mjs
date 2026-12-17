@@ -2629,9 +2629,9 @@ function ideServiceApiRejection(manifest, context) {
 // ---------------------------------------------------------------------------------------------
 // Release feed readers for the ide component
 //
-// The platform feed helpers select agent-service and agent-web releases; they reject the ide
-// component in both the feed index and the archive naming rules. This reader applies the same
-// rules to arkcode-ide-<version>-<platform>-<arch> archives and the ide-<version> GitHub tag.
+// The platform feed helpers select agent-service and ide releases; the IDE reader applies the
+// same archive naming rules to arkcode-ide-<version>-<platform>-<arch> archives and the
+// ide-<version> GitHub tag.
 // ---------------------------------------------------------------------------------------------
 
 async function fetchFeedText(url, { headers = {}, allowHttp = true, timeoutMilliseconds = 30000 } = {}) {
@@ -3226,7 +3226,7 @@ function acquireIdeUpdateLock(jobId, writeLog) {
     fail(`Cannot create ${IDE_UPDATE_LOCK_PATH}. Remove the stale lock file and run the update again.`);
 }
 
-/** Rejects an IDE update while the agent service or web holds <prefix>/update.lock. */
+/** Rejects an IDE update while the agent service holds <prefix>/update.lock. */
 function ensureNoComponentUpdateRunning(context, writeLog) {
     if (!context?.prefix) {
         return;
@@ -3237,7 +3237,7 @@ function ensureNoComponentUpdateRunning(context, writeLog) {
     }
     const record = readUpdateLockRecord(path);
     if (!updateLockIsStale(path, record)) {
-        const error = new Error(`An agent service or agent web update is running (job ${record?.jobId ?? 'unknown'}, pid ${record?.pid ?? 'unknown'}). Wait for it to finish, then run the Ark Code IDE update again.`);
+        const error = new Error(`An agent service update is running (job ${record?.jobId ?? 'unknown'}, pid ${record?.pid ?? 'unknown'}). Wait for it to finish, then run the Ark Code IDE update again.`);
         error.preflight = true;
         throw error;
     }
@@ -3911,7 +3911,7 @@ async function rollbackIdeVersion(options) {
 async function updateCommand(args) {
     const component = args[0];
     if (component !== IDE_COMPONENT) {
-        fail(`update takes the ide component. The agent service, with the agent web bundle inside it, updates through app/bin/arkcode.mjs: node app/bin/arkcode.mjs update service.`);
+        fail(`update takes the ide component. The agent service, with the Web UI inside its release, updates through app/bin/arkcode.mjs: node app/bin/arkcode.mjs update service.`);
     }
     const options = parseIdeCommandOptions(args.slice(1), 'update ide', 'update');
     if (options.to) {

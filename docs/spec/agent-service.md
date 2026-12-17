@@ -17,8 +17,9 @@
 
 ## 安装版与源码版的隔离
 
-服务 CLI 的 `source` 命令在 `app/bin/arkcode.mjs` 中选择源码检出的构建产物和独立的配置目录。`src/components.ts` 依据 CLI 传入的源码模式标记跳过安装目录的解析，避免源码实例覆盖安装版的管理令牌。`src/pi-core.ts` 为源码实例生成对应的管理命令。
-`src/mcp.ts` 在初始化时将内置 MCP 的启动路径指向当前服务的程序文件和依赖目录。该步骤用于处理工作区迁移和发行版本切换产生的旧路径。自定义的启动命令保留原配置。
+服务 CLI 的 `source` 命令在 `app/bin/arkcode.mjs` 中选择源码检出的构建产物、独立的默认配置目录与 `ARKCODE_SOURCE_MODE=1` 标记。`src/components.ts` 根据实际运行的服务模块目录判断来源。只有模块目录的真实路径位于 `<prefix>/releases/agent-service/` 下、`<prefix>/components.json` 存在且没有 `ARKCODE_SOURCE_MODE=1` 时，服务才报告 `installed: true` 与 `origin: "installed"`。其他情况下服务报告 `installed: false` 与 `origin: "source"`，不读取安装目录的组件注册表与任务记录，管理令牌写入 `<ARKCODE_HOME>/run/control.token`。源码服务即使继承了安装版的环境变量，也报告 `origin: "source"` 与 `installed: false`。
+配置与环境变量可以在源码版与安装版之间共享，来源标识以实际运行的发行路径为准，About 对话框据此显示 `Installed release` 或 `Source build`。安装版发行目录包含独立文件，源码目录的删除、移动或故障不会影响安装版。
+`src/pi-core.ts` 为源码实例生成对应的管理命令。`src/mcp.ts` 在初始化时将内置 MCP 的启动路径指向当前服务的程序文件和依赖目录。该步骤用于处理工作区迁移和发行版本切换产生的旧路径。自定义的启动命令保留原配置。
 
 ## 配置与环境
 
@@ -32,6 +33,7 @@
 | `ARKCODE_AGENT_DIR` | pi 全局目录，默认 `<ARKCODE_HOME>/pi-agent` | `src/config.ts` |
 | `ARKCODE_WEB_DIR` | Web 产物目录 | `src/index.ts` |
 | `ARKCODE_INSTALL_PREFIX` | 安装目录 | `src/components.ts` |
+| `ARKCODE_SOURCE_MODE` | 源码模式标记，值为 `1` 时跳过安装目录解析 | `src/components.ts` |
 | `ARKCODE_RELEASE_FEED` | 更新源地址 | `src/components.ts` |
 | `ARKCODE_BASE_PATH` | 子路径部署时的 Cookie 路径前缀 | `src/auth.ts` |
 | `ARKCODE_SESSION_IDLE_TIMEOUT_MS` | 会话空闲回收时间 | `src/agents.ts` |
@@ -112,11 +114,17 @@ MCP 客户端连接由 `app/patches/@earendil-works+pi-coding-agent+1.8.0.patch`
 
 ## 组件更新与重启
 
-安装方式下，服务与 CLI 通过 `<prefix>/components.json` 共享组件状态，任务记录保存在 `<prefix>/run/jobs`，控制令牌与客户端记录位于 `<prefix>/run`。
+组件只有 `agent-service` 与 `ide`。安装方式下，服务发行目录为 `<prefix>/releases/agent-service/<version>/`，其中 `dist/agents-web/` 保存随服务发布的 Web UI，包含 `index.html`、`arkcode.svg` 与 `assets`，发布与安装校验不要求该目录存在独立的 `RELEASE.json`。源码包 `packages/agents-web` 的版本跟随服务版本，Web UI 随 `agent-service` 的归档、发行目录、更新源条目与更新任务一起发布和更新。
+
+安装方式下，服务与 CLI 通过 `<prefix>/components.json` 共享组件状态，注册表包含 `agent-service` 与 `ide` 两个组件条目，任务记录保存在 `<prefix>/run/jobs`，控制令牌与客户端记录位于 `<prefix>/run`。旧版分体发行留下的 `agent-web` 注册表条目与 `pending.webPayload` 字段仍然可以读取，并在下一次注册表写入时移除。
+
+服务更新与回滚只处理一个 `agent-service` 组件，Web UI 随服务发行目录一起切换，没有单独的 Web 组件条目、任务组件或回滚事务。回滚到旧版分体发行时，如果服务发行目录没有 `dist/agents-web/`，运行时会回退到 `<prefix>/releases/agents-web/<同一版本>/`。清理程序不删除旧版 `releases/agents-web` 与 `feed/agent-web` 目录，以便旧版本可以继续回滚。
+
+Web UI 静态文件的目录选择顺序为 `ARKCODE_WEB_DIR`、服务发行目录旁边的 `dist/agents-web/`、源码检出的 `app/lib/agents-web`。服务不再从组件注册表查找 `agent-web` 条目，实现位于 `src/components.ts` 与 `src/index.ts`。
 
 更新流程分为安装与切换两个阶段。服务接口接受更新或回滚请求后创建任务，启动分离的 CLI 进程执行下载、校验与暂存，并在注册表写入等待重启的事务。重启阶段由 CLI 进程记录接管信息，服务确认接管后结束自身进程。切换助手信息与超时常量位于 `src/index.ts` 与 `src/components.ts`。
 
-服务提供 Web UI 管理所需的组件状态、候选版本与任务查询接口。候选版本查询会调用 CLI 的检查命令，并按前缀缓存结果。客户端版本与服务接口版本记录在客户端注册表，用于判断更新兼容性。
+服务提供 Web UI 管理所需的组件状态、候选版本与任务查询接口。候选版本查询会调用 CLI 的检查命令，并按安装前缀与是否包含预发布版本缓存结果。候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。组件状态视图包含 `installed`、`origin` 与服务组件信息，其中 `origin` 取值为 `installed` 或 `source`。客户端版本与服务接口版本记录在客户端注册表，用于判断更新兼容性。
 
 开发启动器与安装方式的完整流程见 [release-and-update.md](release-and-update.md) 与 [项目管理规范](../standard/README.md)。
 

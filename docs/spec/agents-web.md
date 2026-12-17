@@ -44,8 +44,10 @@ Web UI 主题来自 `@arkcode/palette`，`src/theme.ts` 列出五套调色板并
 
 ## 构建产物与安装
 
-`npm run build --workspace @arkcode/agents-web` 执行类型构建、Vite 构建与清单写入。Vite 将产物输出到 `app/lib/agents-web`，`scripts/write-manifest.mjs` 写入 `RELEASE.json`，记录组件名、版本、接口版本与服务版本要求。
+`npm run build --workspace @arkcode/agents-web` 执行类型构建、Vite 构建与清单写入。Vite 将产物输出到 `app/lib/agents-web`，包含 `index.html`、`arkcode.svg` 与 `assets`。构建脚本仍会在 `app/lib/agents-web` 写入 `RELEASE.json`，但服务发行目录的 `dist/agents-web/` 不要求存在独立的 `RELEASE.json`，发布、安装与回滚校验检查页面、图标与资源目录。
 
-服务发布时，`scripts/build-release.mjs` 把 `lib/agents-web` 复制到服务载荷的 `dist/agents-web`。服务静态托管时按以下顺序选择目录，安装的 `agent-web` 发行目录、`ARKCODE_WEB_DIR`、服务旁边的 `dist/agents-web`、源码检出的 `app/lib/agents-web`，实现位于 `packages/agent-service/src/components.ts` 与 `packages/agent-service/src/index.ts`。
+服务发布时，`scripts/build-release.mjs` 与 `scripts/component-release.mjs` 把 `lib/agents-web` 放入服务发行目录的 `dist/agents-web/`，服务归档只包含 `agent-service` 与 `ide` 两个发布组件。Web UI 随 `agent-service` 的归档、更新源条目与更新任务一起发布和更新。`packages/agents-web/package.json` 的版本跟随 `packages/agent-service/package.json`，发布脚本检查两者相等。
 
-Web 组件独立发行时使用组件名 `agent-web` 与发行目录名 `agents-web`，与服务的版本保持一致。发布与更新规则见 [release-and-update.md](release-and-update.md)。
+服务静态托管时按以下顺序选择目录，`ARKCODE_WEB_DIR`、服务旁边的 `dist/agents-web/`、源码检出的 `app/lib/agents-web`，实现位于 `packages/agent-service/src/components.ts` 与 `packages/agent-service/src/index.ts`。服务不查询组件注册表中的 `agent-web` 条目。回滚到旧版分体发行时，如果服务发行目录缺少 `dist/agents-web/`，运行时会回退到 `<prefix>/releases/agents-web/<同一版本>/`，解析逻辑位于 `bin/platform.mjs`。
+
+发布与更新规则见 [release-and-update.md](release-and-update.md)。

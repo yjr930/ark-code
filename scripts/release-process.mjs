@@ -6,7 +6,7 @@
  *   prepare  Creates the release/<version> candidate branch in a git worktree, rewrites the two
  *            agent package versions and the matching lock entries, commits and pushes the branch.
  *   status   Reports the Release Agent workflow run of the candidate (or of the release tag) and
- *            verifies the six uploaded artifacts or the published GitHub Release.
+ *            verifies the five uploaded artifacts or the published GitHub Release.
  *   publish  Verifies the candidate run and creates the annotated service-<version> tag.
  *
  * The script uses git and the GitHub REST API only. It does not call the `gh` command.
@@ -617,7 +617,7 @@ async function publish(options) {
     const remoteBranch = await remoteRef(`refs/heads/${state.branch}`);
     if (remoteBranch !== state.releaseCommit) throw new Error(`origin/${state.branch} points to ${remoteBranch ?? "no commit"}; the candidate commit is ${state.releaseCommit}. Run prepare again or confirm the branch.`);
     const candidate = await findVerifiedCandidate({ repository: state.repository, commit: state.releaseCommit, version: state.version, workflow: state.workflow, token: rawToken });
-    if (candidate.artifacts.length !== 6) throw new Error("The verified candidate does not carry six artifacts.");
+    if (candidate.artifacts.length !== 5) throw new Error("The verified candidate does not carry five artifacts.");
     if (!localTag) await git(["tag", "-a", tag, state.releaseCommit, "-m", `Ark Code Agent ${state.version}`]);
     await git(["push", "origin", `refs/tags/${tag}:refs/tags/${tag}`]);
     state.phase = "tagged";

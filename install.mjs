@@ -6,10 +6,10 @@
  *
  *   - agent-service: the extracted agent-service release root holds the service payload (dist/,
  *     node_modules/, package.json, scripts/setup.mjs, RELEASE.json and, when the archive carries
- *     it, skills/), the Web UI build (dist/agents-web/ with index.html, arkcode.svg, assets/ and
- *     its RELEASE.json), the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and
- *     bin/arkcode-ide.mjs) and this installer. When <releaseRoot>/ide holds an IDE payload, the
- *     same run also stages and registers the ide component.
+ *     it, skills/), the Web UI build inside dist/agents-web/ (index.html, arkcode.svg and assets/),
+ *     the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and this
+ *     installer. When <releaseRoot>/ide holds an IDE payload, the same run also stages and
+ *     registers the ide component.
  *   - ide: the extracted arkcode-ide release root holds package.json, RELEASE.json, lib/, plugins/,
  *     node_modules/ and the bootstrap CLI in bin/. Windows IDE payloads include bin/arkcode-ide.exe.
  *
@@ -17,8 +17,9 @@
  *
  *   1. reads the release manifests and checks the version, the serviceApi, the platform and the
  *      host Node version;
- *   2. stages the service payload into <prefix>/releases/agent-service/<version>, the Web payload
- *      into the agent-web release directory and the IDE payload into <prefix>/releases/ide/<version>;
+ *   2. stages the service payload, including dist/agents-web, into
+ *      <prefix>/releases/agent-service/<version> and the IDE payload into
+ *      <prefix>/releases/ide/<version>;
  *   3. copies the bootstrap CLI into <prefix>/bin and writes the arkcode and arkcode-ide launchers;
  *   4. creates the user-level launch entry for the IDE (a macOS application bundle or a Windows
  *      Start Menu shortcut);
@@ -67,8 +68,6 @@ const servicePayloadEntries = ['dist', 'node_modules', 'package.json', 'RELEASE.
  * service release. A source tree without an `app/skills` directory installs without it.
  */
 const optionalServicePayloadEntries = ['skills'];
-/** agent-web entries copied from dist/agents-web into the Web release payload. */
-const webPayloadEntries = ['index.html', 'arkcode.svg', 'assets', 'RELEASE.json'];
 /** Bootstrap files copied from bin/ into <prefix>/bin. */
 const bootstrapFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
 /** Files an agent-service installer needs before it can stage anything. */
@@ -79,7 +78,6 @@ const serviceRequiredEntries = [
     'dist/agents-web/index.html',
     'dist/agents-web/arkcode.svg',
     'dist/agents-web/assets',
-    'dist/agents-web/RELEASE.json',
     'scripts/setup.mjs',
     'node_modules',
     'bin/arkcode.mjs',
@@ -108,7 +106,8 @@ const usageText = `Usage:
 const helpText = `Ark Code install
 
 Installs an extracted agent-service or ide release into a service prefix. An agent-service archive
-carries the agent-service and agent-web payloads, and may also carry an ide payload in ide/.
+carries the service payload with the Web UI inside dist/agents-web/, and may also carry an ide
+payload in ide/.
 
 ${usageText}
 
@@ -127,8 +126,7 @@ Files:
   <prefix>/bin/arkcode, <prefix>/bin/arkcode-ide   Launchers on Unix
   <prefix>/bin/arkcode.cmd, <prefix>/bin/arkcode-ide.exe   Launchers on Windows with the IDE
   <prefix>/bin/arkcode.mjs, platform.mjs, arkcode-ide.mjs
-  <prefix>/releases/agent-service/<version>
-  <prefix>/releases/agents-web/<version>
+  <prefix>/releases/agent-service/<version>   Service and Web UI (dist/agents-web)
   <prefix>/releases/ide/<version>
   <prefix>/components.json
   <ARKCODE_HOME>/install.json
@@ -265,12 +263,13 @@ function assertManifestHost(manifest, triple, label) {
 
 /**
  * Reads and checks the release manifests for the layout at the release root.
- * An agent-service root also carries the Web manifest and may carry an IDE manifest in ide/.
+ * An agent-service root carries the Web UI under dist/agents-web and may carry an IDE manifest in
+ * ide/.
  */
 async function readAndCheckManifests() {
     const root = await readDirectoryManifest(releaseRoot, 'The archive root is not a valid Ark Code release');
     if (root.component === 'agent-web') {
-        fail('The archive root RELEASE.json declares agent-web, which installs only together with an agent-service release.');
+        fail('The archive root RELEASE.json declares agent-web; the Web UI ships inside the agent-service release.');
     }
     const triple = hostTriple();
     if (root.component === 'ide') {
@@ -282,13 +281,6 @@ async function readAndCheckManifests() {
         fail(`The archive root RELEASE.json declares ${root.component}; an agent-service or ide release is required.`);
     }
     assertEntries(releaseRoot, serviceRequiredEntries, 'Run the installer from the extracted release root');
-    const web = await readDirectoryManifest(join(releaseRoot, 'dist', 'agents-web'), 'The archive has no agent-web release manifest');
-    if (web.component !== 'agent-web') {
-        fail(`dist/agents-web/RELEASE.json declares ${web.component}; an agent-web release is required.`);
-    }
-    if (root.version !== web.version) {
-        fail(`The service version ${root.version} and the Web version ${web.version} must match. Download the archive again.`);
-    }
     const serviceApi = root.provides?.serviceApi;
     if (!Number.isInteger(serviceApi) || serviceApi < 1) {
         fail(`RELEASE.json provides.serviceApi must be a whole number from 1, and got ${JSON.stringify(serviceApi)}.`);
@@ -314,7 +306,7 @@ async function readAndCheckManifests() {
         }
         assertManifestHost(ide, triple, 'ide');
     }
-    return { kind: 'service', service: root, web, serviceApi, triple, ide };
+    return { kind: 'service', service: root, serviceApi, triple, ide };
 }
 
 /** Copies one payload entry, following symbolic links so the staged release holds real files. */
@@ -433,21 +425,6 @@ function stageServiceRelease(prefix, manifest, scratchRoot) {
     });
 }
 
-/** Stages the Web payload into the agent-web release directory. */
-function stageWebRelease(prefix, manifest, scratchRoot) {
-    return stageComponent({
-        prefix,
-        component: 'agent-web',
-        manifest,
-        scratchRoot,
-        buildPayload: async payload => {
-            for (const entry of webPayloadEntries) {
-                await copyPayloadEntry(join(releaseRoot, 'dist', 'agents-web', entry), join(payload, entry));
-            }
-        }
-    });
-}
-
 /** Stages the IDE payload into <prefix>/releases/ide/<version>, leaving bin/ out of the payload. */
 function stageIdeRelease(prefix, manifest, scratchRoot, sourceRoot) {
     return stageComponent({
@@ -519,13 +496,6 @@ async function writeRegistry(prefix, updates) {
             current: updates.service.release
         });
     }
-    if (updates.web) {
-        components['agent-web'] = componentEntry(existing.components?.['agent-web'], {
-            version: updates.web.version,
-            serviceApi: null,
-            current: updates.web.release
-        });
-    }
     if (updates.ide) {
         components.ide = componentEntry(existing.components?.ide, {
             version: updates.ide.version,
@@ -574,7 +544,6 @@ function printSummary({ prefix, service, ide, bootstrap, installRecord, binDirec
     lines.push(`prefix       ${prefix}`);
     if (service) {
         lines.push(`service      ${service.release}`);
-        lines.push(`web          ${service.webRelease}`);
     }
     if (ide) {
         lines.push(`ide          ${ide.version}`);
@@ -1008,10 +977,9 @@ async function install(options) {
     const scratchRoot = await preparePrefix(prefix);
     try {
         if (manifests.kind === 'service') {
-            // Stage both components before the registry changes, so a failed stage leaves the
-            // installed prefix untouched.
+            // Stage the service release (including its dist/agents-web payload) before the registry
+            // changes, so a failed stage leaves the installed prefix untouched.
             const serviceRelease = await stageServiceRelease(prefix, manifests.service, scratchRoot);
-            const webRelease = await stageWebRelease(prefix, manifests.web, scratchRoot);
             const ideRelease = manifests.ide
                 ? await stageIdeRelease(prefix, manifests.ide, scratchRoot, ideSourceRoot)
                 : null;
@@ -1032,7 +1000,6 @@ async function install(options) {
                     serviceApi: manifests.serviceApi,
                     release: serviceRelease
                 },
-                web: { version: manifests.web.version, release: webRelease },
                 ide: ideRelease ? { version: manifests.ide.version, release: ideRelease } : null
             });
             await writeInstallRecord(home, {
@@ -1045,8 +1012,7 @@ async function install(options) {
                 service: {
                     version: manifests.service.version,
                     serviceApi: manifests.serviceApi,
-                    release: serviceRelease,
-                    webRelease
+                    release: serviceRelease
                 },
                 ide: ideRelease
                     ? { version: manifests.ide.version, release: ideRelease, launcher }

@@ -51,8 +51,8 @@
 
 ### 术语
 
-- 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。在 `app/` 中使用 `node bin/arkcode.mjs source <命令>` 显式选择源码方式。源码版使用独立的配置目录和端口，操作步骤见[安装指南](../guides/install.md#并行运行源码版与安装版)。
-- 安装方式：组件进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/`、`<安装目录>/releases/agents-web/<版本>/` 与 `<安装目录>/releases/ide/<版本>/`。
+- 源码方式：服务进程运行源码检出的构建产物，即 `app/packages/agent-service/dist/index.js` 与 `app/lib/agents-web`。在 `app/` 中使用 `node bin/arkcode.mjs source <命令>` 显式选择源码方式。源码版默认使用独立的配置目录和端口，About 对话框按实际运行路径显示 `Source build`，操作步骤见[安装指南](../guides/install.md#并行运行源码版与安装版)。
+- 安装方式：组件进程运行安装目录下的发行内容，即 `<安装目录>/releases/agent-service/<版本>/` 与 `<安装目录>/releases/ide/<版本>/`，Web UI 位于服务发行目录的 `dist/agents-web/`，About 对话框按实际运行路径显示 `Installed release`。
 - 安装目录：发行归档中的安装脚本写入的目录，`<安装目录>/components.json` 记录已安装组件。开发者也可以在 `app/` 中执行 `node bin/arkcode.mjs install --prefix <目录>` 创建安装目录。安装和更新流程都要求服务的发行目录包含独立的生产依赖。`<ARKCODE_HOME>/install.json` 记录安装目录的位置。环境变量 `ARKCODE_INSTALL_PREFIX` 与命令行选项 `--prefix` 保留原名。
 - 更新源：提供组件归档的位置，例如 `release/prerelease/service/feed`、`release/prerelease/ide/feed`、安装目录下的 `feed/` 或 `yjr930/ark-code` 的 GitHub Releases。环境变量 `ARKCODE_RELEASE_FEED` 保留原名。
 - 文档说明用户可见的概念时使用中文固定称法，英文只用于命令、环境变量、文件名与字段名。
@@ -63,7 +63,7 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 - IDE 版本号写在 `app/package.json`，用于生成 IDE 快照的版本号和 `ide-<version>` 通道名。
 - agent service 版本号写在 `app/packages/agent-service/package.json`。
-- `app/packages/agents-web/package.json` 跟随 agent service 的版本号，文档与命令中不单独出现 agents-web 的版本号。
+- `app/packages/agents-web/package.json` 跟随 agent service 的版本号，Web UI 随 agent service 归档发布，文档与命令中不单独出现 agents-web 的版本号。
 - 一次改动只涉及其中一个组件时，只递增该组件的版本号。
 
 ### 阶段 1 开发

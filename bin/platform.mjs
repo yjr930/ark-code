@@ -17,18 +17,18 @@
  *   run/restart.json
  *   logs/update-<jobId>.log
  *   releases/agent-service/<version>/
- *   releases/agents-web/<version>/
  *   releases/ide/<version>/
  *   feed/<component>/<version>/
  *
- * The registry is the authority for the installed service, web and IDE versions.
+ * The agent service release carries the Web UI under dist/agents-web. The registry is the
+ * authority for the installed service and IDE versions.
  *
  * JSON helpers are asynchronous. Version, path, prefix and quoting helpers are synchronous and
  * pure apart from the Linux writability probe in defaultPrefix.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync } from 'node:fs';
+import { accessSync, constants, createReadStream, createWriteStream, existsSync, lstatSync, readFileSync } from 'node:fs';
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -41,16 +41,18 @@ import { pipeline } from 'node:stream/promises';
 export const SCHEMA_VERSION = 1;
 
 /** Component names used by manifests, the registry and the CLI. */
-export const COMPONENTS = Object.freeze(['agent-service', 'agent-web', 'ide']);
+export const COMPONENTS = Object.freeze(['agent-service', 'ide']);
 
-/** Release directory names under <prefix>/releases. Web keeps the package directory name. */
+/** Component names that legacy registries and feed indexes may still carry. */
+const LEGACY_COMPONENTS = Object.freeze(['agent-web']);
+
+/** Release directory names under <prefix>/releases. */
 export const COMPONENT_DIRECTORIES = Object.freeze({
     'agent-service': 'agent-service',
-    'agent-web': 'agents-web',
     'ide': 'ide'
 });
 
-/** Supported manifests platforms and architectures. Web manifests use "any". */
+/** Supported manifest platforms and architectures. */
 export const PLATFORMS = Object.freeze(['win32', 'linux', 'darwin']);
 export const ARCHITECTURES = Object.freeze(['x64', 'arm64']);
 
@@ -266,7 +268,7 @@ export function componentReleaseDir(prefix, component, version) {
     requirePathText(prefix, 'componentReleaseDir prefix');
     const directory = COMPONENT_DIRECTORIES[component];
     if (!directory) {
-        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
+        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service or ide.`);
     }
     validateVersion(version);
     return join(prefix, 'releases', directory, version);
@@ -275,6 +277,37 @@ export function componentReleaseDir(prefix, component, version) {
 /** RELEASE.json path inside a release directory. */
 export function manifestPath(directory) {
     return join(requirePathText(directory, 'manifestPath directory'), 'RELEASE.json');
+}
+
+/**
+ * Resolves the Web UI directory of one installed agent-service release. A merged release keeps it
+ * under dist/agents-web. A release installed before the merge falls back to the legacy
+ * releases/agents-web/<version> directory with the same version.
+ */
+export function resolveInstalledWebDirectory(prefix, releaseDirectory, version = null) {
+    requirePathText(prefix, 'resolveInstalledWebDirectory prefix');
+    const release = requirePathText(releaseDirectory, 'resolveInstalledWebDirectory releaseDirectory');
+    const bundled = join(release, 'dist', 'agents-web');
+    if (existsSync(join(bundled, 'index.html'))) {
+        return bundled;
+    }
+    let releaseVersion = version;
+    if (!releaseVersion) {
+        try {
+            const manifest = JSON.parse(readFileSync(manifestPath(release), 'utf8'));
+            releaseVersion = typeof manifest.version === 'string' ? manifest.version : null;
+        } catch {
+            releaseVersion = null;
+        }
+    }
+    const legacy = typeof releaseVersion === 'string' && releaseVersion.length > 0
+        ? join(prefix, 'releases', 'agents-web', releaseVersion)
+        : null;
+    if (legacy && existsSync(join(legacy, 'index.html'))) {
+        return legacy;
+    }
+    const legacyText = legacy ? ` or the legacy Web UI at ${join(legacy, 'index.html')}` : '';
+    throw new Error(`The agent-service release ${release} has no Web UI at ${join(bundled, 'index.html')}${legacyText}.`);
 }
 
 /** <prefix>/components.json. */
@@ -412,14 +445,6 @@ export function emptyComponents(prefix, serviceApi = 1) {
                 installedAt: null,
                 failed: null
             },
-            'agent-web': {
-                version: null,
-                serviceApi: null,
-                current: null,
-                previous: null,
-                installedAt: null,
-                failed: null
-            },
             'ide': {
                 version: null,
                 serviceApi: null,
@@ -438,8 +463,8 @@ function validateRegistryPending(pending, prefix) {
     if (typeof value.jobId !== 'string' || value.jobId.length === 0) {
         throw new Error('pending.jobId must be a non-empty string.');
     }
-    if (!COMPONENTS.includes(value.component)) {
-        throw new Error(`pending.component must be agent-service, agent-web or ide, and got ${JSON.stringify(value.component)}.`);
+    if (!COMPONENTS.includes(value.component) && !LEGACY_COMPONENTS.includes(value.component)) {
+        throw new Error(`pending.component must be agent-service or ide, and got ${JSON.stringify(value.component)}.`);
     }
     if (typeof value.action !== 'string' || value.action.length === 0) {
         throw new Error('pending.action must be a non-empty string.');
@@ -472,25 +497,7 @@ function validateRegistryPending(pending, prefix) {
     if (value.log !== undefined && (typeof value.log !== 'string' || value.log.length === 0)) {
         throw new Error('pending.log must be a non-empty path.');
     }
-    if (value.webPayload !== undefined && value.webPayload !== null) {
-        validatePendingWebPayload(value.webPayload, prefix);
-    }
-}
-
-/**
- * Validates the agent-web payload that installs with one agent-service transaction. The web entry
- * commits in the same registry write as the service entry, so a restart serves both at once.
- */
-function validatePendingWebPayload(payload, prefix) {
-    const value = requireObject(payload, 'pending.webPayload');
-    for (const [versionKey, pathKey] of [['targetVersion', 'targetPath'], ['rollbackVersion', 'rollbackPath']]) {
-        validateVersion(value[versionKey]);
-        const target = requireAbsolutePath(value[pathKey], `pending.webPayload.${pathKey}`);
-        if (!isPathInside(join(prefix, 'releases'), target)) {
-            throw new Error(`pending.webPayload.${pathKey} must be inside ${join(prefix, 'releases')}, and got ${target}.`);
-        }
-    }
-    return value;
+    // A legacy pending.webPayload is accepted during reads and dropped by the next registry write.
 }
 
 /**
@@ -508,7 +515,7 @@ export function validateRegistry(registry, prefix = registry?.servicePrefix) {
     }
     const components = requireObject(registry.components, 'components.json components');
     for (const name of Object.keys(components)) {
-        if (!COMPONENTS.includes(name)) {
+        if (!COMPONENTS.includes(name) && !LEGACY_COMPONENTS.includes(name)) {
             throw new Error(`Unknown component in components.json: ${name}.`);
         }
     }
@@ -548,19 +555,27 @@ export function validateRegistry(registry, prefix = registry?.servicePrefix) {
     return registry;
 }
 
-/** Adds missing component entries from the empty registry so older prefixes keep loading. */
+/**
+ * Adds missing component entries from the empty registry and drops legacy entries so older prefixes
+ * keep loading and the next write stores only the current components.
+ */
 function fillMissingComponents(prefix, registry) {
     if (!isPlainObject(registry) || !isPlainObject(registry.components)) {
         return registry;
     }
     const defaults = emptyComponents(prefix, 1);
-    const components = { ...registry.components };
+    const components = {};
     for (const name of COMPONENTS) {
-        if (components[name] === undefined) {
-            components[name] = { ...defaults.components[name] };
-        }
+        components[name] = registry.components[name] === undefined
+            ? { ...defaults.components[name] }
+            : { ...registry.components[name] };
     }
-    return { ...registry, components };
+    let pending = registry.pending ?? null;
+    if (isPlainObject(pending)) {
+        const { webPayload, ...rest } = pending;
+        pending = rest;
+    }
+    return { ...registry, components, pending };
 }
 
 /** Reads components.json. A missing or corrupt registry yields the empty default. */
@@ -596,8 +611,7 @@ export async function writeComponents(prefix, state) {
 
 /**
  * Validates a RELEASE.json value.
- * Expectations can pin component, version, platform and architecture. Web manifests always
- * require platform and architecture "any".
+ * Expectations can pin component, version, platform and architecture.
  */
 export function validateManifest(manifest, expectation = {}) {
     requireObject(manifest, 'RELEASE.json');
@@ -618,24 +632,17 @@ export function validateManifest(manifest, expectation = {}) {
         throw new Error(`RELEASE.json builtAt must be an ISO 8601 timestamp, and got ${JSON.stringify(manifest.builtAt)}.`);
     }
 
-    const isWeb = manifest.component === 'agent-web';
-    if (isWeb) {
-        if (manifest.platform !== 'any' || manifest.architecture !== 'any') {
-            throw new Error(`RELEASE.json for agent-web requires platform "any" and architecture "any", and got ${JSON.stringify(manifest.platform)} and ${JSON.stringify(manifest.architecture)}.`);
-        }
-    } else {
-        if (!PLATFORMS.includes(manifest.platform)) {
-            throw new Error(`RELEASE.json platform must be win32, linux or darwin, and got ${JSON.stringify(manifest.platform)}.`);
-        }
-        if (!ARCHITECTURES.includes(manifest.architecture)) {
-            throw new Error(`RELEASE.json architecture must be x64 or arm64, and got ${JSON.stringify(manifest.architecture)}.`);
-        }
-        if (expectation.platform && manifest.platform !== expectation.platform) {
-            throw new Error(`RELEASE.json platform is ${manifest.platform}, and ${expectation.platform} was expected.`);
-        }
-        if (expectation.architecture && manifest.architecture !== expectation.architecture) {
-            throw new Error(`RELEASE.json architecture is ${manifest.architecture}, and ${expectation.architecture} was expected.`);
-        }
+    if (!PLATFORMS.includes(manifest.platform)) {
+        throw new Error(`RELEASE.json platform must be win32, linux or darwin, and got ${JSON.stringify(manifest.platform)}.`);
+    }
+    if (!ARCHITECTURES.includes(manifest.architecture)) {
+        throw new Error(`RELEASE.json architecture must be x64 or arm64, and got ${JSON.stringify(manifest.architecture)}.`);
+    }
+    if (expectation.platform && manifest.platform !== expectation.platform) {
+        throw new Error(`RELEASE.json platform is ${manifest.platform}, and ${expectation.platform} was expected.`);
+    }
+    if (expectation.architecture && manifest.architecture !== expectation.architecture) {
+        throw new Error(`RELEASE.json architecture is ${manifest.architecture}, and ${expectation.architecture} was expected.`);
     }
 
     const provides = requireObject(manifest.provides, 'RELEASE.json provides');
@@ -848,7 +855,7 @@ export async function releaseRestartLock(prefix, jobId) {
 export async function createJob(prefix, job = {}) {
     const component = job.component ?? 'agent-service';
     if (!COMPONENTS.includes(component)) {
-        throw new Error(`Invalid job component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
+        throw new Error(`Invalid job component: ${JSON.stringify(component)}. Expected agent-service or ide.`);
     }
     const action = job.action ?? 'update';
     if (typeof action !== 'string' || action.length === 0) {
@@ -1017,11 +1024,13 @@ function normalizeFeedIndex(value, origin) {
     }
     const components = requireObject(value.components, `Feed index ${origin} components`);
     const result = {};
-    // The IDE release shares the feed index with the service and web components. Service and web
-    // readers ignore the ide entry; the desktop launcher reads it. Keeping one index means a
-    // coordinated release writes every component version in one place.
+    // The IDE release shares the feed index with the agent service. Legacy agent-web entries are
+    // ignored during reads and dropped by the next feed index write.
     const knownComponents = [...COMPONENTS];
     for (const name of Object.keys(components)) {
+        if (LEGACY_COMPONENTS.includes(name)) {
+            continue;
+        }
         if (!knownComponents.includes(name)) {
             throw new Error(`Unknown component in feed index ${origin}: ${JSON.stringify(name)}.`);
         }
@@ -1038,9 +1047,6 @@ function normalizeFeedIndex(value, origin) {
             seen.add(version);
         }
         result[name] = versions.slice();
-    }
-    for (const name of knownComponents) {
-        if (components[name] !== undefined) result[name] ??= [];
     }
     for (const name of COMPONENTS) {
         result[name] ??= [];
@@ -1096,7 +1102,7 @@ async function copyDirectoryOverwrite(source, destination) {
 export async function injectReleaseDirectory({ prefix, component, version, sourceDirectory }) {
     requirePathText(prefix, 'injectReleaseDirectory prefix');
     if (!COMPONENTS.includes(component)) {
-        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service, agent-web or ide.`);
+        throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service or ide.`);
     }
     validateVersion(version);
     const source = resolve(requirePathText(sourceDirectory, 'injectReleaseDirectory sourceDirectory'));
@@ -1221,8 +1227,8 @@ export async function listReleaseVersions(feed, component) {
 }
 
 /**
- * Returns the GitHub tag prefix for a component. Agent service and agent web share one release
- * tag of the form service-<version>, and the IDE keeps ide-<version>.
+ * Returns the GitHub tag prefix for a component. The agent service uses service-<version> and the
+ * IDE keeps ide-<version>.
  */
 function githubTagPrefix(component) {
     return component === 'ide' ? 'ide-' : 'service-';
@@ -1286,7 +1292,7 @@ function archiveNameCandidates(component, version, platform, architecture) {
             `arkcode-ide-${version}-${platform}-${architecture}.tar.gz`
         ];
     }
-    return [`arkcode-web-${version}.zip`, `arkcode-web-${version}.tar.gz`];
+    throw new Error(`Unknown component: ${JSON.stringify(component)}. Expected agent-service or ide.`);
 }
 
 /** Parses SHA256SUMS text into a Map of file name to lowercase hex digest. */
@@ -1529,7 +1535,7 @@ function validateCandidateManifest(candidate, expectation, options) {
     const manifest = validateManifest(candidate.manifest, expectation);
     if (options.allowPlatformMismatch !== true) {
         const triple = platformTriple(options.platform, options.architecture);
-        if ((manifest.component === 'agent-service' || manifest.component === 'ide') && (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture)) {
+        if (manifest.platform !== triple.platform || manifest.architecture !== triple.architecture) {
             throw new Error(`RELEASE.json for ${candidate.component} ${candidate.version} targets ${manifest.platform}-${manifest.architecture}, and this host is ${triple.name}.`);
         }
     }
@@ -2023,9 +2029,11 @@ const SERVICE_REQUIRED_FILES = Object.freeze([
     'dist/index.js',
     'package.json',
     'node_modules/@earendil-works/pi-coding-agent/package.json',
-    'node_modules/node-pty'
+    'node_modules/node-pty',
+    'dist/agents-web/index.html',
+    'dist/agents-web/arkcode.svg',
+    'dist/agents-web/assets'
 ]);
-const WEB_REQUIRED_FILES = Object.freeze(['index.html', 'arkcode.svg', 'assets', 'RELEASE.json']);
 const IDE_REQUIRED_FILES = Object.freeze([
     'package.json',
     'RELEASE.json',
@@ -2077,11 +2085,9 @@ async function checkServiceDirectories(directory) {
 export async function checkRequiredFiles(component, directory) {
     const required = component === 'agent-service'
         ? SERVICE_REQUIRED_FILES
-        : component === 'agent-web'
-            ? WEB_REQUIRED_FILES
-            : component === 'ide'
-                ? [...IDE_REQUIRED_FILES, ideElectronRelativePath()]
-                : null;
+        : component === 'ide'
+            ? [...IDE_REQUIRED_FILES, ideElectronRelativePath()]
+            : null;
     if (!required) {
         throw new Error(`Unknown component: ${JSON.stringify(component)}.`);
     }
@@ -2099,11 +2105,11 @@ export async function checkRequiredFiles(component, directory) {
             throw new Error(`The ${component} release ${directory} is missing ${file}: ${error.message}`);
         }
     }
-    if (component === 'agent-web') {
-        const assets = join(directory, 'assets');
+    if (component === 'agent-service') {
+        const assets = join(directory, 'dist', 'agents-web', 'assets');
         const info = await lstat(assets);
         if (!info.isDirectory() && !info.isSymbolicLink()) {
-            throw new Error(`The agent-web release ${directory} has no assets directory.`);
+            throw new Error(`The agent-service release ${directory} has no dist/agents-web/assets directory.`);
         }
     }
     if (component === 'ide') {
@@ -2178,11 +2184,9 @@ export async function stageReleasePayload(options) {
 
     const staged = await readManifest(payload);
     const expectation = { component, version };
-    if (component === 'agent-service' || component === 'ide') {
-        const triple = platformTriple();
-        expectation.platform = triple.platform;
-        expectation.architecture = triple.architecture;
-    }
+    const triple = platformTriple();
+    expectation.platform = triple.platform;
+    expectation.architecture = triple.architecture;
     validateManifest(staged, expectation);
     validateManifest(manifest, expectation);
     if (manifestIdentity(staged) !== manifestIdentity(manifest)) {
@@ -2246,15 +2250,7 @@ export function normalizePending(prefix, value) {
         previousPath: value.previousPath ? resolve(value.previousPath) : null,
         startedAt: value.startedAt ?? new Date().toISOString(),
         pid: Number.isInteger(value.pid) ? value.pid : process.pid,
-        log: value.log ?? jobLogPath(prefix, value.jobId),
-        webPayload: value.webPayload
-            ? {
-                targetVersion: value.webPayload.targetVersion,
-                targetPath: resolve(value.webPayload.targetPath),
-                rollbackVersion: value.webPayload.rollbackVersion,
-                rollbackPath: resolve(value.webPayload.rollbackPath)
-            }
-            : null
+        log: value.log ?? jobLogPath(prefix, value.jobId)
     };
     const registry = emptyComponents(prefix, 1);
     registry.pending = pending;
@@ -2295,24 +2291,9 @@ export async function commitPending(prefix, { jobId = null } = {}) {
     entry.previous = pending.rollbackPath;
     entry.installedAt = new Date().toISOString();
     entry.failed = null;
-    // The web payload of the same release commits in this write, so one restart serves both.
-    if (pending.webPayload) {
-        const webEntry = registry.components['agent-web'];
-        if (!webEntry) {
-            throw new Error('The registry has no entry for agent-web.');
-        }
-        const webManifest = await readManifest(pending.webPayload.targetPath);
-        validateManifest(webManifest, { component: 'agent-web', version: pending.webPayload.targetVersion });
-        webEntry.version = pending.webPayload.targetVersion;
-        webEntry.current = pending.webPayload.targetPath;
-        webEntry.previous = pending.webPayload.rollbackPath;
-        webEntry.serviceApi = null;
-        webEntry.installedAt = new Date().toISOString();
-        webEntry.failed = null;
-    }
     registry.pending = null;
     await writeComponents(prefix, registry);
-    for (const sourceDirectory of [pending.targetPath, pending.webPayload?.targetPath]) {
+    for (const sourceDirectory of [pending.targetPath]) {
         if (!sourceDirectory) {
             continue;
         }
@@ -2728,10 +2709,6 @@ export async function pruneInstalledPrefix(prefix, options = {}) {
         protect(pending.targetPath);
         protect(pending.rollbackPath);
         protect(pending.previousPath);
-        if (pending.webPayload) {
-            protect(pending.webPayload.targetPath);
-            protect(pending.webPayload.rollbackPath);
-        }
     }
 
     const releasesRoot = join(prefixRoot, 'releases');
@@ -2797,13 +2774,15 @@ export async function pruneInstalledPrefix(prefix, options = {}) {
                 if (pending && typeof pending.targetVersion === 'string' && pendingTargets.has(pending.component)) {
                     pendingTargets.get(pending.component).add(pending.targetVersion);
                 }
-                if (pending?.webPayload && typeof pending.webPayload.targetVersion === 'string') {
-                    pendingTargets.get('agent-web').add(pending.webPayload.targetVersion);
-                }
-                const nextComponents = { ...(rawIndex.components ?? {}) };
-                let feedChanged = false;
+                const nextComponents = {};
                 for (const component of COMPONENTS) {
-                    const versions = Array.isArray(rawIndex.components?.[component]) ? rawIndex.components[component] : normalized[component];
+                    if (rawIndex.components?.[component] !== undefined) {
+                        nextComponents[component] = normalized[component].slice();
+                    }
+                }
+                let feedChanged = Object.keys(rawIndex.components ?? {}).some(name => !COMPONENTS.includes(name));
+                for (const component of COMPONENTS) {
+                    const versions = normalized[component];
                     const currentVersion = currentVersionForComponent(registry, component);
                     const keep = retainedFeedVersions(versions, currentVersion, pendingTargets.get(component));
                     report.keptFeedVersions[component] = versions.filter(version => keep.has(version));

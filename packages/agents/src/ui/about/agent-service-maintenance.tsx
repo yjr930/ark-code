@@ -7,7 +7,7 @@ import type {
 } from '../../common/agents-types';
 import { useAgentsClientState, type AgentsClientStore } from '../client/agents-client';
 import { AgentsIcon } from '../icons';
-import { SectionShell, ToggleRow, errorText } from '../settings/sections';
+import { errorText } from '../settings/sections';
 
 /** Statuses that end a job; `ready` is not one of them, because its restart is still pending. */
 const JOB_TERMINAL_STATUSES: ReadonlySet<ComponentJob['status']> = new Set(['succeeded', 'rolled-back', 'failed', 'cancelled']);
@@ -23,6 +23,8 @@ const RESTART_HEALTH_TIMEOUT_MS = 90_000;
 /** Consecutive answers with the previous version that mark a restart request as declined. */
 const RESTART_DECLINED_ANSWERS = 2;
 const MEGABYTE = 1024 * 1024;
+const INSTALLED_DESCRIPTION = 'Runs from a packaged release installed on this computer.';
+const SOURCE_DESCRIPTION = 'Runs from local source files. Source changes or removal cannot affect an installed release.';
 
 /** Phases in the order the updater records them; a job without `steps` falls back to this order. */
 const PHASE_ORDER: readonly ComponentJobPhase[] = [
@@ -31,14 +33,16 @@ const PHASE_ORDER: readonly ComponentJobPhase[] = [
 
 /** The five rows of the step table and the updater phases each row covers. */
 const STEP_DEFINITIONS: ReadonlyArray<{ id: string; label: string; phases: readonly ComponentJobPhase[] }> = [
-    { id: 'resolving', label: 'Check for updates', phases: ['resolving'] },
-    { id: 'downloading', label: 'Download', phases: ['downloading'] },
-    { id: 'verifying', label: 'Verify', phases: ['verifying', 'validating'] },
-    { id: 'staging', label: 'Install', phases: ['staging'] },
-    { id: 'switching', label: 'Restart', phases: ['switching', 'health-check'] }
+    { id: 'check', label: 'Check', phases: ['resolving'] },
+    { id: 'download', label: 'Download', phases: ['downloading'] },
+    { id: 'verify', label: 'Verify', phases: ['verifying', 'validating'] },
+    { id: 'install', label: 'Install', phases: ['staging'] },
+    { id: 'restart', label: 'Restart', phases: ['switching', 'health-check'] }
 ];
 
 type StepState = 'pending' | 'active' | 'done' | 'failed';
+type RestartPhase = 'idle' | 'counting' | 'restarting' | 'restarted' | 'failed';
+type ChipTone = 'active' | 'success' | 'warning' | 'error' | 'muted';
 
 const STEP_STATE_LABELS: Record<StepState, string> = {
     pending: 'Pending',
@@ -56,7 +60,9 @@ interface StepView {
     message?: string;
 }
 
-type RestartPhase = 'idle' | 'counting' | 'restarting' | 'restarted' | 'failed';
+function isServiceJob(job: ComponentJob): boolean {
+    return job.component === 'agent-service' && !job.jobId.endsWith('-ide');
+}
 
 function jobActive(job: ComponentJob): boolean {
     return !JOB_TERMINAL_STATUSES.has(job.status) && job.status !== 'ready';
@@ -73,19 +79,91 @@ function formatTimestamp(value: string): string {
 
 function formatClock(value: string): string {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString();
+    return Number.isNaN(date.getTime())
+        ? value
+        : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function formatMegabytes(bytes: number): string {
     return `${(bytes / MEGABYTE).toFixed(1)} MB`;
 }
 
+function formatDuration(milliseconds: number): string {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+    if (totalSeconds < 60) {
+        return `${totalSeconds}s`;
+    }
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}m ${seconds}s`;
+}
+
 function formatServiceApi(values: number[] | undefined): string {
     return values && values.length > 0 ? values.join(', ') : 'unknown';
 }
 
+function versionFromPath(value: string): string {
+    const trimmed = value.replace(/[\\/]+$/, '');
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : value;
+}
+
+function bundledWebPath(current: string): string {
+    return `${current.replace(/[\\/]+$/, '')}/dist/agents-web`;
+}
+
+function isUpToDateReason(reason: string): boolean {
+    return /^No\b.*\brelease newer than/i.test(reason) || /up to date/i.test(reason) || /no newer release/i.test(reason);
+}
+
+function elapsedText(job: ComponentJob, now: number): string {
+    const startedAt = Date.parse(job.startedAt);
+    if (!Number.isFinite(startedAt)) {
+        return '';
+    }
+    const finishedAt = job.finishedAt ? Date.parse(job.finishedAt) : Number.NaN;
+    const end = Number.isFinite(finishedAt) ? finishedAt : now;
+    const label = Number.isFinite(finishedAt) ? 'Duration' : 'Elapsed';
+    return `${label} ${formatDuration(end - startedAt)}`;
+}
+
 function jobTitle(job: ComponentJob): string {
-    return `${job.action === 'rollback' ? 'Roll back' : 'Update'} · ${job.status}`;
+    const target = job.targetVersion ? ` ${job.targetVersion}` : '';
+    switch (job.status) {
+        case 'ready':
+            return 'Waiting for restart';
+        case 'failed':
+            return job.action === 'rollback' ? 'Roll back failed' : 'Update failed';
+        case 'rolled-back':
+            return 'Rolled back';
+        case 'succeeded':
+            return job.action === 'rollback' ? 'Rolled back' : `Updated${target}`;
+        case 'cancelled':
+            return 'Update cancelled';
+        default:
+            return job.action === 'rollback' ? `Rolling back${target}` : `Updating${target}`;
+    }
+}
+
+function jobChip(job: ComponentJob): { tone: ChipTone; label: string } {
+    switch (job.status) {
+        case 'queued':
+            return { tone: 'active', label: 'Queued' };
+        case 'running':
+            return { tone: 'active', label: 'In progress' };
+        case 'ready':
+            return { tone: 'warning', label: 'Ready to restart' };
+        case 'succeeded':
+            return { tone: 'success', label: 'Completed' };
+        case 'failed':
+            return { tone: 'error', label: 'Failed' };
+        case 'rolled-back':
+            return { tone: 'warning', label: 'Rolled back' };
+        case 'cancelled':
+            return { tone: 'muted', label: 'Cancelled' };
+        default:
+            return { tone: 'muted', label: job.status };
+    }
 }
 
 /**
@@ -154,9 +232,27 @@ function failedStepLabel(job: ComponentJob): string {
     return stepDefinition?.label ?? 'Unknown step';
 }
 
+function StepTimes(props: { row: StepView }): React.ReactElement | null {
+    const row = props.row;
+    let text = '';
+    if (row.startedAt && row.finishedAt) {
+        text = `${formatClock(row.startedAt)} – ${formatClock(row.finishedAt)}`;
+    } else if (row.startedAt) {
+        text = `Started ${formatClock(row.startedAt)}`;
+    }
+    return text ? <span className="arkcode-about-step-times">{text}</span> : null;
+}
+
+function DetailRow(props: { label: string; value: React.ReactNode }): React.ReactElement {
+    return <div className="arkcode-about-detail-row">
+        <span className="arkcode-about-detail-label">{props.label}</span>
+        <div className="arkcode-about-detail-value">{props.value}</div>
+    </div>;
+}
+
 /**
  * Maintenance of the agent service release shown in the `Agent Service` tab of the About dialog.
- * The service and the web bundle it serves ship as one release: an update installs while the service
+ * The service and the web UI it serves ship as one release: an update installs while the service
  * keeps running, and the restart waits for the confirmation of the user. IDE updates stay with the
  * `Ark Code` tab of the same dialog.
  */
@@ -165,18 +261,20 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
     const clientState = useAgentsClientState(client);
     const components = clientState.components;
     const followed = clientState.componentJob;
-    const [follow, setFollow] = React.useState(true);
     const [busy, setBusy] = React.useState<'' | 'check' | 'update' | 'rollback' | 'cancel'>('');
     const [refreshing, setRefreshing] = React.useState(false);
     const [error, setError] = React.useState<string>();
-    const [notice, setNotice] = React.useState<string>();
     const [candidate, setCandidate] = React.useState<ComponentCandidateResponse>();
     const [candidateLoading, setCandidateLoading] = React.useState(false);
+    const [includePrerelease, setIncludePrerelease] = React.useState(true);
     const [acknowledged, setAcknowledged] = React.useState(false);
     const [readyDismissed, setReadyDismissed] = React.useState(false);
+    const [pendingRollbackConfirm, setPendingRollbackConfirm] = React.useState(false);
     const [restartPhase, setRestartPhase] = React.useState<RestartPhase>('idle');
     const [restartCountdown, setRestartCountdown] = React.useState(0);
     const [restartError, setRestartError] = React.useState('');
+    const [restartedVersion, setRestartedVersion] = React.useState('');
+    const [now, setNow] = React.useState(() => Date.now());
     /** Guards the single restart request the countdown submits. */
     const restartSubmitted = React.useRef(false);
     /** Message of the failed restart request; the health poll decides whether the restart declined. */
@@ -194,24 +292,23 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
             .finally(() => setRefreshing(false));
     }, [client]);
 
+    // The backend pumps the component change pump while this tab is mounted.
     React.useEffect(() => {
         refresh();
-    }, [refresh]);
-
-    // The backend pumps the component change pump while the follow mode is on and this tab is mounted.
-    React.useEffect(() => {
-        if (!follow) {
-            return;
-        }
         void client.watchComponents(true).catch(reason => setError(errorText(reason)));
         return () => {
             void client.watchComponents(false).catch(() => undefined);
         };
-    }, [follow, client]);
+    }, [client, refresh]);
 
-    const jobs = components?.jobs ?? [];
+    const jobs = React.useMemo(
+        () => (components?.jobs ?? []).filter(isServiceJob),
+        [components?.jobs]
+    );
     const visibleJob = React.useMemo(() => {
-        const tracked = followed ? jobs.find(job => job.jobId === followed.jobId) ?? followed : undefined;
+        const tracked = followed && isServiceJob(followed)
+            ? jobs.find(job => job.jobId === followed.jobId) ?? followed
+            : undefined;
         if (tracked && (jobActive(tracked) || tracked.status === 'ready')) {
             return tracked;
         }
@@ -229,9 +326,21 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
         setRestartPhase('idle');
         setRestartCountdown(0);
         setRestartError('');
+        setRestartedVersion('');
         setAcknowledged(false);
         setReadyDismissed(false);
     }, [visibleJobId]);
+
+    // A live elapsed label updates every second while the job has no finished time.
+    const tickingJobId = visibleJob && !visibleJob.finishedAt ? visibleJob.jobId : undefined;
+    React.useEffect(() => {
+        if (!tickingJobId) {
+            return;
+        }
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+        return () => window.clearInterval(timer);
+    }, [tickingJobId]);
 
     // The countdown runs in the page, so closing the tab cancels the restart instead of running it without the user.
     React.useEffect(() => {
@@ -286,8 +395,8 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
                         && (!visibleJobTarget ? restartSawDown.current : health.version === visibleJobTarget);
                     if (matches) {
                         done = true;
+                        setRestartedVersion(health.version);
                         setRestartPhase('restarted');
-                        setNotice(`The agent service now reports version ${health.version}. Reload the window to pick up the new Web bundle.`);
                         void client.loadComponents().catch(() => undefined);
                         return;
                     }
@@ -334,20 +443,53 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
         };
     }, [client, restartPhase, visibleJobTarget]);
 
-    const toggleFollow = (value: boolean): void => {
-        setFollow(value);
-        if (value) {
-            refresh();
-        }
+    const resetRestartState = (): void => {
+        restartSubmitted.current = false;
+        restartRequestError.current = undefined;
+        restartOldAnswers.current = 0;
+        restartSawDown.current = false;
+        setRestartPhase('idle');
+        setRestartCountdown(0);
+        setRestartError('');
+        setRestartedVersion('');
+        setAcknowledged(false);
+        setReadyDismissed(false);
     };
 
+    const origin = components?.origin ?? components?.service.origin ?? (components?.installed ? 'installed' : 'source');
+    const originInstalled = origin === 'installed';
+    const installed = originInstalled;
+    const serviceApi = components?.service.serviceApi;
+    const clients = components?.clients ?? [];
+    const previousPath = components?.service.previous ?? null;
+    const previousVersion = previousPath ? versionFromPath(previousPath) : undefined;
+    const blocking = jobBlocking(visibleJob) || restartPhase === 'restarting';
+    const steps = React.useMemo(() => visibleJob ? buildSteps(visibleJob) : [], [visibleJob]);
+    const failureJob = visibleJob && (visibleJob.status === 'failed' || visibleJob.status === 'rolled-back') ? visibleJob : undefined;
+    const readyJob = visibleJob && (visibleJob.status === 'ready' || visibleJob.restartRequired === true || restartPhase === 'restarted') && !failureJob ? visibleJob : undefined;
+    const waitVersion = visibleJobTarget || 'the new release';
+    const release = candidate?.candidate ?? null;
+    const candidateCurrent = candidate?.current ?? components?.service.version ?? '';
+    const candidateNewer = Boolean(release && release.version !== candidateCurrent);
+    const failureText = failureJob?.error || failureJob?.message;
+
     const checkForUpdates = (): void => {
+        if (busy !== '' || candidateLoading || !installed) {
+            return;
+        }
         setBusy('check');
         setCandidateLoading(true);
         setError(undefined);
-        setNotice(undefined);
-        void client.loadComponentCandidate(true).then(
-            result => setCandidate(result),
+        setPendingRollbackConfirm(false);
+        void client.loadComponentCandidate(true, includePrerelease).then(
+            result => {
+                if (!result.candidate && result.reason && !isUpToDateReason(result.reason)) {
+                    setCandidate(undefined);
+                    setError(result.reason);
+                    return;
+                }
+                setCandidate(result);
+            },
             reason => {
                 setCandidate(undefined);
                 setError(errorText(reason));
@@ -358,44 +500,50 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
         });
     };
 
-    const resetRestartState = (): void => {
-        restartSubmitted.current = false;
-        restartRequestError.current = undefined;
-        restartOldAnswers.current = 0;
-        restartSawDown.current = false;
-        setRestartPhase('idle');
-        setRestartCountdown(0);
-        setRestartError('');
-        setAcknowledged(false);
-        setReadyDismissed(false);
-    };
-
-    const runAction = (action: ComponentJob['action']): void => {
+    const runAction = (action: ComponentJob['action'], version?: string): void => {
+        if (busy !== '') {
+            return;
+        }
+        if (!installed) {
+            setError('Updates require an installed release.');
+            return;
+        }
+        if (blocking) {
+            setError('Another update is already in progress. Wait for it to finish or cancel the staged update before starting another.');
+            return;
+        }
         setBusy(action);
         setError(undefined);
-        setNotice(undefined);
         setCandidate(undefined);
+        setPendingRollbackConfirm(false);
         resetRestartState();
-        void client.updateComponent('agent-service', action).then(
-            job => setNotice(`${action === 'rollback' ? 'Roll back' : 'Update'} started in job ${job.jobId}. The job continues when this tab closes.`),
+        const target = action === 'update' ? version : undefined;
+        void client.updateComponent('agent-service', action, target, includePrerelease).then(
+            () => {
+                // The store publishes the started job and the tab renders its progress card.
+            },
             reason => setError(errorText(reason))
         ).finally(() => setBusy(''));
     };
 
     const cancelJob = (job: ComponentJob): void => {
+        if (busy !== '' || job.status !== 'ready') {
+            return;
+        }
         setBusy('cancel');
         setError(undefined);
-        setNotice(undefined);
         void client.cancelComponent(job.jobId).then(
             () => {
                 resetRestartState();
-                setNotice('Update cancelled. The installed version stays in service.');
             },
             reason => setError(errorText(reason))
         ).finally(() => setBusy(''));
     };
 
     const startRestartCountdown = (): void => {
+        if (busy !== '' || restartPhase === 'counting' || restartPhase === 'restarting' || restartPhase === 'restarted') {
+            return;
+        }
         restartSubmitted.current = false;
         restartRequestError.current = undefined;
         restartOldAnswers.current = 0;
@@ -406,219 +554,349 @@ export function AgentServiceMaintenancePanel(props: { client: AgentsClientStore 
     };
 
     const cancelRestartCountdown = (): void => {
+        if (restartPhase !== 'counting') {
+            return;
+        }
         restartSubmitted.current = false;
         setRestartCountdown(0);
         setRestartPhase('idle');
     };
 
-    const serviceApi = components?.service.serviceApi;
-    const clients = components?.clients ?? [];
-    const serviceCompatible = serviceApi !== undefined && clients.length > 0
-        ? clients.every(client => client.requiresServiceApi.includes(serviceApi))
-        : undefined;
-    const blocking = jobBlocking(visibleJob) || restartPhase === 'restarting';
-    const installed = Boolean(components?.installed);
-    const steps = React.useMemo(() => visibleJob ? buildSteps(visibleJob) : [], [visibleJob]);
-    const failureJob = visibleJob && (visibleJob.status === 'failed' || visibleJob.status === 'rolled-back') ? visibleJob : undefined;
-    const stepsJob = visibleJob && visibleJob.status !== 'cancelled' ? visibleJob : undefined;
-    const waitVersion = visibleJobTarget || 'the new release';
+    const progress = visibleJob?.progress;
+    const received = progress?.receivedBytes ?? 0;
+    const total = progress?.totalBytes ?? 0;
+    const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+    const showProgress = Boolean(visibleJob && (received > 0 || total > 0));
+    const chip = visibleJob ? jobChip(visibleJob) : undefined;
+    const elapsed = visibleJob ? elapsedText(visibleJob, now) : '';
+    const statusLabel = components ? 'Running' : error ? 'Unavailable' : 'Connecting';
+    const statusClass = components ? 'running' : error ? 'error' : 'idle';
 
     return <>
-        <SectionShell
-            icon="package"
-            title="Agent service"
-            description="The agent service and the web bundle it serves ship as one release. An update installs while the service keeps running, and the restart waits for your confirmation."
-            action={<button type="button" className="arkcode-agents-settings-secondary" disabled={refreshing} onClick={refresh}>
-                <AgentsIcon name="refresh" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}
-            </button>}
-        >
-            {!components && !error && <div className="arkcode-agents-settings-loading">Loading component versions…</div>}
-            {components && <div className="arkcode-agents-settings-form">
-                <p className="arkcode-agents-settings-muted">{components.installed
-                    ? 'This service runs from an installed release. Component updates install a new release and restart the service after your confirmation.'
-                    : 'This service runs from a source checkout, so component updates are unavailable. An install requires an installed release.'}</p>
-                <div className="arkcode-agents-parity-list">
-                    <div className="arkcode-agents-parity-row">
-                        <div className="arkcode-agents-parity-row-main">
-                            <div className="arkcode-agents-parity-row-title">
-                                <strong>Agent service</strong>
-                                {serviceCompatible !== undefined && <span className={`arkcode-agents-parity-badge ${serviceCompatible ? 'compatible' : 'incompatible'}`}>{serviceCompatible ? 'Compatible' : 'Incompatible'}</span>}
+        <section className="arkcode-about-card arkcode-about-hero">
+            <div className="arkcode-about-hero-main">
+                <div className="arkcode-about-hero-top">
+                    <h2 className="arkcode-about-title">Agent Service</h2>
+                    <span className={`arkcode-about-badge ${components ? (originInstalled ? 'origin-installed' : 'origin-source') : 'origin-pending'}`}>
+                        {components ? (originInstalled ? 'Installed release' : 'Source build') : 'Checking…'}
+                    </span>
+                    <span className={`arkcode-about-status-chip ${statusClass}`}>{statusLabel}</span>
+                </div>
+                <div className="arkcode-about-version">{components ? `Version ${components.service.version}` : 'Reading version…'}</div>
+                <p className="arkcode-about-hero-description">
+                    {components ? (originInstalled ? INSTALLED_DESCRIPTION : SOURCE_DESCRIPTION) : 'Reading service state…'}
+                </p>
+            </div>
+            <div className="arkcode-about-hero-actions">
+                <button type="button" className="arkcode-about-button ghost arkcode-about-refresh" disabled={refreshing} onClick={refresh}>
+                    <AgentsIcon name="refresh" size={14} className={refreshing ? 'arkcode-about-spin-icon' : undefined} />
+                    <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+                </button>
+            </div>
+        </section>
+
+        <section className="arkcode-about-card arkcode-about-updates">
+            <div className="arkcode-about-card-head">
+                <h3 className="arkcode-about-card-title">Updates</h3>
+                <p className="arkcode-about-card-description">Check the release feed for a newer Agent Service release. The Agent Service release includes the Web UI.</p>
+            </div>
+            {!components && !error && <div className="arkcode-about-loading">
+                <span className="arkcode-about-spinner" aria-hidden="true" />
+                <span>Loading service versions…</span>
+            </div>}
+            {components && <>
+                {!installed && <p className="arkcode-about-source-note">Updates require an installed release. This service runs from local source files.</p>}
+                <div className="arkcode-about-controls">
+                    <button type="button" className="arkcode-about-button secondary arkcode-about-check" disabled={busy !== '' || blocking || !installed} onClick={checkForUpdates}>
+                        {candidateLoading
+                            ? <span className="arkcode-about-spinner" aria-hidden="true" />
+                            : <AgentsIcon name="refresh" size={14} />}
+                        <span>{candidateLoading ? 'Checking…' : 'Check for updates'}</span>
+                    </button>
+                    <label className={`arkcode-about-checkbox ${busy !== '' || !installed ? 'disabled' : ''}`}>
+                        <input
+                            type="checkbox"
+                            checked={includePrerelease}
+                            disabled={busy !== '' || !installed}
+                            onChange={event => {
+                                setIncludePrerelease(event.target.checked);
+                                setCandidate(undefined);
+                                setError(undefined);
+                            }}
+                        />
+                        <span>Include pre-releases</span>
+                    </label>
+                </div>
+                {error && <div className="arkcode-about-error-box" role="alert">
+                    <strong className="arkcode-about-error-title">Request failed</strong>
+                    <span className="arkcode-about-error-text">{error}</span>
+                </div>}
+                <div className="arkcode-about-feedback">
+                    {candidateLoading && <div className="arkcode-about-loading">
+                        <span className="arkcode-about-spinner" aria-hidden="true" />
+                        <span>Checking the release feed…</span>
+                    </div>}
+                    {!candidateLoading && candidate && release && candidateNewer && <div className="arkcode-about-candidate">
+                        <div className="arkcode-about-candidate-head">
+                            <strong className="arkcode-about-candidate-title">{`Version ${release.version} available`}</strong>
+                            {!release.compatible && <span className="arkcode-about-badge badge-error">Incompatible</span>}
+                        </div>
+                        <div className="arkcode-about-candidate-meta">
+                            <span>{release.size === null ? 'unknown size' : formatMegabytes(release.size)}</span>
+                            <span>{release.source}</span>
+                            <code className="arkcode-about-path">{release.archive}</code>
+                        </div>
+                        {!release.compatible && <div className="arkcode-about-warning-box">This release is not compatible with the running service. Updating is disabled until a compatible release is available.</div>}
+                        <div className="arkcode-about-inline-actions">
+                            <button
+                                type="button"
+                                className="arkcode-about-button primary arkcode-about-update"
+                                disabled={busy !== '' || !installed || !release.compatible}
+                                onClick={() => runAction('update', release.version)}
+                            >
+                                {busy === 'update'
+                                    ? <><span className="arkcode-about-spinner" aria-hidden="true" /><span>Starting…</span></>
+                                    : <span>Update</span>}
+                            </button>
+                        </div>
+                    </div>}
+                    {!candidateLoading && candidate && !candidateNewer && <div className="arkcode-about-inline-message success" role="status">
+                        <span className="arkcode-about-inline-icon" aria-hidden="true"><AgentsIcon name="check" size={14} /></span>
+                        <div>
+                            <strong>Up to date</strong>
+                            <span className="arkcode-about-note">
+                                {`Version ${candidateCurrent} is the newest release. Checked ${formatTimestamp(candidate.checkedAt)}.${candidate.reason ? ` ${candidate.reason}` : ''}`}
+                            </span>
+                        </div>
+                    </div>}
+                </div>
+                {installed && previousVersion && <div className="arkcode-about-card-footer">
+                    {pendingRollbackConfirm
+                        ? <div className="arkcode-about-confirm-panel">
+                            <p className="arkcode-about-confirm-text">{`Roll back Agent Service to Version ${previousVersion}? Restarting Agent Service ends running sessions and terminals.`}</p>
+                            <div className="arkcode-about-confirm-actions">
+                                <button
+                                    type="button"
+                                    className="arkcode-about-button primary danger arkcode-about-confirm-rollback"
+                                    disabled={busy !== ''}
+                                    onClick={() => runAction('rollback')}
+                                >{busy === 'rollback' ? 'Starting…' : 'Roll back'}</button>
+                                <button type="button" className="arkcode-about-button secondary arkcode-about-confirm-cancel" onClick={() => setPendingRollbackConfirm(false)}>Cancel</button>
                             </div>
-                            <span>{`${components.service.version} · serviceApi ${components.service.serviceApi} · channel ${components.service.channel}`}</span>
-                            <span><em>Current release path</em><code>{components.service.current || 'Source checkout'}</code></span>
-                            {components.service.previous && <span><em>Previous release path</em><code>{components.service.previous}</code></span>}
                         </div>
-                        <div className="arkcode-agents-parity-row-actions arkcode-agents-parity-service-actions">
+                        : <div className="arkcode-about-footer-row">
+                            <span className="arkcode-about-muted">{`Previous release ${previousVersion}`}</span>
                             <button
                                 type="button"
-                                className="arkcode-agents-settings-secondary"
-                                aria-label="Check for updates"
-                                disabled={busy !== '' || blocking}
-                                onClick={checkForUpdates}
-                            ><AgentsIcon name={candidateLoading ? 'loader' : 'refresh'} size={14} className={candidateLoading ? 'arkcode-agents-parity-spinner' : undefined} />Check for updates</button>
-                            <button
-                                type="button"
-                                className="arkcode-agents-primary-button"
-                                aria-label="Update agent service"
-                                disabled={busy !== '' || blocking || !installed}
-                                onClick={() => runAction('update')}
-                            ><AgentsIcon name={busy === 'update' ? 'loader' : 'package'} size={14} className={busy === 'update' ? 'arkcode-agents-parity-spinner' : undefined} />{busy === 'update' ? 'Updating…' : 'Update'}</button>
-                            <button
-                                type="button"
-                                className="arkcode-agents-settings-secondary"
-                                aria-label="Roll back agent service"
-                                disabled={busy !== '' || blocking || !installed || !components.service.previous}
-                                onClick={() => runAction('rollback')}
-                            ><AgentsIcon name={busy === 'rollback' ? 'loader' : 'archive-restore'} size={14} className={busy === 'rollback' ? 'arkcode-agents-parity-spinner' : undefined} />{busy === 'rollback' ? 'Rolling back…' : 'Roll back'}</button>
+                                className="arkcode-about-button secondary danger arkcode-about-rollback"
+                                disabled={busy !== ''}
+                                onClick={() => {
+                                    if (busy !== '') {
+                                        return;
+                                    }
+                                    setPendingRollbackConfirm(true);
+                                    setError(undefined);
+                                }}
+                            >{`Roll back to ${previousVersion}`}</button>
+                        </div>}
+                </div>}
+            </>}
+        </section>
+
+        {visibleJob && <section className="arkcode-about-card arkcode-about-job-card">
+            <div className="arkcode-about-job-head">
+                <div className="arkcode-about-job-head-main">
+                    <h3 className="arkcode-about-card-title">{jobTitle(visibleJob)}</h3>
+                    {chip && <span className={`arkcode-about-chip ${chip.tone}`}>{chip.label}</span>}
+                </div>
+                <div className="arkcode-about-job-meta">
+                    {visibleJob.targetVersion && <span>{`Target ${visibleJob.targetVersion}`}</span>}
+                    {elapsed && <span>{elapsed}</span>}
+                </div>
+            </div>
+            {visibleJob.message && <p className="arkcode-about-job-message">{visibleJob.message}</p>}
+            {showProgress && <div className={`arkcode-about-progress ${percent === null ? 'indeterminate' : ''}`}>
+                <div className="arkcode-about-progress-track">
+                    <span className="arkcode-about-progress-fill" style={percent === null ? undefined : { width: `${percent}%` }} />
+                </div>
+                <span className="arkcode-about-progress-text">
+                    {total > 0
+                        ? `${formatMegabytes(received)} / ${formatMegabytes(total)} · ${percent}%`
+                        : `${formatMegabytes(received)} · downloading`}
+                </span>
+            </div>}
+            <ol className="arkcode-about-steps">
+                {steps.map(row => <li className={`arkcode-about-step ${row.state}`} key={row.id}>
+                    <span className="arkcode-about-step-icon" aria-hidden="true" />
+                    <div className="arkcode-about-step-body">
+                        <div className="arkcode-about-step-line">
+                            <span className="arkcode-about-step-label">{row.label}</span>
+                            <StepTimes row={row} />
                         </div>
+                        {row.message && <span className="arkcode-about-step-message">{row.message}</span>}
                     </div>
-                    <div className="arkcode-agents-parity-row">
-                        <div className="arkcode-agents-parity-row-main">
-                            <div className="arkcode-agents-parity-row-title">
-                                <strong>Web bundle</strong>
-                                <span className={`arkcode-agents-parity-badge ${components.web.compatible ? 'compatible' : 'incompatible'}`}>{components.web.compatible ? 'Compatible' : 'Incompatible'}</span>
-                            </div>
-                            <span>{`${components.web.version || 'Unknown'} · requires serviceApi ${formatServiceApi(components.web.requiresServiceApi)}`}</span>
-                            <span><em>Web current path</em><code>{components.web.current || 'Source checkout'}</code></span>
-                            {components.web.previous && <span><em>Web previous path</em><code>{components.web.previous}</code></span>}
-                        </div>
-                    </div>
-                    <div className="arkcode-agents-parity-row">
-                        <div className="arkcode-agents-parity-row-main">
-                            <div className="arkcode-agents-parity-row-title">
-                                <strong>Release feed</strong>
-                                <span className={`arkcode-agents-parity-badge ${components.feed.configured ? 'compatible' : 'incompatible'}`}>{components.feed.configured ? 'Configured' : 'Not configured'}</span>
-                            </div>
-                            <span><em>Feed source</em>{components.feed.configured ? components.feed.source : 'No feed configured'}</span>
-                            <span><em>Installation</em>{components.installed ? 'Installed release' : 'Source checkout, component updates are unavailable'}</span>
-                        </div>
+                    <span className="arkcode-about-sr-only">{STEP_STATE_LABELS[row.state]}</span>
+                </li>)}
+            </ol>
+            {visibleJob.logPath && !failureJob && <div className="arkcode-about-log-line">
+                Log <code className="arkcode-about-path">{visibleJob.logPath}</code>
+            </div>}
+            {readyJob && (readyDismissed
+                ? <div className="arkcode-about-ready-panel">
+                    <strong className="arkcode-about-ready-title">{`Version ${readyJob.targetVersion || 'the new release'} is ready`}</strong>
+                    <p className="arkcode-about-note">The running service still serves the previous version.</p>
+                    <div className="arkcode-about-inline-actions">
+                        <button type="button" className="arkcode-about-button secondary" onClick={() => setReadyDismissed(false)}>Review restart</button>
                     </div>
                 </div>
-                {(candidateLoading || candidate) && <div className="arkcode-agents-parity-candidate">
-                    {candidateLoading && <span><AgentsIcon name="loader" size={14} className="arkcode-agents-parity-spinner" />Checking the release feed</span>}
-                    {!candidateLoading && candidate && <>
-                        {candidate.candidate
-                            ? <span className="arkcode-agents-parity-candidate-line">
-                                <strong>{`Available: ${candidate.candidate.version}`}</strong>
-                                <span>{`· ${candidate.candidate.size === null ? 'unknown size' : formatMegabytes(candidate.candidate.size)} · ${candidate.candidate.source} ·`}</span>
-                                <code>{candidate.candidate.archive}</code>
-                                {!candidate.candidate.compatible && <span className="arkcode-agents-parity-badge incompatible">Incompatible</span>}
-                            </span>
-                            : !candidate.reason && <strong>{`Up to date: ${candidate.current || components.service.version}`}</strong>}
-                        {candidate.reason && <span className="arkcode-agents-parity-candidate-note">{candidate.reason}</span>}
-                        <span className="arkcode-agents-parity-candidate-note">{`Checked ${formatTimestamp(candidate.checkedAt)}`}</span>
-                    </>}
-                </div>}
-                {stepsJob && <div className="arkcode-agents-parity-steps">
-                    <div className="arkcode-agents-parity-steps-head">
-                        <strong>{jobTitle(stepsJob)}</strong>
-                        {stepsJob.targetVersion && <span>{`Target ${stepsJob.targetVersion}`}</span>}
-                        <span>{`Started ${formatTimestamp(stepsJob.startedAt)}${stepsJob.finishedAt ? ` · finished ${formatTimestamp(stepsJob.finishedAt)}` : ''}`}</span>
-                        {stepsJob.message && <span>{stepsJob.message}</span>}
-                        {stepsJob.logPath && <span>Log <code className="arkcode-agents-parity-path">{stepsJob.logPath}</code></span>}
-                    </div>
-                    {steps.map(row => {
-                        const progress = stepsJob.progress;
-                        const showProgress = row.id === 'downloading' && row.state !== 'pending' && Boolean(progress)
-                            && ((progress?.receivedBytes || 0) > 0 || (progress?.totalBytes || 0) > 0);
-                        const percent = progress && progress.totalBytes > 0
-                            ? Math.min(100, Math.round((progress.receivedBytes / progress.totalBytes) * 100))
-                            : null;
-                        return <div className={`arkcode-agents-parity-step ${row.state}`} key={row.id}>
-                            <div className="arkcode-agents-parity-step-line">
-                                <span className="arkcode-agents-parity-step-name">{row.label}</span>
-                                <span className={`arkcode-agents-parity-step-state ${row.state}`}>{STEP_STATE_LABELS[row.state]}</span>
-                                <span className="arkcode-agents-parity-step-times">{row.startedAt ? `Started ${formatClock(row.startedAt)}` : 'Not started'}{row.finishedAt ? ` · finished ${formatClock(row.finishedAt)}` : ''}</span>
-                            </div>
-                            {row.message && <span className="arkcode-agents-parity-step-message">{row.message}</span>}
-                            {showProgress && <div className={`arkcode-agents-parity-progress ${percent === null ? 'indeterminate' : ''}`}>
-                                <div className="arkcode-agents-parity-progress-track">
-                                    <span className="arkcode-agents-parity-progress-fill" style={percent === null ? undefined : { width: `${percent}%` }} />
-                                </div>
-                                <span className="arkcode-agents-parity-progress-text">{`${formatMegabytes(progress?.receivedBytes || 0)} / ${progress && progress.totalBytes > 0 ? formatMegabytes(progress.totalBytes) : 'unknown'}${percent === null ? '' : ` · ${percent}%`}`}</span>
-                            </div>}
-                        </div>;
-                    })}
-                </div>}
-                {visibleJob?.status === 'ready' && (readyDismissed
-                    ? <div className="arkcode-agents-parity-ready">
-                        <strong>{`Version ${visibleJob.targetVersion || 'the new release'} is installed and waits for a restart.`}</strong>
-                        <span>The running service still serves the previous version.</span>
-                        <div className="arkcode-agents-parity-ready-actions">
-                            <button type="button" className="arkcode-agents-settings-secondary" onClick={() => setReadyDismissed(false)}>Review restart</button>
-                        </div>
-                    </div>
-                    : <div className="arkcode-agents-parity-ready">
-                        <strong>{`Ready to restart${visibleJob.targetVersion ? `: ${visibleJob.targetVersion}` : ''}`}</strong>
-                        <p className="arkcode-agents-parity-ready-warning">Restarting the agent service ends every running session and terminal served by it.</p>
-                        <label className="arkcode-agents-parity-ready-ack">
-                            <input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-                            <span>I understand that the restart ends running sessions and terminals.</span>
-                        </label>
-                        {restartPhase === 'failed' && <div className="arkcode-agents-parity-failure">
-                            <strong>Restart did not complete</strong>
-                            <span className="arkcode-agents-parity-job-error">{restartError}</span>
-                            {visibleJob.logPath && <span>Log <code className="arkcode-agents-parity-path">{visibleJob.logPath}</code></span>}
+                : <div className="arkcode-about-ready-panel">
+                    <strong className="arkcode-about-ready-title">{`Version ${readyJob.targetVersion || 'the new release'} is ready`}</strong>
+                    <p className="arkcode-about-ready-warning">Restarting Agent Service ends running sessions and terminals.</p>
+                    <label className="arkcode-about-ack">
+                        <input
+                            type="checkbox"
+                            checked={acknowledged}
+                            disabled={restartPhase === 'counting' || restartPhase === 'restarting' || restartPhase === 'restarted'}
+                            onChange={event => setAcknowledged(event.target.checked)}
+                        />
+                        <span>I understand that restarting ends running sessions and terminals.</span>
+                    </label>
+                    {restartPhase === 'failed' && <div className="arkcode-about-error-box" role="alert">
+                        <strong className="arkcode-about-error-title">Restart did not complete</strong>
+                        <span className="arkcode-about-error-text">{restartError}</span>
+                        {readyJob.logPath && <div className="arkcode-about-log-line">
+                            Log <code className="arkcode-about-path">{readyJob.logPath}</code>
                         </div>}
-                        <div className="arkcode-agents-parity-ready-actions">
-                            {restartPhase === 'counting'
-                                ? <>
-                                    <button type="button" className="arkcode-agents-primary-button" disabled>{`Restarting in ${restartCountdown} s`}</button>
-                                    <button type="button" className="arkcode-agents-settings-secondary" onClick={cancelRestartCountdown}>Cancel countdown</button>
-                                </>
-                                : restartPhase === 'restarting'
-                                    ? <span className="arkcode-agents-parity-ready-restart"><AgentsIcon name="loader" size={14} className="arkcode-agents-parity-spinner" />{`Waiting for version ${waitVersion} on /api/health`}</span>
-                                    : restartPhase === 'restarted'
-                                        ? <span className="arkcode-agents-parity-ready-restart"><AgentsIcon name="check" size={14} />{`Version ${waitVersion} is running. Reload the window to pick up the new Web bundle.`}</span>
-                                        : <>
-                                            <button type="button" className="arkcode-agents-settings-secondary" onClick={() => setReadyDismissed(true)}>Later</button>
-                                            <button type="button" className="arkcode-agents-primary-button" disabled={!acknowledged || busy !== ''} onClick={startRestartCountdown}>Restart now</button>
-                                            <button type="button" className="arkcode-agents-settings-secondary" disabled={busy !== ''} onClick={() => cancelJob(visibleJob)}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel update'}</button>
-                                        </>}
-                        </div>
-                    </div>)}
-                {failureJob && <div className="arkcode-agents-parity-failure">
-                    <strong>{failureJob.status === 'rolled-back' ? 'Update failed, the previous version stays in service' : 'Update failed'}</strong>
-                    <span>{`Failed step: ${failedStepLabel(failureJob)}`}</span>
-                    {failureJob.error && <span className="arkcode-agents-parity-job-error">{failureJob.error}</span>}
-                    {failureJob.logPath && <span>Log <code className="arkcode-agents-parity-path">{failureJob.logPath}</code></span>}
-                    <div className="arkcode-agents-parity-failure-actions">
-                        <button
-                            type="button"
-                            className="arkcode-agents-primary-button"
-                            disabled={busy !== '' || !installed}
-                            onClick={() => runAction(failureJob.action === 'rollback' ? 'rollback' : 'update')}
-                        ><AgentsIcon name="rotate-ccw" size={14} />{busy === 'update' || busy === 'rollback' ? 'Starting…' : 'Try again'}</button>
-                    </div>
-                </div>}
-                {!visibleJob && <p className="arkcode-agents-settings-muted">No update job has run on this service.</p>}
-                <ToggleRow
-                    title="Follow live updates"
-                    description="Keep the release and job rows current while this tab is open. The backend forwards component changes of the service."
-                    checked={follow}
-                    onChange={toggleFollow}
-                />
-                <p className="arkcode-agents-settings-muted">IDE updates are in the Ark Code tab. This tab updates the agent service and the web bundle it serves.</p>
-                {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
-            </div>}
-            {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
-        </SectionShell>
-        <SectionShell icon="link" title="Connected IDE clients" description="IDE clients that reported to this service in the last 60 seconds. A client whose required API is missing from the service needs a matching IDE or service version.">
-            {!components && !error && <div className="arkcode-agents-settings-loading">Loading IDE clients…</div>}
-            {components && (clients.length > 0
-                ? <div className="arkcode-agents-parity-list">{clients.map(client => <div className="arkcode-agents-parity-row" key={client.id}>
-                    <div className="arkcode-agents-parity-row-main">
-                        <div className="arkcode-agents-parity-row-title">
-                            <strong>{client.version}</strong>
-                            <span className={`arkcode-agents-parity-badge ${client.requiresServiceApi.includes(components.service.serviceApi) ? 'compatible' : 'incompatible'}`}>
-                                {client.requiresServiceApi.includes(components.service.serviceApi) ? 'Compatible' : 'Incompatible'}
+                    </div>}
+                    <div className="arkcode-about-inline-actions">
+                        {restartPhase === 'counting' ? <>
+                            <button type="button" className="arkcode-about-button primary" disabled>{`Restarting in ${restartCountdown} s`}</button>
+                            <button type="button" className="arkcode-about-button secondary arkcode-about-confirm-cancel" onClick={cancelRestartCountdown}>Cancel countdown</button>
+                        </> : restartPhase === 'restarting' ? (
+                            <span className="arkcode-about-loading">
+                                <span className="arkcode-about-spinner" aria-hidden="true" />
+                                <span>{`Waiting for version ${waitVersion} to become healthy…`}</span>
                             </span>
-                        </div>
-                        <code className="arkcode-agents-parity-path">{client.id}</code>
-                        <span>requires serviceApi {formatServiceApi(client.requiresServiceApi)} · last seen {formatTimestamp(client.lastSeen)}</span>
+                        ) : restartPhase === 'restarted' ? (
+                            <div className="arkcode-about-inline-message success" role="status">
+                                <span className="arkcode-about-inline-icon" aria-hidden="true"><AgentsIcon name="check" size={14} /></span>
+                                <div><span className="arkcode-about-ready-success">{`Version ${restartedVersion || waitVersion} is running. Reload to use the updated Web UI.`}</span></div>
+                            </div>
+                        ) : restartPhase === 'failed' ? <>
+                            <button
+                                type="button"
+                                className="arkcode-about-button primary arkcode-about-retry"
+                                disabled={busy !== '' || !installed}
+                                onClick={startRestartCountdown}
+                            >Try again</button>
+                            <button
+                                type="button"
+                                className="arkcode-about-button secondary danger arkcode-about-cancel"
+                                disabled={busy !== ''}
+                                onClick={() => cancelJob(readyJob)}
+                            >{busy === 'cancel' ? 'Cancelling…' : 'Cancel update'}</button>
+                        </> : <>
+                            <button type="button" className="arkcode-about-button secondary" disabled={busy !== ''} onClick={() => setReadyDismissed(true)}>Later</button>
+                            <button
+                                type="button"
+                                className="arkcode-about-button primary arkcode-about-restart"
+                                disabled={!acknowledged || busy !== ''}
+                                onClick={startRestartCountdown}
+                            >Restart now</button>
+                            <button
+                                type="button"
+                                className="arkcode-about-button secondary danger arkcode-about-cancel"
+                                disabled={busy !== ''}
+                                onClick={() => cancelJob(readyJob)}
+                            >{busy === 'cancel' ? 'Cancelling…' : 'Cancel update'}</button>
+                        </>}
                     </div>
-                </div>)}</div>
-                : <p className="arkcode-agents-settings-muted">No IDE client reported to this service in the last 60 seconds.</p>)}
-        </SectionShell>
+                </div>)}
+            {failureJob && <div className="arkcode-about-error-box arkcode-about-failure-card" role="alert">
+                <strong className="arkcode-about-error-title">{failureJob.action === 'rollback' ? 'Roll back failed' : 'Update failed'}</strong>
+                {failureJob.status === 'rolled-back' && <span className="arkcode-about-note">The previous version stays in service.</span>}
+                <span className="arkcode-about-error-text">{`Failed step: ${failedStepLabel(failureJob)}`}</span>
+                {failureText && <span className="arkcode-about-error-text">{failureText}</span>}
+                {failureJob.logPath && <div className="arkcode-about-log-line">
+                    Log <code className="arkcode-about-path">{failureJob.logPath}</code>
+                </div>}
+                <div className="arkcode-about-inline-actions">
+                    <button
+                        type="button"
+                        className="arkcode-about-button primary arkcode-about-retry"
+                        disabled={busy !== '' || !installed}
+                        onClick={() => runAction(
+                            failureJob.action === 'rollback' ? 'rollback' : 'update',
+                            failureJob.action === 'update' ? (candidate?.candidate?.version ?? failureJob.targetVersion) : undefined
+                        )}
+                    >{busy === 'update' || busy === 'rollback' ? 'Starting…' : 'Try again'}</button>
+                </div>
+            </div>}
+        </section>}
+
+        <details className="arkcode-about-details">
+            <summary>
+                <span className="arkcode-about-details-chevron" aria-hidden="true" />
+                <span>Installation details</span>
+            </summary>
+            <div className="arkcode-about-details-body">
+                {!components
+                    ? <DetailRow label="State" value={error ?? 'Loading service versions…'} />
+                    : <>
+                        <DetailRow label="Version" value={components.service.version} />
+                        <DetailRow label="Origin" value={originInstalled ? 'Installed release' : 'Source build'} />
+                        <DetailRow label="Service API" value={String(components.service.serviceApi)} />
+                        <DetailRow
+                            label="Current release path"
+                            value={originInstalled
+                                ? (components.service.current
+                                    ? <code className="arkcode-about-path">{components.service.current}</code>
+                                    : <span className="arkcode-about-note">Release path unavailable.</span>)
+                                : <span className="arkcode-about-note">Source build. This service runs from local source files.</span>}
+                        />
+                        {components.service.previous && <DetailRow
+                            label="Previous release path"
+                            value={<code className="arkcode-about-path">{components.service.previous}</code>}
+                        />}
+                        <DetailRow
+                            label="Bundled Web UI"
+                            value={originInstalled
+                                ? <>
+                                    <span>Included in the Agent Service release</span>
+                                    {components.service.current && <code className="arkcode-about-path">{bundledWebPath(components.service.current)}</code>}
+                                </>
+                                : <span className="arkcode-about-note">Source build. The bundled Web UI path belongs to an installed release.</span>}
+                        />
+                        <DetailRow
+                            label="Release feed"
+                            value={components.feed.configured ? `${components.feed.source} (configured)` : 'Not configured'}
+                        />
+                        <DetailRow
+                            label="Connected IDE clients"
+                            value={clients.length === 0
+                                ? <span className="arkcode-about-note">No IDE client reported in the last 60 seconds.</span>
+                                : <>
+                                    {clients.map(ideClient => {
+                                        const compatible = serviceApi !== undefined && ideClient.requiresServiceApi.includes(serviceApi);
+                                        return <div className="arkcode-about-client-row" key={ideClient.id}>
+                                            <span className="arkcode-about-client-version">{ideClient.version}</span>
+                                            <span className={`arkcode-about-badge ${compatible ? 'badge-success' : 'badge-error'}`}>
+                                                {compatible ? 'Compatible' : 'Incompatible'}
+                                            </span>
+                                            <span className="arkcode-about-note">
+                                                {`requires serviceApi ${formatServiceApi(ideClient.requiresServiceApi)} · last seen ${formatTimestamp(ideClient.lastSeen)}`}
+                                            </span>
+                                            <code className="arkcode-about-path">{ideClient.id}</code>
+                                        </div>;
+                                    })}
+                                </>}
+                        />
+                        {visibleJob?.logPath && <DetailRow
+                            label="Latest job log"
+                            value={<code className="arkcode-about-path">{visibleJob.logPath}</code>}
+                        />}
+                    </>}
+            </div>
+        </details>
     </>;
 }

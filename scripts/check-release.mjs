@@ -1,13 +1,12 @@
 /**
  * Verifies a release archive of the merged agent release.
  *
- * Both archives are rejected when they carry a symbolic link, because release archives must carry
+ * The archive is rejected when it carries a symbolic link, because release archives must carry
  * real files: the install path dereferences the link on a machine where the build host path does not
  * exist.
  *
- * The web archive is checked for its page, its assets and its release manifest.
- *
- * The service archive is checked as a product installer archive. The smoke extracts it, asserts the
+ * The service archive is checked as a product installer archive. It carries the Web UI under
+ * dist/agents-web with index.html, arkcode.svg and assets. The smoke extracts it, asserts the
  * service payload, the bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and
  * the installers (install.mjs, install.sh, install.ps1 and install.cmd), and then installs the
  * extracted archive into a temporary prefix with the archive installer: install.ps1 on Windows and
@@ -16,7 +15,7 @@
  * cleanup then moves the temporary prefix, home and workspace to the workspace recycle directory.
  *
  * CLI (run from the app repository):
- *   node scripts/check-release.mjs --archive <file> [--component service|web]
+ *   node scripts/check-release.mjs --archive <file> [--component service]
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -34,18 +33,17 @@ const workspaceDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../
 const exec = promisify(execFile);
 const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const serviceArchivePattern = /^arkcode-service-(.+)-(linux|darwin|win32)-(x64|arm64)\.(tar\.gz|zip)$/;
-const webArchivePattern = /^arkcode-web-(.+)\.(tar\.gz|zip)$/;
 const smokeUsername = "release-smoke";
 const smokePassword = "temporary-release-smoke-password";
 
 const help = `Ark Code release archive check
 
 Usage:
-  node scripts/check-release.mjs --archive <file> [--component service|web]
+  node scripts/check-release.mjs --archive <file> [--component service]
 
 Options:
   --archive <file>       Release archive to verify
-  --component <name>     service or web; inferred from the file name when omitted
+  --component <name>     service; the default and only supported component
   --help                 Show this help
 `;
 
@@ -61,11 +59,11 @@ function parseArgs(argv) {
     options[name.slice(2)] = value;
     index += 1;
   }
-  if (!options.archive) throw new Error("Usage: node scripts/check-release.mjs --archive <file> [--component service|web]");
+  if (!options.archive) throw new Error("Usage: node scripts/check-release.mjs --archive <file> [--component service]");
   options.archive = resolve(options.archive);
   if (!existsSync(options.archive)) throw new Error(`The archive does not exist: ${options.archive}`);
-  options.component ||= basename(options.archive).startsWith("arkcode-web-") ? "web" : "service";
-  if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");
+  options.component ||= "service";
+  if (options.component !== "service") throw new Error("--component must be service; the Web UI ships inside the agent-service archive");
   return options;
 }
 
@@ -188,32 +186,6 @@ function assertCommonManifest(manifest, component) {
   assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "RELEASE.json version must be a SemVer version");
   assert.equal(typeof manifest.builtAt, "string", "RELEASE.json builtAt must be a string");
   assert.ok(!Number.isNaN(Date.parse(manifest.builtAt)), "RELEASE.json builtAt must be an ISO 8601 timestamp");
-}
-
-async function checkWeb(archive) {
-  const match = webArchivePattern.exec(basename(archive));
-  assert.ok(match, `The web archive name does not follow arkcode-web-<version>.tar.gz: ${basename(archive)}`);
-  const extracted = await probeDirectory("web");
-  try {
-    await extractArchive(archive, extracted);
-    await assertNoSymbolicLinks(extracted, "agent-web");
-    await assertFile(join(extracted, "index.html"), "index.html");
-    await assertFile(join(extracted, "arkcode.svg"), "arkcode.svg");
-    await assertDirectory(join(extracted, "assets"), "assets");
-    const assets = await readdir(join(extracted, "assets"));
-    assert.ok(assets.length > 0, "The web archive assets directory is empty");
-    const manifest = await readJson(join(extracted, "RELEASE.json"));
-    assertCommonManifest(manifest, "agent-web");
-    assert.equal(manifest.version, match[1], "The web archive name and RELEASE.json version must match");
-    assert.equal(manifest.platform, "any", "agent-web RELEASE.json platform must be any");
-    assert.equal(manifest.architecture, "any", "agent-web RELEASE.json architecture must be any");
-    assert.ok(Array.isArray(manifest.requires?.serviceApi) && manifest.requires.serviceApi.includes(1), "agent-web RELEASE.json requires.serviceApi must include 1");
-    const html = await readFile(join(extracted, "index.html"), "utf8");
-    assert.ok(html.includes("assets/"), "index.html must reference the assets directory");
-    console.log(`Release archive check passed: agent-web ${manifest.version}`);
-  } finally {
-    recycleProbe(extracted);
-  }
 }
 
 async function probeDirectory(component) {
@@ -474,7 +446,7 @@ async function checkService(archive) {
     for (const [path, label] of [
       ["dist/index.js", "dist/index.js"],
       ["dist/agents-web/index.html", "dist/agents-web/index.html"],
-      ["dist/agents-web/RELEASE.json", "dist/agents-web/RELEASE.json"],
+      ["dist/agents-web/arkcode.svg", "dist/agents-web/arkcode.svg"],
       ["package.json", "package.json"],
       ["scripts/setup.mjs", "scripts/setup.mjs"],
       ["bin/arkcode.mjs", "bin/arkcode.mjs"],
@@ -486,6 +458,7 @@ async function checkService(archive) {
       ["install.cmd", "install.cmd"],
     ]) await assertFile(join(extracted, path), label);
     for (const [path, label] of [
+      ["dist/agents-web/assets", "dist/agents-web/assets"],
       ["node_modules/node-pty", "node_modules/node-pty"],
       ["node_modules/@earendil-works/pi-coding-agent/package.json", "node_modules/@earendil-works/pi-coding-agent/package.json"],
       ["node_modules/fastify/package.json", "node_modules/fastify/package.json"],
@@ -559,8 +532,7 @@ async function main() {
     console.log(help);
     return;
   }
-  if (options.component === "web") await checkWeb(options.archive);
-  else await checkService(options.archive);
+  await checkService(options.archive);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

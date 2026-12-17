@@ -29,6 +29,9 @@ async function legacyRelease(t, { missingEntry = false } = {}) {
     const release = componentReleaseDir(prefix, component, version);
     mkdirSync(join(release, 'dist'), { recursive: true });
     if (!missingEntry) writeFileSync(join(release, 'dist', 'index.js'), 'export {};\n');
+    mkdirSync(join(release, 'dist', 'agents-web', 'assets'), { recursive: true });
+    writeFileSync(join(release, 'dist', 'agents-web', 'index.html'), '<html></html>');
+    writeFileSync(join(release, 'dist', 'agents-web', 'arkcode.svg'), '<svg></svg>');
     copyFileSync(servicePackage, join(release, 'package.json'));
     const registry = emptyComponents(prefix);
     const service = registry.components[component];

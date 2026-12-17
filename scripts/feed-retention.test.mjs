@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { extractArchive, injectReleaseDirectory } from '../bin/platform.mjs';
 import { buildOutput } from './build-release.mjs';
 import { copyIdeSnapshot, latestIdeDirectory, releaseComponent } from './component-release.mjs';
 import { packagePaths, pruneFeeds, publishFiles, readFeedIndex, withPackageWork } from './feed-retention.mjs';
@@ -36,23 +37,22 @@ test('local defaults separate channels and IDE feeds; CI and explicit outputs ta
     const base = fixture();
     const app = join(base, 'app');
     const service = packagePaths(base, 'service', dev[0]);
-    const web = packagePaths(base, 'web', stable[0]);
+    const stableService = packagePaths(base, 'service', stable[0]);
     assert.equal(service.feed, join(base, 'release', 'prerelease', 'service', 'feed'));
-    assert.equal(web.feed, join(base, 'release', 'stable', 'service', 'feed'));
+    assert.equal(stableService.feed, join(base, 'release', 'stable', 'service', 'feed'));
     assert.equal(packagePaths(base, 'ide', stable[0]).feed, join(base, 'release', 'stable', 'ide', 'feed'));
     assert.equal(buildOutput(app, service, null, {}), join(base, 'release', 'prerelease', 'service', 'stage', dev[0]));
-    assert.equal(buildOutput(app, web, null, { CI: 'true' }), join(app, 'dist', 'release'));
-    assert.equal(buildOutput(app, web, 'custom', { GITHUB_ACTIONS: 'true' }), join(app, 'custom'));
-    assert.throws(() => packagePaths(base, 'web', '../escape'));
+    assert.equal(buildOutput(app, stableService, null, { CI: 'true' }), join(app, 'dist', 'release'));
+    assert.equal(buildOutput(app, stableService, 'custom', { GITHUB_ACTIONS: 'true' }), join(app, 'custom'));
+    assert.throws(() => packagePaths(base, 'service', '../escape'));
 });
 
 test('dry-run plans the same moves without writes; prune updates indexes and recycles whole version directories', () => {
     const base = fixture();
     const service = seed(base, 'agent-service', dev);
-    seed(base, 'agent-web', dev.slice(0, 3));
     const ide = seed(base, 'ide', stable);
     const probe = pruneFeeds(base, { dryRun: true });
-    assert.equal(probe.moves.length, 3); // old service, old IDE and its stage; web still uses the old service stage
+    assert.equal(probe.moves.length, 4); // old service feed and stage, old IDE feed and stage
     assert.equal(probe.indexes.length, 2);
     assert.equal(existsSync(join(base, '.recycle_bin')), false);
     assert.deepEqual(readFeedIndex(ide.index).components.ide, stable);
@@ -66,8 +66,9 @@ test('dry-run plans the same moves without writes; prune updates indexes and rec
     }
     assert.equal(readFeedIndex(service.index).extra, 'preserve');
     assert.deepEqual(readFeedIndex(service.index).components['agent-service'], dev.slice(1));
-    assert.deepEqual(readFeedIndex(service.index).components['agent-web'], dev.slice(0, 3));
-    assert.ok(existsSync(service.stage));
+    assert.equal(readFeedIndex(service.index).components['agent-web'], undefined);
+    assert.equal(existsSync(service.stage), false);
+    assert.ok(existsSync(dirname(service.stage)));
     assert.deepEqual(readFeedIndex(ide.index).components.ide, stable.slice(1));
     const batches = readdirSync(join(base, '.recycle_bin'));
     assert.deepEqual(pruneFeeds(base).moves, []);
@@ -109,9 +110,9 @@ test('unsafe indexes, links and redirected recycle locations leave original payl
         if (fault === 'incomplete') save(join(paths.stage, '.tmp-archive'), 'partial');
         if (fault === 'version') save(paths.index, { schemaVersion: 1, components: { 'agent-service': ['../escape'] } });
         if (fault === 'component') {
-            const linked = join(paths.feed, 'agent-web');
+            const linked = join(paths.feed, 'agent-service', stable[0]);
+            rmSync(linked, { recursive: true, force: true });
             symlinkSync(paths.directory, linked, 'junction');
-            save(paths.index, { schemaVersion: 1, components: { 'agent-service': stable, 'agent-web': stable } });
         }
         if (fault === 'recycle') symlinkSync(paths.directory, join(base, '.recycle_bin'), 'junction');
         const original = readFileSync(paths.index, 'utf8');
@@ -158,6 +159,71 @@ test('custom destinations preserve all versions; failed publication restores the
     });
     assert.deepEqual(readFeedIndex(paths.index).components['agent-service'], stable);
     assert.deepEqual(readFeedIndex(custom.index).components['agent-service'], stable);
+});
+
+test('legacy agent-web feed entries are ignored and removed on the next prune write', () => {
+    const base = fixture();
+    const service = seed(base, 'agent-service', stable);
+    const index = readFeedIndex(service.index);
+    index.components['agent-web'] = stable;
+    save(service.index, index);
+    mkdir(join(service.feed, 'agent-web', stable[0]));
+    const report = pruneFeeds(base);
+    assert.deepEqual(report.skipped, []);
+    const saved = readFeedIndex(service.index);
+    assert.equal(saved.components['agent-web'], undefined);
+    assert.deepEqual(saved.components['agent-service'], stable.slice(1));
+    assert.ok(existsSync(join(service.feed, 'agent-web', stable[0])));
+});
+
+test('inject accepts a legacy agent-web index entry and drops it when writing the index', async () => {
+    const base = fixture();
+    const prefix = join(base, 'prefix');
+    const feed = join(prefix, 'feed');
+    mkdir(join(prefix, 'releases'));
+    save(join(feed, 'index.json'), { schemaVersion: 1, components: { 'agent-service': ['1.0.0'], 'agent-web': ['1.0.0'] } });
+    const source = join(base, 'artifact');
+    mkdir(source);
+    writeFileSync(join(source, 'arkcode-service-2.0.0.tar.gz'), 'archive');
+    writeFileSync(join(source, 'SHA256SUMS'), `${'0'.repeat(64)}  arkcode-service-2.0.0.tar.gz\n`);
+    await injectReleaseDirectory({ prefix, component: 'agent-service', version: '2.0.0', sourceDirectory: source });
+    const index = readFeedIndex(join(feed, 'index.json'));
+    assert.equal(index.components['agent-web'], undefined);
+    assert.deepEqual(index.components['agent-service'], ['1.0.0', '2.0.0']);
+});
+
+test('service release archives include dist/agents-web and keep only current feed components', async () => {
+    const base = fixture();
+    const appRoot = join(base, 'app');
+    const version = stable[0];
+    save(join(appRoot, 'package.json'), { version: '9.9.9' });
+    for (const name of ['agent-service', 'agents-web']) save(join(appRoot, 'packages', name, 'package.json'), { version });
+    const from = join(base, 'service-release');
+    save(join(from, 'package.json'), { version });
+    save(join(from, 'RELEASE.json'), {
+        schemaVersion: 1, component: 'agent-service', version, builtAt: new Date().toISOString(),
+        platform: process.platform, architecture: process.arch,
+        provides: { serviceApi: 1 }, requires: {},
+        piCoreVersion: '1.0.0', sourceCommit: 'a'.repeat(40), sourceDirty: false
+    });
+    mkdir(join(from, 'node_modules'));
+    mkdir(join(from, 'dist', 'agents-web', 'assets'));
+    writeFileSync(join(from, 'dist', 'index.js'), '');
+    writeFileSync(join(from, 'dist', 'agents-web', 'index.html'), '<html></html>');
+    writeFileSync(join(from, 'dist', 'agents-web', 'arkcode.svg'), '<svg></svg>');
+    writeFileSync(join(from, 'dist', 'agents-web', 'assets', 'app.js'), '');
+    const feed = join(base, 'feed');
+    save(join(feed, 'index.json'), { schemaVersion: 1, components: { 'agent-web': ['0.9.0'] } });
+    const result = await releaseComponent({ appRoot, component: 'service', from, feed });
+    const extracted = join(base, 'extracted');
+    await extractArchive(result.archive, extracted);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'index.html')).isFile(), true);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'arkcode.svg')).isFile(), true);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'assets')).isDirectory(), true);
+    assert.equal(lstatSync(join(extracted, 'dist', 'agents-web', 'RELEASE.json'), { throwIfNoEntry: false }), undefined);
+    const index = readFeedIndex(result.index);
+    assert.equal(index.components['agent-web'], undefined);
+    assert.deepEqual(index.components['agent-service'], [version]);
 });
 
 test('the IDE copy materializes launcher links and rejects unrelated external links', () => {

@@ -2,8 +2,8 @@
  * Release candidate verification for the merged agent release.
  *
  * The module validates that a candidate commit pushed to `release/<version>` produced a successful
- * `Release Agent` workflow run that uploaded the six expected platform artifacts. It is used by the
- * release workflow, the publish job and the local release process.
+ * `Release Agent` workflow run that uploaded the five expected platform artifacts. It is used by
+ * the release workflow, the publish job and the local release process.
  *
  * CLI (run from the app repository):
  *   node scripts/release-candidate.mjs --commit <sha> --version <version>
@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** The tag prefix shared by the merged agent-service and agent-web release, used as service-<version>. */
+/** The tag prefix of the agent-service release, used as service-<version>. */
 export const SERVICE_TAG_PREFIX = "service-";
 /** The workflow file that builds and publishes the release. */
 export const AGENT_WORKFLOW = "release-agent.yml";
@@ -31,20 +31,18 @@ export const RELEASE_ARTIFACT_NAMES = Object.freeze([
   "arkcode-service-darwin-x64",
   "arkcode-service-darwin-arm64",
   "arkcode-service-win32-x64",
-  "arkcode-web",
 ]);
 
 const COMMIT_PATTERN = /^[a-f0-9]{40,64}$/;
 const STABLE_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /**
- * Returns the archive file names of a release. The six names follow RELEASE_ARTIFACT_NAMES;
- * the Windows service archive is a ZIP file and every other archive is a tar.gz file.
+ * Returns the archive file names of a release. The names follow RELEASE_ARTIFACT_NAMES; the
+ * Windows service archive is a ZIP file and every other archive is a tar.gz file.
  */
 export function releaseArchiveNames(version) {
   if (!STABLE_VERSION_PATTERN.test(version || "")) throw new Error(`Expected a stable SemVer release version, received ${JSON.stringify(version)}`);
   return RELEASE_ARTIFACT_NAMES.map((name) => {
-    if (name === "arkcode-web") return `arkcode-web-${version}.tar.gz`;
     const triple = name.replace("arkcode-service-", "");
     return `arkcode-service-${version}-${triple}.${triple.startsWith("win32-") ? "zip" : "tar.gz"}`;
   });

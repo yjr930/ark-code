@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { compareVersions, isStableVersion, validateVersion } from '../bin/platform.mjs';
 
 const limits = { prerelease: 3, stable: 2 };
-const components = { service: ['agent-service', 'agent-web'], ide: ['ide'] };
+const components = { service: ['agent-service'], ide: ['ide'] };
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
 const channelFor = version => isStableVersion(version) ? 'stable' : 'prerelease';
 
@@ -113,6 +113,12 @@ function pruneFamily({ workspace, channel, family, directory }, report, current)
     const retained = new Set();
     const removed = new Set();
     let changed = false;
+    for (const legacy of ['agent-web']) {
+        if (Object.hasOwn(index.components, legacy)) {
+            delete index.components[legacy];
+            changed = true;
+        }
+    }
     for (const component of components[family]) {
         const versions = index.components[component];
         if (!versions) continue;
@@ -136,7 +142,7 @@ function pruneFamily({ workspace, channel, family, directory }, report, current)
             index.components[component] = keep;
         }
     }
-    // Stage-only builds have no feed entry. A service and web build can share one version directory.
+    // Stage-only builds have no feed entry.
     if (checkDirectory(workspace, stage)) {
         const versions = readdirSync(stage, { withFileTypes: true }).filter(entry => {
             if (!entry.isDirectory()) return false;
@@ -178,7 +184,7 @@ function pruneFamily({ workspace, channel, family, directory }, report, current)
 }
 
 // A directory created without recursive:true is the per-family writer lock. A concurrent prune
-// skips the entire family, including shared web/service stages, while a package is being built.
+// skips the entire family while a package is being built.
 const lockPath = directory => join(directory, '.packaging');
 const newReport = dryRun => ({ dryRun, moves: [], indexes: [], skipped: [] });
 

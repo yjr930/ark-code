@@ -747,12 +747,12 @@ export class AgentsBackendService implements AgentsService {
         return this.api().getComponentJob(jobId);
     }
 
-    getComponentCandidate(refresh?: boolean): Promise<ComponentCandidateResponse> {
-        return this.api().getComponentCandidate(refresh);
+    getComponentCandidate(refresh?: boolean, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
+        return this.api().getComponentCandidate(refresh, allowPrerelease);
     }
 
-    updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
-        return this.api().updateComponent(component, action, version);
+    updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart> {
+        return this.api().updateComponent(component, action, version, allowPrerelease);
     }
 
     restartComponent(jobId: string): Promise<ComponentRestartResult> {

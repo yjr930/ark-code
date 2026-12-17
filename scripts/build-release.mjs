@@ -6,18 +6,18 @@
  * from the current installation. After the archive is written, the release smoke check runs by
  * default.
  *
- * The service archive is a product installer archive. It holds the service payload (dist/,
- * node_modules/, package.json, scripts/setup.mjs and skills/), the bootstrap CLI (bin/arkcode.mjs,
- * bin/platform.mjs and bin/arkcode-ide.mjs) and the installers (install.mjs, install.sh, install.ps1
- * and install.cmd). The user installs the extracted archive with the installer and runs the
- * installed `arkcode` command afterwards.
+ * The service archive is a product installer archive. It holds the service payload (dist/ with the
+ * Web UI under dist/agents-web, node_modules/, package.json, scripts/setup.mjs and skills/), the
+ * bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and the installers
+ * (install.mjs, install.sh, install.ps1 and install.cmd). The user installs the extracted archive
+ * with the installer and runs the installed `arkcode` command afterwards.
  *
  * CLI (run from the app repository):
- *   node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke] [--no-archive]
+ *   node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive]
  *
  * The native service build needs ARKCODE_TARGET_PLATFORM and ARKCODE_TARGET_ARCH to match the host
- * when they are set. The web archive always uses the tar.gz format. With --no-archive the script
- * writes only the staging directory and prints that directory as its final stdout line.
+ * when they are set. With --no-archive the script writes only the staging directory and prints
+ * that directory as its final stdout line.
  */
 import { execFile } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
@@ -43,10 +43,10 @@ const installerFiles = ["install.mjs", "install.sh", "install.ps1", "install.cmd
 const help = `Ark Code agent release build
 
 Usage:
-  node scripts/build-release.mjs --component service|web [--output <dir>] [--no-smoke] [--no-archive]
+  node scripts/build-release.mjs --component service [--output <dir>] [--no-smoke] [--no-archive]
 
 Options:
-  --component <name>    Build the service or the web archive
+  --component <name>    Build the service archive
   --output <dir>        Default: ../release/<prerelease|stable>/service/stage/<version>
                         CI default: dist/release
   --no-smoke            Skip the release smoke check
@@ -89,7 +89,7 @@ function parseArgs(argv) {
     options[key] = value;
     index += 1;
   }
-  if (!["service", "web"].includes(options.component)) throw new Error("--component must be service or web");
+  if (options.component !== "service") throw new Error("--component must be service");
   if (!options.archive && options.smoke) throw new Error("--no-archive requires --no-smoke");
   return options;
 }
@@ -108,12 +108,6 @@ function targetTriple() {
     throw new Error(`Release target ${targetPlatform}/${targetArchitecture} must match the native build host ${platform()}/${arch()}`);
   }
   return { platform: targetPlatform, architecture: targetArchitecture };
-}
-
-function assertWebBuild() {
-  for (const path of [join(root, "lib/agents-web/index.html"), join(root, "lib/agents-web/arkcode.svg"), join(root, "lib/agents-web/assets")]) {
-    if (!existsSync(path)) throw new Error(`The web build output is missing: ${path}. Run npm run build:agents-web first.`);
-  }
 }
 
 function assertServiceBuild() {
@@ -541,7 +535,9 @@ async function buildService(options) {
     console.warn(`Cannot set the install.sh mode on Windows: ${error.message}`);
   }
   const moduleCount = await stageServiceDependencies(staging, triple);
-  if (!existsSync(join(staging, "dist/agents-web/index.html"))) throw new Error("The staged service payload has no dist/agents-web/index.html");
+  for (const path of [join(staging, "dist/agents-web/index.html"), join(staging, "dist/agents-web/arkcode.svg"), join(staging, "dist/agents-web/assets")]) {
+    if (!existsSync(path)) throw new Error(`The staged service payload is missing ${path}`);
+  }
 
   const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
   await writeManifest(staging, {
@@ -576,47 +572,6 @@ async function buildService(options) {
   return archive;
 }
 
-async function buildWeb(options) {
-  assertWebBuild();
-  const webPackage = readJson(join(webDir, "package.json"));
-  const servicePackage = readJson(join(serviceDir, "package.json"));
-  const version = options.version;
-  if (webPackage.version !== version) throw new Error("The web package version changed during packaging");
-  if (version !== servicePackage.version) throw new Error(`The agent-web version ${version} and the agent-service version ${servicePackage.version} must be aligned`);
-  const initialSource = await readBuildSource(root);
-  verifyBuildSource(initialSource, initialSource, version);
-
-  const name = `arkcode-web-${version}`;
-  const staging = join(options.output, name);
-  await mkdir(staging, { recursive: true });
-  await cp(join(root, "lib/agents-web/index.html"), join(staging, "index.html"));
-  await cp(join(root, "lib/agents-web/arkcode.svg"), join(staging, "arkcode.svg"));
-  await cp(join(root, "lib/agents-web/assets"), join(staging, "assets"), { recursive: true });
-  const source = verifyBuildSource(initialSource, await readBuildSource(root), version);
-  await writeManifest(staging, {
-    schemaVersion: 1,
-    component: "agent-web",
-    version,
-    builtAt: new Date().toISOString(),
-    platform: "any",
-    architecture: "any",
-    provides: {},
-    requires: { serviceApi: [serviceApi], agentService: `>=${version}` },
-    sourceCommit: source.sourceCommit,
-    sourceDirty: source.sourceDirty,
-    repository,
-  });
-  if (!options.archive) {
-    console.log("Staged the web payload");
-    return staging;
-  }
-  const archive = join(options.output, `${name}.tar.gz`);
-  await createArchive({ staging, archive, members: ["index.html", "arkcode.svg", "assets", "RELEASE.json"], zip: false });
-  console.log(`Wrote ${basename(archive)}`);
-  if (options.smoke) await runSmoke(archive, "web");
-  return archive;
-}
-
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -627,8 +582,7 @@ async function main() {
   const paths = packagePaths(dirname(root), options.component, version);
   const destination = buildOutput(root, paths, options.output);
   const output = await withPackageWork(paths, "stage", destination, async (work) => {
-    const build = options.component === "service" ? buildService : buildWeb;
-    const result = await build({ ...options, version, output: work });
+    const result = await buildService({ ...options, version, output: work });
     const files = readdirSync(work).map(name => [join(work, name), join(destination, name)]);
     publishFiles(work, files);
     return join(destination, basename(result));

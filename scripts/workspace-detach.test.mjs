@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
 import { request } from 'node:https';
 import { createServer } from 'node:net';
 import { join, relative, resolve } from 'node:path';
@@ -65,13 +65,32 @@ async function checkDetach(installed) {
     const reservation = createServer().listen(0, '127.0.0.1');
     await once(reservation, 'listening');
     const { port } = reservation.address();
+    let serviceEntry = join(app, 'packages/agent-service/dist/index.js');
     try {
         run('setup', '--username', credentials.username, '--password', credentials.password,
             '--workspace', workspace, '--port', String(port));
         if (installed) {
             const prefix = join(cwd, 'install');
             env.ARKCODE_INSTALL_PREFIX = prefix;
-            await writeComponents(prefix, emptyComponents(prefix));
+            const serviceVersion = JSON.parse(read(join(app, 'packages/agent-service/package.json'))).version;
+            const releaseRoot = join(prefix, 'releases', 'agent-service', serviceVersion);
+            mkdirSync(releaseRoot, { recursive: true });
+            cpSync(join(app, 'packages/agent-service/dist'), join(releaseRoot, 'dist'), { recursive: true });
+            if (existsSync(join(app, 'lib/agents-web'))) {
+                cpSync(join(app, 'lib/agents-web'), join(releaseRoot, 'dist/agents-web'), { recursive: true });
+            }
+            copyFileSync(join(app, 'packages/agent-service/package.json'), join(releaseRoot, 'package.json'));
+            symlinkSync(join(app, 'node_modules'), join(releaseRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+            const registry = emptyComponents(prefix);
+            registry.components['agent-service'] = {
+                ...registry.components['agent-service'],
+                version: serviceVersion,
+                serviceApi: 1,
+                current: releaseRoot,
+                installedAt: now,
+            };
+            await writeComponents(prefix, registry);
+            serviceEntry = join(releaseRoot, 'dist', 'index.js');
         }
     } finally {
         await new Promise(resolve => reservation.close(resolve));
@@ -80,7 +99,7 @@ async function checkDetach(installed) {
     const config = () => JSON.parse(read(join(home, 'config.json')));
     const [first] = config().workspaces;
     const api = client(port, read(config().tls.certPath));
-    const child = fork(join(app, 'packages/agent-service/dist/index.js'), [], {
+    const child = fork(serviceEntry, [], {
         cwd, env, execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     try {

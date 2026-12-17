@@ -31,6 +31,7 @@ import { excludedPluginDirectories, readPluginExcludeIds } from './plugin-exclud
 import {
     atomicJson,
     compareVersions,
+    COMPONENTS,
     manifestPath,
     platformTriple,
     readManifest,
@@ -58,15 +59,10 @@ export function agentServiceRange(version) {
 export async function writeManifest(directory, manifest) {
     const expectation = {
         component: manifest?.component,
-        version: manifest?.version
+        version: manifest?.version,
+        platform: manifest?.platform,
+        architecture: manifest?.architecture
     };
-    if (manifest?.component === 'agent-web') {
-        expectation.platform = 'any';
-        expectation.architecture = 'any';
-    } else {
-        expectation.platform = manifest?.platform;
-        expectation.architecture = manifest?.architecture;
-    }
     validateManifest(manifest, expectation);
     const path = manifestPath(resolve(directory));
     await atomicJson(path, manifest);
@@ -202,16 +198,6 @@ const RELEASE_SPECS = Object.freeze({
         archivePrefix: 'arkcode-service',
         platformArchive: true
     },
-    web: {
-        component: 'agent-web',
-        display: 'agent-web',
-        directory: 'agent-web',
-        packageDirectory: 'packages/agents-web',
-        buildScript: 'build:agents-web',
-        tagPrefix: 'service-',
-        archivePrefix: 'arkcode-web',
-        platformArchive: false
-    },
     ide: {
         component: 'ide',
         display: 'ide',
@@ -227,7 +213,7 @@ const RELEASE_SPECS = Object.freeze({
 function releaseSpec(component) {
     const spec = RELEASE_SPECS[component];
     if (!spec) {
-        throw new Error(`Unknown release component ${JSON.stringify(component)}. Use service, web or ide.`);
+        throw new Error(`Unknown release component ${JSON.stringify(component)}. Use service or ide.`);
     }
     return spec;
 }
@@ -312,15 +298,20 @@ function isLinkedDirectory(path) {
     }
 }
 
+function requireWebBuildFiles(directory, label = 'Web build') {
+    requireFile(join(directory, 'index.html'), `${label} entry`);
+    requireFile(join(directory, 'arkcode.svg'), `${label} icon`);
+    requireDirectory(join(directory, 'assets'), `${label} assets`);
+}
+
 function checkPayloadFiles(component, directory, requireManifestFile = true) {
     if (component === 'agent-service') {
         requireFile(join(directory, 'dist', 'index.js'), 'Service entry');
         requireFile(join(directory, 'package.json'), 'Service package');
         requireDirectory(join(directory, 'node_modules'), 'Service node_modules');
-    } else if (component === 'agent-web') {
-        requireFile(join(directory, 'index.html'), 'Web entry');
-        requireFile(join(directory, 'arkcode.svg'), 'Web icon');
-        requireDirectory(join(directory, 'assets'), 'Web assets');
+        requireFile(join(directory, 'dist', 'agents-web', 'index.html'), 'Service Web entry');
+        requireFile(join(directory, 'dist', 'agents-web', 'arkcode.svg'), 'Service Web icon');
+        requireDirectory(join(directory, 'dist', 'agents-web', 'assets'), 'Service Web assets');
     } else if (component === 'ide') {
         requireFile(join(directory, 'lib', 'backend', 'electron-main.js'), 'IDE main entry');
         requireFile(join(directory, 'package.json'), 'IDE package');
@@ -344,12 +335,12 @@ function serviceNodeModulesComplete(appRoot) {
 }
 
 function manifestExpectation(spec, version, triple) {
-    const expectation = { component: spec.component, version };
-    if (spec.component !== 'agent-web') {
-        expectation.platform = triple.platform;
-        expectation.architecture = triple.architecture;
-    }
-    return expectation;
+    return {
+        component: spec.component,
+        version,
+        platform: triple.platform,
+        architecture: triple.architecture
+    };
 }
 
 async function readReleaseManifest(directory, expectation) {
@@ -377,22 +368,6 @@ function buildServiceManifest(appRoot, version, triple, serviceApi = 1) {
         piCoreVersion: readPiCoreVersion(appRoot),
         sourceCommit: git.commit ?? 'unknown',
         sourceDirty: typeof git.dirty === 'boolean' ? git.dirty : true
-    };
-}
-
-function buildWebManifest(version) {
-    return {
-        schemaVersion: 1,
-        component: 'agent-web',
-        version,
-        builtAt: new Date().toISOString(),
-        platform: 'any',
-        architecture: 'any',
-        provides: {},
-        requires: {
-            serviceApi: [1],
-            agentService: agentServiceRange(version)
-        }
     };
 }
 
@@ -458,21 +433,18 @@ async function prepareReleaseSource({ appRoot, spec, component, from, build, ver
             throw new Error(`The service source tree at ${join(directory, 'node_modules')} has an incomplete or linked node_modules. Build a complete release directory and pass it with --from <releaseDir>.`);
         }
         await build(spec.buildScript);
-        checkPayloadFiles(spec.component, directory, false);
+        const webSource = join(appRoot, 'lib', 'agents-web');
+        if (!existsSync(join(webSource, 'index.html')) || !existsSync(join(webSource, 'arkcode.svg')) || !existsSync(join(webSource, 'assets'))) {
+            await build('build:agents-web');
+        }
+        requireDirectory(webSource, 'Web build directory');
+        requireWebBuildFiles(webSource);
+        requireFile(join(directory, 'dist', 'index.js'), 'Service entry');
+        requireFile(join(directory, 'package.json'), 'Service package');
+        requireDirectory(join(directory, 'node_modules'), 'Service node_modules');
         let manifest = buildServiceManifest(appRoot, version, triple);
         const existing = join(directory, 'RELEASE.json');
         if (existsSync(existing)) {
-            manifest = await readReleaseManifest(directory, manifestExpectation(spec, version, triple));
-        }
-        return { directory, manifest, built: true };
-    }
-    if (spec.component === 'agent-web') {
-        await build(spec.buildScript);
-        const directory = join(appRoot, 'lib', 'agents-web');
-        requireDirectory(directory, 'Web build directory');
-        checkPayloadFiles(spec.component, directory, false);
-        let manifest = buildWebManifest(version);
-        if (existsSync(join(directory, 'RELEASE.json'))) {
             manifest = await readReleaseManifest(directory, manifestExpectation(spec, version, triple));
         }
         return { directory, manifest, built: true };
@@ -694,6 +666,18 @@ function archiveMembers(source) {
     return readdirSync(source)
         .filter(name => name !== '.tmp' && name !== '.staging' && name !== 'SHA256SUMS' && !/^update-.*\.log$/i.test(name))
         .sort();
+}
+
+// The service release carries the Web UI under dist/agents-web. A release directory built by
+// build-release.mjs already holds the directory; a source tree build copies app/lib/agents-web here.
+function stageServiceWeb(appRoot, stage) {
+    if (existsSync(join(stage, 'dist', 'agents-web', 'index.html'))) {
+        return;
+    }
+    const webSource = join(appRoot, 'lib', 'agents-web');
+    requireDirectory(webSource, 'Web build directory');
+    requireWebBuildFiles(webSource);
+    copyPayload(webSource, join(stage, 'dist', 'agents-web'));
 }
 
 // The service reads its builtin skills from its own release root, so every service payload carries
@@ -929,6 +913,9 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         } else {
             copyPayload(sourceDirectory, stage);
         }
+        if (spec.component === 'agent-service') {
+            stageServiceWeb(appRoot, stage);
+        }
         stageServiceSkills(appRoot, spec.component, stage);
         await writeManifest(stage, manifest);
         validateManifest(await readManifest(stage), manifestExpectation(spec, version, triple));
@@ -943,18 +930,25 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
     const sums = await writeSha256Sums(work, [tempArchive]);
     const size = statSync(tempArchive).size;
     const value = readFeedIndex(index);
-    const versions = value.components[spec.component] ??= [];
+    const components = {};
+    for (const name of COMPONENTS) {
+        if (value.components[name] !== undefined) {
+            components[name] = value.components[name].slice();
+        }
+    }
+    const versions = components[spec.component] ??= [];
     if (!versions.includes(version)) versions.push(version);
     versions.sort(compareVersions);
     const sumsPath = join(artifactDirectory, 'SHA256SUMS');
-    publishFiles(work, [[tempArchive, archive], [sums.path, sumsPath]], { path: index, value });
+    publishFiles(work, [[tempArchive, archive], [sums.path, sumsPath]], { path: index, value: { ...value, components } });
     return { artifactDirectory, archive, size, sha256: sums.entries[0].hash, sums: sumsPath, index };
 }
 
 /**
  * Builds one component artifact, writes SHA256SUMS and merges the local feed index.
- * The service and web versions must match. The IDE uses app/package.json. Prerelease versions such
- * as 0.5.0-dev.1 are accepted, because stability belongs to the formal release process.
+ * The agent-service and agents-web package versions must match. The IDE uses app/package.json.
+ * Prerelease versions such as 0.5.0-dev.1 are accepted, because stability belongs to the formal
+ * release process.
  * The function writes local artifacts alone: a formal agent release runs through
  * `npm run release:prepare` and `npm run release:publish`.
  */
@@ -1068,8 +1062,8 @@ async function runManifestCommand(args) {
         component,
         version,
         builtAt: values['built-at'] ?? new Date().toISOString(),
-        platform: values.platform ?? (component === 'agent-web' ? 'any' : host.platform),
-        architecture: values.architecture ?? (component === 'agent-web' ? 'any' : host.architecture),
+        platform: values.platform ?? host.platform,
+        architecture: values.architecture ?? host.architecture,
         provides: {},
         requires: {}
     };

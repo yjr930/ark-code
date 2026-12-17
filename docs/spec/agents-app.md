@@ -32,7 +32,8 @@ Theia 后端持有一个 `AgentServiceConnection`，见 `src/backend/agent-servi
 
 前端通过 `AgentsServiceContribution` 展示服务状态并提供启动、连接与停止命令，通过 `AgentServiceFrontendStatus` 获取最新状态。状态栏条目位于 `agents-service-contribution.ts` 与 `agents-status-bar-contribution.ts`。
 
-`AgentServiceAboutTab` 实现 `@arkcode/app-bar` 的 `ArkAboutTabContribution`，向 Ark 菜单 > About Ark Code 对话框提供 `Agent Service` 分区。该分区显示 agent-service 与 agent-web 的版本和发行路径，同时显示更新源配置与已连接的 IDE 客户端，并提供更新检查以及更新与回滚操作，以及等待确认的重启操作。分区界面位于 `src/ui/about/agent-service-maintenance.tsx`，桌面入口位于 `src/electron-browser/agent-service-about-tab.tsx`。
+`AgentServiceAboutTab` 实现 `@arkcode/app-bar` 的 `ArkAboutTabContribution`，向 Ark 菜单 > About Ark Code 对话框提供 `Agent Service` 标签页。对话框包含 `Ark Code` 与 `Agent Service` 两个标签页，两个标签页共用顶部的版本卡片与来源标识，来源标识显示 `Installed release` 或 `Source build`，并显示对应的来源说明。`Agent Service` 标签页的 Updates 卡片提供 Check for updates、Include pre-releases 复选框（默认勾选）、候选版本信息与 Update 按钮，回滚入口位于次要操作区并在展开确认区后执行。任务卡片显示实时耗时、进度条、Check、Download、Verify、Install、Restart 五个步骤，以及 ready、重启确认倒计时、取消与失败重试流程。Installation details 默认折叠，列出服务版本、来源、Service API、当前与上一发行路径、随服务捆绑的 Web UI 路径、更新源、已连接 IDE 客户端与任务日志。`Agent Service` 界面只显示一个组件条目，Web UI 包含在 Agent Service 发行内容中，源码运行时更新与回滚入口不可用。标签页界面位于 `src/ui/about/agent-service-maintenance.tsx`，桌面入口位于 `src/electron-browser/agent-service-about-tab.tsx`。
+Web UI 的 Settings > Maintenance 页面继续提供服务更新与回滚入口，并在 Agent service 区域显示 Web UI 随 Agent Service 一同发布。
 
 ## 前端应用与外壳
 
@@ -58,7 +59,7 @@ Agent 应用的外壳结构如下。
 | `conversation` | 会话视图、输入区、消息与轮次、工具调用、审批与问题卡片、子代理徽标、草稿与附件 |
 | `pages` | Memory 页面、条目编辑、提案审阅与设置分区 |
 | `settings` | 设置对话框、分区列表、模型预设、provider 插件、审批、项目指令与会话自动化 |
-| `about` | About Ark Code 对话框的 Agent Service 分区，复用设置分区组件显示服务发行信息与更新操作 |
+| `about` | About Ark Code 对话框的 Agent Service 标签页，显示服务来源、更新、回滚、重启与安装详情 |
 | `terminal` | 终端页面、终端客户端、外观、设置、查找、上下文菜单与对话框 |
 | `controls` 与 `style` | 下拉控件、等级标签、样式与调色板生成文件 |
 

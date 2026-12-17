@@ -498,17 +498,23 @@ export class AgentServiceClient {
     }
 
     /** The release feed candidate; `refresh` bypasses the cache of the service. */
-    getComponentCandidate(refresh = false): Promise<ComponentCandidateResponse> {
-        const query = refresh ? '?refresh=true' : '';
-        return this.request<ComponentCandidateResponse>('GET', `/api/components/agent-service/candidate${query}`, undefined, { timeoutMs: 30_000 });
+    getComponentCandidate(refresh = false, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
+        const params = new URLSearchParams();
+        if (refresh) params.set('refresh', 'true');
+        if (allowPrerelease !== undefined) params.set('allowPrerelease', allowPrerelease ? 'true' : 'false');
+        const query = params.toString();
+        return this.request<ComponentCandidateResponse>('GET', `/api/components/agent-service/candidate${query ? `?${query}` : ''}`, undefined, { timeoutMs: 30_000 });
     }
 
     /** Starts an install job. Only the agent service has an install route; its Web bundle ships with the release. */
-    updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart> {
+    updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart> {
         if (component !== 'agent-service') {
             return Promise.reject(new Error(`The component ${component} has no install route; it ships with the agent service release.`));
         }
-        return this.request<ComponentJobStart>('POST', `/api/components/${component}/${action}`, version ? { version } : {}, { timeoutMs: 30_000 });
+        const body: { version?: string; allowPrerelease?: boolean } = {};
+        if (version) body.version = version;
+        if (allowPrerelease !== undefined) body.allowPrerelease = allowPrerelease;
+        return this.request<ComponentJobStart>('POST', `/api/components/${component}/${action}`, body, { timeoutMs: 30_000 });
     }
 
     /**

@@ -1692,8 +1692,8 @@ export class AgentsClientStore {
     }
 
     /** `refresh` bypasses the candidate cache of the service, so a user check reads the feed. */
-    async loadComponentCandidate(refresh = false): Promise<ComponentCandidateResponse> {
-        return this.runGlobal(() => this.service.getComponentCandidate(refresh));
+    async loadComponentCandidate(refresh = false, allowPrerelease?: boolean): Promise<ComponentCandidateResponse> {
+        return this.runGlobal(() => this.service.getComponentCandidate(refresh, allowPrerelease));
     }
 
     /** Submits the confirmed restart of a `ready` job; the service ends once the helper took over. */
@@ -1713,8 +1713,8 @@ export class AgentsClientStore {
         return this.service.getServiceHealth();
     }
 
-    async updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJob> {
-        const started = await this.runGlobal(() => this.service.updateComponent(component, action, version));
+    async updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJob> {
+        const started = await this.runGlobal(() => this.service.updateComponent(component, action, version, allowPrerelease));
         await this.loadComponents();
         const tracked = this.state.components?.jobs.find(job => job.jobId === started.jobId);
         // The job list of the service is authoritative; the start payload covers the first moment.

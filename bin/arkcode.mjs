@@ -28,12 +28,14 @@
  *
  * The CLI also runs from an installed prefix as <prefix>/bin/arkcode.mjs. When
  * <prefix>/components.json exists, `start` launches the current agent-service release and points
- * ARKCODE_WEB_DIR at the current agent-web release. Without a prefix or registry the CLI keeps the
- * source checkout behavior: app/packages/agent-service/dist/index.js and app/lib/agents-web.
+ * ARKCODE_WEB_DIR at its Web UI directory, which is <release>/dist/agents-web for a merged release
+ * or the legacy releases/agents-web/<version> directory for a rollback release. Without a prefix
+ * or registry the CLI keeps the source checkout behavior: app/packages/agent-service/dist/index.js
+ * and app/lib/agents-web.
  *
  * An installed update runs in two steps. `__update --job <jobId> --until install` downloads, stages
- * and validates the agent-service release and the agent-web release of the same version, writes the
- * pending transaction and leaves the job `ready`; the running service keeps serving the old release.
+ * and validates the agent-service release, writes the pending transaction and leaves the job
+ * `ready`; the running service keeps serving the old release.
  * `__switch --job <jobId>` takes <prefix>/restart.lock, records its takeover in
  * <prefix>/run/restart.json, stops the old service, starts the staged release, health-checks it and
  * commits or rolls back the registry. `__update --job <jobId> --until all` runs both steps in one
@@ -68,7 +70,7 @@ import {
     checkRequiredFiles,
     clearPending,
     commitPending,
-    compareVersions,
+    COMPONENTS,
     componentReleaseDir,
     createJob,
     emptyComponents,
@@ -76,7 +78,6 @@ import {
     installRecordPath,
     jobLogPath,
     localFeed,
-    listReleaseVersions,
     materializeReleaseArchive,
     platformTriple,
     pruneInstalledPrefix,
@@ -88,6 +89,7 @@ import {
     registryPath,
     releaseFeedSettings,
     releaseLock,
+    resolveInstalledWebDirectory,
     releaseRestartLock,
     resolvePrefix,
     SCHEMA_VERSION,
@@ -162,13 +164,13 @@ ${workspaceHelp}
                         Install the built service, production dependencies and Web into a prefix.
   components [--prefix <path>] [--json]
                         Print component versions and the installed registry.
-  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
+  release <service|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
                         Archive one component and merge the local release feed. When an installed
                         prefix exists, inject the artifact into <prefix>/feed unless --no-inject
                         is passed. Writes local artifacts alone; formal releases use
                         npm run release:prepare and npm run release:publish, and --no-publish
                         stays accepted.
-  inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
+  inject <service|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
                         Copy one component release from a release feed directory into the
                         installed local feed at <prefix>/feed and merge its index.
   prune [--dry-run] [--prefix <path>] [--json]
@@ -179,8 +181,8 @@ ${workspaceHelp}
          [--no-restart] [--wait]
                         Update the installed agent service or Ark Code IDE from the release feed.
                         --no-restart installs the release and ends the job at ready, so the
-                        running process keeps serving. The agent web bundle ships inside the
-                        service release.
+                        running process keeps serving. The Web UI ships inside the service
+                        release.
   update service --cancel [--job <id>]
                         Cancel a staged agent service update that waits for its restart.
   rollback service|ide [--to <version>] [--no-restart] [--wait]
@@ -188,7 +190,7 @@ ${workspaceHelp}
                         version. --no-restart installs the release and ends the job at ready, so
                         the running process keeps serving.
   desktop <args...>     Delegate to the desktop development launcher.
-  version               Print the app, service, web and pi SDK versions.
+  version               Print the app, service and pi SDK versions.
   help                  Print this help.
 
 Environment:
@@ -229,11 +231,11 @@ ${workspaceHelp}
   serve                 Run the service in the foreground with inherited stdio.
   setup [args...]       Forward to the setup script of the installed service release.
   components [--json]   Print the installed component versions and registry.
-  release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
+  release <service|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]
                         Archive one component and merge the local release feed. When an installed
                         prefix exists, inject the artifact into <prefix>/feed unless --no-inject
                         is passed.
-  inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
+  inject <service|ide> --from <feed-dir> [--version <version>] [--prefix <path>]
                         Copy one component release from a release feed directory into the
                         installed local feed at <prefix>/feed and merge its index.
   prune [--dry-run] [--prefix <path>] [--json]
@@ -244,16 +246,15 @@ ${workspaceHelp}
          [--no-restart] [--wait]
                         Update the installed agent service or Ark Code IDE from the release feed.
                         The agent service installs while it runs and waits for its restart, and
-                        the agent web bundle ships inside the same release. --no-restart installs
-                        the release and ends the job at ready, so the running process keeps
-                        serving.
+                        the Web UI ships inside the same release. --no-restart installs the
+                        release and ends the job at ready, so the running process keeps serving.
   update service --cancel [--job <id>]
                         Cancel a staged agent service update that waits for its restart.
   rollback service|ide [--to <version>] [--no-restart] [--wait]
                         Roll the installed agent service or Ark Code IDE back to the previous
                         version. --no-restart installs the release and ends the job at ready, so
                         the running process keeps serving.
-  version               Print the app, service, web and pi SDK versions.
+  version               Print the app, service and pi SDK versions.
   help                  Print this help.
 
 Environment:
@@ -512,21 +513,27 @@ function serviceRuntime(context) {
             entry: serviceEntry,
             workingDirectory: serviceDir,
             prefix: null,
-            webDirectory: null
+            webDirectory: webDir
         };
     }
     const serviceRelease = installedCurrentRelease(context, 'agent-service');
     assertStandaloneService(context.prefix, serviceRelease);
-    const webRelease = installedCurrentRelease(context, 'agent-web');
-    if (!existsSync(join(webRelease, 'index.html'))) {
-        fail(`The installed agent-web release has no index.html: ${webRelease}`);
+    let webDirectory;
+    try {
+        webDirectory = resolveInstalledWebDirectory(
+            context.prefix,
+            serviceRelease,
+            context.registry?.components?.['agent-service']?.version ?? null
+        );
+    } catch (error) {
+        fail(error.message);
     }
     return {
         installed: true,
         entry: join(serviceRelease, 'dist', 'index.js'),
         workingDirectory: serviceRelease,
         prefix: context.prefix,
-        webDirectory: webRelease
+        webDirectory
     };
 }
 
@@ -535,9 +542,9 @@ function serviceEnvironment(runtime) {
     if (runtime.installed) {
         delete environment.ARKCODE_SOURCE_MODE;
         environment.ARKCODE_INSTALL_PREFIX = runtime.prefix;
-        if (runtime.webDirectory) {
-            environment.ARKCODE_WEB_DIR = runtime.webDirectory;
-        }
+    }
+    if (runtime.webDirectory) {
+        environment.ARKCODE_WEB_DIR = runtime.webDirectory;
     }
     return environment;
 }
@@ -855,20 +862,6 @@ function formatServiceApiList(values) {
     return `[${values.join(', ')}]`;
 }
 
-/** Reads the installed agent-web manifest. Returns null when the registry has no web release. */
-async function installedWebRelease(context) {
-    const entry = context.registry?.components?.['agent-web'];
-    if (!entry || !entry.current) {
-        return null;
-    }
-    try {
-        const manifest = await readManifest(entry.current);
-        return { version: entry.version ?? manifest.version, directory: entry.current, manifest };
-    } catch {
-        return null;
-    }
-}
-
 /** Picks the release feed: explicit environment setting, installed local feed, then GitHub. */
 function resolveComponentFeed(prefix) {
     const configured = typeof process.env.ARKCODE_RELEASE_FEED === 'string' ? process.env.ARKCODE_RELEASE_FEED.trim() : '';
@@ -912,28 +905,12 @@ async function ideCompatibilityRejection(context, manifest) {
 /** Returns the compatibility rejection for an agent-service candidate, or null. */
 async function serviceCompatibilityRejection(context, manifest) {
     const serviceApi = manifest.provides.serviceApi;
-    const web = await installedWebRelease(context);
-    if (web) {
-        const requires = web.manifest.requires?.serviceApi ?? [];
-        if (!requires.includes(serviceApi)) {
-            return `Agent service ${manifest.version} provides serviceApi ${serviceApi}, but installed agent web ${web.version} requires serviceApi ${formatServiceApiList(requires)}. Update agent web first.`;
-        }
-    }
     const clients = readOnlineClients(context.prefix);
     const blocked = clients.filter(client => !client.requiresServiceApi.includes(serviceApi));
     if (blocked.length > 0) {
         const described = blocked.map(client => `${client.version} (last seen ${client.lastSeen})`).join(', ');
         const requires = blocked.map(client => formatServiceApiList(client.requiresServiceApi)).join(', ');
         return `Agent service ${manifest.version} provides serviceApi ${serviceApi}, but connected Ark Code IDE ${described} requires serviceApi ${requires}. Update the IDE first, or close those IDE windows.`;
-    }
-    return null;
-}
-
-/** Returns the compatibility rejection for an agent-web candidate, or null. */
-function webCompatibilityRejection(serviceApi, manifest) {
-    const requires = manifest.requires?.serviceApi ?? [];
-    if (!requires.includes(serviceApi)) {
-        return `Agent web ${manifest.version} requires serviceApi ${formatServiceApiList(requires)}, but the running agent service provides serviceApi ${serviceApi}. Update the agent service first.`;
     }
     return null;
 }
@@ -1351,11 +1328,10 @@ function awaitForegroundExit(child) {
     });
 }
 
-/** Builds the runtime of one installed release with the web root that serves it. */
-function installedReleaseRuntime(context, releaseDirectory, webRoot = null) {
+/** Builds the runtime of one installed release with the Web UI directory that serves it. */
+function installedReleaseRuntime(context, releaseDirectory, version = null) {
     assertStandaloneService(context.prefix, releaseDirectory);
-    const candidate = webRoot ?? context.registry?.components?.['agent-web']?.current ?? null;
-    const webDirectory = candidate && existsSync(join(candidate, 'index.html')) ? candidate : null;
+    const webDirectory = resolveInstalledWebDirectory(context.prefix, releaseDirectory, version);
     return {
         installed: true,
         entry: join(releaseDirectory, 'dist', 'index.js'),
@@ -1382,7 +1358,7 @@ async function serveWithPending(context, config, pending) {
         return await awaitForegroundExit(spawnForegroundService(runtime, config));
     }
     try {
-        const targetRuntime = installedReleaseRuntime(context, pending.targetPath, pending.webPayload?.targetPath ?? null);
+        const targetRuntime = installedReleaseRuntime(context, pending.targetPath, pending.targetVersion);
         if (!existsSync(targetRuntime.entry)) {
             throw new Error(`the staged build is missing at ${targetRuntime.entry}`);
         }
@@ -1393,7 +1369,7 @@ async function serveWithPending(context, config, pending) {
         if ((await waitForExpectedHealth(config.port, expectation, 30000)).ok) {
             await commitPending(prefix, { jobId: pending.jobId });
             context.registry = await readComponents(prefix);
-            process.stderr.write(`arkcode serve: committed agent service ${pending.targetVersion} with the agent web release of the same version.\n`);
+            process.stderr.write(`arkcode serve: committed agent service ${pending.targetVersion}.\n`);
             return await targetExit;
         }
         process.stderr.write(`arkcode serve: agent service ${pending.targetVersion} did not pass the health check; stopping it and starting ${pending.rollbackVersion}.\n`);
@@ -1402,7 +1378,7 @@ async function serveWithPending(context, config, pending) {
     } catch (error) {
         process.stderr.write(`arkcode serve: the staged agent service ${pending.targetVersion} cannot start: ${error.message}. Starting ${pending.rollbackVersion}.\n`);
     }
-    const rollbackRuntime = installedReleaseRuntime(context, pending.rollbackPath, pending.webPayload?.rollbackPath ?? null);
+    const rollbackRuntime = installedReleaseRuntime(context, pending.rollbackPath, pending.rollbackVersion);
     requireServiceBuild(rollbackRuntime.entry);
     const rollback = spawnForegroundService(rollbackRuntime, config);
     const rollbackExit = awaitForegroundExit(rollback);
@@ -1524,7 +1500,6 @@ function sourceVersions() {
     return {
         app: readPackageVersion(appPackagePath),
         service: readPackageVersion(servicePackagePath),
-        web: readPackageVersion(webPackagePath),
         piSdk: readPiSdkVersion(),
     };
 }
@@ -1583,7 +1558,6 @@ function readVersions(context) {
     return {
         app: installedAppVersion(context),
         service: installedComponentVersion(context.registry, 'agent-service'),
-        web: installedComponentVersion(context.registry, 'agent-web'),
         piSdk: installedPiSdkVersion(context),
     };
 }
@@ -1593,7 +1567,6 @@ function printVersion(context) {
     const rows = [
         ['app', versions.app],
         ['service', versions.service],
-        ['web', versions.web],
         ['pi SDK', versions.piSdk],
     ];
     const width = Math.max(...rows.map(([label]) => label.length));
@@ -1666,14 +1639,13 @@ async function printComponents(argumentsList) {
         ['prefix', context.prefix ?? '(none)'],
         ['app', versions.app],
         ['service', versions.service],
-        ['web', versions.web],
         ['pi SDK', versions.piSdk],
     ];
     const width = Math.max(...header.map(([label]) => label.length));
     process.stdout.write(`${header.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join('\n')}\n\n`);
     const rows = [
         ['component', 'version', 'serviceApi', 'current', 'previous'],
-        ...['agent-service', 'agent-web', 'ide'].map((name) => {
+        ...COMPONENTS.map((name) => {
             const entry = registry.components[name] ?? {};
             return [
                 name,
@@ -1892,22 +1864,20 @@ async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000) 
 
 /**
  * Starts an installed agent-service release, records the state file and returns its pid.
- * `webRoot` overrides the registry web release, so a staged web payload serves with its own
- * service release. A listener that holds the port without answering /api/health is stopped first,
- * and the function throws when the port stays bound.
+ * The Web UI directory comes from the same release, with a fallback to the legacy split layout.
+ * A listener that holds the port without answering /api/health is stopped first, and the function
+ * throws when the port stays bound.
  */
-async function startInstalledService(context, releaseDirectory, config, { webRoot = null } = {}) {
+async function startInstalledService(context, releaseDirectory, config, { version = null } = {}) {
     assertStandaloneService(context.prefix, releaseDirectory);
     const entry = join(releaseDirectory, 'dist', 'index.js');
     if (!existsSync(entry)) {
         throw new Error(`The agent service build is missing at ${entry}.`);
     }
-    const webDirectory = webRoot ?? context.registry?.components?.['agent-web']?.current;
+    const webDirectory = resolveInstalledWebDirectory(context.prefix, releaseDirectory, version);
     const environment = { ...process.env, ARKCODE_HOME: home, ARKCODE_INSTALL_PREFIX: context.prefix };
     delete environment.ARKCODE_SOURCE_MODE;
-    if (webDirectory && existsSync(join(webDirectory, 'index.html'))) {
-        environment.ARKCODE_WEB_DIR = webDirectory;
-    }
+    environment.ARKCODE_WEB_DIR = webDirectory;
     const stale = await clearStalePortListeners(config.port, serviceUrl(config.port));
     if (stale.remaining.length > 0) {
         throw new Error(`Port ${config.port} is still held by ${describePids(stale.remaining)}; agent service ${releaseDirectory} was not started. See ${logPath}`);
@@ -1998,11 +1968,11 @@ async function pendingTargetExpectation(pending) {
 }
 
 /**
- * Writes the pending transaction of one agent-service update or rollback, together with the web
- * payload of the same release. The install step ends here and the switch step reads it back, so an
- * interrupted restart resumes from the registry instead of from a process argument.
+ * Writes the pending transaction of one agent-service update or rollback. The install step ends
+ * here and the switch step reads it back, so an interrupted restart resumes from the registry
+ * instead of from a process argument.
  */
-async function writeServicePending(context, { jobId, action, targetVersion, targetPath, webPayload = null }) {
+async function writeServicePending(context, { jobId, action, targetVersion, targetPath }) {
     const prefix = context.prefix;
     const registry = await readComponents(prefix);
     context.registry = registry;
@@ -2021,7 +1991,6 @@ async function writeServicePending(context, { jobId, action, targetVersion, targ
         rollbackPath: entry.current,
         previousVersion,
         previousPath: entry.previous ?? null,
-        webPayload,
         startedAt: new Date().toISOString(),
         pid: process.pid,
         log: jobLogPath(prefix, jobId),
@@ -2031,9 +2000,9 @@ async function writeServicePending(context, { jobId, action, targetVersion, targ
 
 /**
  * Switches one agent-service release from its pending transaction. The old service is stopped, the
- * staged release starts with the web root of the same release and passes the health check, then the
- * registry commits both entries. A failure starts the rollback release, and only a rollback that
- * also fails keeps `pending` in place.
+ * staged release starts with the Web UI directory of the same release and passes the health check,
+ * then the registry commits the service entry. A failure starts the rollback release, and only a
+ * rollback that also fails keeps `pending` in place.
  * `__update --until all` and `__switch` share this routine.
  */
 async function switchPendingService(context, { jobId, pending, log }) {
@@ -2044,17 +2013,16 @@ async function switchPendingService(context, { jobId, pending, log }) {
     const rollbackVersion = pending.rollbackVersion;
     const rollbackPath = pending.rollbackPath;
     const expected = { version: targetVersion, serviceApi: targetManifest.provides.serviceApi };
-    const webPayload = pending.webPayload ?? null;
     context.registry = await readComponents(prefix);
     const runningVersion = context.registry.components['agent-service']?.version ?? rollbackVersion;
-    await log(`Switching agent service ${runningVersion} to ${targetVersion}${webPayload ? ` with agent web ${webPayload.targetVersion}` : ''}.`);
+    await log(`Switching agent service ${runningVersion} to ${targetVersion}.`);
 
     let startedPid = null;
     let oldStopped = false;
     try {
         const stopped = await stopOldService(context, config, log);
         oldStopped = stopped.stopped;
-        const started = await startInstalledService(context, pending.targetPath, config, { webRoot: webPayload?.targetPath ?? null });
+        const started = await startInstalledService(context, pending.targetPath, config, { version: targetVersion });
         startedPid = started.pid;
         await log(`Started agent service ${targetVersion} (pid ${startedPid}).`);
         await setJobPhase(prefix, jobId, 'health-check');
@@ -2079,9 +2047,7 @@ async function switchPendingService(context, { jobId, pending, log }) {
             }
         }
         context.registry = await readComponents(prefix);
-        const message = webPayload
-            ? `Agent service ${targetVersion} and agent web ${webPayload.targetVersion} are running and committed.`
-            : `Agent service ${targetVersion} is running and committed.`;
+        const message = `Agent service ${targetVersion} is running and committed.`;
         await finishJob(prefix, jobId, 'succeeded', 'committed', { message });
         await log(message);
         return { status: 'succeeded', message };
@@ -2110,7 +2076,7 @@ async function switchPendingService(context, { jobId, pending, log }) {
         let rollbackStartedPid = null;
         try {
             const rollbackManifest = await readManifest(rollbackPath);
-            const rollback = await startInstalledService(context, rollbackPath, config, { webRoot: webPayload?.rollbackPath ?? null });
+            const rollback = await startInstalledService(context, rollbackPath, config, { version: rollbackVersion });
             rollbackStartedPid = rollback.pid;
             await log(`Started rollback agent service ${rollbackVersion} (pid ${rollbackStartedPid}).`);
             const rollbackHealth = await waitForExpectedHealth(config.port, { version: rollbackVersion, serviceApi: rollbackManifest.provides.serviceApi }, 30000);
@@ -2395,85 +2361,17 @@ async function selectServiceCandidate(context, job) {
         serviceApi: entry.serviceApi,
         compatibility: manifest => serviceCompatibilityRejection(context, manifest)
     });
-    return { candidate, entry, feed, tmpDir };
-}
-
-/**
- * Selects and stages the agent-web release of the same version as the agent-service target.
- * When the feed has no such release, the installed web release stays in service, and its manifest
- * must accept the service interface of the target. Returns the web payload or null.
- */
-async function stageCompanionWebPayload(context, { job, targetVersion, targetManifest, feed, tmpDir, log, progress }) {
-    const prefix = context.prefix;
-    const registry = context.registry ?? await readComponents(prefix);
-    const entry = registry.components['agent-web'];
-    if (!entry?.version || !entry.current) {
-        throw new Error(`The registry has no current agent-web release in ${registryPath(prefix)}.`);
-    }
-    const serviceApi = targetManifest.provides.serviceApi;
-    let versions = [];
-    try {
-        versions = await listReleaseVersions(feed, 'agent-web');
-    } catch (error) {
-        await log(`Cannot read the agent web release feed: ${error.message}. The installed agent web release decides the compatibility.`);
-    }
-    const listed = versions.some(version => version.version === targetVersion);
-    if (listed && compareVersions(targetVersion, entry.version) > 0) {
-        await setJobPhase(prefix, job.jobId, 'staging', { message: `Staging agent web ${targetVersion}.` });
-        const webTmpDir = join(tmpDir, 'web');
-        const candidate = await selectReleaseCandidate({
-            feed,
-            component: 'agent-web',
-            currentVersion: entry.version,
-            explicitVersion: targetVersion,
-            allowPrerelease: job.allowPrerelease === true,
-            platform: process.platform,
-            architecture: process.arch,
-            tmpDir: webTmpDir,
-            serviceApi,
-            compatibility: manifest => webCompatibilityRejection(serviceApi, manifest)
-        });
-        const archivePath = await materializeReleaseArchive(candidate, webTmpDir, progress);
-        const staged = await stageReleasePayload({
-            prefix,
-            component: 'agent-web',
-            version: candidate.version,
-            manifest: candidate.manifest,
-            archivePath,
-            tmpDir: webTmpDir,
-            log
-        });
-        await checkRequiredFiles('agent-web', staged.directory);
-        await readManifest(staged.directory);
-        await log(`Staged agent web ${candidate.version} at ${staged.directory} for agent service ${targetVersion}.`);
-        return {
-            targetVersion: candidate.version,
-            targetPath: staged.directory,
-            rollbackVersion: entry.version,
-            rollbackPath: entry.current
-        };
-    }
-    const installed = await readManifest(entry.current);
-    const requires = installed.requires?.serviceApi ?? [];
-    if (!requires.includes(serviceApi)) {
-        const reason = listed
-            ? `Agent web ${targetVersion} is not newer than the installed agent web ${entry.version}`
-            : `The release feed has no agent web ${targetVersion}`;
-        throw new Error(`${reason}, and the installed agent web ${entry.version} requires serviceApi ${formatServiceApiList(requires)}, but agent service ${targetVersion} provides serviceApi ${serviceApi}.`);
-    }
-    await log(`No agent web payload installs with agent service ${targetVersion}; the installed agent web ${entry.version} accepts serviceApi ${serviceApi}.`);
-    return null;
+    return { candidate, entry, tmpDir };
 }
 
 /**
  * Ends one agent-service install: `all` switches in this process, and `install` writes the pending
  * transaction and leaves the job ready with the service still running.
  */
-async function finishServiceInstall(context, { job, action, targetVersion, targetPath, webPayload, until, log }) {
+async function finishServiceInstall(context, { job, action, targetVersion, targetPath, until, log }) {
     const prefix = context.prefix;
-    const { pending } = await writeServicePending(context, { jobId: job.jobId, action, targetVersion, targetPath, webPayload });
-    const webText = webPayload ? ` and agent web ${webPayload.targetVersion} (rollback ${webPayload.rollbackVersion})` : '';
-    await log(`Wrote pending agent-service ${action} ${targetVersion} (rollback ${pending.rollbackVersion})${webText}.`);
+    const { pending } = await writeServicePending(context, { jobId: job.jobId, action, targetVersion, targetPath });
+    await log(`Wrote pending agent-service ${action} ${targetVersion} (rollback ${pending.rollbackVersion}).`);
     if (until === 'all') {
         await setJobPhase(prefix, job.jobId, 'switching', { message: `Restarting into agent service ${targetVersion}.` });
         await switchPendingService(context, { jobId: job.jobId, pending, log });
@@ -2492,7 +2390,7 @@ async function finishServiceInstall(context, { job, action, targetVersion, targe
 async function runServiceUpdate(context, job, log, until) {
     const prefix = context.prefix;
     await setJobPhase(prefix, job.jobId, 'resolving', { message: 'Reading the release feed and checking available agent service releases...' });
-    const { candidate, entry, feed, tmpDir } = await selectServiceCandidate(context, job);
+    const { candidate, entry, tmpDir } = await selectServiceCandidate(context, job);
     if (candidate.version === entry.version) {
         throw new Error(`Agent service is already at ${candidate.version}.`);
     }
@@ -2531,21 +2429,11 @@ async function runServiceUpdate(context, job, log, until) {
     }
     await log(`Validated ${staged.reused ? 'the existing' : 'the staged'} agent-service release at ${staged.directory}.`);
 
-    const webPayload = await stageCompanionWebPayload(context, {
-        job,
-        targetVersion: candidate.version,
-        targetManifest,
-        feed,
-        tmpDir,
-        log,
-        progress
-    });
     await finishServiceInstall(context, {
         job,
         action: 'update',
         targetVersion: candidate.version,
         targetPath: staged.directory,
-        webPayload,
         until,
         log
     });
@@ -2587,22 +2475,11 @@ async function runServiceRollback(context, job, log, until) {
     await checkRequiredFiles('agent-service', targetPath);
     await log(`Validated the rollback agent-service release at ${targetPath}.`);
 
-    const feed = resolveComponentFeed(prefix);
-    const webPayload = await stageCompanionWebPayload(context, {
-        job,
-        targetVersion,
-        targetManifest,
-        feed,
-        tmpDir: join(prefix, '.tmp', job.jobId),
-        log,
-        progress: jobProgressReporter(prefix, job.jobId)
-    });
     await finishServiceInstall(context, {
         job,
         action: 'rollback',
         targetVersion,
         targetPath,
-        webPayload,
         until,
         log
     });
@@ -2768,8 +2645,8 @@ async function runComponentJob(context, job, until) {
     const prefix = context.prefix;
     const log = jobLogger(prefix, job.jobId);
     try {
-        // The agent web bundle ships inside the agent service release, so a job record of the
-        // removed standalone web flow fails here.
+        // The Web UI ships inside the agent-service release, so a job record of the removed
+        // standalone web flow fails here.
         if (job.component === 'agent-service') {
             if (job.action === 'rollback') {
                 await runServiceRollback(context, job, log, until);
@@ -2851,12 +2728,18 @@ function componentActionUsage(action) {
 }
 
 /**
- * The message of the removed `web` component argument. The agent web bundle ships inside the agent
- * service release and switches with it, so the standalone web update no longer exists.
+ * The message of the removed `web` component argument. The Web UI ships inside the agent-service
+ * release and switches with it, so the standalone web component no longer exists.
  */
 function webComponentRemovalMessage(action) {
-    const replacement = action === 'rollback' ? 'arkcode rollback service' : 'arkcode update service';
-    return `${action} web is gone: the agent web bundle ships inside the agent service release, so it updates and rolls back with the service. Run: ${replacement}`;
+    const replacements = {
+        rollback: 'arkcode rollback service',
+        update: 'arkcode update service',
+        release: 'arkcode release service',
+        inject: 'arkcode inject service --from <feed-dir>'
+    };
+    const replacement = replacements[action] ?? 'arkcode update service';
+    return `${action} web is not supported: the Web UI ships inside the agent-service release. Run: ${replacement}`;
 }
 
 function parseComponentActionArguments(action, argumentsList) {
@@ -3573,14 +3456,12 @@ async function installComponents(argumentsList) {
     if (!existsSync(join(webDir, 'index.html'))) {
         fail(`Web build not found at ${join(webDir, 'index.html')}. Run: ${sourceCli} build`);
     }
-    const { writeManifest, gitState, agentServiceRange } = await import(pathToFileURL(componentReleaseScript).href);
+    const { writeManifest, gitState } = await import(pathToFileURL(componentReleaseScript).href);
     const serviceVersion = readPackageVersion(servicePackagePath);
-    const webVersion = readPackageVersion(webPackagePath);
     try {
         validateVersion(serviceVersion);
-        validateVersion(webVersion);
     } catch (error) {
-        fail(`Cannot install component versions: ${error.message}`);
+        fail(`Cannot install the agent-service version: ${error.message}`);
     }
     const triple = platformTriple(process.platform, process.arch);
     const builtAt = new Date().toISOString();
@@ -3599,21 +3480,11 @@ async function installComponents(argumentsList) {
         sourceCommit: git?.commit ?? 'unknown',
         sourceDirty,
     };
-    const webManifest = {
-        schemaVersion: SCHEMA_VERSION,
-        component: 'agent-web',
-        version: webVersion,
-        builtAt,
-        platform: 'any',
-        architecture: 'any',
-        provides: {},
-        requires: { serviceApi: [1], agentService: agentServiceRange(serviceVersion) },
-    };
     const lock = await platformAcquireLock(prefix, { component: 'agent-service' });
     try {
         await acquireRestartLock(prefix, lock);
         try {
-            await installReleases(prefix, serviceManifest, webManifest, writeManifest);
+            await installReleases(prefix, serviceManifest, writeManifest);
         } finally {
             await releaseRestartLock(prefix, lock.jobId);
         }
@@ -3622,10 +3493,9 @@ async function installComponents(argumentsList) {
     }
 }
 
-async function installReleases(prefix, serviceManifest, webManifest, writeManifest) {
+async function installReleases(prefix, serviceManifest, writeManifest) {
     const original = await readInstallRegistry(prefix);
     const serviceVersion = serviceManifest.version;
-    const webVersion = webManifest.version;
     const sourceSkills = join(appRoot, 'skills');
     const serviceRelease = componentReleaseDir(prefix, 'agent-service', serviceVersion);
     const serviceResult = await stageComponentRelease({
@@ -3636,6 +3506,7 @@ async function installReleases(prefix, serviceManifest, webManifest, writeManife
         stage: async staging => {
             const { stageServiceDependencies } = await import('../scripts/build-release.mjs');
             cpSync(join(serviceDir, 'dist'), join(staging, 'dist'), { recursive: true });
+            cpSync(webDir, join(staging, 'dist', 'agents-web'), { recursive: true });
             copyFileSync(servicePackagePath, join(staging, 'package.json'));
             mkdirSync(join(staging, 'scripts'));
             copyFileSync(setupScript, join(staging, 'scripts', 'setup.mjs'));
@@ -3644,14 +3515,6 @@ async function installReleases(prefix, serviceManifest, webManifest, writeManife
             }
             await stageServiceDependencies(staging);
         },
-    });
-    const webRelease = componentReleaseDir(prefix, 'agent-web', webVersion);
-    const webResult = await stageComponentRelease({
-        prefix,
-        directory: webRelease,
-        manifest: webManifest,
-        writeManifest,
-        stage: staging => cpSync(webDir, staging, { recursive: true }),
     });
     if (JSON.stringify(await readInstallRegistry(prefix)) !== JSON.stringify(original)) {
         throw new Error(`The registry changed during installation: ${registryPath(prefix)}. Retry the installation.`);
@@ -3669,7 +3532,6 @@ async function installReleases(prefix, serviceManifest, webManifest, writeManife
     const registry = original ?? emptyComponents(prefix);
     const now = new Date().toISOString();
     recordInstalledRelease(registry, serviceManifest, serviceRelease, now);
-    recordInstalledRelease(registry, webManifest, webRelease, now);
     await writeComponents(prefix, registry);
     await writeInstallRecord(home, { servicePrefix: prefix, writtenBy: 'arkcode install' });
     const files = [cliTarget, platformTarget, ideTarget, arkcodeWrapper, ideWrapper, registryPath(prefix), installRecordPath(home)];
@@ -3679,14 +3541,10 @@ async function installReleases(prefix, serviceManifest, webManifest, writeManife
             files.push(join(serviceRelease, 'skills'));
         }
     }
-    if (!webResult.reused) {
-        files.push(join(webRelease, 'RELEASE.json'));
-    }
     const lines = [
         'Ark Code components installed.',
         `prefix         ${prefix}`,
         `agent-service  ${serviceVersion}  ${serviceRelease}${serviceResult.reused ? ' (reused)' : ''}`,
-        `agent-web      ${webVersion}  ${webRelease}${webResult.reused ? ' (reused)' : ''}`,
         'files',
         ...files.map(file => `  ${file}`),
     ];
@@ -3745,18 +3603,21 @@ function parseReleaseArguments(argumentsList) {
             continue;
         }
         if (argument.startsWith('--')) {
-            fail(`release does not take ${argument}. Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]`);
+            fail(`release does not take ${argument}. Usage: arkcode release <service|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]`);
+        }
+        if (argument === 'web') {
+            fail(webComponentRemovalMessage('release'));
         }
         if (component) {
-            fail(`release expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+            fail(`release expects one component of service or ide, and got ${JSON.stringify(argument)}.`);
         }
-        if (!['service', 'web', 'ide'].includes(argument)) {
-            fail(`release expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+        if (!['service', 'ide'].includes(argument)) {
+            fail(`release expects one component of service or ide, and got ${JSON.stringify(argument)}.`);
         }
         component = argument;
     }
     if (!component) {
-        fail('Usage: arkcode release <service|web|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]');
+        fail('Usage: arkcode release <service|ide> [--from <releaseDir>] [--no-publish] [--no-inject] [--feed <dir>] [--notes <text>]');
     }
     return { component, from, feed, notes, noInject };
 }
@@ -3828,20 +3689,23 @@ function parseInjectArguments(argumentsList) {
             continue;
         }
         if (argument.startsWith('--')) {
-            fail(`inject does not take ${argument}. Usage: arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]`);
+            fail(`inject does not take ${argument}. Usage: arkcode inject <service|ide> --from <feed-dir> [--version <version>] [--prefix <path>]`);
         }
         if (token) {
-            fail(`inject expects one component of service, web or ide, and got ${JSON.stringify(argument)}.`);
+            fail(`inject expects one component of service or ide, and got ${JSON.stringify(argument)}.`);
         }
         token = argument;
     }
     if (!token) {
-        fail('Usage: arkcode inject <service|web|ide> --from <feed-dir> [--version <version>] [--prefix <path>]');
+        fail('Usage: arkcode inject <service|ide> --from <feed-dir> [--version <version>] [--prefix <path>]');
     }
-    const components = { service: 'agent-service', web: 'agent-web', ide: 'ide' };
+    if (token === 'web') {
+        fail(webComponentRemovalMessage('inject'));
+    }
+    const components = { service: 'agent-service', ide: 'ide' };
     const component = components[token];
     if (!component) {
-        fail(`inject expects service, web or ide, and got ${JSON.stringify(token)}.`);
+        fail(`inject expects service or ide, and got ${JSON.stringify(token)}.`);
     }
     if (!from) {
         fail('inject --from needs a release feed directory.');
@@ -3903,7 +3767,7 @@ async function runInjectCommand(context, argumentsList) {
 async function runReleaseCommand(argumentsList) {
     const options = parseReleaseArguments(argumentsList);
     if (!existsSync(appPackagePath) || !existsSync(servicePackagePath) || !existsSync(webPackagePath) || !existsSync(componentReleaseScript)) {
-        fail('arkcode release requires a source checkout with app/package.json, packages/agent-service and packages/agents-web.');
+        fail('arkcode release requires a source checkout with app/package.json, packages/agent-service and packages/agents-web (for the Web UI assets and version alignment).');
     }
     const feed = options.feed ? resolve(options.feed) : null;
     const { releaseComponent } = await import(pathToFileURL(componentReleaseScript).href);

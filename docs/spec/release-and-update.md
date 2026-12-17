@@ -19,9 +19,8 @@
 | --- | --- | --- |
 | `ide` | `app/package.json` | IDE 快照、归档、通道与更新 |
 | `agent-service` | `packages/agent-service/package.json` | 服务构建、归档、通道与更新 |
-| `agent-web` | `packages/agents-web/package.json` | 跟随服务版本，单独发行时使用同一版本号 |
 
-IDE 与服务各自递增版本号。`packages/agents-web/package.json` 与服务版本保持一致，发布脚本会检查两者相等。
+IDE 与服务各自递增版本号。`packages/agents-web/package.json` 跟随 `packages/agent-service/package.json` 的版本，发布脚本检查两者相等，Web UI 不单独占用版本号。
 
 开发版本号采用 `<核心版本>-dev.<序号>` 形式，序号由启动器递增。正式版本在发布阶段确定。
 
@@ -40,9 +39,9 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 ## 更新源
 
-更新源是提供组件归档的目录或仓库，结构为 `<更新源>/<组件>/<版本>/` 下的归档与 `SHA256SUMS`，索引文件为 `<更新源>/index.json`。索引包含 `schemaVersion` 与三个组件的版本数组。
+更新源是提供组件归档的目录或仓库，结构为 `<更新源>/<组件>/<版本>/` 下的归档与 `SHA256SUMS`，索引文件为 `<更新源>/index.json`。索引包含 `schemaVersion` 与 `agent-service`、`ide` 两个组件的版本数组。
 
-组件的安装目录名为 `agent-service`、`agents-web` 与 `ide`，组件名为 `agent-service`、`agent-web` 与 `ide`。归档名称、平台后缀与打包内容由 `scripts/component-release.mjs` 决定。
+组件的安装目录名为 `agent-service` 与 `ide`，组件名为 `agent-service` 与 `ide`。服务归档包含服务载荷与 Web UI 的 `dist/agents-web/`，归档名称、平台后缀与打包内容由 `scripts/component-release.mjs` 决定。旧版分体发行的 `agent-web` 更新源条目在读取索引时忽略，并在下一次写入索引时移除，`feed/agent-web` 目录保持原样。
 
 更新源按以下顺序获取：`ARKCODE_RELEASE_FEED`、安装目录下的 `<prefix>/feed`、GitHub Releases。GitHub Releases 的标签前缀为 `service-<版本>` 与 `ide-<版本>`。相关解析位于 `bin/platform.mjs` 与 `bin/arkcode.mjs`。
 
@@ -50,10 +49,12 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 安装目录保存组件的发行目录、组件注册表、本地更新源、运行目录与日志。`<ARKCODE_HOME>/install.json` 记录安装目录位置。
 
-服务的源码安装与发行归档共用 `scripts/build-release.mjs` 的生产依赖复制逻辑。开发快照可以共享源码工作区的依赖，安装版的服务必须从自身的发行目录加载依赖。该约束避免工作区迁移或 Electron 的原生模块构建影响已安装的服务。
+服务发行目录为 `<prefix>/releases/agent-service/<版本>/`，其中 `dist/agents-web/` 保存随服务发布的 Web UI，包含 `index.html`、`arkcode.svg` 与 `assets`，发布与安装校验不要求该目录存在独立的 `RELEASE.json`。安装器与更新器不再创建或写入 `releases/agents-web`，旧版分体发行的 `releases/agents-web` 与 `feed/agent-web` 目录由清理程序保留，供旧版本回滚使用。
+
+服务的源码安装与发行归档共用 `scripts/build-release.mjs` 的生产依赖复制逻辑。开发快照可以共享源码工作区的依赖，安装版的服务必须从自身的发行目录加载文件。该约束避免工作区迁移或 Electron 的原生模块构建影响已安装的服务，源码目录的删除、移动或故障不会影响安装版发行目录中的文件。
 `bin/platform.mjs` 在暂存、复用和回滚时检查服务的依赖目录。`scripts/repair-service-dependencies.mjs` 负责迁移旧安装中的依赖链接，并与更新及重启流程共用安装目录的锁。
 
-`components.json` 是安装状态的主要记录，包含当前版本、上一版本、服务接口版本、安装时间、失败状态与等待重启的事务。IDE 的版本状态同样记录在 `components.json`，IDE 启动与更新读取该记录。
+`components.json` 是安装状态的主要记录，包含当前版本、上一版本、服务接口版本、安装时间、失败状态与等待重启的事务。注册表只包含 `agent-service` 与 `ide` 两个组件条目，IDE 的版本状态同样记录在 `components.json`，IDE 启动与更新读取该记录。旧版分体发行的注册表中的 `agent-web` 条目与 `pending.webPayload` 字段仍然可以读取，并在下一次注册表写入时移除。
 
 安装器负责校验清单、暂存发行内容、写入注册表与创建用户级启动入口。安装器不会启动服务。系统安装入口的差异集中在 `install.mjs`，macOS 从发行版复制 Electron 应用 bundle 并改写应用信息，Windows 创建开始菜单快捷方式，Linux 不创建桌面入口。
 
@@ -65,19 +66,21 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 切换阶段的接管逻辑位于 `bin/arkcode.mjs` 与 `packages/agent-service/src/components.ts`。服务收到切换请求后启动切换进程，等待切换进程记录接管信息。只有接管记录出现且切换进程存活时，服务才结束自身进程，代码注释说明了这一顺序的目的。
 
-服务与 Web 在同一个事务中更新。服务更新会选择同版本的 Web 归档，缺少 Web 归档时检查已安装 Web 是否接受目标服务接口版本。
+服务更新只安装一个 `agent-service` 发行目录，Web UI 随该目录的 `dist/agents-web/` 在同一个事务中切换，没有单独的 Web 归档、组件条目或任务组件。回滚到旧版分体发行时，如果目标服务发行目录没有 `dist/agents-web/`，运行时使用 `<prefix>/releases/agents-web/<同一版本>/` 作为 Web UI 目录。Agent Service 的候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。
 
 IDE 更新使用同一套安装与切换结构。切换阶段停止记录的旧 IDE 进程，启动目标版本并沿用记录的工作区，新进程存活后提交注册表。IDE 的界面更新入口位于 About 对话框，通过 `<prefix>/bin/arkcode.mjs` 调用更新命令。源码检出运行时不支持安装更新，对话框会显示对应提示。
 
-服务与 Web 的界面更新入口位于同一对话框的 Agent Service 分区。该分区显示服务与 Web 的版本和发行路径，同时显示更新源以及任务的步骤与日志路径，并处理更新与回滚操作，以及取消与确认重启操作。
+Ark Code 与 Agent Service 的界面更新入口都位于 About Ark Code 对话框。`Ark Code` 标签页显示版本、来源标识、发行或源码路径、候选版本检查、更新进度与五个步骤，并处理更新、回滚、取消与确认重启操作。`Agent Service` 标签页显示单个服务组件、来源标识、服务发行路径、随服务捆绑的 Web UI、更新源与已连接 IDE 客户端，提供预发布版本开关、检查更新、更新、带内联确认的回滚、任务进度以及确认重启与取消操作。两个标签页的 Installation details 默认折叠。
 
-Web UI 的服务更新入口位于 Settings > Maintenance 页面。
+About 对话框的 Ark Code 与 Agent Service 标签页都显示来源标识。IDE 后端根据实际运行的发行目录是否位于 `<prefix>/releases/ide/` 下，并结合注册表中的 `ide` 条目与安装启动标记判断来源，源码快照报告 `installed: false`、`origin: "source"` 与空安装前缀。Agent Service 根据模块目录的真实路径是否位于 `<prefix>/releases/agent-service/` 下、注册表是否存在与源码模式标记判断来源，源码服务报告 `installed: false` 与 `origin: "source"`。配置与环境变量可以在源码版与安装版之间共享，来源标识以实际运行的发行路径为准。
+
+Web UI 的服务更新入口位于 Settings > Maintenance 页面，该页面继续显示 Web UI 随 Agent Service 一同发布。
 
 开发启动器实现的 IDE 更新与回滚操作工作区内的快照与状态文件。快照的角色轮换、回滚交换与失败恢复位于 `scripts/arkcode-dev/arkcode.mjs`。
 
 ## 正式发布
 
-服务正式发布使用候选工作区与 CI 工作流。`scripts/release-process.mjs` 负责准备候选版本、查询 CI 状态与发布标签，候选版本的构建与归档由 `scripts/build-release.mjs` 产生，产物校验由 `scripts/check-release.mjs` 执行。判定候选版本可用需要全部发布产物通过校验。
+服务正式发布使用候选工作区与 CI 工作流。`scripts/release-process.mjs` 负责准备候选版本、查询 CI 状态与发布标签，候选版本的构建与归档由 `scripts/build-release.mjs` 产生，产物校验由 `scripts/check-release.mjs` 执行。判定候选版本可用需要全部发布产物通过校验。`.github/workflows/release-agent.yml` 的 `build-service` 作业先构建 `agents-web` 再构建 `agent-service`，上传五个平台的 `arkcode-service-*` 归档，发布作业校验这五个归档并写入 `SHA256SUMS`，工作流不构建或上传独立的 Web 归档。
 
 IDE 正式版本使用工作区快照构建，再由 `bin/arkcode.mjs release ide` 生成归档与 `SHA256SUMS`。IDE 归档当前在本地构建。
 
@@ -85,4 +88,4 @@ IDE 正式版本使用工作区快照构建，再由 `bin/arkcode.mjs release id
 
 ## 清理与保留
 
-清理程序在会改动产物或状态的命令结束时执行，把过期产物移入工作区的 `.recycle_bin`。清理依据通道与组件的保留数量执行，同时保护版本角色、运行实例、进行中的任务与有未提交改动的 Git 工作区。相关实现位于 `scripts/feed-retention.mjs`、`scripts/formal-retention.mjs` 与 `scripts/arkcode-dev/arkcode.mjs`。
+清理程序在会改动产物或状态的命令结束时执行，把过期产物移入工作区的 `.recycle_bin`。清理依据通道与组件的保留数量执行，同时保护版本角色、运行实例、进行中的任务与有未提交改动的 Git 工作区。组件保留规则只覆盖 `agent-service` 与 `ide`，旧版 `releases/agents-web` 与 `feed/agent-web` 目录保持原样，更新源索引中的 `agent-web` 数组在下一次写入时移除。相关实现位于 `scripts/feed-retention.mjs`、`scripts/formal-retention.mjs` 与 `scripts/arkcode-dev/arkcode.mjs`。

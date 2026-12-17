@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { arkHome } from "./config.js";
 
 /** The service interface version this build provides. */
@@ -20,8 +21,10 @@ const CANDIDATE_CACHE_MS = 5 * 60_000;
 const CANDIDATE_CHECK_TIMEOUT_MS = 20_000;
 const CANDIDATE_CHECK_MAX_BUFFER = 4 * 1024 * 1024;
 const RESTART_HANDSHAKE_POLL_MS = 100;
+const SERVICE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
-export type ComponentName = "agent-service" | "agent-web";
+export type ComponentName = "agent-service";
+export type ComponentOrigin = "installed" | "source";
 export type ComponentAction = "update" | "rollback";
 
 /** Statuses that block a new install; `ready` counts because its restart is still pending. */
@@ -40,7 +43,7 @@ export interface ComponentsRegistry {
   schemaVersion: number;
   servicePrefix: string;
   updatedAt: string;
-  components: Record<ComponentName, ComponentEntry>;
+  components: Record<ComponentName, ComponentEntry> & Partial<Record<"ide", ComponentEntry>>;
   pending: Record<string, unknown> | null;
 }
 
@@ -72,13 +75,14 @@ export interface CandidateRelease {
   compatible: boolean;
 }
 
-/** The answer of `/api/components/agent-service/candidate`, cached per install prefix. */
+/** The answer of `/api/components/agent-service/candidate`, cached per install prefix and channel. */
 export interface CandidateView {
   installed: boolean;
   current: string | null;
   checkedAt: string;
   candidate: CandidateRelease | null;
   reason?: string;
+  allowPrerelease?: boolean;
 }
 
 export interface ComponentJob {
@@ -114,6 +118,7 @@ export interface ReleaseManifest {
 
 export interface ComponentsView {
   installed: boolean;
+  origin: ComponentOrigin;
   service: {
     version: string;
     serviceApi: number;
@@ -121,13 +126,7 @@ export interface ComponentsView {
     previous: string | null;
     channel: string;
     installedRelease: boolean;
-  };
-  web: {
-    version: string | null;
-    current: string | null;
-    previous: string | null;
-    requiresServiceApi: number[];
-    compatible: boolean;
+    origin: ComponentOrigin;
   };
   clients: ClientRecord[];
   pending: Record<string, unknown> | null;
@@ -158,8 +157,23 @@ function pathKey(value: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+function realPathKey(value: string): string {
+  let resolved = resolve(value);
+  try {
+    resolved = realpathSync(resolved);
+  } catch {
+    // A missing path or a path the user cannot traverse keeps its resolved text.
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function isPathInside(parent: string, candidate: string): boolean {
   const nested = relative(pathKey(parent), pathKey(candidate));
+  return nested !== "" && nested !== ".." && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
+}
+
+function isRealPathInside(parent: string, candidate: string): boolean {
+  const nested = relative(realPathKey(parent), realPathKey(candidate));
   return nested !== "" && nested !== ".." && !nested.startsWith(`..${sep}`) && !isAbsolute(nested);
 }
 
@@ -270,9 +284,10 @@ function isLiveProcess(value: unknown): value is number {
 }
 
 /** Runs `arkcode update service --check --json` and answers its standard output. */
-function runUpdateCheck(cliPath: string, prefix: string, environment: NodeJS.ProcessEnv): Promise<string> {
+function runUpdateCheck(cliPath: string, prefix: string, environment: NodeJS.ProcessEnv, allowPrerelease: boolean): Promise<string> {
+  const args = [cliPath, "update", "service", "--check", "--json", ...(allowPrerelease ? ["--allow-prerelease"] : [])];
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile(process.execPath, [cliPath, "update", "service", "--check", "--json"], {
+    execFile(process.execPath, args, {
       cwd: prefix,
       env: environment,
       timeout: CANDIDATE_CHECK_TIMEOUT_MS,
@@ -316,7 +331,7 @@ function normalizeCandidate(value: unknown): CandidateRelease | null {
 }
 
 function normalizeJob(raw: Record<string, unknown>): ComponentJob {
-  const component: ComponentName = raw.component === "agent-web" ? "agent-web" : "agent-service";
+  const component: ComponentName = "agent-service";
   const action: ComponentAction = raw.action === "rollback" ? "rollback" : "update";
   const startedAt = typeof raw.startedAt === "string" ? raw.startedAt : typeof raw.createdAt === "string" ? raw.createdAt : new Date(0).toISOString();
   return {
@@ -351,16 +366,15 @@ export async function readValidatedRegistry(prefix: string): Promise<ComponentsR
   if (typeof raw.servicePrefix !== "string" || !isAbsolute(raw.servicePrefix) || pathKey(raw.servicePrefix) !== pathKey(prefix)) return undefined;
   if (!isPlainObject(raw.components)) return undefined;
   const names = Object.keys(raw.components);
-  if (names.some((name) => name !== "agent-service" && name !== "agent-web")) return undefined;
+  // A legacy registry can still carry an agent-web entry from the split release model; it is ignored here.
+  if (names.some((name) => name !== "agent-service" && name !== "ide" && name !== "agent-web")) return undefined;
   const releasesRoot = join(prefix, "releases");
-  const components = {} as Record<ComponentName, ComponentEntry>;
-  for (const name of ["agent-service", "agent-web"] as const) {
-    const entry = raw.components[name];
+  const readEntry = (name: "agent-service" | "ide", entry: unknown, requireServiceApi: boolean): ComponentEntry | undefined => {
     if (!isPlainObject(entry)) return undefined;
     const version = entry.version;
     if (version !== null && version !== undefined && !isSemVerVersion(version)) return undefined;
     const serviceApi = entry.serviceApi;
-    if (name === "agent-service") {
+    if (requireServiceApi) {
       if (!Number.isInteger(serviceApi) || (serviceApi as number) < 1) return undefined;
     } else if (serviceApi !== null && serviceApi !== undefined) {
       return undefined;
@@ -370,14 +384,22 @@ export async function readValidatedRegistry(prefix: string): Promise<ComponentsR
       if (value === null || value === undefined) continue;
       if (typeof value !== "string" || !isAbsolute(value) || !isPathInside(releasesRoot, value)) return undefined;
     }
-    components[name] = {
+    return {
       version: typeof version === "string" ? version : null,
-      serviceApi: name === "agent-service" ? (serviceApi as number) : null,
+      serviceApi: requireServiceApi ? (serviceApi as number) : null,
       current: typeof entry.current === "string" ? entry.current : null,
       previous: typeof entry.previous === "string" ? entry.previous : null,
       installedAt: typeof entry.installedAt === "string" ? entry.installedAt : null,
       failed: isPlainObject(entry.failed) ? entry.failed : null,
     };
+  };
+  const serviceEntry = readEntry("agent-service", raw.components["agent-service"], true);
+  if (!serviceEntry) return undefined;
+  const components = { "agent-service": serviceEntry } as Record<ComponentName, ComponentEntry> & Partial<Record<"ide", ComponentEntry>>;
+  if (raw.components.ide !== undefined) {
+    const ideEntry = readEntry("ide", raw.components.ide, false);
+    if (!ideEntry) return undefined;
+    components.ide = ideEntry;
   }
   let pending: Record<string, unknown> | null = null;
   if (raw.pending !== null && raw.pending !== undefined) {
@@ -405,39 +427,10 @@ export async function readReleaseManifest(directory: string): Promise<ReleaseMan
   };
 }
 
-/**
- * Reads the web manifest. A missing or malformed manifest keeps the fallback version and the
- * default serviceApi range.
- */
-export async function readWebRootInfo(directory: string, fallbackVersion?: string | null): Promise<WebRootInfo> {
-  const fallback: WebRootInfo = {
-    version: typeof fallbackVersion === "string" && fallbackVersion.length > 0 ? fallbackVersion : "unknown",
-    requiresServiceApi: [SERVICE_API],
-  };
-  const raw = await readJsonFile(join(directory, "RELEASE.json"));
-  if (!isPlainObject(raw) || raw.component !== "agent-web") return fallback;
-  const version = isSemVerVersion(raw.version) ? raw.version : fallback.version;
-  let requires = fallback.requiresServiceApi;
-  if (isPlainObject(raw.requires)) {
-    const declared = raw.requires.serviceApi;
-    if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => Number.isInteger(entry) && (entry as number) >= 1)) {
-      requires = declared as number[];
-    }
-  }
-  return { version, requiresServiceApi: requires };
-}
-
-async function readManifestWebVersion(directory: string): Promise<string | null> {
-  const raw = await readJsonFile(join(directory, "RELEASE.json"));
-  if (!isPlainObject(raw) || raw.component !== "agent-web" || !isSemVerVersion(raw.version)) return null;
-  return raw.version;
-}
-
-async function readAgentsWebPackageVersion(serverDir: string): Promise<string | undefined> {
+async function readServicePackageVersion(serverDir: string): Promise<string | undefined> {
   const candidates = [
-    resolve(serverDir, "../../../packages/agents-web/package.json"),
-    resolve(serverDir, "../../packages/agents-web/package.json"),
-    resolve(process.cwd(), "packages/agents-web/package.json"),
+    resolve(serverDir, "..", "package.json"),
+    resolve(process.cwd(), "packages/agent-service/package.json"),
   ];
   for (const candidate of candidates) {
     const raw = await readJsonFile(candidate);
@@ -465,13 +458,14 @@ export async function resolveInstallPrefix(): Promise<string | undefined> {
 export class ComponentService {
   prefix?: string;
   installed = false;
+  origin: ComponentOrigin = "source";
   registry?: ComponentsRegistry;
 
   private readonly clients = new Map<string, ClientRecord>();
   private controlToken?: string;
   private webRootPath?: string;
   private webInfo: WebRootInfo = { version: "unknown", requiresServiceApi: [SERVICE_API] };
-  private manifestWebVersion: string | null = null;
+  private webVersionValue: string | null = null;
   private lastClientsWriteAt = 0;
   /** Time of the last write that also refreshed `lastSeen` of every client. */
   private lastClientsHeartbeatAt = 0;
@@ -482,9 +476,9 @@ export class ComponentService {
   /** Client list without the heartbeat field as written last time; undefined until a write succeeded. */
   private lastClientsContent?: string;
   private lastRegistryStamp?: string;
-  /** Release feed answers by install prefix, together with the time each one was read. */
+  /** Release feed answers by install prefix and prerelease flag, together with the time each one was read. */
   private readonly candidateCache = new Map<string, { readAt: number; value: CandidateView }>();
-  /** One CLI run per prefix at a time, so concurrent requests share the answer. */
+  /** One CLI run per prefix and prerelease flag at a time, so concurrent requests share the answer. */
   private readonly candidateRequests = new Map<string, Promise<CandidateView>>();
 
   static async create(): Promise<ComponentService> {
@@ -494,8 +488,16 @@ export class ComponentService {
   }
 
   private async initialize(): Promise<void> {
-    this.prefix = await resolveInstallPrefix();
-    this.installed = Boolean(this.prefix && existsSync(join(this.prefix, "components.json")));
+    const prefix = await resolveInstallPrefix();
+    const ownsRelease = Boolean(
+      prefix &&
+      process.env.ARKCODE_SOURCE_MODE !== "1" &&
+      existsSync(join(prefix, "components.json")) &&
+      isRealPathInside(join(prefix, "releases", "agent-service"), SERVICE_DIRECTORY),
+    );
+    this.installed = ownsRelease;
+    this.origin = ownsRelease ? "installed" : "source";
+    this.prefix = ownsRelease ? prefix : undefined;
     await this.initializeControlToken(this.installed && this.prefix ? this.prefix : arkHome);
     if (!this.installed || !this.prefix) return;
     this.registry = await readValidatedRegistry(this.prefix);
@@ -555,22 +557,22 @@ export class ComponentService {
     return true;
   }
 
-  /** Initializes the current web root from the registry, an explicit directory, or the build. */
-  async initializeWebRoot(options: { serverDir: string; envDir?: string; bundledDir: string; sourceDir: string }): Promise<WebRootInfo> {
-    const installedWeb = this.installed ? this.registry?.components["agent-web"].current : undefined;
+  /** Initializes the current web root from an explicit directory, the bundled build, or the source build. */
+  async initializeWebRoot(options: { serverDir: string; envDir?: string; bundledDir: string; sourceDir: string; packageVersion?: string }): Promise<WebRootInfo> {
     const envDirectory = options.envDir?.trim() ? resolve(options.envDir) : undefined;
-    if (installedWeb && existsSync(join(installedWeb, "index.html"))) {
-      this.webRootPath = resolve(installedWeb);
-    } else if (envDirectory) {
+    if (envDirectory && existsSync(join(envDirectory, "index.html"))) {
       this.webRootPath = envDirectory;
     } else if (existsSync(join(options.bundledDir, "index.html"))) {
       this.webRootPath = resolve(options.bundledDir);
     } else {
       this.webRootPath = resolve(options.sourceDir);
     }
-    const fallback = this.registry?.components["agent-web"].version ?? await readAgentsWebPackageVersion(options.serverDir);
-    this.webInfo = await readWebRootInfo(this.webRootPath, fallback);
-    this.manifestWebVersion = await readManifestWebVersion(this.webRootPath);
+    const version = options.packageVersion
+      ?? await readServicePackageVersion(options.serverDir)
+      ?? this.registry?.components["agent-service"].version
+      ?? "unknown";
+    this.webInfo = { version, requiresServiceApi: [SERVICE_API] };
+    this.webVersionValue = version === "unknown" ? null : version;
     return this.webInfo;
   }
 
@@ -583,13 +585,13 @@ export class ComponentService {
   }
 
   webVersion(): string | null {
-    if (this.webInfo.version && this.webInfo.version !== "unknown") return this.webInfo.version;
-    return this.registry?.components["agent-web"].version ?? null;
+    if (this.webVersionValue) return this.webVersionValue;
+    return this.registry?.components["agent-service"].version ?? null;
   }
 
-  /** The web version reported by /api/health: only a real RELEASE.json counts. */
+  /** The web version reported by /api/health; the bundle follows the service release version. */
   healthWebVersion(): string | null {
-    return this.manifestWebVersion;
+    return this.webVersionValue;
   }
 
   serviceManifest(): Promise<ReleaseManifest | undefined> {
@@ -610,9 +612,10 @@ export class ComponentService {
 
   /**
    * The release feed candidate of the agent service. The answer is cached for `CANDIDATE_CACHE_MS`
-   * per install prefix, `refresh` bypasses the cache, and concurrent calls share one CLI run.
+   * per install prefix and prerelease flag, `refresh` bypasses the cache, and concurrent calls share one CLI run.
    */
-  async candidateView(packageVersion: string, options: { refresh?: boolean } = {}): Promise<CandidateView> {
+  async candidateView(packageVersion: string, options: { refresh?: boolean; allowPrerelease?: boolean } = {}): Promise<CandidateView> {
+    const allowPrerelease = options.allowPrerelease !== false;
     if (!this.installed || !this.prefix) {
       return {
         installed: false,
@@ -620,30 +623,32 @@ export class ComponentService {
         checkedAt: new Date().toISOString(),
         candidate: null,
         reason: "the service runs from a source checkout",
+        allowPrerelease,
       };
     }
     const prefix = this.prefix;
-    const cached = this.candidateCache.get(prefix);
+    const key = `${prefix}\u0000${allowPrerelease ? "true" : "false"}`;
+    const cached = this.candidateCache.get(key);
     if (!options.refresh && cached && Date.now() - cached.readAt < CANDIDATE_CACHE_MS) return cached.value;
-    const running = this.candidateRequests.get(prefix);
+    const running = this.candidateRequests.get(key);
     if (running) return running;
-    const request = this.checkCandidate(prefix, packageVersion)
+    const request = this.checkCandidate(prefix, packageVersion, allowPrerelease)
       .then((value) => {
-        this.candidateCache.set(prefix, { readAt: Date.now(), value });
+        this.candidateCache.set(key, { readAt: Date.now(), value });
         return value;
       })
       .finally(() => {
-        this.candidateRequests.delete(prefix);
+        this.candidateRequests.delete(key);
       });
-    this.candidateRequests.set(prefix, request);
+    this.candidateRequests.set(key, request);
     return request;
   }
 
   /** A failed check leaves the cached answer in place, so a later read still has a value. */
-  private async checkCandidate(prefix: string, packageVersion: string): Promise<CandidateView> {
+  private async checkCandidate(prefix: string, packageVersion: string, allowPrerelease: boolean): Promise<CandidateView> {
     const environment: NodeJS.ProcessEnv = { ARKCODE_INSTALL_PREFIX: prefix, ARKCODE_HOME: arkHome };
     if (process.env.ARKCODE_RELEASE_FEED) environment.ARKCODE_RELEASE_FEED = process.env.ARKCODE_RELEASE_FEED;
-    const stdout = await runUpdateCheck(join(prefix, "bin", "arkcode.mjs"), prefix, environment);
+    const stdout = await runUpdateCheck(join(prefix, "bin", "arkcode.mjs"), prefix, environment, allowPrerelease);
     const raw = parseCheckOutput(stdout);
     if (!raw) throw Object.assign(new Error("The update check printed no JSON answer"), { statusCode: 502 });
     const reason = typeof raw.reason === "string" && raw.reason.length > 0 ? raw.reason : undefined;
@@ -653,6 +658,7 @@ export class ComponentService {
       checkedAt: typeof raw.checkedAt === "string" ? raw.checkedAt : new Date().toISOString(),
       candidate: normalizeCandidate(raw.candidate),
       ...(reason ? { reason } : {}),
+      allowPrerelease,
     };
   }
 
@@ -693,11 +699,10 @@ export class ComponentService {
   async view(packageVersion: string): Promise<ComponentsView> {
     await this.refreshRegistry();
     const serviceEntry = this.registry?.components["agent-service"];
-    const webEntry = this.registry?.components["agent-web"];
     const serviceVersion = serviceEntry?.version ?? packageVersion;
-    const requiresServiceApi = this.webInfo.requiresServiceApi;
     return {
       installed: this.installed,
+      origin: this.origin,
       service: {
         version: serviceVersion,
         serviceApi: SERVICE_API,
@@ -705,13 +710,7 @@ export class ComponentService {
         previous: serviceEntry?.previous ?? null,
         channel: serviceVersion.includes("-") ? "development" : "stable",
         installedRelease: this.installed,
-      },
-      web: {
-        version: this.webVersion(),
-        current: webEntry?.current ?? null,
-        previous: webEntry?.previous ?? null,
-        requiresServiceApi,
-        compatible: requiresServiceApi.includes(SERVICE_API),
+        origin: this.origin,
       },
       clients: this.listClients(),
       pending: this.registry?.pending ?? null,
@@ -830,7 +829,7 @@ export class ComponentService {
       const jobId = name.slice(0, -".json".length);
       if (!JOB_ID_PATTERN.test(jobId)) continue;
       const raw = await readJsonFile(join(directory, name));
-      if (isPlainObject(raw)) jobs.push(normalizeJob(raw));
+      if (isPlainObject(raw) && raw.component === "agent-service") jobs.push(normalizeJob(raw));
     }
     jobs.sort((left, right) => timeValue(right.startedAt) - timeValue(left.startedAt));
     return jobs.slice(0, limit);
@@ -839,7 +838,8 @@ export class ComponentService {
   async readJob(jobId: string): Promise<ComponentJob | undefined> {
     if (!this.installed || !this.prefix || !JOB_ID_PATTERN.test(jobId) || jobId.includes("..")) return undefined;
     const raw = await readJsonFile(join(this.prefix, "run", "jobs", `${jobId}.json`));
-    return isPlainObject(raw) ? normalizeJob(raw) : undefined;
+    if (!isPlainObject(raw) || raw.component !== "agent-service") return undefined;
+    return normalizeJob(raw);
   }
 
   async createJob(input: { component: ComponentName; action: ComponentAction; targetVersion?: string; allowPrerelease?: boolean }): Promise<ComponentJob> {

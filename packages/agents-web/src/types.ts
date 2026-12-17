@@ -422,14 +422,7 @@ export interface ComponentServiceState {
   previous: string | null;
   channel: string;
   installedRelease: boolean;
-}
-
-export interface ComponentWebState {
-  version: string | null;
-  current: string | null;
-  previous: string | null;
-  requiresServiceApi: number[];
-  compatible: boolean;
+  origin: "installed" | "source";
 }
 
 export interface ComponentClient {
@@ -499,6 +492,7 @@ export interface ComponentCandidateResponse {
   checkedAt: string;
   candidate: ComponentCandidate | null;
   reason?: string;
+  allowPrerelease?: boolean;
 }
 
 export interface ComponentsFeed {
@@ -508,8 +502,8 @@ export interface ComponentsFeed {
 
 export interface ComponentsResponse {
   installed: boolean;
+  origin: "installed" | "source";
   service: ComponentServiceState;
-  web: ComponentWebState;
   clients: ComponentClient[];
   pending: Record<string, unknown> | null;
   jobs: ComponentJob[];

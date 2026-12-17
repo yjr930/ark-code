@@ -8,9 +8,9 @@ import { AgentsService } from './agents-app-v2';
 import { AgentsConnection } from './agents-connection';
 
 /**
- * Tab of the `About Ark Code` dialog that shows the release of the agent service and the web bundle
- * it serves, with the update, rollback and confirmed restart controls. The dialog mounts this tab
- * lazily, so the store and its frame subscription live only while the tab is mounted.
+ * Tab of the `About Ark Code` dialog that shows the release of the agent service and the Web UI
+ * included in it, with the update, rollback and confirmed restart controls. The dialog mounts this
+ * tab lazily, so the store and its frame subscription live only while the tab is mounted.
  */
 @injectable()
 export class AgentServiceAboutTab implements ArkAboutTabContribution {

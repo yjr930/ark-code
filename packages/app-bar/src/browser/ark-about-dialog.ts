@@ -28,32 +28,21 @@ export interface ArkAboutDialogProps extends DialogProps {
 
 const POLL_INTERVAL_MS = 1_000;
 const MEGABYTE = 1024 * 1024;
+const INSTALLED_DESCRIPTION = 'Runs from a packaged release installed on this computer.';
+const SOURCE_DESCRIPTION = 'Runs from local source files. Source changes or removal cannot affect an installed release.';
 const STEPS = [
-    { id: 'resolving', label: 'Check for updates', phases: ['resolving'] },
-    { id: 'downloading', label: 'Download', phases: ['downloading'] },
-    { id: 'verifying', label: 'Verify', phases: ['verifying', 'validating'] },
-    { id: 'staging', label: 'Install', phases: ['staging'] },
-    { id: 'switching', label: 'Restart', phases: ['switching', 'health-check'] }
+    { id: 'check', label: 'Check', phases: ['resolving'] },
+    { id: 'download', label: 'Download', phases: ['downloading'] },
+    { id: 'verify', label: 'Verify', phases: ['verifying', 'validating'] },
+    { id: 'install', label: 'Install', phases: ['staging'] },
+    { id: 'restart', label: 'Restart', phases: ['switching', 'health-check'] }
 ] as const;
 const PHASE_ORDER = ['resolving', 'downloading', 'verifying', 'staging', 'validating', 'switching', 'health-check', 'committed', 'ready'];
-const PHASE_LABELS: Record<string, string> = {
-    resolving: 'Checking release',
-    downloading: 'Downloading',
-    verifying: 'Verifying',
-    staging: 'Installing files',
-    validating: 'Validating files',
-    switching: 'Restarting',
-    'health-check': 'Checking startup',
-    ready: 'Waiting for restart',
-    done: 'Done',
-    failed: 'Failed',
-    cancelled: 'Cancelled',
-    'rolled-back': 'Rolled back'
-};
 
 type StepState = 'pending' | 'active' | 'done' | 'failed';
 type BusyAction = 'check' | 'update' | 'rollback' | 'cancel' | 'restart';
 type PendingConfirm = 'restart' | 'rollback';
+type ChipTone = 'active' | 'success' | 'warning' | 'error' | 'muted';
 
 const STEP_STATE_LABELS: Record<StepState, string> = {
     pending: 'Pending',
@@ -74,6 +63,14 @@ interface StepRow {
     label: string;
     state: StepState;
     message?: string;
+    startedAt?: string;
+    finishedAt?: string;
+}
+
+interface DetailRow {
+    label: string;
+    value: string;
+    isPath?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -135,21 +132,40 @@ function buildSteps(job: IdeUpdateJob): StepRow[] {
     return STEPS.map(definition => {
         const matching = entries.filter(entry => entry.phase && (definition.phases as readonly string[]).includes(entry.phase));
         const messages = matching.map(entry => entry.message).filter((message): message is string => Boolean(message));
+        const starts = matching.map(entry => entry.startedAt).filter((value): value is string => Boolean(value)).sort();
+        const finishes = matching.map(entry => entry.finishedAt).filter((value): value is string => Boolean(value)).sort();
+        const finishedAll = matching.length > 0 && matching.every(entry => entry.finishedAt);
         return {
             id: definition.id,
             label: definition.label,
             state: stepState(job, definition.phases, matching),
-            message: messages.length > 0 ? messages.join(' · ') : undefined
+            message: messages.length > 0 ? messages.join(' · ') : undefined,
+            startedAt: starts[0],
+            finishedAt: finishedAll ? finishes[finishes.length - 1] : undefined
         };
     });
 }
 
-function formatMegabytes(bytes: number): string {
-    return `${(bytes / MEGABYTE).toFixed(1)} MB`;
+function failedStepLabel(job: IdeUpdateJob): string {
+    const phase = job.phase ?? '';
+    const definition = STEPS.find(item => (item.phases as readonly string[]).includes(phase));
+    if (definition) {
+        return definition.label;
+    }
+    const recorded = readStepEntries(job.steps);
+    const lastOpen = [...recorded].reverse().find(entry => !entry.finishedAt) ?? [...recorded].reverse()[0];
+    if (lastOpen?.phase) {
+        const lastPhase = lastOpen.phase;
+        const lastDefinition = STEPS.find(item => (item.phases as readonly string[]).includes(lastPhase));
+        if (lastDefinition) {
+            return lastDefinition.label;
+        }
+    }
+    return 'Unknown step';
 }
 
-function formatPhase(phase: string): string {
-    return PHASE_LABELS[phase] ?? phase;
+function formatMegabytes(bytes: number): string {
+    return `${(bytes / MEGABYTE).toFixed(1)} MB`;
 }
 
 function formatDuration(milliseconds: number): string {
@@ -162,12 +178,75 @@ function formatDuration(milliseconds: number): string {
     return `${minutes}m ${seconds}s`;
 }
 
+function formatClock(value: string): string {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+        ? value
+        : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function versionFromPath(value: string): string {
+    const trimmed = value.replace(/[\\/]+$/, '');
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : value;
+}
+
 function isActiveJob(job: IdeUpdateJob): boolean {
     return job.status === 'running' || job.status === 'queued' || job.status === 'pending';
 }
 
 function isBlockingJob(job: IdeUpdateJob | null): boolean {
     return Boolean(job && (isActiveJob(job) || job.status === 'ready'));
+}
+
+function jobTitle(job: IdeUpdateJob): string {
+    const target = job.targetVersion ? ` ${job.targetVersion}` : '';
+    switch (job.status) {
+        case 'ready':
+            return 'Waiting for restart';
+        case 'failed':
+            return job.action === 'rollback' ? 'Roll back failed' : 'Update failed';
+        case 'rolled-back':
+            return 'Rolled back';
+        case 'succeeded':
+            return job.action === 'rollback' ? 'Rolled back' : `Updated${target}`;
+        case 'cancelled':
+            return 'Update cancelled';
+        default:
+            return job.action === 'rollback' ? `Rolling back${target}` : `Updating${target}`;
+    }
+}
+
+function jobChip(job: IdeUpdateJob): { tone: ChipTone; label: string } {
+    switch (job.status) {
+        case 'queued':
+            return { tone: 'active', label: 'Queued' };
+        case 'running':
+            return { tone: 'active', label: 'In progress' };
+        case 'ready':
+            return { tone: 'warning', label: 'Ready to restart' };
+        case 'succeeded':
+            return { tone: 'success', label: 'Completed' };
+        case 'failed':
+            return { tone: 'error', label: 'Failed' };
+        case 'rolled-back':
+            return { tone: 'warning', label: 'Rolled back' };
+        case 'cancelled':
+            return { tone: 'muted', label: 'Cancelled' };
+        default:
+            return { tone: 'muted', label: job.status };
+    }
+}
+
+function elapsedText(job: IdeUpdateJob): string {
+    const startedAt = job.startedAt ? Date.parse(job.startedAt) : Number.NaN;
+    if (!Number.isFinite(startedAt)) {
+        return '';
+    }
+    const finishedAt = job.finishedAt ? Date.parse(job.finishedAt) : Number.NaN;
+    const end = Number.isFinite(finishedAt) ? finishedAt : Date.now();
+    const label = Number.isFinite(finishedAt) ? 'Duration' : 'Elapsed';
+    return `${label} ${formatDuration(end - startedAt)}`;
 }
 
 /**
@@ -192,31 +271,39 @@ export class ArkAboutDialog extends AbstractDialog<void> {
     protected state: IdeUpdateState | undefined;
     protected job: IdeUpdateJob | null = null;
     protected checkResult: IdeUpdateCheckResult | undefined;
-    protected errorMessage: string | null = null;
+    protected checkError: string | null = null;
+    protected actionError: string | null = null;
     protected busyAction: BusyAction | null = null;
     protected pendingConfirm: PendingConfirm | null = null;
     protected includePrerelease = true;
     protected restartRequested = false;
+    protected restartError: string | null = null;
     protected dialogDisposed = false;
     protected refreshing = false;
     protected pollTimer: ReturnType<typeof setInterval> | undefined;
-    protected renderedConfirmKey: string | null = null;
+    protected lastJobId: string | null = null;
+
+    protected feedbackKey: string | null = null;
+    protected jobKey: string | null = null;
+    protected detailsKey: string | null = null;
+    protected rollbackKey: string | null = null;
+    protected messageKey: string | null = null;
 
     protected versionNode!: HTMLElement;
-    protected releaseNode!: HTMLElement;
-    protected prefixRow!: HTMLElement;
-    protected prefixNode!: HTMLElement;
+    protected originBadge!: HTMLElement;
+    protected heroDescription!: HTMLElement;
     protected checkButton!: HTMLButtonElement;
+    protected checkSpinner!: HTMLElement;
+    protected checkButtonLabel!: HTMLElement;
     protected prereleaseCheckbox!: HTMLInputElement;
-    protected candidateNode!: HTMLElement;
-    protected updateButton!: HTMLButtonElement;
-    protected rollbackButton!: HTMLButtonElement;
-    protected restartButton!: HTMLButtonElement;
-    protected cancelButton!: HTMLButtonElement;
-    protected jobNode!: HTMLElement;
-    protected confirmNode!: HTMLElement;
-    protected errorNode!: HTMLElement;
-    protected logNode!: HTMLElement;
+    protected prereleaseLabel!: HTMLElement;
+    protected sourceNote!: HTMLElement;
+    protected feedbackNode!: HTMLElement;
+    protected messageNode!: HTMLElement;
+    protected rollbackFooter!: HTMLElement;
+    protected jobCard!: HTMLElement;
+    protected jobElapsedNode: HTMLElement | undefined;
+    protected detailsBody!: HTMLElement;
 
     constructor(props: ArkAboutDialogProps) {
         super(props);
@@ -307,7 +394,12 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         const panel = this.createTabPanel('ide');
         const scroll = document.createElement('div');
         scroll.classList.add('arkcode-about-panel-scroll');
-        scroll.append(this.createAboutSection(props), this.createUpdatesSection());
+        scroll.append(
+            this.createHeroSection(props),
+            this.createUpdatesCard(),
+            this.createJobCard(),
+            this.createDetailsSection()
+        );
         panel.append(scroll);
         this.tabPanels.set('ide', panel);
         return panel;
@@ -403,88 +495,118 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         this.contributedRoots.clear();
     }
 
-    protected createAboutSection(props: ArkAboutDialogProps): HTMLElement {
-        const section = this.createSection('arkcode-about-about', 'About');
-        section.append(
-            this.createText('arkcode-about-dialog-name', props.applicationName),
-            this.versionNode = this.createText('arkcode-about-dialog-version', props.version ? `Version ${props.version}` : 'Version unknown')
-        );
-        const releaseRow = this.createRow('Release', '');
-        this.releaseNode = releaseRow.value;
-        section.append(releaseRow.row);
-        const prefixRow = this.createRow('Installed prefix', '');
-        this.prefixRow = prefixRow.row;
-        this.prefixNode = prefixRow.value;
-        section.append(prefixRow.row);
-        section.append(this.createRepositoryButton());
-        return section;
+    protected createHeroSection(props: ArkAboutDialogProps): HTMLElement {
+        const hero = document.createElement('section');
+        hero.classList.add('arkcode-about-card', 'arkcode-about-hero', 'arkcode-about-about');
+        const main = document.createElement('div');
+        main.classList.add('arkcode-about-hero-main');
+        const top = document.createElement('div');
+        top.classList.add('arkcode-about-hero-top');
+        const title = document.createElement('h2');
+        title.classList.add('arkcode-about-title', 'arkcode-about-dialog-name');
+        title.textContent = props.applicationName || 'Ark Code';
+        this.originBadge = document.createElement('span');
+        this.originBadge.classList.add('arkcode-about-badge', 'origin-pending');
+        this.originBadge.textContent = 'Checking…';
+        top.append(title, this.originBadge);
+        this.versionNode = this.createText('arkcode-about-dialog-version', props.version ? `Version ${props.version}` : 'Version unknown');
+        this.versionNode.classList.add('arkcode-about-version');
+        this.heroDescription = document.createElement('p');
+        this.heroDescription.classList.add('arkcode-about-hero-description');
+        this.heroDescription.textContent = 'Reading installation state…';
+        main.append(top, this.versionNode, this.heroDescription);
+
+        const actions = document.createElement('div');
+        actions.classList.add('arkcode-about-hero-actions');
+        const repository = this.createActionButton('Open Repository', 'ghost', 'arkcode-about-dialog-repository');
+        repository.classList.add('arkcode-about-link-button');
+        repository.title = 'Open the Ark Code repository in your browser';
+        repository.addEventListener('click', () => this.openRepository());
+        actions.append(repository);
+        hero.append(main, actions);
+        return hero;
     }
 
-    protected createUpdatesSection(): HTMLElement {
-        const section = this.createSection('arkcode-about-updates', 'IDE updates');
+    protected createUpdatesCard(): HTMLElement {
+        const card = document.createElement('section');
+        card.classList.add('arkcode-about-card', 'arkcode-about-updates');
+        const head = document.createElement('div');
+        head.classList.add('arkcode-about-card-head');
+        const heading = document.createElement('h3');
+        heading.classList.add('arkcode-about-card-title');
+        heading.textContent = 'Updates';
+        const description = document.createElement('p');
+        description.classList.add('arkcode-about-card-description');
+        description.textContent = 'Check the release feed for a newer Ark Code release. Updates install alongside the running version and restart into it after your confirmation.';
+        head.append(heading, description);
+
+        this.sourceNote = document.createElement('p');
+        this.sourceNote.classList.add('arkcode-about-source-note');
+        this.setVisible(this.sourceNote, false);
+
         const controls = document.createElement('div');
-        controls.classList.add('arkcode-about-update-controls');
-        this.checkButton = this.createActionButton('Check for updates', false, 'arkcode-about-check');
+        controls.classList.add('arkcode-about-controls');
+        this.checkButton = this.createActionButton('', 'secondary', 'arkcode-about-check');
+        this.checkSpinner = document.createElement('span');
+        this.checkSpinner.classList.add('arkcode-about-spinner');
+        this.checkSpinner.setAttribute('aria-hidden', 'true');
+        this.setVisible(this.checkSpinner, false);
+        this.checkButtonLabel = document.createElement('span');
+        this.checkButtonLabel.textContent = 'Check for updates';
+        this.checkButton.append(this.checkSpinner, this.checkButtonLabel);
         this.checkButton.addEventListener('click', () => void this.runCheck());
-        const checkboxLabel = document.createElement('label');
-        checkboxLabel.classList.add('arkcode-about-prerelease');
+
+        this.prereleaseLabel = document.createElement('label');
+        this.prereleaseLabel.classList.add('arkcode-about-checkbox');
         this.prereleaseCheckbox = document.createElement('input');
         this.prereleaseCheckbox.type = 'checkbox';
         this.prereleaseCheckbox.checked = this.includePrerelease;
         this.prereleaseCheckbox.addEventListener('change', () => {
             this.includePrerelease = this.prereleaseCheckbox.checked;
             this.checkResult = undefined;
+            this.checkError = null;
             this.render();
         });
         const checkboxText = document.createElement('span');
         checkboxText.textContent = 'Include pre-releases';
-        checkboxLabel.append(this.prereleaseCheckbox, checkboxText);
-        controls.append(this.checkButton, checkboxLabel);
-        section.append(controls);
+        this.prereleaseLabel.append(this.prereleaseCheckbox, checkboxText);
+        controls.append(this.checkButton, this.prereleaseLabel);
 
-        this.candidateNode = document.createElement('div');
-        this.candidateNode.classList.add('arkcode-about-candidate');
-        section.append(this.candidateNode);
+        this.feedbackNode = document.createElement('div');
+        this.feedbackNode.classList.add('arkcode-about-feedback');
 
-        const actions = document.createElement('div');
-        actions.classList.add('arkcode-about-actions');
-        this.updateButton = this.createActionButton('Update', true, 'arkcode-about-update');
-        this.updateButton.addEventListener('click', () => void this.runUpdate());
-        this.restartButton = this.createActionButton('Restart to Update', true, 'arkcode-about-restart');
-        this.restartButton.addEventListener('click', () => this.requestConfirm('restart'));
-        this.cancelButton = this.createActionButton('Cancel update', false, 'arkcode-about-cancel');
-        this.cancelButton.addEventListener('click', () => void this.runCancel());
-        this.rollbackButton = this.createActionButton('Roll back', false, 'arkcode-about-rollback');
-        this.rollbackButton.addEventListener('click', () => this.requestConfirm('rollback'));
-        actions.append(this.updateButton, this.restartButton, this.cancelButton, this.rollbackButton);
-        section.append(actions);
+        this.messageNode = document.createElement('div');
+        this.setVisible(this.messageNode, false);
 
-        this.jobNode = document.createElement('div');
-        this.jobNode.classList.add('arkcode-about-job');
-        section.append(this.jobNode);
+        this.rollbackFooter = document.createElement('div');
+        this.rollbackFooter.classList.add('arkcode-about-card-footer');
+        this.setVisible(this.rollbackFooter, false);
 
-        this.confirmNode = document.createElement('div');
-        this.confirmNode.classList.add('arkcode-about-confirm');
-        section.append(this.confirmNode);
-
-        this.errorNode = document.createElement('div');
-        this.errorNode.classList.add('arkcode-about-error');
-        section.append(this.errorNode);
-
-        this.logNode = document.createElement('div');
-        this.logNode.classList.add('arkcode-about-log');
-        section.append(this.logNode);
-        return section;
+        card.append(head, this.sourceNote, controls, this.feedbackNode, this.messageNode, this.rollbackFooter);
+        return card;
     }
 
-    protected createSection(className: string, headingText: string): HTMLElement {
-        const section = document.createElement('section');
-        section.classList.add('arkcode-about-section', className);
-        const heading = document.createElement('h3');
-        heading.classList.add('arkcode-about-heading');
-        heading.textContent = headingText;
-        section.append(heading);
-        return section;
+    protected createJobCard(): HTMLElement {
+        this.jobCard = document.createElement('section');
+        this.jobCard.classList.add('arkcode-about-card', 'arkcode-about-job-card');
+        this.setVisible(this.jobCard, false);
+        return this.jobCard;
+    }
+
+    protected createDetailsSection(): HTMLElement {
+        const details = document.createElement('details');
+        details.classList.add('arkcode-about-details');
+        const summary = document.createElement('summary');
+        const chevron = document.createElement('span');
+        chevron.classList.add('arkcode-about-details-chevron');
+        chevron.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = 'Installation details';
+        summary.append(chevron, label);
+        this.detailsBody = document.createElement('div');
+        this.detailsBody.classList.add('arkcode-about-details-body');
+        details.append(summary, this.detailsBody);
+        return details;
     }
 
     protected createText(className: string, text: string): HTMLElement {
@@ -494,33 +616,14 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         return node;
     }
 
-    protected createRow(label: string, value: string): { row: HTMLElement; value: HTMLElement } {
-        const row = document.createElement('div');
-        row.classList.add('arkcode-about-row');
-        const labelNode = document.createElement('span');
-        labelNode.classList.add('arkcode-about-label');
-        labelNode.textContent = label;
-        const valueNode = document.createElement('span');
-        valueNode.classList.add('arkcode-about-value');
-        valueNode.textContent = value;
-        row.append(labelNode, valueNode);
-        return { row, value: valueNode };
-    }
-
-    protected createActionButton(text: string, primary: boolean, extraClass: string): HTMLButtonElement {
+    protected createActionButton(text: string, variant: 'primary' | 'secondary' | 'ghost' | 'danger', extraClass?: string): HTMLButtonElement {
         const button = document.createElement('button');
         button.type = 'button';
-        button.classList.add('theia-button', extraClass);
-        if (!primary) {
-            button.classList.add('secondary');
+        button.classList.add('arkcode-about-button', variant);
+        if (extraClass) {
+            button.classList.add(extraClass);
         }
         button.textContent = text;
-        return button;
-    }
-
-    protected createRepositoryButton(): HTMLButtonElement {
-        const button = this.createActionButton('Open Repository', false, 'arkcode-about-dialog-repository');
-        button.addEventListener('click', () => this.openRepository());
         return button;
     }
 
@@ -568,11 +671,20 @@ export class ArkAboutDialog extends AbstractDialog<void> {
             if (this.dialogDisposed) {
                 return;
             }
+            const jobId = job?.jobId ?? null;
+            if (jobId !== this.lastJobId) {
+                this.lastJobId = jobId;
+                this.restartRequested = false;
+                this.restartError = null;
+                if (this.pendingConfirm === 'restart') {
+                    this.pendingConfirm = null;
+                }
+            }
             this.job = job;
             this.render();
         } catch (error) {
             if (!this.dialogDisposed) {
-                this.errorMessage = this.describeError(error);
+                this.actionError = this.describeError(error);
                 this.render();
             }
         } finally {
@@ -584,8 +696,14 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         if (this.busyAction) {
             return;
         }
+        if (!this.isInstalled()) {
+            this.actionError = 'Updates require an installed release.';
+            this.render();
+            return;
+        }
         this.busyAction = 'check';
-        this.errorMessage = null;
+        this.checkError = null;
+        this.actionError = null;
         this.pendingConfirm = null;
         this.render();
         try {
@@ -593,12 +711,15 @@ export class ArkAboutDialog extends AbstractDialog<void> {
             if (this.dialogDisposed) {
                 return;
             }
-            this.checkResult = result;
             if (!result.ok) {
-                this.errorMessage = result.reason ?? 'The update check failed.';
+                this.checkResult = undefined;
+                this.checkError = result.reason ?? 'The update check failed.';
+            } else {
+                this.checkResult = result;
+                this.checkError = null;
             }
         } catch (error) {
-            this.errorMessage = this.describeError(error);
+            this.checkError = this.describeError(error);
         } finally {
             this.busyAction = null;
             if (!this.dialogDisposed) {
@@ -609,7 +730,7 @@ export class ArkAboutDialog extends AbstractDialog<void> {
 
     protected currentCandidate(): IdeCandidate | null {
         const candidate = this.checkResult?.candidate;
-        if (!candidate || candidate.compatible === false) {
+        if (!candidate) {
             return null;
         }
         return candidate;
@@ -624,32 +745,55 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         return Boolean(current && candidate.version !== current);
     }
 
-    protected async runUpdate(): Promise<void> {
+    protected async runUpdate(targetVersion?: string): Promise<void> {
+        if (this.busyAction) {
+            return;
+        }
+        if (!this.isInstalled()) {
+            this.actionError = 'Updates require an installed release.';
+            this.render();
+            return;
+        }
+        if (isBlockingJob(this.job)) {
+            this.actionError = 'Another update is already in progress. Wait for it to finish or cancel the staged update before starting another.';
+            this.render();
+            return;
+        }
         const candidate = this.currentCandidate();
-        if (!candidate || this.busyAction) {
+        if (candidate && candidate.compatible === false && (!targetVersion || targetVersion === candidate.version)) {
+            this.actionError = candidate.reason ?? 'This release is not compatible with the running version.';
+            this.render();
+            return;
+        }
+        const version = targetVersion ?? candidate?.version;
+        if (!version) {
+            this.actionError = 'Check for updates before starting an update.';
+            this.render();
             return;
         }
         this.busyAction = 'update';
-        this.errorMessage = null;
+        this.actionError = null;
+        this.checkError = null;
         this.pendingConfirm = null;
+        this.restartError = null;
         this.render();
         let started = false;
         try {
             const result = await this.service.startUpdate({
-                targetVersion: candidate.version,
+                targetVersion: version,
                 allowPrerelease: this.includePrerelease
             });
             if (this.dialogDisposed) {
                 return;
             }
             if (result.status === 'failed' || !result.jobId) {
-                this.errorMessage = result.reason ?? 'The IDE update did not start.';
+                this.actionError = result.reason ?? 'The Ark Code update did not start.';
             } else {
                 this.checkResult = undefined;
                 started = true;
             }
         } catch (error) {
-            this.errorMessage = this.describeError(error);
+            this.actionError = this.describeError(error);
         } finally {
             this.busyAction = null;
             if (!this.dialogDisposed) {
@@ -666,9 +810,21 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         if (this.busyAction) {
             return;
         }
+        if (!this.isInstalled()) {
+            this.actionError = 'Updates require an installed release.';
+            this.render();
+            return;
+        }
+        if (isBlockingJob(this.job)) {
+            this.actionError = 'Another update is already in progress. Wait for it to finish or cancel the staged update before starting another.';
+            this.render();
+            return;
+        }
         this.pendingConfirm = null;
         this.busyAction = 'rollback';
-        this.errorMessage = null;
+        this.actionError = null;
+        this.checkError = null;
+        this.restartError = null;
         this.render();
         let started = false;
         try {
@@ -677,13 +833,13 @@ export class ArkAboutDialog extends AbstractDialog<void> {
                 return;
             }
             if (result.status === 'failed' || !result.jobId) {
-                this.errorMessage = result.reason ?? 'The IDE rollback did not start.';
+                this.actionError = result.reason ?? 'The Ark Code rollback did not start.';
             } else {
                 this.checkResult = undefined;
                 started = true;
             }
         } catch (error) {
-            this.errorMessage = this.describeError(error);
+            this.actionError = this.describeError(error);
         } finally {
             this.busyAction = null;
             if (!this.dialogDisposed) {
@@ -702,7 +858,7 @@ export class ArkAboutDialog extends AbstractDialog<void> {
             return;
         }
         this.busyAction = 'cancel';
-        this.errorMessage = null;
+        this.actionError = null;
         this.pendingConfirm = null;
         this.render();
         try {
@@ -711,10 +867,10 @@ export class ArkAboutDialog extends AbstractDialog<void> {
                 return;
             }
             if (!result.cancelled) {
-                this.errorMessage = result.reason ?? 'The staged IDE update could not be cancelled.';
+                this.actionError = result.reason ?? 'The staged Ark Code update could not be cancelled.';
             }
         } catch (error) {
-            this.errorMessage = this.describeError(error);
+            this.actionError = this.describeError(error);
         } finally {
             this.busyAction = null;
             if (!this.dialogDisposed) {
@@ -728,7 +884,8 @@ export class ArkAboutDialog extends AbstractDialog<void> {
             return;
         }
         this.pendingConfirm = kind;
-        this.errorMessage = null;
+        this.actionError = null;
+        this.restartError = null;
         this.render();
     }
 
@@ -739,7 +896,8 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         }
         this.pendingConfirm = null;
         this.busyAction = 'restart';
-        this.errorMessage = null;
+        this.actionError = null;
+        this.restartError = null;
         this.render();
         try {
             const result = await this.service.restart(job.jobId);
@@ -747,12 +905,14 @@ export class ArkAboutDialog extends AbstractDialog<void> {
                 return;
             }
             if (!result.restarting) {
-                this.errorMessage = result.reason ?? 'The IDE restart did not start.';
+                this.restartRequested = false;
+                this.restartError = result.reason ?? 'The Ark Code restart did not start.';
             } else {
                 this.restartRequested = true;
             }
         } catch (error) {
-            this.errorMessage = this.describeError(error);
+            this.restartRequested = false;
+            this.restartError = this.describeError(error);
         } finally {
             this.busyAction = null;
             if (!this.dialogDisposed) {
@@ -761,254 +921,601 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         }
     }
 
+    protected isInstalled(): boolean {
+        return Boolean(this.state?.installed) && this.state?.origin !== 'source';
+    }
+
     protected render(): void {
         if (this.dialogDisposed) {
             return;
         }
-        this.renderAbout();
-        this.renderControls();
-        this.renderCandidate();
+        this.renderHero();
+        this.renderUpdates();
         this.renderJob();
-        this.renderConfirm();
-        this.renderMessages();
+        this.renderDetails();
     }
 
-    protected renderAbout(): void {
+    protected renderHero(): void {
         const state = this.state;
         const version = state?.version || this.fallbackVersion;
         this.versionNode.textContent = version ? `Version ${version}` : 'Version unknown';
         if (!state) {
-            this.releaseNode.textContent = 'Reading installation state…';
-        } else if (state.releasePath) {
-            this.releaseNode.textContent = state.releasePath;
-        } else {
-            this.releaseNode.textContent = 'Source checkout';
+            this.setOriginBadge('origin-pending', 'Checking…');
+            this.heroDescription.textContent = 'Reading installation state…';
+            return;
         }
-        const prefix = state?.installPrefix ?? null;
-        this.prefixNode.textContent = prefix ?? '';
-        this.setVisible(this.prefixRow, Boolean(prefix));
+        const installed = state.origin === 'installed';
+        this.setOriginBadge(installed ? 'origin-installed' : 'origin-source', installed ? 'Installed release' : 'Source build');
+        this.heroDescription.textContent = installed ? INSTALLED_DESCRIPTION : SOURCE_DESCRIPTION;
     }
 
-    protected renderControls(): void {
+    protected setOriginBadge(className: string, text: string): void {
+        this.originBadge.classList.remove('origin-installed', 'origin-source', 'origin-pending');
+        this.originBadge.classList.add(className);
+        this.originBadge.textContent = text;
+    }
+
+    protected renderUpdates(): void {
+        const installed = this.isInstalled();
         const busy = this.busyAction !== null;
-        const installed = Boolean(this.state?.installed);
-        this.checkButton.disabled = busy || !installed;
-        this.checkButton.textContent = this.busyAction === 'check' ? 'Checking…' : 'Check for updates';
-        this.prereleaseCheckbox.checked = this.includePrerelease;
-        this.prereleaseCheckbox.disabled = busy;
-
         const blocking = isBlockingJob(this.job);
-        const showUpdate = this.candidateIsNewer();
-        this.setVisible(this.updateButton, showUpdate);
-        this.updateButton.disabled = busy || !installed || blocking;
-        this.updateButton.textContent = this.busyAction === 'update' ? 'Starting…' : 'Update';
-
-        const canRollback = Boolean(this.state?.ide?.previous);
-        this.setVisible(this.rollbackButton, canRollback);
-        this.rollbackButton.disabled = busy || !installed || blocking || !canRollback;
-        this.rollbackButton.textContent = this.busyAction === 'rollback' ? 'Starting…' : 'Roll back';
-
-        const job = this.job;
-        const ready = Boolean(job && job.jobId && (job.status === 'ready' || job.restartRequired === true));
-        this.setVisible(this.restartButton, ready);
-        this.restartButton.disabled = busy || !ready || this.restartRequested;
-        this.restartButton.textContent = this.restartRequested
-            ? 'Restart requested'
-            : this.busyAction === 'restart' ? 'Restarting…' : 'Restart to Update';
-
-        const cancellable = Boolean(job && job.jobId && job.status === 'ready');
-        this.setVisible(this.cancelButton, cancellable);
-        this.cancelButton.disabled = busy || !cancellable;
-        this.cancelButton.textContent = this.busyAction === 'cancel' ? 'Cancelling…' : 'Cancel update';
+        const showSourceNote = Boolean(this.state) && !installed;
+        this.setVisible(this.sourceNote, showSourceNote);
+        if (showSourceNote) {
+            this.sourceNote.textContent = 'Updates require an installed release. This copy runs from local source files.';
+        }
+        this.checkButton.disabled = busy || !installed || blocking;
+        this.setVisible(this.checkSpinner, this.busyAction === 'check');
+        this.checkButtonLabel.textContent = this.busyAction === 'check' ? 'Checking…' : 'Check for updates';
+        this.prereleaseCheckbox.checked = this.includePrerelease;
+        this.prereleaseCheckbox.disabled = busy || !installed;
+        this.prereleaseLabel.classList.toggle('disabled', busy || !installed);
+        this.renderFeedback();
+        this.renderMessage();
+        this.renderRollbackFooter();
     }
 
-    protected renderCandidate(): void {
-        const node = this.candidateNode;
+    protected renderFeedback(): void {
+        const blocking = isBlockingJob(this.job);
+        const key = JSON.stringify([
+            this.busyAction,
+            this.checkError,
+            this.checkResult,
+            this.state?.version,
+            this.state?.installed,
+            this.state?.origin,
+            blocking
+        ]);
+        if (key === this.feedbackKey) {
+            return;
+        }
+        this.feedbackKey = key;
+        const node = this.feedbackNode;
         node.replaceChildren();
         if (this.busyAction === 'check') {
-            node.append(this.createNote('Checking the release feed…'));
-            this.setVisible(node, true);
+            node.append(this.createLoading('Checking the release feed…'));
+            return;
+        }
+        if (this.checkError) {
+            node.append(this.createErrorBox('Update check failed', this.checkError));
             return;
         }
         const result = this.checkResult;
         if (!result) {
-            this.setVisible(node, false);
             return;
         }
         if (!result.ok) {
-            this.setVisible(node, false);
+            node.append(this.createErrorBox('Update check failed', result.reason ?? 'The update check failed.'));
             return;
         }
-        this.setVisible(node, true);
         const candidate = result.candidate;
-        if (candidate) {
-            const line = document.createElement('div');
-            line.classList.add('arkcode-about-candidate-line');
-            const version = document.createElement('strong');
-            version.textContent = `Available: ${candidate.version}`;
-            const details = document.createElement('span');
-            const size = typeof candidate.size === 'number' ? formatMegabytes(candidate.size) : 'unknown size';
-            const source = candidate.source ?? 'unknown source';
-            details.textContent = ` · ${size} · ${source}${candidate.archive ? ` · ${candidate.archive}` : ''}`;
-            line.append(version, details);
-            node.append(line);
-            if (candidate.compatible === false) {
-                const badge = document.createElement('span');
-                badge.classList.add('arkcode-about-badge', 'incompatible');
-                badge.textContent = 'Incompatible';
-                node.append(badge);
-            }
-            if (candidate.reason) {
-                node.append(this.createNote(candidate.reason));
-            }
+        const current = result.current ?? this.state?.version ?? '';
+        if (candidate && candidate.version !== current) {
+            node.append(this.createCandidatePanel(candidate));
+            return;
+        }
+        const checked = result.checkedAt ? ` Checked ${this.formatTimestamp(result.checkedAt)}.` : '';
+        const reason = result.reason ? ` ${result.reason}` : '';
+        const summary = `${current ? `Version ${current} is the newest release.` : 'No newer release is available.'}${checked}${reason}`;
+        node.append(this.createInlineMessage('success', '✓', 'Up to date', summary));
+    }
+
+    protected createCandidatePanel(candidate: IdeCandidate): HTMLElement {
+        const panel = document.createElement('div');
+        panel.classList.add('arkcode-about-candidate');
+        const head = document.createElement('div');
+        head.classList.add('arkcode-about-candidate-head');
+        const title = document.createElement('strong');
+        title.classList.add('arkcode-about-candidate-title');
+        title.textContent = `Version ${candidate.version} available`;
+        head.append(title);
+        if (candidate.compatible === false) {
+            const badge = document.createElement('span');
+            badge.classList.add('arkcode-about-badge', 'badge-error');
+            badge.textContent = 'Incompatible';
+            head.append(badge);
+        }
+        panel.append(head);
+
+        const meta = document.createElement('div');
+        meta.classList.add('arkcode-about-candidate-meta');
+        const size = typeof candidate.size === 'number' ? formatMegabytes(candidate.size) : 'unknown size';
+        const source = candidate.source ?? 'unknown source';
+        const sizeNode = document.createElement('span');
+        sizeNode.textContent = size;
+        const sourceNode = document.createElement('span');
+        sourceNode.textContent = source;
+        meta.append(sizeNode, sourceNode);
+        if (candidate.archive) {
+            const archive = document.createElement('code');
+            archive.classList.add('arkcode-about-path');
+            archive.textContent = candidate.archive;
+            meta.append(archive);
+        }
+        panel.append(meta);
+
+        if (candidate.compatible === false) {
+            const warning = document.createElement('div');
+            warning.classList.add('arkcode-about-warning-box');
+            warning.textContent = candidate.reason ?? 'This release is not compatible with the running version.';
+            panel.append(warning);
+        }
+
+        const actions = document.createElement('div');
+        actions.classList.add('arkcode-about-inline-actions');
+        const update = this.createActionButton('', 'primary', 'arkcode-about-update');
+        update.disabled = this.busyAction !== null || !this.isInstalled() || candidate.compatible === false;
+        if (this.busyAction === 'update') {
+            const spinner = document.createElement('span');
+            spinner.classList.add('arkcode-about-spinner');
+            spinner.setAttribute('aria-hidden', 'true');
+            const label = document.createElement('span');
+            label.textContent = 'Starting…';
+            update.append(spinner, label);
         } else {
-            const reason = result.reason ?? `Up to date: ${result.current ?? this.state?.version ?? ''}`;
-            node.append(this.createNote(reason));
+            update.textContent = `Update to ${candidate.version}`;
         }
-        if (result.checkedAt) {
-            node.append(this.createNote(`Checked ${this.formatTimestamp(result.checkedAt)}`));
+        update.addEventListener('click', () => void this.runUpdate(candidate.version));
+        actions.append(update);
+        panel.append(actions);
+        return panel;
+    }
+
+    protected renderMessage(): void {
+        const error = this.actionError ?? this.state?.message ?? null;
+        const key = error ?? '';
+        if (key === this.messageKey) {
+            return;
         }
+        this.messageKey = key;
+        const node = this.messageNode;
+        node.replaceChildren();
+        this.setVisible(node, Boolean(error));
+        if (!error) {
+            return;
+        }
+        const content = this.createErrorBox('Request failed', error);
+        while (content.firstChild) {
+            node.append(content.firstChild);
+        }
+        node.classList.add('arkcode-about-error-box');
+        node.setAttribute('role', 'alert');
+    }
+
+    protected renderRollbackFooter(): void {
+        const state = this.state;
+        const installed = this.isInstalled();
+        const previousPath = state?.ide?.previous ?? null;
+        const show = Boolean(installed && previousPath);
+        this.setVisible(this.rollbackFooter, show);
+        if (!show || !previousPath) {
+            this.rollbackKey = null;
+            this.rollbackFooter.replaceChildren();
+            return;
+        }
+        const version = versionFromPath(previousPath);
+        const key = JSON.stringify([
+            previousPath,
+            version,
+            this.pendingConfirm === 'rollback',
+            this.busyAction,
+            installed,
+            isBlockingJob(this.job)
+        ]);
+        if (key === this.rollbackKey) {
+            return;
+        }
+        this.rollbackKey = key;
+        const node = this.rollbackFooter;
+        node.replaceChildren();
+        const busy = this.busyAction !== null;
+        if (this.pendingConfirm === 'rollback') {
+            const panel = document.createElement('div');
+            panel.classList.add('arkcode-about-confirm-panel');
+            const text = document.createElement('p');
+            text.classList.add('arkcode-about-confirm-text');
+            text.textContent = `Roll back to Version ${version}? Ark Code will restart into ${version}. The window will close and reopen.`;
+            const actions = document.createElement('div');
+            actions.classList.add('arkcode-about-confirm-actions');
+            const confirm = this.createActionButton('', 'primary', 'arkcode-about-confirm-rollback');
+            confirm.classList.add('danger');
+            confirm.disabled = busy;
+            confirm.textContent = this.busyAction === 'rollback' ? 'Starting…' : 'Roll back';
+            confirm.addEventListener('click', () => void this.runRollback());
+            const cancel = this.createActionButton('Cancel', 'secondary', 'arkcode-about-confirm-cancel');
+            cancel.addEventListener('click', () => {
+                this.pendingConfirm = null;
+                this.render();
+            });
+            actions.append(confirm, cancel);
+            panel.append(text, actions);
+            node.append(panel);
+            return;
+        }
+        const row = document.createElement('div');
+        row.classList.add('arkcode-about-footer-row');
+        const note = document.createElement('span');
+        note.classList.add('arkcode-about-muted');
+        note.textContent = `Previous release ${version}`;
+        const rollback = this.createActionButton(`Roll back to ${version}`, 'secondary', 'arkcode-about-rollback');
+        rollback.classList.add('danger');
+        rollback.disabled = busy;
+        rollback.addEventListener('click', () => {
+            if (this.busyAction) {
+                return;
+            }
+            this.pendingConfirm = 'rollback';
+            this.actionError = null;
+            this.render();
+        });
+        row.append(note, rollback);
+        node.append(row);
     }
 
     protected renderJob(): void {
-        const node = this.jobNode;
         const job = this.job;
         if (!job) {
-            node.replaceChildren();
-            node.classList.remove('active');
-            this.setVisible(node, false);
+            this.setVisible(this.jobCard, false);
+            this.jobKey = null;
+            this.jobElapsedNode = undefined;
             return;
         }
-        this.setVisible(node, true);
-        node.replaceChildren();
-        const active = isActiveJob(job);
-        node.classList.toggle('active', active);
+        this.setVisible(this.jobCard, true);
+        const installed = this.isInstalled();
+        const key = JSON.stringify([
+            job.jobId,
+            job.action,
+            job.status,
+            job.phase,
+            job.targetVersion,
+            job.message,
+            job.error,
+            job.logPath,
+            job.startedAt,
+            job.finishedAt,
+            job.restartRequired,
+            job.progress?.receivedBytes,
+            job.progress?.totalBytes,
+            job.steps ?? [],
+            this.pendingConfirm === 'restart',
+            this.busyAction,
+            this.restartRequested,
+            this.restartError,
+            installed,
+            this.state?.origin
+        ]);
+        if (key !== this.jobKey) {
+            this.jobKey = key;
+            this.buildJobCard(job);
+        }
+        if (this.jobElapsedNode) {
+            const text = elapsedText(job);
+            this.jobElapsedNode.textContent = text;
+            this.setVisible(this.jobElapsedNode, Boolean(text));
+        }
+    }
+
+    protected buildJobCard(job: IdeUpdateJob): void {
+        const card = this.jobCard;
+        card.replaceChildren();
+        const ready = job.status === 'ready' || job.restartRequired === true;
+        const failed = job.status === 'failed' || job.status === 'rolled-back';
+        const chip = jobChip(job);
+
         const head = document.createElement('div');
         head.classList.add('arkcode-about-job-head');
-        const title = document.createElement('strong');
-        title.textContent = `${job.action === 'rollback' ? 'Roll back' : 'Update'} · ${job.status}`;
-        head.append(title);
-        if (job.phase) {
-            head.append(this.createNote(`Phase: ${formatPhase(job.phase)}`));
-        }
+        const headMain = document.createElement('div');
+        headMain.classList.add('arkcode-about-job-head-main');
+        const title = document.createElement('h3');
+        title.classList.add('arkcode-about-card-title');
+        title.textContent = jobTitle(job);
+        const chipNode = document.createElement('span');
+        chipNode.classList.add('arkcode-about-chip', chip.tone);
+        chipNode.textContent = chip.label;
+        headMain.append(title, chipNode);
+        const meta = document.createElement('div');
+        meta.classList.add('arkcode-about-job-meta');
         if (job.targetVersion) {
-            head.append(this.createNote(`Target: ${job.targetVersion}`));
+            const target = document.createElement('span');
+            target.textContent = `Target ${job.targetVersion}`;
+            meta.append(target);
         }
-        const startedAt = job.startedAt ? Date.parse(job.startedAt) : Number.NaN;
-        if (Number.isFinite(startedAt)) {
-            const finishedAt = job.finishedAt ? Date.parse(job.finishedAt) : Number.NaN;
-            const end = Number.isFinite(finishedAt) ? finishedAt : Date.now();
-            head.append(this.createNote(`${active ? 'Elapsed' : 'Duration'} ${formatDuration(end - startedAt)}`));
-        }
-        node.append(head);
+        this.jobElapsedNode = document.createElement('span');
+        this.jobElapsedNode.textContent = elapsedText(job);
+        this.setVisible(this.jobElapsedNode, Boolean(this.jobElapsedNode.textContent));
+        meta.append(this.jobElapsedNode);
+        head.append(headMain, meta);
+        card.append(head);
+
         if (job.message) {
-            node.append(this.createNote(job.message));
+            const message = document.createElement('p');
+            message.classList.add('arkcode-about-job-message');
+            message.textContent = job.message;
+            card.append(message);
         }
-        if (active && job.logPath) {
-            const logHint = this.createNote(`Log: ${job.logPath}`);
-            logHint.classList.add('arkcode-about-log');
-            logHint.title = job.logPath;
-            node.append(logHint);
-        }
+
         const progress = job.progress;
         const received = progress?.receivedBytes ?? 0;
         const total = progress?.totalBytes ?? 0;
         if (received > 0 || total > 0) {
-            const progressText = total > 0
-                ? `${formatMegabytes(received)} / ${formatMegabytes(total)} · ${Math.min(100, Math.round((received / total) * 100))}%`
-                : `${formatMegabytes(received)} / unknown`;
-            node.append(this.createProgress(progressText, total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null));
+            card.append(this.createProgress(received, total));
         }
-        const steps = document.createElement('div');
+
+        const steps = document.createElement('ol');
         steps.classList.add('arkcode-about-steps');
         for (const row of buildSteps(job)) {
+            const item = document.createElement('li');
+            item.classList.add('arkcode-about-step', row.state);
+            const icon = document.createElement('span');
+            icon.classList.add('arkcode-about-step-icon');
+            icon.setAttribute('aria-hidden', 'true');
+            const body = document.createElement('div');
+            body.classList.add('arkcode-about-step-body');
             const line = document.createElement('div');
-            line.classList.add('arkcode-about-step', row.state);
-            const name = document.createElement('span');
-            name.classList.add('arkcode-about-step-name');
-            name.textContent = row.label;
-            const state = document.createElement('span');
-            state.classList.add('arkcode-about-step-state', row.state);
-            state.textContent = STEP_STATE_LABELS[row.state];
-            line.append(name, state);
+            line.classList.add('arkcode-about-step-line');
+            const label = document.createElement('span');
+            label.classList.add('arkcode-about-step-label');
+            label.textContent = row.label;
+            line.append(label);
+            const times = this.formatStepTimes(row);
+            if (times) {
+                const timeNode = document.createElement('span');
+                timeNode.classList.add('arkcode-about-step-times');
+                timeNode.textContent = times;
+                line.append(timeNode);
+            }
+            body.append(line);
             if (row.message) {
                 const message = document.createElement('span');
                 message.classList.add('arkcode-about-step-message');
                 message.textContent = row.message;
-                line.append(message);
+                body.append(message);
             }
-            steps.append(line);
+            const stateLabel = document.createElement('span');
+            stateLabel.classList.add('arkcode-about-sr-only');
+            stateLabel.textContent = STEP_STATE_LABELS[row.state];
+            item.append(icon, body, stateLabel);
+            steps.append(item);
         }
-        node.append(steps);
+        card.append(steps);
+
+        if (job.logPath && !failed) {
+            card.append(this.createLogLine(job.logPath));
+        }
+
+        if (ready && !failed) {
+            card.append(this.buildReadyPanel(job));
+        }
+        if (failed) {
+            card.append(this.buildFailurePanel(job));
+        }
     }
 
-    protected renderConfirm(): void {
-        const node = this.confirmNode;
-        const key = this.pendingConfirm ? `${this.pendingConfirm}:${this.job?.jobId ?? ''}:${this.job?.targetVersion ?? ''}:${this.state?.ide.previous ?? ''}` : '';
-        if (key === this.renderedConfirmKey) {
-            return;
+    protected formatStepTimes(row: StepRow): string {
+        if (row.startedAt && row.finishedAt) {
+            return `${formatClock(row.startedAt)} – ${formatClock(row.finishedAt)}`;
         }
-        this.renderedConfirmKey = key;
-        node.replaceChildren();
-        if (!this.pendingConfirm) {
-            this.setVisible(node, false);
-            return;
+        if (row.startedAt) {
+            return `Started ${formatClock(row.startedAt)}`;
         }
-        this.setVisible(node, true);
-        const text = document.createElement('p');
-        text.classList.add('arkcode-about-confirm-text');
-        const actions = document.createElement('div');
-        actions.classList.add('arkcode-about-confirm-actions');
+        return '';
+    }
+
+    protected buildReadyPanel(job: IdeUpdateJob): HTMLElement {
+        const panel = document.createElement('div');
+        panel.classList.add('arkcode-about-ready-panel');
+        const title = document.createElement('strong');
+        title.classList.add('arkcode-about-ready-title');
+        const target = job.targetVersion || 'the new release';
+        title.textContent = `Version ${target} is ready`;
+        panel.append(title);
+        const busy = this.busyAction !== null;
+        const installed = this.isInstalled();
+
+        if (this.restartRequested) {
+            panel.append(this.createInlineMessage(
+                'success',
+                '✓',
+                'Restart requested',
+                `Ark Code is restarting into Version ${target}. This window closes and reopens.`
+            ));
+            return panel;
+        }
+
         if (this.pendingConfirm === 'restart') {
-            const target = this.job?.targetVersion ?? 'the staged release';
-            text.textContent = `Restart into Ark Code IDE ${target}? The IDE will restart and this window closes.`;
-            const confirm = this.createActionButton('Restart Now', true, 'arkcode-about-confirm-restart');
-            confirm.disabled = this.busyAction !== null;
-            confirm.addEventListener('click', () => void this.confirmRestart());
-            const cancel = this.createActionButton('Cancel', false, 'arkcode-about-confirm-cancel');
+            const confirm = document.createElement('div');
+            confirm.classList.add('arkcode-about-confirm');
+            const text = document.createElement('p');
+            text.classList.add('arkcode-about-confirm-text');
+            text.textContent = `Restart into Version ${target}? The window will close and reopen into the new version.`;
+            const actions = document.createElement('div');
+            actions.classList.add('arkcode-about-confirm-actions');
+            const restartNow = this.createActionButton('', 'primary', 'arkcode-about-confirm-restart');
+            restartNow.classList.add('danger');
+            restartNow.disabled = busy;
+            restartNow.textContent = this.busyAction === 'restart' ? 'Restarting…' : 'Restart Now';
+            restartNow.addEventListener('click', () => void this.confirmRestart());
+            const cancel = this.createActionButton('Cancel', 'secondary', 'arkcode-about-confirm-cancel');
             cancel.addEventListener('click', () => {
                 this.pendingConfirm = null;
                 this.render();
             });
-            actions.append(confirm, cancel);
-        } else {
-            const previous = this.state?.ide.previous;
-            text.textContent = `Roll back to the previous Ark Code IDE release${previous ? ` (${previous})` : ''}? The IDE will restart into that release.`;
-            const confirm = this.createActionButton('Roll back', true, 'arkcode-about-confirm-rollback');
-            confirm.disabled = this.busyAction !== null;
-            confirm.addEventListener('click', () => void this.runRollback());
-            const cancel = this.createActionButton('Cancel', false, 'arkcode-about-confirm-cancel');
-            cancel.addEventListener('click', () => {
-                this.pendingConfirm = null;
-                this.render();
-            });
-            actions.append(confirm, cancel);
+            actions.append(restartNow, cancel);
+            confirm.append(text, actions);
+            panel.append(confirm);
+            return panel;
         }
-        node.append(text, actions);
+
+        if (this.restartError) {
+            panel.append(this.createErrorBox('Restart did not complete', this.restartError, job.logPath ?? undefined));
+        }
+
+        const actions = document.createElement('div');
+        actions.classList.add('arkcode-about-inline-actions');
+        if (this.restartError) {
+            const retry = this.createActionButton('', 'primary', 'arkcode-about-retry');
+            retry.disabled = busy || !installed;
+            retry.textContent = this.busyAction === 'restart' ? 'Restarting…' : 'Try again';
+            retry.addEventListener('click', () => void this.confirmRestart());
+            actions.append(retry);
+        } else {
+            const restart = this.createActionButton('', 'primary', 'arkcode-about-restart');
+            restart.disabled = busy || !installed;
+            if (this.busyAction === 'restart') {
+                const spinner = document.createElement('span');
+                spinner.classList.add('arkcode-about-spinner');
+                spinner.setAttribute('aria-hidden', 'true');
+                const label = document.createElement('span');
+                label.textContent = 'Restarting…';
+                restart.append(spinner, label);
+            } else {
+                restart.textContent = 'Restart to Update';
+            }
+            restart.addEventListener('click', () => this.requestConfirm('restart'));
+            actions.append(restart);
+        }
+        const cancel = this.createActionButton('', 'secondary', 'arkcode-about-cancel');
+        cancel.disabled = busy;
+        cancel.textContent = this.busyAction === 'cancel' ? 'Cancelling…' : 'Cancel update';
+        cancel.addEventListener('click', () => void this.runCancel());
+        actions.append(cancel);
+        panel.append(actions);
+        return panel;
     }
 
-    protected renderMessages(): void {
-        const job = this.job;
-        const failure = Boolean(this.errorMessage) || job?.status === 'failed' || job?.status === 'rolled-back' || Boolean(job?.error);
-        const error = this.errorMessage ?? job?.error ?? this.state?.message ?? '';
-        this.errorNode.textContent = error;
-        this.setVisible(this.errorNode, Boolean(error));
-        const logPath = failure ? job?.logPath ?? null : null;
-        this.logNode.textContent = logPath ? `Log: ${logPath}` : '';
-        this.logNode.title = logPath ?? '';
-        this.setVisible(this.logNode, Boolean(logPath));
+    protected buildFailurePanel(job: IdeUpdateJob): HTMLElement {
+        const box = document.createElement('div');
+        box.classList.add('arkcode-about-error-box', 'arkcode-about-failure-card');
+        box.setAttribute('role', 'alert');
+        const title = document.createElement('strong');
+        title.classList.add('arkcode-about-error-title');
+        title.textContent = job.action === 'rollback' ? 'Roll back failed' : 'Update failed';
+        box.append(title);
+        if (job.status === 'rolled-back') {
+            const note = document.createElement('span');
+            note.classList.add('arkcode-about-note');
+            note.textContent = 'The previous version stays in service.';
+            box.append(note);
+        }
+        const step = document.createElement('span');
+        step.classList.add('arkcode-about-error-text');
+        step.textContent = `Failed step: ${failedStepLabel(job)}`;
+        box.append(step);
+        const errorText = job.error || job.message;
+        if (errorText) {
+            const error = document.createElement('span');
+            error.classList.add('arkcode-about-error-text');
+            error.textContent = errorText;
+            box.append(error);
+        }
+        if (job.logPath) {
+            box.append(this.createLogLine(job.logPath));
+        }
+        const actions = document.createElement('div');
+        actions.classList.add('arkcode-about-inline-actions');
+        const retry = this.createActionButton('', 'primary', 'arkcode-about-retry');
+        retry.disabled = this.busyAction !== null || !this.isInstalled();
+        retry.textContent = this.busyAction === 'update' || this.busyAction === 'rollback' ? 'Starting…' : 'Try again';
+        retry.addEventListener('click', () => {
+            if (job.action === 'rollback') {
+                void this.runRollback();
+            } else {
+                void this.runUpdate(job.targetVersion ?? this.currentCandidate()?.version);
+            }
+        });
+        actions.append(retry);
+        box.append(actions);
+        return box;
     }
 
-    protected createNote(text: string): HTMLElement {
+    protected createLogLine(logPath: string): HTMLElement {
+        const line = document.createElement('div');
+        line.classList.add('arkcode-about-log-line');
+        const label = document.createElement('span');
+        label.textContent = 'Log ';
+        const code = document.createElement('code');
+        code.classList.add('arkcode-about-path');
+        code.textContent = logPath;
+        line.title = logPath;
+        line.append(label, code);
+        return line;
+    }
+
+    protected createLoading(text: string): HTMLElement {
         const node = document.createElement('div');
-        node.classList.add('arkcode-about-note');
-        node.textContent = text;
+        node.classList.add('arkcode-about-loading');
+        const spinner = document.createElement('span');
+        spinner.classList.add('arkcode-about-spinner');
+        spinner.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = text;
+        node.append(spinner, label);
         return node;
     }
 
-    protected createProgress(text: string, percent: number | null): HTMLElement {
+    protected createInlineMessage(kind: 'success' | 'warning', icon: string, title: string, text: string): HTMLElement {
+        const node = document.createElement('div');
+        node.classList.add('arkcode-about-inline-message', kind);
+        node.setAttribute('role', 'status');
+        const iconNode = document.createElement('span');
+        iconNode.classList.add('arkcode-about-inline-icon');
+        iconNode.setAttribute('aria-hidden', 'true');
+        iconNode.textContent = icon;
+        const body = document.createElement('div');
+        const titleNode = document.createElement('strong');
+        titleNode.textContent = title;
+        const textNode = document.createElement('span');
+        textNode.classList.add('arkcode-about-note');
+        textNode.textContent = text;
+        body.append(titleNode, textNode);
+        node.append(iconNode, body);
+        return node;
+    }
+
+    protected createErrorBox(title: string, text: string, logPath?: string): HTMLElement {
+        const box = document.createElement('div');
+        box.classList.add('arkcode-about-error-box');
+        box.setAttribute('role', 'alert');
+        const titleNode = document.createElement('strong');
+        titleNode.classList.add('arkcode-about-error-title');
+        titleNode.textContent = title;
+        const textNode = document.createElement('span');
+        textNode.classList.add('arkcode-about-error-text');
+        textNode.textContent = text;
+        box.append(titleNode, textNode);
+        if (logPath) {
+            box.append(this.createLogLine(logPath));
+        }
+        return box;
+    }
+
+    protected createProgress(received: number, total: number): HTMLElement {
         const container = document.createElement('div');
         container.classList.add('arkcode-about-progress');
+        const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+        if (percent === null) {
+            container.classList.add('indeterminate');
+        }
         const track = document.createElement('div');
         track.classList.add('arkcode-about-progress-track');
         const fill = document.createElement('span');
@@ -1019,9 +1526,75 @@ export class ArkAboutDialog extends AbstractDialog<void> {
         track.append(fill);
         const label = document.createElement('span');
         label.classList.add('arkcode-about-progress-text');
-        label.textContent = text;
+        label.textContent = total > 0
+            ? `${formatMegabytes(received)} / ${formatMegabytes(total)} · ${percent}%`
+            : `${formatMegabytes(received)} · downloading`;
         container.append(track, label);
         return container;
+    }
+
+    protected renderDetails(): void {
+        const state = this.state;
+        const rows: DetailRow[] = [];
+        if (!state) {
+            rows.push({ label: 'State', value: 'Reading installation state…' });
+        } else {
+            const version = state.version || this.fallbackVersion;
+            if (version) {
+                rows.push({ label: 'Version', value: version });
+            }
+            const origin = state.origin === 'installed' ? 'installed' : 'source';
+            rows.push({ label: 'Origin', value: origin === 'installed' ? 'Installed release' : 'Source build' });
+            if (state.channel) {
+                rows.push({ label: 'Channel', value: state.channel });
+            }
+            if (origin === 'installed' && state.installPrefix) {
+                rows.push({ label: 'Installed prefix', value: state.installPrefix, isPath: true });
+            }
+            if (state.releasePath) {
+                rows.push({ label: origin === 'installed' ? 'Release path' : 'Source path', value: state.releasePath, isPath: true });
+            }
+            if (state.ide?.previous) {
+                rows.push({ label: 'Previous release path', value: state.ide.previous, isPath: true });
+            }
+        }
+        const key = JSON.stringify(rows);
+        if (key === this.detailsKey) {
+            return;
+        }
+        this.detailsKey = key;
+        const body = this.detailsBody;
+        body.replaceChildren();
+        for (const row of rows) {
+            body.append(this.createDetailRow(row));
+        }
+    }
+
+    protected createDetailRow(row: DetailRow): HTMLElement {
+        const element = document.createElement('div');
+        element.classList.add('arkcode-about-detail-row');
+        const label = document.createElement('span');
+        label.classList.add('arkcode-about-detail-label');
+        label.textContent = row.label;
+        const value = document.createElement('div');
+        value.classList.add('arkcode-about-detail-value');
+        if (row.isPath) {
+            const code = document.createElement('code');
+            code.classList.add('arkcode-about-path');
+            code.textContent = row.value;
+            value.append(code);
+        } else {
+            value.textContent = row.value;
+        }
+        element.append(label, value);
+        return element;
+    }
+
+    protected createNote(text: string): HTMLElement {
+        const node = document.createElement('div');
+        node.classList.add('arkcode-about-note');
+        node.textContent = text;
+        return node;
     }
 
     protected formatTimestamp(value: string): string {

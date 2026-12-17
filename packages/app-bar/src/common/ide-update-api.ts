@@ -41,13 +41,13 @@ export interface IdeCandidate {
 /** State of the installed IDE and its components. */
 export interface IdeUpdateState {
     installed: boolean;
+    origin: "installed" | "source";
     version: string;
     releasePath: string | null;
     installPrefix: string | null;
     channel: string | null;
     ide: IdeComponentSummary;
     agentService: IdeComponentSummary;
-    agentWeb: IdeComponentSummary;
     pending: {
         jobId?: string;
         component?: string;

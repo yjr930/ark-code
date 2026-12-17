@@ -439,8 +439,8 @@ export interface AgentsService {
     getComponents(): Promise<ComponentsResponse>;
     getComponentJob(jobId: string): Promise<ComponentJob>;
     /** Reads the release feed candidate; `refresh` bypasses the cache of the service. */
-    getComponentCandidate(refresh?: boolean): Promise<ComponentCandidateResponse>;
-    updateComponent(component: ComponentName, action: ComponentAction, version?: string): Promise<ComponentJobStart>;
+    getComponentCandidate(refresh?: boolean, allowPrerelease?: boolean): Promise<ComponentCandidateResponse>;
+    updateComponent(component: ComponentName, action: ComponentAction, version?: string, allowPrerelease?: boolean): Promise<ComponentJobStart>;
     /** Asks the service to restart into the installed release of a job whose status is `ready`. */
     restartComponent(jobId: string): Promise<ComponentRestartResult>;
     /** Cancels a queued, running or ready job through the service; the installed version stays in service. */

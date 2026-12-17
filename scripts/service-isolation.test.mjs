@@ -37,8 +37,9 @@ function install(scratch, env) {
     node(env, args);
     const registry = () => json(join(prefix, 'components.json'));
     const { components } = registry();
+    assert.deepEqual(Object.keys(components).sort(), ['agent-service', 'ide']);
     const service = components['agent-service'].current;
-    const web = components['agent-web'].current;
+    const web = join(service, 'dist', 'agents-web');
     const modules = join(service, 'node_modules');
     assert.equal(json(join(env.ARKCODE_HOME, 'install.json')).servicePrefix, prefix);
     for (const path of [service, web, modules]) {
@@ -195,7 +196,7 @@ async function withService(instance, verify) {
     }
 }
 
-test('standalone installation and explicit checkout serve separate homes, Web builds and MCP paths', async t => {
+test('standalone installation and explicit checkout serve separate homes, Web roots and MCP paths', async t => {
     const now = new Date().toISOString();
     const day = join(dirname(app), '.onetime', now.slice(0, 10));
     mkdirSync(day, { recursive: true });
