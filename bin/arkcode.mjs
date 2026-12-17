@@ -2225,6 +2225,8 @@ async function launchIdeRelease(prefix, { version, releasePath, workspace, log }
         ARKCODE_WORKSPACE: workspaceValue ?? '',
         THEIA_CONFIG_DIR: theiaConfig
     };
+    // The CLI may run under Electron with ELECTRON_RUN_AS_NODE=1; the IDE app itself must launch as Electron.
+    delete environment.ELECTRON_RUN_AS_NODE;
     const logHandle = openSync(ideLogPath, 'a');
     let child;
     try {
