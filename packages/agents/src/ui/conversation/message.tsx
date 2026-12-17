@@ -6,6 +6,7 @@ import { formatNumber, hasAssistantFooterContent, hasTextFeedContent } from './c
 import { cachedMessageMarkdown, Markdown } from './markdown';
 import type { ParsedSessionLink } from './markdown';
 import { isImageAttachmentName, userMessageParts, type UserMessageAttachment, type UserMessagePart } from './user-message-text';
+import { ReferenceCard } from './reference-card';
 import { MemoryReviewAction, MessageTime, ToolCallRow, pendingMemoryProposalId, type QuestionHandlers } from './tool-call';
 import { useHasOpened } from './lazy-details';
 import type { SubagentRun } from '../../common/subagent-types';
@@ -41,6 +42,8 @@ export interface MessageViewProps {
     onCopyMessageLink: (messageId: string) => void;
     onSessionLink: (link: ParsedSessionLink) => void;
     onFileOpen: (path: string) => void;
+    /** Opens the source of a reference part from its card. */
+    onReferenceOpen: (locator: string, quote: string) => void;
     /** Directory that relative file links resolve against; the Session working directory. */
     fileBasePath?: string;
     /** Present when the host can open provider credentials from a failed response. */
@@ -131,6 +134,7 @@ function sameMessageViewProps(previous: MessageViewProps, next: MessageViewProps
         && previous.onCopyMessageLink === next.onCopyMessageLink
         && previous.onSessionLink === next.onSessionLink
         && previous.onFileOpen === next.onFileOpen
+        && previous.onReferenceOpen === next.onReferenceOpen
         && previous.fileBasePath === next.fileBasePath
         && previous.onOpenProviderSettings === next.onOpenProviderSettings
         && pairingUnchanged(previous, next);
@@ -385,7 +389,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                 attachments.push(attachment);
             }
         }
-        const hasMarkers = parsedBlocks.some(entry => entry.parsed.parts.some(part => part.kind === 'attachment'));
+        const hasMarkers = parsedBlocks.some(entry => entry.parsed.parts.some(part => part.kind === 'attachment' || part.kind === 'reference'));
         const imageBlocks = otherBlocks.filter(entry => entry.block.type === 'image' && entry.block.data && entry.block.mimeType);
         /* The note lists the payload in send order and the composer numbered the markers in the same
          * order, so the i-th image entry of the note owns the i-th image block. */
@@ -427,6 +431,13 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     onFileOpen={props.onFileOpen}
                     onSessionLink={props.onSessionLink}
                     key={`${blockIndex}-${partIndex}`}
+                />;
+            }
+            if (part.kind === 'reference') {
+                return <ReferenceCard
+                    key={`${blockIndex}-${partIndex}`}
+                    part={part}
+                    onOpen={props.onReferenceOpen}
                 />;
             }
             const image = imageBlockByNumber.get(part.number);

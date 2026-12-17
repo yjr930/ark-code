@@ -1,4 +1,6 @@
+import type { FileRevealService } from '@arkcode/app-bar/lib/browser/file-reveal-service';
 import type { NavigationHistoryService } from '@arkcode/app-bar/lib/browser/navigation-history-service';
+import type { ApplicationShell } from '@theia/core/lib/browser';
 import { open, OpenerService } from '@theia/core/lib/browser';
 import type { WidgetOpenerOptions } from '@theia/core/lib/browser';
 import type { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
@@ -8,7 +10,8 @@ import { URI } from '@theia/core/lib/common';
 import { Path } from '@theia/core/lib/common/path';
 import type { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentsService as AgentsServiceContract } from '../common/agents-api';
-import type { AgentsFileLink, AgentsSessionOpenOptions, AgentsUiPlatform } from '../ui/platform';
+import { setPendingReferenceHighlight } from '../ui/conversation/reference-highlight';
+import type { AgentsFileLink, AgentsFileRevealTarget, AgentsSessionOpenOptions, AgentsUiPlatform } from '../ui/platform';
 
 /**
  * Injection token of the agents host proxy.
@@ -97,6 +100,10 @@ export interface AgentsPlatformServices {
     showEditor?(): void;
     /** Unified navigation history of the desktop shell. */
     navigationHistory?: NavigationHistoryService;
+    /** Shell that owns the open editors; used to find the widget that reveals a file target. */
+    applicationShell?: ApplicationShell;
+    /** Registry of widgets that reveal a range, block or quote inside an open file. */
+    fileReveal?: FileRevealService;
 }
 
 /** Desktop implementation of the platform interface used by `src/ui`. */
@@ -113,12 +120,13 @@ export class AgentsPlatform implements AgentsUiPlatform {
      * tab, switch to the editor app, then activate the widget on the visible layout. A rejected
      * reveal keeps the agents view and its error banner, because the switch runs after it resolved.
      */
-    async openFile(path: string): Promise<void> {
+    async openFile(path: string, target?: AgentsFileRevealTarget): Promise<void> {
         const uri = toFileUri(path);
         const showEditor = this.services.showEditor;
         // Without the desktop shell the app area stays current, so keep the plain open.
         if (!showEditor) {
             await open(this.services.openerService, uri);
+            await this.revealFileTarget(target);
             return;
         }
         // The editor area is hidden while the agents app is current; activating there makes the
@@ -147,9 +155,36 @@ export class AgentsPlatform implements AgentsUiPlatform {
             // current Editor entry with the complete captured state.
             navigationHistory.refreshCurrentEntryState();
         }
+        await this.revealFileTarget(target);
+    }
+
+    /** Reveal a range, block or quote inside the active editor; missing services skip silently. */
+    protected async revealFileTarget(target: AgentsFileRevealTarget | undefined): Promise<void> {
+        if (!target) {
+            return;
+        }
+        const applicationShell = this.services.applicationShell;
+        const fileReveal = this.services.fileReveal;
+        if (!applicationShell || !fileReveal) {
+            return;
+        }
+        try {
+            const widget = applicationShell.getCurrentWidget('main');
+            if (widget) {
+                await fileReveal.reveal(widget, target);
+            }
+        } catch {
+            // Reveal is best effort; the opened file stays active when a handler rejects.
+        }
     }
 
     async openSession(sessionId: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void> {
+        if (options?.highlight) {
+            setPendingReferenceHighlight(sessionId, {
+                ...(options.message ? { messageId: options.message } : {}),
+                quote: options.highlight
+            });
+        }
         await this.services.openSession(sessionId, options, workspaceId);
     }
 

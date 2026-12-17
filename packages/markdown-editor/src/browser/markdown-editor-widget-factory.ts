@@ -1,8 +1,9 @@
 import { ResourceProvider, URI } from '@theia/core/lib/common';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
-import { LabelProvider, NavigatableWidgetOptions, OpenerService, WidgetFactory } from '@theia/core/lib/browser';
+import { ContextMenuRenderer, LabelProvider, NavigatableWidgetOptions, OpenerService, WidgetFactory } from '@theia/core/lib/browser';
 import { inject, injectable } from '@theia/core/shared/inversify';
 import { MarkdownDocumentModel } from './markdown-document-model';
+import { MarkdownReferenceService } from './markdown-reference-contribution';
 import { MarkdownEditorWidget } from './markdown-editor-widget';
 import { MARKDOWN_EDITOR_WIDGET_ID } from './markdown-uri';
 
@@ -27,12 +28,18 @@ export class MarkdownEditorWidgetFactory implements WidgetFactory {
     @inject(PreferenceService)
     protected readonly preferenceService: PreferenceService;
 
+    @inject(MarkdownReferenceService)
+    protected readonly referenceService: MarkdownReferenceService;
+
+    @inject(ContextMenuRenderer)
+    protected readonly contextMenuRenderer: ContextMenuRenderer;
+
     async createWidget(options: MarkdownEditorWidgetOptions): Promise<MarkdownEditorWidget> {
         const uri = new URI(options.uri);
         const resource = await this.resourceProvider(uri);
         const model = new MarkdownDocumentModel(resource);
         await model.load();
-        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService);
+        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService, this.referenceService, this.contextMenuRenderer);
         widget.id = options.counter === undefined
             ? `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}`
             : `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}:${options.counter}`;

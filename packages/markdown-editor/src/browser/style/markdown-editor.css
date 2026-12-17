@@ -940,3 +940,7 @@
 .arkcode-markdown-mermaid-error pre code {
     font-family: inherit;
 }
+
+::highlight(arkcode-markdown-reference) {
+    background-color: rgba(255, 214, 102, 0.45);
+}

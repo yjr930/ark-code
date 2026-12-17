@@ -31,6 +31,7 @@ function cloneSnapshot(snapshot: ComposerHistorySnapshot): ComposerHistorySnapsh
     const segments = snapshot.segments.map((segment): ComposerSegment => {
         if (segment.kind === 'text') return { kind: 'text', text: segment.text };
         if (segment.kind === 'file') return { kind: 'file', path: segment.path };
+        if (segment.kind === 'reference') return { kind: 'reference', id: segment.id };
         return { kind: 'attachment', id: segment.id };
     });
     return { segments, caret: snapshot.caret };

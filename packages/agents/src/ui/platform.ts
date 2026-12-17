@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ReferenceRange } from '@arkcode/references';
 import type { AgentsService } from '../common/agents-api';
 
 /** A file link resolved by the host for the current workspace. */
@@ -9,9 +10,18 @@ export interface AgentsFileLink {
     absolutePath?: string;
 }
 
+/** Location inside an opened file that the editor should reveal after activation. */
+export interface AgentsFileRevealTarget {
+    range?: ReferenceRange;
+    blockId?: string;
+    quote?: string;
+}
+
 export interface AgentsSessionOpenOptions {
     message?: string;
     leafEntryId?: string;
+    /** Transient quote highlight applied when the session opens; it is not stored in history. */
+    highlight?: string;
 }
 
 /**
@@ -19,7 +29,7 @@ export interface AgentsSessionOpenOptions {
  * Shared components never touch window, document, clipboard, storage or file APIs directly.
  */
 export interface AgentsUiPlatform {
-    openFile(path: string): Promise<void>;
+    openFile(path: string, target?: AgentsFileRevealTarget): Promise<void>;
     openSession(id: string, options?: AgentsSessionOpenOptions, workspaceId?: string): Promise<void>;
     /** Opens the provider section of Settings; used by credential errors. */
     openProviderSettings?(): void;

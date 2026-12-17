@@ -196,3 +196,154 @@
 /* The parts keep the order of the draft, and a file chip keeps the width of its name. */
 .arkcode-agents-user-parts { min-width: 0; display: flex; flex-direction: column; }
 .arkcode-agents-user-parts > .arkcode-agents-user-file { align-self: flex-start; max-width: 100%; }
+
+/* ----- composer reference chip ------------------------------------------ */
+
+/* The composer reference chip carries a quote glyph in front of the reference label. */
+.arkcode-agents-composer-chip-reference {
+    color: var(--arkcode-agents-text-accent);
+}
+
+.arkcode-agents-composer-chip-quote {
+    flex: none;
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 1;
+}
+
+/* ----- transcript selection context menu -------------------------------- */
+
+.arkcode-agents-context-menu {
+    position: fixed;
+    z-index: 70;
+    min-width: 132px;
+    padding: 3px;
+    display: flex;
+    flex-direction: column;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-line);
+    border-radius: var(--arkcode-agents-radius-menu);
+    background: var(--arkcode-agents-surface-menu);
+    box-shadow: var(--arkcode-agents-shadow-menu);
+    outline: 0;
+}
+
+.arkcode-agents-context-menu-item {
+    min-height: 24px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    color: var(--arkcode-agents-text-body);
+    background: transparent;
+    font: inherit;
+    font-size: calc(12px * var(--arkcode-agents-font-scale));
+    line-height: 16px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.arkcode-agents-context-menu-item:hover,
+.arkcode-agents-context-menu-item.active {
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
+}
+
+/* ----- reference cards in user messages --------------------------------- */
+
+.arkcode-agents-reference-card {
+    min-width: 0;
+    max-width: 100%;
+    margin: 4px 0;
+    display: flex;
+    flex-direction: column;
+    align-self: flex-start;
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    border-radius: var(--arkcode-agents-radius-medium);
+    background: var(--arkcode-agents-surface-raised);
+    overflow: hidden;
+}
+
+.arkcode-agents-reference-card-header {
+    min-width: 0;
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--arkcode-agents-text-body);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 16px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-agents-reference-card-header:hover .arkcode-agents-reference-card-label {
+    color: var(--arkcode-agents-text-accent);
+}
+
+.arkcode-agents-reference-card-glyph {
+    flex: none;
+    color: var(--arkcode-agents-text-faint);
+    line-height: 1;
+}
+
+.arkcode-agents-reference-card-label {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--arkcode-agents-text-strong);
+}
+
+.arkcode-agents-reference-card-locator {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--arkcode-agents-text-muted);
+    font-family: var(--arkcode-agents-mono-family);
+    font-size: var(--arkcode-agents-font-caption);
+}
+
+.arkcode-agents-reference-card-quote {
+    margin: 0;
+    padding: 6px 8px;
+    border-top: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-hairline);
+    background: var(--arkcode-agents-surface-sunken);
+    color: var(--arkcode-agents-text-body);
+    font-family: inherit;
+    font-size: var(--arkcode-agents-font-dense);
+    line-height: 18px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-reference-card-toggle {
+    align-self: flex-start;
+    margin: 0 8px 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--arkcode-agents-text-accent);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-caption);
+    cursor: pointer;
+}
+
+.arkcode-agents-reference-card-toggle:hover {
+    text-decoration: underline;
+}
+
+/* ----- highlighted quote when arriving from a reference ----------------- */
+
+::highlight(arkcode-agents-reference) {
+    background-color: rgba(255, 214, 102, 0.45);
+}

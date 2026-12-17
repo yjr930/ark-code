@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { parseReferenceLocator, type Reference } from '@arkcode/references';
 import './session-parity.css';
 import type {
     AgentSnapshot,
@@ -20,7 +21,11 @@ import { readStored, useAgentsUi, writeStored } from '../platform';
 import { ApprovalCard } from './approval-card';
 import { BackgroundQuestions } from './background-questions';
 import { compactDuration, errorText, formatNumber, messageMarkdown } from './conversation-format';
+import { ConversationContextMenu, type ConversationContextMenuItem } from './conversation-context-menu';
+import { quoteFromSelection, writeReferenceClipboard } from './conversation-reference';
 import { readConversationViewState, writeConversationViewState, type ConversationViewState } from './conversation-view-state';
+import { clearPendingReferenceHighlight, peekPendingReferenceHighlight } from './reference-highlight';
+import { rangesForQuote } from './rendered-text';
 import type { FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
@@ -58,6 +63,23 @@ const composerDraftKey = (sessionId: string): string => `arkcode.agents.draft.${
 
 /** Distance in pixels from the bottom that still counts as the bottom of the transcript. */
 const bottomThreshold = 96;
+
+/** Name of the CSS Custom Highlight that marks the quote a reference opened. */
+const referenceHighlightName = 'arkcode-agents-reference';
+
+interface ConversationContextMenuState {
+    reference: Reference;
+    left: number;
+    top: number;
+    anchorTop: number;
+    range: Range;
+    focusTarget?: HTMLElement;
+}
+
+const contextMenuItems: readonly ConversationContextMenuItem[] = [
+    { id: 'copy', label: 'Copy' },
+    { id: 'copyReference', label: 'Copy Reference' }
+];
 
 /** Keys that scroll the transcript when the transcript or one of its descendants has the focus. */
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
@@ -268,6 +290,9 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [branchBusy, setBranchBusy] = React.useState<string>();
     const [composerRevision, setComposerRevision] = React.useState(0);
     const [atBottom, setAtBottom] = React.useState(initialViewState?.follow ?? true);
+    const [contextMenu, setContextMenu] = React.useState<ConversationContextMenuState>();
+    const [contextMenuIndex, setContextMenuIndex] = React.useState(0);
+    const highlightTimerRef = React.useRef<number>();
     const sectionRef = React.useRef<HTMLElement>(null);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const followRef = React.useRef(initialViewState?.follow ?? true);
@@ -392,6 +417,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setStickyUserId(undefined);
         setApprovalBusyId(undefined);
         setRailBusy(false);
+        setContextMenu(undefined);
+        setContextMenuIndex(0);
         followRef.current = saved ? saved.follow : true;
         pendingScrollRestoreRef.current = saved && !saved.follow && !targetMessageId && saved.scrollTop > 0
             ? saved.scrollTop
@@ -453,6 +480,56 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     React.useEffect(() => () => {
         if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
     }, []);
+
+    React.useEffect(() => () => {
+        if (highlightTimerRef.current !== undefined) {
+            window.clearTimeout(highlightTimerRef.current);
+            highlightTimerRef.current = undefined;
+        }
+        const highlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+        highlights?.delete(referenceHighlightName);
+    }, []);
+
+    /**
+     * A quote carried by a reference arrival becomes a CSS Custom Highlight for three seconds. The
+     * effect waits until the snapshot and its messages are rendered, so the target message or the
+     * transcript content is in the DOM; browsers without the Highlight API skip the range step.
+     */
+    React.useEffect(() => {
+        if (!snapshot) return;
+        const pending = peekPendingReferenceHighlight(sessionId);
+        if (!pending) return;
+        const element = scrollRef.current;
+        if (!element) return;
+        let root: HTMLElement | null;
+        if (pending.messageId) {
+            const article = Array.from(element.querySelectorAll<HTMLElement>('[data-message-id]'))
+                .find(item => item.getAttribute('data-message-id') === pending.messageId);
+            if (!article) return;
+            root = article.querySelector<HTMLElement>('.arkcode-agents-message-content') ?? article;
+        } else {
+            root = element.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
+            if (!root) return;
+        }
+        const highlightGlobal = globalThis as unknown as {
+            CSS?: { highlights?: Map<string, unknown> };
+            Highlight?: new (...ranges: Range[]) => unknown;
+        };
+        const highlights = highlightGlobal.CSS?.highlights;
+        if (highlights && typeof highlightGlobal.Highlight === 'function') {
+            const ranges = rangesForQuote(root, pending.quote);
+            if (ranges.length > 0) {
+                const highlight = new highlightGlobal.Highlight(...ranges);
+                highlights.set(referenceHighlightName, highlight);
+                if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current);
+                highlightTimerRef.current = window.setTimeout(() => {
+                    highlights.delete(referenceHighlightName);
+                    highlightTimerRef.current = undefined;
+                }, 3000);
+            }
+        }
+        clearPendingReferenceHighlight(sessionId);
+    }, [sessionId, snapshot, messages]);
 
     /**
      * Keeps a following transcript at the bottom while its content grows. Content grows without a
@@ -749,6 +826,25 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         }, link.workspaceId).catch(reason => setActionError(errorText(reason, 'Cannot open the session.')));
     }, [platform]);
 
+    const openReference = React.useCallback((locator: string, quote: string) => {
+        const parsed = parseReferenceLocator(locator);
+        if (!parsed) {
+            setActionError('Cannot open the reference source.');
+            return;
+        }
+        if (parsed.kind === 'conversation') {
+            const link = parsed.link;
+            void platform.openSession(link.sessionId, {
+                ...(link.message ? { message: link.message } : {}),
+                ...(link.leafEntryId ? { leafEntryId: link.leafEntryId } : {}),
+                highlight: quote
+            }, link.workspaceId).catch(reason => setActionError(errorText(reason, 'Cannot open the reference source.')));
+            return;
+        }
+        void platform.openFile(parsed.path, { range: parsed.range, quote })
+            .catch(reason => setActionError(errorText(reason, 'Cannot open the reference source.')));
+    }, [platform]);
+
     const openImage = React.useCallback((source: string, alt: string) => setImage({ source, alt }), []);
 
     const answerQuestion = React.useCallback((toolCallId: string, answers: QuestionAnswer[]) => {
@@ -1039,6 +1135,56 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             || (event.key === ' ' && event.shiftKey);
         noteUserScroll(upward ? 'up' : 'down', event.currentTarget);
     };
+    const handleTranscriptContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        if (range.collapsed) return;
+        const content = event.currentTarget.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
+        if (!content || !content.contains(range.commonAncestorContainer)) return;
+        const reference = quoteFromSelection(content, {
+            workspaceId: clientState.workspace?.id,
+            sessionId,
+            leafEntryId: snapshot?.leafEntryId
+        });
+        if (!reference) return;
+        event.preventDefault();
+        setContextMenu({
+            reference,
+            left: event.clientX,
+            top: event.clientY,
+            anchorTop: event.clientY,
+            range: range.cloneRange(),
+            focusTarget: document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+        });
+        setContextMenuIndex(0);
+    };
+    const closeContextMenu = React.useCallback(() => setContextMenu(undefined), []);
+    const selectContextMenuItem = (item: ConversationContextMenuItem) => {
+        const menu = contextMenu;
+        if (!menu) return;
+        const restoreSelection = (): void => {
+            if (menu.focusTarget && menu.focusTarget.isConnected) menu.focusTarget.focus();
+            const selection = window.getSelection();
+            if (!selection) return;
+            selection.removeAllRanges();
+            selection.addRange(menu.range);
+        };
+        setContextMenu(undefined);
+        if (item.id === 'copy') {
+            restoreSelection();
+            try {
+                document.execCommand('copy');
+            } catch {
+                // The browser default copy stays the recovery path when the command is rejected.
+            }
+            return;
+        }
+        restoreSelection();
+        void writeReferenceClipboard(menu.reference).then(copied => {
+            if (!copied) setActionError('Cannot copy the reference to the clipboard.');
+        });
+    };
 
     const viewingBranch = Boolean(snapshot?.leafEntryId);
     const railControlsDisabled = !snapshot || !snapshot.isIdle || Boolean(viewingBranch) || readOnly;
@@ -1124,6 +1270,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     ref={scrollRef}
                     className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
                     onScroll={event => handleTranscriptScroll(event.currentTarget)}
+                    onContextMenu={handleTranscriptContextMenu}
                     onPointerDown={handleTranscriptPointerDown}
                     onPointerMove={handleTranscriptPointerMove}
                     onWheel={handleTranscriptWheel}
@@ -1167,6 +1314,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                                     onCopyMarkdown={copyText}
                                     onCopyMessageLink={copyMessageLink}
                                     onSessionLink={openSessionLink}
+                                    onReferenceOpen={openReference}
                                     onOpenProviderSettings={openProviderSettings}
                                     onFileOpen={openFile}
                                     fileBasePath={cwd}
@@ -1271,6 +1419,16 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             <button type="button" title="Close image preview" aria-label="Close image preview" onClick={() => setImage(undefined)}><AgentsIcon name="x" size={20} /></button>
             <img src={image.source} alt={image.alt} />
         </div>}
+        {contextMenu && <ConversationContextMenu
+            left={contextMenu.left}
+            top={contextMenu.top}
+            anchorTop={contextMenu.anchorTop}
+            items={contextMenuItems}
+            index={Math.max(0, Math.min(contextMenuIndex, contextMenuItems.length - 1))}
+            onSelect={selectContextMenuItem}
+            onHover={setContextMenuIndex}
+            onClose={closeContextMenu}
+        />}
         {renameOpen && <AgentsNameDialog
             title="Rename session"
             description="Set a title that is easy to find in the session list."

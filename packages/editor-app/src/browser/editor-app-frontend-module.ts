@@ -7,6 +7,7 @@ import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contributi
 import { QuickFileSelectService } from '@theia/file-search/lib/browser/quick-file-select-service';
 import { EditorApp } from './editor-app';
 import { EditorNavigationHistoryContribution } from './editor-navigation-history-contribution';
+import { EditorReferenceContribution } from './editor-reference-contribution';
 import { EditorQuickFileSelectService } from './editor-quick-file-select-service';
 import { ImagePreviewCommandContribution } from './image-preview-command-contribution';
 import { ImagePreviewOpenHandler } from './image-preview-open-handler';
@@ -40,6 +41,10 @@ export default new ContainerModule((
 
     bind(EditorNavigationHistoryContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(EditorNavigationHistoryContribution);
+
+    bind(EditorReferenceContribution).toSelf().inSingletonScope();
+    bind(CommandContribution).toService(EditorReferenceContribution);
+    bind(MenuContribution).toService(EditorReferenceContribution);
 
     rebind(QuickFileSelectService).to(EditorQuickFileSelectService).inSingletonScope();
 

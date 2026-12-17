@@ -204,7 +204,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 | 补丁 | 改动内容 |
 |---|---|
 | `@theia+core+1.74.0.patch` | 窗口被遮挡时前端启动与布局等待仍能结束，允许重新加载当前页面 |
-| `@theia+remote+1.74.0.patch` | remote 安装与连接流程的适配 |
+| `@theia+remote+1.74.0.patch` | remote 安装与连接流程的适配，包括安装进度上报、本地归档写入磁盘完成后再上传，以及上传后按文件大小校验并在不一致时回退到流式复制 |
 | `@earendil-works+pi-coding-agent+1.8.0.patch` | Ark Code 的会话按目录归属，文件头省略工作区路径，分支来源使用文件名； `find` 与 `grep` 工具在 Windows 上隐藏子进程窗口，MCP 连接按 agent-service 进程共享，工作区关闭时释放该工作区的连接 |
 
 ### 上游依赖清单

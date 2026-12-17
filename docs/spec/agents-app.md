@@ -67,6 +67,8 @@ Agent 应用的外壳结构如下。
 
 输入框的撤销与重做由 `src/ui/conversation/composer-history.ts` 记录草稿快照与纯文本光标位置。浏览器的原生撤销栈会把脚本插入的粘贴并入相邻步骤，并且 `src/ui/conversation/composer.tsx` 重建引用与附件节点后该栈失效，所以输入框拥有焦点时 `agents-text-editing-contribution.ts` 把快捷键、编辑菜单与右键菜单的撤销与重做交给这份历史，其他输入控件继续使用浏览器原生命令。
 
+输入框草稿还包含片段引用段，共享模型位于 `@arkcode/references`，草稿信封版本 3 保存引用对象。粘贴时从剪贴板 HTML 标记还原引用 chip，提示文本在位点生成引用标记并在末尾追加引用清单，`user-message-text.ts` 在消息回显时去掉清单并把标记还原为引用部分，`reference-card.tsx` 把引用部分渲染为引用卡片。会话内选区的右键菜单位于 `conversation-view.tsx` 与 `conversation-context-menu.tsx`，引文采集与剪贴板写入位于 `conversation-reference.ts`。平台接口的 `openFile` 接受行列、块标识与引文，`openSession` 接受引文高亮；文件定位交给 `@arkcode/app-bar` 的 `FileRevealService`，会话高亮通过 `reference-highlight.ts` 的临时注册表传递。
+
 ## 会话与数据流
 
 会话数据由 `AgentsBackendService` 通过 WebSocket 驱动，见 `src/backend/agent-service/session-stream.ts`。连接参数支持快照、起始偏移、历史消息定位与仅快照模式。

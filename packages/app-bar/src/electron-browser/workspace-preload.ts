@@ -1,3 +1,5 @@
+import { CLIPBOARD_WRITE_CHANNEL } from '../common/clipboard';
+import type { ClipboardWriteRequest } from '../common/clipboard';
 import { IDE_METRICS_CHANNEL } from '../common/ide-metrics';
 import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspacePages, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
 
@@ -26,6 +28,15 @@ export function preload(): void {
                     return await ipcRenderer.invoke(IDE_METRICS_CHANNEL);
                 } catch {
                     return undefined;
+                }
+            }
+        });
+        contextBridge.exposeInMainWorld('arkClipboard', {
+            write: async (request: ClipboardWriteRequest) => {
+                try {
+                    return (await ipcRenderer.invoke(CLIPBOARD_WRITE_CHANNEL, request)) === true;
+                } catch {
+                    return false;
                 }
             }
         });

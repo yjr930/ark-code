@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -12,7 +12,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && node scripts/prune-plugins.mjs && node scripts/patch-plugins.mjs && theia build --mode development && node scripts/copy-electron-start.mjs",
+    "build:references": "npm run build --workspace @arkcode/references",
+    "build": "npm run build:references && npm run build:palette && npm run build:app-bar && npm run build:ide-themes && npm run build:editor-app && npm run build:markdown-editor && npm run build:agents && npm run build:agents-web && npm run build:agent-service && npm run rebuild && theia download:plugins && node scripts/prune-plugins.mjs && node scripts/patch-plugins.mjs && theia build --mode development && node scripts/copy-electron-start.mjs",
     "build:palette": "npm run build --workspace @arkcode/palette && node scripts/generate-palette-css.mjs",
     "palette:check": "node scripts/generate-palette-css.mjs --check",
     "build:app-bar": "npm run build --workspace @arkcode/app-bar",
@@ -111,7 +112,8 @@
     "@theia/telemetry": "1.74.0",
     "@theia/userstorage": "1.74.0",
     "@theia/variable-resolver": "1.74.0",
-    "@theia/workspace": "1.74.0"
+    "@theia/workspace": "1.74.0",
+    "@arkcode/references": "0.0.0"
   },
   "devDependencies": {
     "@theia/cli": "1.74.0",

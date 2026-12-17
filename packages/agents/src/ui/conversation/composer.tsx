@@ -1,4 +1,16 @@
 import * as React from '@theia/core/shared/react';
+import {
+    decodeReferenceClipboard,
+    REFERENCE_CLIPBOARD_LIMIT,
+    REFERENCE_CLIP_MARKER,
+    REFERENCE_CLIP_ATTRIBUTE,
+    REFERENCE_MESSAGE_LIMIT,
+    referenceClipboardHtml,
+    referenceClipboardPlainText,
+    referenceClipboardSize,
+    referenceLocator,
+    type Reference
+} from '@arkcode/references';
 import type { AgentMessage, AgentSnapshot, ExtensionsResponse, FileSearchEntry, QueuedMessage, SessionInfo, SessionModelOption, SkillsResponse } from '../../common/agents-types';
 import { AgentsClientStore, useAgentsSession } from '../client/agents-client';
 import { thinkingLevelLabel } from '../controls/level-labels';
@@ -30,7 +42,8 @@ import {
     segmentStartOffset,
     segmentsText,
     serializeDraft,
-    parseDraft,
+    parseDraftEnvelope,
+    referenceOrder,
     promptText,
     textSegmentPosition,
     totalTextLength,
@@ -129,9 +142,10 @@ interface ComposerSuggestionCache {
 
 /** The chip and the actions that its menu offers. */
 interface ChipMenuState {
-    kind: 'file' | 'attachment';
+    kind: 'file' | 'attachment' | 'reference';
     path?: string;
     attachmentId?: string;
+    referenceId?: string;
     name?: string;
     segmentIndex: number;
     /** Preferred top-left corner of the menu, before it is kept inside the viewport. */
@@ -167,7 +181,7 @@ function chipElement(node: EventTarget | Node | null | undefined): HTMLElement |
     return element?.closest<HTMLElement>(CHIP_SELECTOR) ?? undefined;
 }
 
-function createChipBase(kind: 'file' | 'attachment'): HTMLElement {
+function createChipBase(kind: 'file' | 'attachment' | 'reference'): HTMLElement {
     const chip = document.createElement('span');
     chip.className = `arkcode-agents-composer-chip arkcode-agents-composer-chip-${kind}`;
     chip.dataset.segment = kind;
@@ -213,12 +227,29 @@ function createAttachmentChip(id: string, attachment: PendingAttachment | undefi
     return chip;
 }
 
+function createReferenceChip(reference: Reference, number: number): HTMLElement {
+    const chip = createChipBase('reference');
+    chip.dataset.referenceId = reference.id;
+    chip.dataset.label = reference.label;
+    chip.title = `${reference.label} · ${referenceLocator(reference)}`;
+    chip.setAttribute('aria-label', `Reference ${number}: ${reference.label}. Activate for actions.`);
+    const quote = document.createElement('span');
+    quote.className = 'arkcode-agents-composer-chip-quote';
+    quote.setAttribute('aria-hidden', 'true');
+    quote.textContent = '❝';
+    const name = document.createElement('span');
+    name.className = 'arkcode-agents-composer-chip-name';
+    name.textContent = reference.label;
+    chip.append(quote, name);
+    return chip;
+}
+
 /**
  * Clipboard marker of a copied chip. The menu writes the marker into the HTML flavor of the
  * clipboard, so a paste back into the composer restores a chip while any other editor receives
  * plain text.
  */
-const CHIP_CLIP_ATTRIBUTE = 'data-arkcode-composer-clip';
+const CHIP_CLIP_ATTRIBUTE = REFERENCE_CLIP_ATTRIBUTE;
 
 /** HTML marker of a copied file chip; the text is the reference the chip stands for. */
 function fileChipClipboardHtml(path: string): string {
@@ -299,6 +330,8 @@ interface ClipboardChipContent {
     segments: ComposerSegment[];
     /** Names of pasted attachment chips whose attachment is no longer pending. */
     missing: string[];
+    /** References decoded from pasted reference chips. */
+    references: Reference[];
 }
 
 /**
@@ -310,6 +343,7 @@ function readChipClipboard(html: string, attachments: readonly PendingAttachment
     const parsed = new DOMParser().parseFromString(html, 'text/html');
     const segments: ComposerSegment[] = [];
     const missing: string[] = [];
+    const pastedReferences: Reference[] = [];
     let marked = false;
     const appendText = (text: string): void => {
         if (!text) return;
@@ -325,6 +359,18 @@ function readChipClipboard(html: string, attachments: readonly PendingAttachment
         if (node.nodeType !== Node.ELEMENT_NODE) return;
         const element = node as HTMLElement;
         const marker = element.getAttribute(CHIP_CLIP_ATTRIBUTE);
+        if (marker === REFERENCE_CLIP_MARKER) {
+            const payload = element.getAttribute('data-reference');
+            const reference = payload ? decodeReferenceClipboard(payload) : undefined;
+            if (reference) {
+                marked = true;
+                segments.push({ kind: 'reference', id: reference.id });
+                pastedReferences.push(reference);
+                return;
+            }
+            appendText(element.textContent ?? '');
+            return;
+        }
         if (marker === 'file') {
             const path = element.getAttribute('data-path');
             if (path) {
@@ -375,7 +421,7 @@ function readChipClipboard(html: string, attachments: readonly PendingAttachment
         if (collecting) roots.push(child);
     }
     for (const child of roots) visit(child);
-    return marked ? { segments: mergeTextSegments(segments), missing } : undefined;
+    return marked ? { segments: mergeTextSegments(segments), missing, references: pastedReferences } : undefined;
 }
 
 /**
@@ -404,6 +450,10 @@ function readSegmentsFromDom(editor: HTMLElement): ComposerSegment[] {
         }
         if (element.dataset.segment === 'attachment') {
             if (element.dataset.attachmentId) segments.push({ kind: 'attachment', id: element.dataset.attachmentId });
+            return;
+        }
+        if (element.dataset.segment === 'reference') {
+            if (element.dataset.referenceId) segments.push({ kind: 'reference', id: element.dataset.referenceId });
             return;
         }
         if (element.tagName === 'BR') {
@@ -444,6 +494,10 @@ function collectAtoms(editor: HTMLElement): EditorAtom[] {
             return;
         }
         if (element.dataset.segment === 'attachment') {
+            atoms.push({ kind: 'segment', node: element, length: 0 });
+            return;
+        }
+        if (element.dataset.segment === 'reference') {
             atoms.push({ kind: 'segment', node: element, length: 0 });
             return;
         }
@@ -554,7 +608,7 @@ function setCaretAfterChips(editor: HTMLElement, offset: number): void {
     let last: Node | null = null;
     while (next && next.nodeType === Node.ELEMENT_NODE) {
         const element = next as HTMLElement;
-        if (element.dataset.segment !== 'attachment' || element.parentElement !== editor) break;
+        if ((element.dataset.segment !== 'attachment' && element.dataset.segment !== 'reference') || element.parentElement !== editor) break;
         last = element;
         next = element.nextSibling;
     }
@@ -625,6 +679,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const [revision, setRevision] = React.useState(0);
     const [loadedKey, setLoadedKey] = React.useState<string>();
     const [attachments, setAttachments] = React.useState<PendingAttachment[]>([]);
+    const [references, setReferences] = React.useState<Record<string, Reference>>({});
     const [models, setModels] = React.useState<SessionModelOption[]>([]);
     const [busy, setBusy] = React.useState(false);
     const [queueBusy, setQueueBusy] = React.useState(false);
@@ -671,6 +726,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const redoRef = React.useRef<() => boolean>(() => false);
     const attachmentsRef = React.useRef<PendingAttachment[]>(attachments);
     attachmentsRef.current = attachments;
+    const referencesRef = React.useRef<Record<string, Reference>>(references);
+    referencesRef.current = references;
     const suggestionCacheRef = React.useRef<ComposerSuggestionCache>({});
     // Reads the attachment handler of the latest render, because the registry outlives a render.
     const addFilesRef = React.useRef<(files: FileList | readonly File[] | null) => void>(() => undefined);
@@ -717,6 +774,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         setAttachments(next);
     };
 
+    const applyReferences = (next: Record<string, Reference>): void => {
+        referencesRef.current = next;
+        setReferences(next);
+    };
+
+    const referenceMap = (): Map<string, Reference> => new Map(Object.entries(referencesRef.current));
+
     /**
      * The attachments that the draft references, once each and in strip order: a chip that repeats an
      * earlier attachment travels once, because the payload carries the file itself. The strip order is
@@ -759,6 +823,13 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 fragment.appendChild(createFileChip(segment.path));
                 continue;
             }
+            if (segment.kind === 'reference') {
+                const reference = referencesRef.current[segment.id];
+                if (!reference) continue;
+                const number = referenceOrder(content).indexOf(segment.id) + 1;
+                fragment.appendChild(createReferenceChip(reference, number));
+                continue;
+            }
             // The number is the position of the attachment in the strip, so a chip and its tile keep
             // the same number and the numbers stay stable while chips move. An attachment that the
             // strip no longer holds has no chip to show.
@@ -774,6 +845,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         for (const attachment of attachmentsRef.current) revokeAttachmentPreview(attachment.preview);
         applySegments([], undefined, false, 'reset');
         applyAttachments([]);
+        applyReferences({});
         setTakeBack(undefined);
         setPendingQueue([]);
         setBusy(false);
@@ -785,10 +857,19 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         submittingRef.current = undefined;
         void readStored(platform, key, '').then(value => {
             if (cancelled) return;
-            // Stored drafts keep text and file references. Attachments live only in this session, so a
-            // restored attachment chip stays only when its pending attachment still exists.
+            const envelope = parseDraftEnvelope(value);
+            const loadedReferences: Record<string, Reference> = {};
+            for (const reference of envelope.references) loadedReferences[reference.id] = reference;
+            applyReferences(loadedReferences);
+            // Stored drafts keep text, file references and references. Attachments live only in this
+            // session, so a restored attachment chip stays only when its pending attachment still exists;
+            // a reference chip stays only when its stored reference is present.
             const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
-            applySegments(parseDraft(value).filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), undefined, false, 'reset');
+            applySegments(envelope.segments.filter(segment => {
+                if (segment.kind === 'attachment') return held.has(segment.id);
+                if (segment.kind === 'reference') return Boolean(loadedReferences[segment.id]);
+                return true;
+            }), undefined, false, 'reset');
             setLoadedKey(key);
         });
         return () => {
@@ -798,9 +879,9 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     React.useEffect(() => {
         if (loadedKey !== key) return;
-        const timer = setTimeout(() => void writeStored(platform, key, serializeDraft(segments)), 250);
+        const timer = setTimeout(() => void writeStored(platform, key, serializeDraft(segments, Object.values(references))), 250);
         return () => clearTimeout(timer);
-    }, [segments, key, loadedKey, platform]);
+    }, [segments, references, key, loadedKey, platform]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -824,10 +905,15 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const liveCaret = editor && pendingCaret === undefined ? caretPlainOffset(editor) : undefined;
         const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
         const content = segmentsRef.current;
-        if (content.some(segment => segment.kind === 'attachment' && !held.has(segment.id))) {
-            // A chip whose attachment left the pending list has nothing to reference. The history is
-            // reset too, so no step keeps a removed attachment id.
-            applySegments(content.filter(segment => segment.kind !== 'attachment' || held.has(segment.id)), liveCaret, false, 'reset');
+        const keepSegment = (segment: ComposerSegment): boolean => {
+            if (segment.kind === 'attachment') return held.has(segment.id);
+            if (segment.kind === 'reference') return Boolean(referencesRef.current[segment.id]);
+            return true;
+        };
+        if (content.some(segment => !keepSegment(segment))) {
+            // A chip whose attachment left the pending list or whose reference is gone has nothing to
+            // reference. The history is reset too, so no step keeps a removed id.
+            applySegments(content.filter(keepSegment), liveCaret, false, 'reset');
             return;
         }
         renderEditorContent();
@@ -837,7 +923,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             else setCaretPlainOffset(editor, pendingCaret);
         } else if (liveCaret !== undefined) setCaretPlainOffset(editor, liveCaret);
         resizeEditor(editor);
-    }, [revision, editorElement, attachments]);
+    }, [revision, editorElement, attachments, references]);
 
     React.useEffect(() => () => {
         window.clearTimeout(searchTimerRef.current);
@@ -1147,7 +1233,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
     }, [modelQuery, models]);
     // A strip tile alone does not belong to the prompt, so only a chip makes the send action available.
-    const canSend = !busy && !props.disabled && Boolean(segmentsText(segments).trim() || attachmentPayload(segments).length > 0);
+    const canSend = !busy && !props.disabled && Boolean(segmentsText(segments).trim() || attachmentPayload(segments).length > 0 || referenceOrder(segments).length > 0);
 
     React.useEffect(() => {
         if (pendingQueue.length === 0) return;
@@ -1182,7 +1268,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         && queue.length === 0 && pendingQueue.length === 0;
 
     const keepSubmittedDraft = (submitted: string): void => {
-        if (serializeDraft(segmentsRef.current) === submitted) {
+        if (serializeDraft(segmentsRef.current, Object.values(referencesRef.current)) === submitted) {
             applySegments([], undefined, false, 'reset');
             void writeStored(platform, key, '');
         }
@@ -1252,7 +1338,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         // The prompt carries the marker of each attachment at the position of its chip, so the note of the
         // service and the stored text keep the place where the user put the file.
         const markers = attachmentMarkers(submittedAttachments);
-        const sentText = promptText(submittedDraft, markers).trim();
+        const referenceMapValue = referenceMap();
+        const sentText = promptText(submittedDraft, markers, referenceMapValue).trim();
         // The strip before the send keeps the positions that the error path restores.
         const pendingBeforeSend = attachmentsRef.current;
         const placeholderId = active && !text.startsWith('/') ? nextPendingId() : undefined;
@@ -1266,14 +1353,16 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 && normalizeQueuedText(item.matchText) === normalizeQueuedText(matchText)).length;
             setPendingQueue(current => [...current, {
                 id: placeholderId,
-                text: text || `Attachments: ${submittedAttachments.map(attachment => attachment.name).join(', ')}`,
+                text: text || (submittedAttachments.length > 0
+                    ? `Attachments: ${submittedAttachments.map(attachment => attachment.name).join(', ')}`
+                    : sentText),
                 matchText: normalizeQueuedText(matchText),
                 expectedMatchCount: authoritative + local + 1,
                 createdAt: Date.now(),
                 status: 'scheduling'
             }]);
         }
-        const submittedSerialized = serializeDraft(submittedDraft);
+        const submittedSerialized = serializeDraft(submittedDraft, Object.values(referencesRef.current));
         const submittedIds = submittedAttachments.map(attachment => attachment.id);
         try {
             const encoded = await Promise.all(submittedAttachments.map(encodeAttachment));
@@ -1281,7 +1370,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             // reports completion only after the whole run finishes. The comparison reads the live draft,
             // so text typed after pressing Enter survives, and the clear does not read the session id,
             // which can change while the prompt is in flight.
-            if (serializeDraft(segmentsRef.current) === submittedSerialized) {
+            if (serializeDraft(segmentsRef.current, Object.values(referencesRef.current)) === submittedSerialized) {
                 // A remount, a session switch or an app switch reads the stored draft, so the accepted
                 // text leaves storage together with the field instead of waiting for the debounce.
                 applySegments([], undefined, false, 'reset');
@@ -1330,26 +1419,27 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const submittedSegments = segmentsRef.current;
         const text = segmentsText(submittedSegments).trim();
         const submittedAttachments = attachmentPayload(submittedSegments);
-        if (!text && submittedAttachments.length === 0) return;
+        const submittedReferenceCount = referenceOrder(submittedSegments).length;
+        if (!text && submittedAttachments.length === 0 && submittedReferenceCount === 0) return;
         setChipMenu(undefined);
         submittingRef.current = sessionId;
         setBusy(true);
         try {
             // Command handlers run before the prompt path, as in the Web composer.
-            if (submittedAttachments.length === 0) {
+            if (submittedAttachments.length === 0 && submittedReferenceCount === 0) {
                 const reloadArgs = reloadCommandArguments(text);
                 if (reloadArgs !== null) {
-                    await runReload(reloadArgs, serializeDraft(submittedSegments));
+                    await runReload(reloadArgs, serializeDraft(submittedSegments, Object.values(referencesRef.current)));
                     return;
                 }
                 const autonameArgs = autonameCommandArguments(text);
                 if (autonameArgs !== null) {
-                    await runAutoname(autonameArgs, serializeDraft(submittedSegments));
+                    await runAutoname(autonameArgs, serializeDraft(submittedSegments, Object.values(referencesRef.current)));
                     return;
                 }
                 const compactInstructions = compactCommandInstructions(text);
                 if (compactInstructions !== null) {
-                    await runCompact(compactInstructions, serializeDraft(submittedSegments));
+                    await runCompact(compactInstructions, serializeDraft(submittedSegments, Object.values(referencesRef.current)));
                     return;
                 }
             }
@@ -1434,9 +1524,10 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         const editor = editorRef.current;
         chipMenuCaretRef.current = editor ? caretPlainOffset(editor) : undefined;
         setChipMenu({
-            kind: chip.dataset.segment === 'attachment' ? 'attachment' : 'file',
+            kind: chip.dataset.segment === 'attachment' ? 'attachment' : chip.dataset.segment === 'reference' ? 'reference' : 'file',
             path: chip.dataset.path,
             attachmentId: chip.dataset.attachmentId,
+            referenceId: chip.dataset.referenceId,
             name: chip.dataset.name,
             segmentIndex: segmentIndexForChip(segmentsRef.current, chip),
             left: rect.left,
@@ -1453,14 +1544,42 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             { id: 'copyPath', label: 'Copy path', icon: 'file' },
             { id: 'remove', label: 'Remove', icon: 'trash' }
         ]
-        : [
-            { id: 'copy', label: 'Copy', icon: 'copy' },
-            { id: 'remove', label: 'Remove from prompt', icon: 'trash' }
-        ];
+        : menu.kind === 'reference'
+            ? [
+                { id: 'open', label: 'Open source', icon: 'external-link' },
+                { id: 'copy', label: 'Copy', icon: 'copy' },
+                { id: 'remove', label: 'Remove', icon: 'trash' }
+            ]
+            : [
+                { id: 'copy', label: 'Copy', icon: 'copy' },
+                { id: 'remove', label: 'Remove from prompt', icon: 'trash' }
+            ];
 
     const activateChipMenuItem = (menu: ChipMenuState, action: ChipMenuItem['id']): void => {
         if (action === 'open') {
             setChipMenu(undefined);
+            if (menu.kind === 'reference') {
+                const reference = menu.referenceId ? referencesRef.current[menu.referenceId] : undefined;
+                if (!reference) {
+                    client.notify('Cannot open the reference.', sessionId);
+                } else if (reference.source.kind === 'conversation') {
+                    const source = reference.source;
+                    void platform.openSession(source.sessionId, {
+                        ...(source.messageIds[0] ? { message: source.messageIds[0] } : {}),
+                        ...(source.leafEntryId ? { leafEntryId: source.leafEntryId } : {}),
+                        highlight: reference.quote
+                    }, source.workspaceId).catch(reason => client.notify(errorText(reason, 'Cannot open the reference.'), sessionId));
+                } else {
+                    const source = reference.source;
+                    void platform.openFile(source.path, {
+                        range: source.range,
+                        ...(source.blockId ? { blockId: source.blockId } : {}),
+                        quote: reference.quote
+                    }).catch(reason => client.notify(errorText(reason, 'Cannot open the reference.'), sessionId));
+                }
+                editorRef.current?.focus();
+                return;
+            }
             const path = menu.path;
             if (path) {
                 // The chip keeps the Workspace-relative path of the file search. The Session directory
@@ -1489,6 +1608,30 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             // The native copy command moves the selection into the writer node, so the editor range
             // leaves and returns with its own content.
             const saved = editor ? editorSelection(editor) : undefined;
+            const restoreSelection = (): void => {
+                if (!editor) return;
+                restoreEditorSelection(editor, saved);
+                if (!saved && chipMenuCaretRef.current !== undefined) setCaretPlainOffset(editor, chipMenuCaretRef.current);
+            };
+            if (menu.kind === 'reference') {
+                const reference = menu.referenceId ? referencesRef.current[menu.referenceId] : undefined;
+                if (!reference) {
+                    restoreSelection();
+                    client.notify('Cannot copy the chip to the clipboard.', sessionId);
+                    return;
+                }
+                const plain = referenceClipboardPlainText(reference);
+                if (referenceClipboardSize(reference) <= REFERENCE_CLIPBOARD_LIMIT) {
+                    const copied = writeChipClipboard(referenceClipboardHtml(reference), plain);
+                    restoreSelection();
+                    if (!copied) client.notify('Cannot copy the chip to the clipboard.', sessionId);
+                } else {
+                    // A reference past the clipboard limit is copied as its plain quote and locator.
+                    restoreSelection();
+                    void platform.copyText(plain).catch(() => client.notify('Cannot copy the chip to the clipboard.', sessionId));
+                }
+                return;
+            }
             let html: string | undefined;
             let plain: string | undefined;
             if (menu.kind === 'file' && menu.path) {
@@ -1503,10 +1646,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 }
             }
             const copied = html && plain ? writeChipClipboard(html, plain) : false;
-            if (editor) {
-                restoreEditorSelection(editor, saved);
-                if (!saved && chipMenuCaretRef.current !== undefined) setCaretPlainOffset(editor, chipMenuCaretRef.current);
-            }
+            restoreSelection();
             if (!copied) client.notify('Cannot copy the chip to the clipboard.', sessionId);
             return;
         }
@@ -1669,7 +1809,32 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         } else if (pasted.missing.length > 1) {
             client.notify(`These attachments are no longer in the prompt, so their names were pasted as text: ${pasted.missing.join(', ')}.`, sessionId);
         }
-        const inserted = mergeTextSegments(pasted.segments);
+        if (pasted.references.length > 0) {
+            const next = { ...referencesRef.current };
+            for (const reference of pasted.references) next[reference.id] = reference;
+            applyReferences(next);
+        }
+        const merged = mergeTextSegments(pasted.segments);
+        if (merged.length === 0) return;
+        // The reference table keeps every pasted reference; the inserted segments obey the per-message
+        // reference limit together with the references already in the draft.
+        const accepted = new Set(referenceOrder(segmentsRef.current));
+        const kept: ComposerSegment[] = [];
+        let dropped = false;
+        for (const segment of merged) {
+            if (segment.kind === 'reference' && !accepted.has(segment.id)) {
+                if (accepted.size >= REFERENCE_MESSAGE_LIMIT) {
+                    dropped = true;
+                    continue;
+                }
+                accepted.add(segment.id);
+            }
+            kept.push(segment);
+        }
+        if (dropped) {
+            client.notify(`A message can hold at most ${REFERENCE_MESSAGE_LIMIT} references; the extra references were not inserted.`, sessionId);
+        }
+        const inserted = mergeTextSegments(kept);
         if (inserted.length === 0) return;
         const editor = editorRef.current;
         const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
@@ -1756,7 +1921,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     };
 
     const takeQueued = (item: QueuedMessage) => {
-        if (segmentsText(segmentsRef.current).trim() || attachmentPayload(segmentsRef.current).length > 0) {
+        if (segmentsText(segmentsRef.current).trim() || attachmentPayload(segmentsRef.current).length > 0 || referenceOrder(segmentsRef.current).length > 0) {
             setTakeBack(item);
             return;
         }
@@ -1771,7 +1936,11 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const applyHistorySnapshot = (snapshot: ComposerHistorySnapshot | undefined): boolean => {
         if (!snapshot) return false;
         const held = new Set(attachmentsRef.current.map(attachment => attachment.id));
-        const restored = snapshot.segments.filter(segment => segment.kind !== 'attachment' || held.has(segment.id));
+        const restored = snapshot.segments.filter(segment => {
+            if (segment.kind === 'attachment') return held.has(segment.id);
+            if (segment.kind === 'reference') return Boolean(referencesRef.current[segment.id]);
+            return true;
+        });
         applySegments(restored, snapshot.caret);
         setChipMenu(undefined);
         editorRef.current?.focus();
@@ -1920,7 +2089,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             ref={chipMenuRef}
             className="arkcode-agents-composer-chip-menu"
             role="menu"
-            aria-label={chipMenu.kind === 'file' ? 'File reference actions' : 'Attachment actions'}
+            aria-label={chipMenu.kind === 'file' ? 'File reference actions' : chipMenu.kind === 'reference' ? 'Reference actions' : 'Attachment actions'}
             tabIndex={-1}
             style={{ left: chipMenu.left, top: chipMenu.top }}
             onKeyDown={event => {

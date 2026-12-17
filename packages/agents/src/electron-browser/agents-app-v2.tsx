@@ -1,8 +1,9 @@
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
 import { AppBarService } from '@arkcode/app-bar/lib/browser/app-bar-service';
+import { FileRevealService } from '@arkcode/app-bar/lib/browser/file-reveal-service';
 import { NavigationHistoryService } from '@arkcode/app-bar/lib/browser/navigation-history-service';
 import { ContributionProvider } from '@theia/core';
-import { OpenerService } from '@theia/core/lib/browser';
+import { ApplicationShell, OpenerService } from '@theia/core/lib/browser';
 import { ClipboardService } from '@theia/core/lib/browser/clipboard-service';
 import { StorageService } from '@theia/core/lib/browser/storage-service';
 import { ThemeService } from '@theia/core/lib/browser/theming';
@@ -200,6 +201,12 @@ export class AgentsAppV2 implements AppContribution {
     @inject(NavigationHistoryService)
     protected readonly navigationHistory: NavigationHistoryService;
 
+    @inject(ApplicationShell)
+    protected readonly applicationShell: ApplicationShell;
+
+    @inject(FileRevealService)
+    protected readonly fileReveal: FileRevealService;
+
     @inject(ContributionProvider) @named(AppContribution)
     protected readonly apps: ContributionProvider<AppContribution>;
 
@@ -386,6 +393,8 @@ export class AgentsAppV2 implements AppContribution {
             serviceStatus={this.serviceStatus}
             commandService={this.commandService}
             navigationHistory={this.navigationHistory}
+            applicationShell={this.applicationShell}
+            fileReveal={this.fileReveal}
             navigationBridge={this.navigationBridge}
             initialShellState={this.shellNavigationState}
         />;
@@ -404,6 +413,8 @@ interface AgentsShellProps {
     commandService: CommandService;
     showEditor: () => void;
     navigationHistory: NavigationHistoryService;
+    applicationShell: ApplicationShell;
+    fileReveal: FileRevealService;
     navigationBridge: AgentsNavigationBridge;
     initialShellState: AgentsShellNavigationState;
 }
@@ -534,11 +545,13 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         themeService: props.themeService,
         showEditor: props.showEditor,
         navigationHistory: props.navigationHistory,
+        applicationShell: props.applicationShell,
+        fileReveal: props.fileReveal,
         openProviderSettings: () => {
             updateShellState({ settingsSection: 'providers', page: 'settings' });
         },
         openSession: (sessionId, options, workspaceId) => openSessionLinkRef.current({ sessionId, workspaceId, ...options })
-    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService, props.showEditor, props.navigationHistory, updateShellState]);
+    }), [props.service, props.openerService, props.storageService, props.clipboardService, props.themeService, props.showEditor, props.navigationHistory, props.applicationShell, props.fileReveal, updateShellState]);
 
     /**
      * Reopens the session the workspace held before.

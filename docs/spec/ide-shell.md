@@ -28,7 +28,7 @@ Electron 侧的模块分布如下。
 
 - 主进程模块 `packages/app-bar/src/electron-main/app-bar-electron-main-module.ts` 按平台替换主应用与窗口实现。macOS 隐藏原生标题栏，让应用条占据标题栏位置。Windows 与 Linux 保留 Theia 的自定义标题栏。
 - 电子前端模块 `packages/app-bar/src/electron-browser/app-bar-electron-frontend-module.ts` 替换原生上下文菜单渲染器，使所有菜单共用同一外观，并注册 macOS 应用菜单工厂。
-- 预加载脚本 `packages/app-bar/src/electron-browser/workspace-preload.ts` 为本地页面暴露工作区页面接口与性能指标接口。
+- 预加载脚本 `packages/app-bar/src/electron-browser/workspace-preload.ts` 为本地页面暴露工作区页面接口、性能指标接口与剪贴板写入接口 `window.arkClipboard`，主进程处理器位于 `packages/app-bar/src/electron-main/clipboard-contribution.ts`。
 
 `WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
@@ -82,6 +82,18 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 目录由 `markdown-outline.ts` 解析 Markdown 源文本中的标题层级、源码偏移与纯文本，目录侧边栏由 `markdown-outline-panel.tsx` 渲染。渲染视图工具栏包含 Save 与 Contents 两个图标按钮，两个按钮的文字说明位于 tooltip，Contents 按钮控制目录侧边栏的显示，Reading 文字菜单由 `markdown-view-menu.tsx` 渲染，菜单包含宽度选项 Compact、Wide、Full 与 Keep line breaks 开关。面板顶部按钮切换目录停靠到左侧或右侧，并把选择保存到 `markdown-toc-side.ts` 中声明的偏好 `arkcode.markdown.tocSide`（默认值为 `left`）。点击目录条目后，渲染视图滚动到对应的标题。目录面板与文档之间的分隔条可以拖动以调整目录宽度，宽度保存到 `markdown-toc-width.ts` 中声明的偏好 `arkcode.markdown.tocWidth`（范围为 160 到 480 像素，默认值为 240）。
 
 设计理由。这样可以在保留 Markdown 源文本的同时提供近似阅读器的排版，单块编辑让源码修改与渲染结果保持同步。选型依据见 [调研文档](../research/markdown-editor-selection.md)。
+
+## 片段引用
+
+片段引用把会话消息、Editor 选区与 Markdown 渲染视图中的选区变成可回到来源的引用对象。共享模型与字符串规则位于 `packages/references`（包名 `@arkcode/references`），包含引用对象类型、标签规则、定位字符串、剪贴板编解码与提示文本清单的生成与解析。该包不依赖其它工作区包，桌面端三个界面与 Node 测试共同引用它。
+
+采集入口分为三处。会话消息的右键菜单在 `packages/agents/src/ui/conversation/conversation-view.tsx` 与 `conversation-reference.ts` 中，多选消息按消息内容元素切分并记录消息标识列表。Editor 的命令 `arkcode.editor.copyReference` 由 `packages/editor-app/src/browser/editor-reference-contribution.ts` 注册到 `EditorContextMenu.CUT_COPY_PASTE`。Markdown 渲染视图的右键菜单由 `markdown-reference-contribution.ts` 与 `markdown-editor-widget.tsx` 提供，渲染块带 `data-block-id`，渲染文本到源码范围的映射位于 `markdown-reference.ts`。
+
+剪贴板携带 HTML 标记与纯文本两种格式。Editor 与 Markdown 渲染视图通过 `window.arkClipboard` 让主进程调用 Electron 的 `clipboard.write`，写入过程不改动页面选区。会话采集复用输入框 chip 的离屏节点写法。输入框粘贴时从 HTML 标记还原引用 chip，草稿格式版本 3 在信封中保存引用对象。提示文本在位点留下引用标记并在末尾追加引用清单，服务端不感知引用，用户消息解析清单并渲染为引用卡片。
+
+定位回到来源统一经过 `packages/app-bar/src/browser/file-reveal-service.ts` 的 `FileRevealService`。`editor-app` 与 `markdown-editor` 向该服务注册各自控件的定位处理器，Agents 平台在打开文件后把定位参数交给该服务。跨包使用该注册表的原因是 Agents 包与 Markdown 编辑器包之间没有依赖关系。会话来源的引文高亮由 `packages/agents/src/ui/conversation/reference-highlight.ts` 的临时注册表传递，高亮不进入导航历史与快照。
+
+设计记录见 [片段引用功能设计](../archive/design/fragment-reference.md)。
 
 ## 主题与调色板
 

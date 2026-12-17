@@ -2,7 +2,8 @@ import { imageEndpointUrl } from '@arkcode/editor-app/lib/browser/image-preview-
 import { Disposable, Emitter, Event, URI } from '@theia/core/lib/common';
 import { Message } from '@theia/core/shared/@lumino/messaging';
 import * as React from '@theia/core/shared/react';
-import { Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@theia/core/lib/browser';
+import { ContextMenuRenderer, Navigatable, open, OpenerService, ReactWidget, SaveableSource } from '@theia/core/lib/browser';
+import { FileRevealTarget } from '@arkcode/app-bar/lib/browser/file-reveal-service';
 import { PreferenceScope } from '@theia/core/lib/common/preferences/preference-scope';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import ReactMarkdown, { Components, defaultUrlTransform, ExtraProps } from 'react-markdown';
@@ -11,6 +12,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import { MarkdownBlockEditor, MarkdownBlockEditorCache } from './markdown-block-editor';
 import { MarkdownDocumentModel } from './markdown-document-model';
+import { collectRenderedText } from './markdown-find';
 import { MarkdownFindBar } from './markdown-find-bar';
 import { DEFAULT_MARKDOWN_LINE_BREAKS, MARKDOWN_LINE_BREAKS_PREFERENCE, resolveMarkdownLineBreaks } from './markdown-line-breaks';
 import { resolveMarkdownLink, revealMarkdownFragment } from './markdown-links';
@@ -18,6 +20,8 @@ import { MermaidDiagram, mermaidCodeFromNode } from './markdown-mermaid';
 import { MarkdownOutlineEntry, parseMarkdownOutline } from './markdown-outline';
 import { MarkdownOutlinePanel } from './markdown-outline-panel';
 import { MarkdownBlock } from './markdown-parser';
+import { blockAtOffset, offsetAtPosition } from './markdown-reference';
+import { MarkdownReferenceSelection, MarkdownReferenceService } from './markdown-reference-contribution';
 import { DEFAULT_MARKDOWN_TOC_SIDE, MARKDOWN_TOC_SIDE_PREFERENCE, MarkdownTocSide, resolveMarkdownTocSide } from './markdown-toc-side';
 import { DEFAULT_MARKDOWN_TOC_WIDTH, MARKDOWN_TOC_WIDTH_PREFERENCE, resolveMarkdownTocWidth } from './markdown-toc-width';
 import { MarkdownViewMenu } from './markdown-view-menu';
@@ -57,17 +61,21 @@ interface MarkdownEditorPageProps {
     onSave(): void;
     onDidRequestFind: Event<void>;
     onFocusEditor(): void;
+    onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void;
 }
 
 export class MarkdownEditorWidget extends ReactWidget implements SaveableSource, Navigatable {
     protected readonly findRequestEmitter = new Emitter<void>();
     readonly onDidRequestFind: Event<void>;
+    protected revealHighlightTimer: ReturnType<typeof setTimeout> | undefined;
 
     constructor(
         readonly uri: URI,
         readonly model: MarkdownDocumentModel,
         protected readonly openerService: OpenerService,
-        protected readonly preferenceService: PreferenceService
+        protected readonly preferenceService: PreferenceService,
+        protected readonly referenceService: MarkdownReferenceService,
+        protected readonly contextMenuRenderer: ContextMenuRenderer
     ) {
         super();
         this.addClass('arkcode-markdown-editor');
@@ -161,6 +169,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
                 onSave={() => void this.model.save()}
                 onDidRequestFind={this.onDidRequestFind}
                 onFocusEditor={() => this.focusEditor()}
+                onContextMenu={event => this.handleContextMenu(event)}
             />
         );
     }
@@ -168,10 +177,110 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
     addDisposable(disposable: Disposable): void {
         this.toDispose.push(disposable);
     }
+
+    protected handleContextMenu(event: React.MouseEvent<HTMLDivElement>): void {
+        const selection = window.getSelection();
+        if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+            return;
+        }
+        const quote = selection.toString();
+        if (quote.length === 0) {
+            return;
+        }
+        const anchorElement = elementFromNode(selection.anchorNode);
+        if (anchorElement?.closest('.arkcode-markdown-source-editor')) {
+            return;
+        }
+        const anchorBlock = anchorElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
+        if (!anchorBlock) {
+            return;
+        }
+        const anchorBlockId = anchorBlock.getAttribute('data-block-id');
+        if (!anchorBlockId) {
+            return;
+        }
+        const focusElement = elementFromNode(selection.focusNode);
+        const focusBlock = focusElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
+        const focusBlockId = focusBlock?.getAttribute('data-block-id') ?? anchorBlockId;
+        const selectionData: MarkdownReferenceSelection = { quote, anchorBlockId, focusBlockId };
+        this.referenceService.captureFromSelection(this, selectionData);
+        event.preventDefault();
+        this.contextMenuRenderer.render({
+            menuPath: ['arkcode_markdown_context_menu'],
+            anchor: { x: event.clientX, y: event.clientY },
+            context: this.node
+        });
+    }
+
+    revealReference(target: FileRevealTarget): boolean {
+        let blockElement: HTMLElement | null = null;
+        if (target.blockId) {
+            blockElement = this.findBlockElement(target.blockId);
+        } else {
+            const position = target.range?.start;
+            const offset = position
+                ? offsetAtPosition(this.model.source, position.line, position.column)
+                : 0;
+            const block = blockAtOffset(this.model.blocks, this.model.source, offset);
+            if (block) {
+                blockElement = this.findBlockElement(block.id);
+            }
+        }
+        if (!blockElement) {
+            return false;
+        }
+        blockElement.scrollIntoView({ block: 'center' });
+        const quote = target.quote?.trim();
+        if (quote) {
+            const content = blockElement.querySelector<HTMLElement>('.arkcode-markdown-rendered-block') ?? blockElement;
+            const range = findRenderedQuoteRange(content, quote);
+            if (range) {
+                this.applyReferenceHighlight(range);
+            }
+        }
+        return true;
+    }
+
+    protected findBlockElement(blockId: string): HTMLElement | null {
+        const escape = typeof CSS !== 'undefined'
+            ? (CSS as unknown as { escape?: (value: string) => string }).escape
+            : undefined;
+        if (typeof escape === 'function') {
+            const found = this.node.querySelector<HTMLElement>(`section[data-block-id="${escape(blockId)}"]`);
+            if (found) {
+                return found;
+            }
+        }
+        const candidates = this.node.querySelectorAll<HTMLElement>('section.arkcode-markdown-block[data-block-id]');
+        for (const candidate of Array.from(candidates)) {
+            if (candidate.getAttribute('data-block-id') === blockId) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    protected applyReferenceHighlight(range: Range): void {
+        const registry = (globalThis.CSS as unknown as {
+            highlights?: { set(name: string, value: Highlight): void; delete(name: string): void };
+        } | undefined)?.highlights;
+        if (!registry || typeof Highlight === 'undefined') {
+            return;
+        }
+        if (this.revealHighlightTimer !== undefined) {
+            clearTimeout(this.revealHighlightTimer);
+        }
+        registry.delete('arkcode-markdown-reference');
+        registry.set('arkcode-markdown-reference', new Highlight(range));
+        this.revealHighlightTimer = setTimeout(() => {
+            registry.delete('arkcode-markdown-reference');
+            this.revealHighlightTimer = undefined;
+        }, 3000);
+    }
 }
 
 function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement {
-    const { model, openerService, widthMode, lineBreaks, tocSide, tocWidth, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSelectTocSide, onSelectTocWidth, onSave, onDidRequestFind, onFocusEditor } = props;
+    const { model, openerService, widthMode, lineBreaks, tocSide, tocWidth, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSelectTocSide, onSelectTocWidth, onSave, onDidRequestFind, onFocusEditor, onContextMenu } = props;
     const [findOpen, setFindOpen] = React.useState(false);
     const [outlineWidth, setOutlineWidth] = React.useState(tocWidth);
     React.useEffect(() => {
@@ -260,7 +369,7 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
                     />
                 )}
                 <main className='arkcode-markdown-document'>
-                    <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} />
+                    <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} onContextMenu={onContextMenu} />
                 </main>
                 {outlineOpen && tocSide === 'right' && (
                     <MarkdownOutlinePanel
@@ -282,7 +391,7 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
     );
 }
 
-function MarkdownDocumentView({ model, openerService, lineBreaks }: { model: MarkdownDocumentModel; openerService: OpenerService; lineBreaks: boolean }): React.ReactElement {
+function MarkdownDocumentView({ model, openerService, lineBreaks, onContextMenu }: { model: MarkdownDocumentModel; openerService: OpenerService; lineBreaks: boolean; onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void }): React.ReactElement {
     const activeEdit = model.activeEdit;
     const frontmatterBlock = model.blocks.find(block => block.type === 'yaml');
     const editorCacheRef = React.useRef<MarkdownEditorCacheEntry>();
@@ -314,7 +423,7 @@ function MarkdownDocumentView({ model, openerService, lineBreaks }: { model: Mar
     const activeBlockRendered = Boolean(activeBlock && activeBlock.type !== 'definition');
 
     return (
-        <div className='arkcode-markdown-content'>
+        <div className='arkcode-markdown-content' onContextMenu={onContextMenu}>
             {frontmatterBlock && renderFrontmatter(model, frontmatterBlock, getEditorCache)}
             <ReactMarkdown remarkPlugins={lineBreaks ? PLUGINS_WITH_BREAKS : PLUGINS_WITHOUT_BREAKS} components={components} urlTransform={transformMarkdownUrl}>
                 {model.source}
@@ -601,7 +710,7 @@ function transformMarkdownUrl(url: string, key: string): string {
 function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.id === block.id;
     return (
-        <section key={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`}>
+        <section key={block.id} data-block-id={block.id} className={`arkcode-markdown-block arkcode-markdown-frontmatter${active ? ' active' : ''}`}>
             <div className='arkcode-markdown-frontmatter-label'>Properties</div>
             <pre>{block.source}</pre>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
@@ -613,7 +722,7 @@ function renderFrontmatter(model: MarkdownDocumentModel, block: MarkdownBlock, g
 function renderBlock(model: MarkdownDocumentModel, block: MarkdownBlock, content: React.ReactNode, getEditorCache: EditorCacheProvider): React.ReactElement {
     const active = model.activeEdit?.kind === 'block' && model.activeEdit.id === block.id;
     return (
-        <section key={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`}>
+        <section key={block.id} data-block-id={block.id} className={`arkcode-markdown-block${active ? ' active' : ''}`}>
             <div className='arkcode-markdown-rendered-block'>{content}</div>
             <BlockEditButton active={active} onClick={() => active ? model.deactivateBlock() : model.activateBlock(block.id)} />
             {active && renderEditor(model, block.id, model.activeEdit?.source ?? block.source, getEditorCache(block.id), model.activeEdit?.label)}
@@ -696,4 +805,86 @@ function BlockEditButton({ active, onClick }: { active: boolean; onClick(): void
             <span className={`codicon codicon-${active ? 'chevron-up' : 'edit'}`} />
         </button>
     );
+}
+
+
+function elementFromNode(node: Node | null): Element | undefined {
+    if (!node) {
+        return undefined;
+    }
+    if (node instanceof Element) {
+        return node;
+    }
+    return node.parentElement ?? undefined;
+}
+
+function collapseWhitespaceWithMap(text: string): { text: string; map: number[] } {
+    const chars: string[] = [];
+    const map: number[] = [];
+    let pending = -1;
+    for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        if (/\s/.test(char)) {
+            if (pending < 0) {
+                pending = index;
+            }
+            continue;
+        }
+        if (pending >= 0 && chars.length > 0) {
+            chars.push(' ');
+            map.push(pending);
+        }
+        pending = -1;
+        chars.push(char);
+        map.push(index);
+    }
+    return { text: chars.join(''), map };
+}
+
+function findRenderedQuoteRange(root: HTMLElement, quote: string): Range | undefined {
+    if (!quote) {
+        return undefined;
+    }
+    const { text, segments } = collectRenderedText(root);
+    if (text.length === 0 || segments.length === 0) {
+        return undefined;
+    }
+    let start = text.indexOf(quote);
+    let end = start >= 0 ? start + quote.length : -1;
+    if (start < 0) {
+        const collapsedText = collapseWhitespaceWithMap(text);
+        const collapsedQuote = collapseWhitespaceWithMap(quote).text;
+        if (collapsedQuote.length === 0) {
+            return undefined;
+        }
+        const index = collapsedText.text.indexOf(collapsedQuote);
+        if (index >= 0) {
+            const mappedStart = collapsedText.map[index];
+            const mappedEnd = collapsedText.map[index + collapsedQuote.length - 1];
+            if (mappedStart !== undefined && mappedEnd !== undefined) {
+                start = mappedStart;
+                end = mappedEnd + 1;
+            }
+        }
+    }
+    if (start < 0 || end <= start) {
+        return undefined;
+    }
+    const startSegment = segments.find(segment => segment.end > start);
+    let endSegment = segments[0];
+    for (const segment of segments) {
+        if (segment.start < end) {
+            endSegment = segment;
+        }
+    }
+    if (!startSegment || !endSegment) {
+        return undefined;
+    }
+    const ownerDocument = root.ownerDocument ?? document;
+    const range = ownerDocument.createRange();
+    const startLocal = Math.min(Math.max(0, start - startSegment.start), startSegment.node.nodeValue?.length ?? 0);
+    const endLocal = Math.min(Math.max(0, end - endSegment.start), endSegment.node.nodeValue?.length ?? 0);
+    range.setStart(startSegment.node, startLocal);
+    range.setEnd(endSegment.node, endLocal);
+    return range;
 }

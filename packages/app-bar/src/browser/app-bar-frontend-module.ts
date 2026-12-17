@@ -21,6 +21,7 @@ import { ArkGettingStartedWidget } from './ark-getting-started-widget';
 import { ArkGlobalMenusContribution } from './ark-global-menus-contribution';
 import { bindDirectoryWorkspace } from './directory-workspace-service';
 import { EditorModeCommandRegistry } from './editor-mode-command-registry';
+import { FileRevealService } from './file-reveal-service';
 import { IdeUpdateService, IdeUpdateServiceToken, ideUpdateServicePath } from '../common/ide-update-api';
 import { RemoteConnectContribution } from './remote-connect-contribution';
 import { RemoteSshConfigContribution } from './remote-ssh-config-contribution';
@@ -66,6 +67,7 @@ export default new ContainerModule((
     bind(AppLayoutContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(AppLayoutContribution);
     bind(WorkbenchModeService).toSelf().inSingletonScope();
+    bind(FileRevealService).toSelf().inSingletonScope();
     bind(RemoteConnectContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(RemoteConnectContribution);
     bind(RemoteSshConfigContribution).toSelf().inSingletonScope();

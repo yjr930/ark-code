@@ -62,6 +62,14 @@ export {
     ArkGlobalMenusContribution
 } from './ark-global-menus-contribution';
 export { REMOTE_CONNECT_COMMAND } from './remote-connect-contribution';
+export {
+    FileRevealHandler,
+    FileRevealPosition,
+    FileRevealRange,
+    FileRevealService,
+    FileRevealTarget
+} from './file-reveal-service';
+export { RichClipboardContent, writeRichClipboard } from './rich-clipboard';
 export { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
 export { TitleBarMenuContribution, TitleBarMenuOptions } from './title-bar-menu-contribution';
 export {
