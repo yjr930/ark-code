@@ -831,6 +831,15 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                         void contextClient.openLink(target);
                     }
                 });
+                contextEntries.push({
+                    kind: 'item',
+                    id: 'copy-link',
+                    label: 'Copy Link',
+                    onSelect: () => {
+                        closeContextMenu(true);
+                        void contextClient.copyLink(target);
+                    }
+                });
             }
             contextEntries.push({
                 kind: 'item',

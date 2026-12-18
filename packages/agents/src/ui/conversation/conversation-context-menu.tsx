@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 export interface ConversationContextMenuItem {
-    id: 'copy' | 'copyReference';
+    id: 'copy' | 'copyLink' | 'copyReference';
     label: string;
 }
 

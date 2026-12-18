@@ -176,6 +176,7 @@ function TerminalPane({ workspaceId, info, active, closing, canCreate, connectio
     const pasteEnabled = info.status === "running" && connectionState?.connection === "connected" && !closing;
     menuEntries = [
       ...(menu.link ? [{ kind: "item" as const, id: "open-link", label: "Open Link", shortcut: TERMINAL_LINK_SHORTCUT, onSelect: () => { void clientRef.current?.openLink(menu.link!); } }] : []),
+      ...(menu.link ? [{ kind: "item" as const, id: "copy-link", label: "Copy Link", onSelect: () => { void clientRef.current?.copyLink(menu.link!); } }] : []),
       { kind: "item", id: "copy", label: "Copy", shortcut: TERMINAL_COPY_SHORTCUT, disabled: !menu.hasSelection, onSelect: () => { void clientRef.current?.copy(); } },
       { kind: "item", id: "paste", label: "Paste", shortcut: TERMINAL_PASTE_SHORTCUT, disabled: !pasteEnabled, onSelect: () => { void clientRef.current?.paste(); } },
       { kind: "separator", id: "separator-1" },

@@ -32,6 +32,10 @@ export namespace MarkdownReferenceCommands {
         id: 'arkcode.markdown.copyReference',
         label: 'Copy Reference'
     };
+    export const COPY_LINK: Command = {
+        id: 'arkcode.markdown.copyLink',
+        label: 'Copy Link'
+    };
     export const COPY: Command = {
         id: 'arkcode.markdown.copy',
         label: 'Copy'
@@ -106,6 +110,8 @@ export class MarkdownReferenceService {
 
     protected candidate: MarkdownReferenceCandidate | undefined;
 
+    protected link: string | undefined;
+
     set(candidate: MarkdownReferenceCandidate | undefined): void {
         this.candidate = candidate;
     }
@@ -118,6 +124,20 @@ export class MarkdownReferenceService {
 
     peek(): MarkdownReferenceCandidate | undefined {
         return this.candidate;
+    }
+
+    setLink(link: string | undefined): void {
+        this.link = link;
+    }
+
+    peekLink(): string | undefined {
+        return this.link;
+    }
+
+    takeLink(): string | undefined {
+        const link = this.link;
+        this.link = undefined;
+        return link;
     }
 
     captureFromSelection(widget: MarkdownEditorWidget, selection: MarkdownReferenceSelection): MarkdownReferenceCandidate {
@@ -176,12 +196,17 @@ export class MarkdownReferenceContribution implements CommandContribution, MenuC
     registerCommands(commands: CommandRegistry): void {
         commands.registerCommand(MarkdownReferenceCommands.COPY_REFERENCE, {
             isEnabled: () => this.referenceService.peek() !== undefined,
-            isVisible: () => true,
+            isVisible: () => this.referenceService.peek() !== undefined,
             execute: () => this.copyReference()
+        });
+        commands.registerCommand(MarkdownReferenceCommands.COPY_LINK, {
+            isEnabled: () => this.referenceService.peekLink() !== undefined,
+            isVisible: () => this.referenceService.peekLink() !== undefined,
+            execute: () => this.copyLink()
         });
         commands.registerCommand(MarkdownReferenceCommands.COPY, {
             isEnabled: () => this.referenceService.peek() !== undefined,
-            isVisible: () => true,
+            isVisible: () => this.referenceService.peek() !== undefined,
             execute: () => this.copyText()
         });
     }
@@ -192,8 +217,12 @@ export class MarkdownReferenceContribution implements CommandContribution, MenuC
             order: '1'
         });
         menus.registerMenuAction(MARKDOWN_CONTEXT_MENU_PATH, {
-            commandId: MarkdownReferenceCommands.COPY_REFERENCE.id,
+            commandId: MarkdownReferenceCommands.COPY_LINK.id,
             order: '2'
+        });
+        menus.registerMenuAction(MARKDOWN_CONTEXT_MENU_PATH, {
+            commandId: MarkdownReferenceCommands.COPY_REFERENCE.id,
+            order: '3'
         });
     }
 
@@ -212,6 +241,17 @@ export class MarkdownReferenceContribution implements CommandContribution, MenuC
         });
         if (!copied) {
             await this.messageService.warn('Cannot copy the reference to the clipboard.');
+        }
+    }
+
+    protected async copyLink(): Promise<void> {
+        const link = this.referenceService.takeLink();
+        if (!link) {
+            return;
+        }
+        const copied = await writeRichClipboard({ text: link });
+        if (!copied) {
+            await this.messageService.warn('Cannot copy the link to the clipboard.');
         }
     }
 

@@ -179,31 +179,36 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
     }
 
     protected handleContextMenu(event: React.MouseEvent<HTMLDivElement>): void {
+        const targetElement = event.target instanceof Element ? event.target : elementFromNode(event.target as Node | null);
+        const anchor = targetElement?.closest<HTMLAnchorElement>('a[href]');
+        const link = anchor && !anchor.closest('.arkcode-markdown-source-editor')
+            ? (anchor.getAttribute('href') ?? undefined)
+            : undefined;
+        let selectionData: MarkdownReferenceSelection | undefined;
         const selection = window.getSelection();
-        if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+        if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+            const quote = selection.toString();
+            const anchorElement = elementFromNode(selection.anchorNode);
+            if (quote.length > 0 && !anchorElement?.closest('.arkcode-markdown-source-editor')) {
+                const anchorBlock = anchorElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
+                const anchorBlockId = anchorBlock?.getAttribute('data-block-id');
+                if (anchorBlockId) {
+                    const focusElement = elementFromNode(selection.focusNode);
+                    const focusBlock = focusElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
+                    const focusBlockId = focusBlock?.getAttribute('data-block-id') ?? anchorBlockId;
+                    selectionData = { quote, anchorBlockId, focusBlockId };
+                }
+            }
+        }
+        if (selectionData) {
+            this.referenceService.captureFromSelection(this, selectionData);
+        } else {
+            this.referenceService.set(undefined);
+        }
+        this.referenceService.setLink(link);
+        if (!selectionData && link === undefined) {
             return;
         }
-        const quote = selection.toString();
-        if (quote.length === 0) {
-            return;
-        }
-        const anchorElement = elementFromNode(selection.anchorNode);
-        if (anchorElement?.closest('.arkcode-markdown-source-editor')) {
-            return;
-        }
-        const anchorBlock = anchorElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
-        if (!anchorBlock) {
-            return;
-        }
-        const anchorBlockId = anchorBlock.getAttribute('data-block-id');
-        if (!anchorBlockId) {
-            return;
-        }
-        const focusElement = elementFromNode(selection.focusNode);
-        const focusBlock = focusElement?.closest<HTMLElement>('.arkcode-markdown-block[data-block-id]');
-        const focusBlockId = focusBlock?.getAttribute('data-block-id') ?? anchorBlockId;
-        const selectionData: MarkdownReferenceSelection = { quote, anchorBlockId, focusBlockId };
-        this.referenceService.captureFromSelection(this, selectionData);
         event.preventDefault();
         this.contextMenuRenderer.render({
             menuPath: ['arkcode_markdown_context_menu'],

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
-import { isSubagentActive, type SubagentRun } from '../../common/subagent-types';
 import { AgentsIcon } from '../icons';
 import { buildConversationSegments, buildToolCallGroups, contentBlocks, toolSequenceToggleAnchor, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
@@ -215,7 +214,6 @@ function RunCollapse(props: {
 function ToolCallSequence(props: {
     group: Extract<ToolCallGroup, { type: 'tools' }>;
     resultByCall: ReadonlyMap<ContentBlock, AgentMessage>;
-    subagentRuns: readonly SubagentRun[];
     questions: QuestionHandlers;
     hideReasoning: boolean;
     target: boolean;
@@ -232,18 +230,15 @@ function ToolCallSequence(props: {
             if (props.disclosureOpen !== true) props.onDisclosureChange(props.stateKey, true);
         }
     }, [props.disclosureOpen, props.onDisclosureChange, props.stateKey, props.target]);
-    const { group, resultByCall, subagentRuns, questions } = props;
+    const { group, resultByCall, questions } = props;
     const callKey = React.useCallback((call: ContentBlock): string => call.id || `#${group.calls.indexOf(call)}`, [group.calls]);
-    const isAlwaysVisible = React.useCallback((call: ContentBlock): boolean =>
-        Boolean(call.id && questions.groups.get(call.id)?.status === 'pending'), [questions.groups]);
-    // A result can arrive while a child task is still running, and an unanswered question keeps its call visible.
-    const isRunning = React.useCallback((call: ContentBlock): boolean => {
+    const isSubagentCall = React.useCallback((call: ContentBlock): boolean => {
         const result = resultByCall.get(call);
-        if (!result) return true;
-        if (call.name !== 'subagent' && result.toolName !== 'subagent') return false;
-        const id = call.id || result.toolCallId;
-        return subagentRuns.some(run => run.toolCallId === id && run.tasks.some(task => isSubagentActive(task.state)));
-    }, [resultByCall, subagentRuns]);
+        return call.name === 'subagent' || result?.toolName === 'subagent';
+    }, [resultByCall]);
+    const isAlwaysVisible = React.useCallback((call: ContentBlock): boolean =>
+        isSubagentCall(call) || Boolean(call.id && questions.groups.get(call.id)?.status === 'pending'), [isSubagentCall, questions.groups]);
+    const isRunning = React.useCallback((call: ContentBlock): boolean => Boolean(!resultByCall.get(call)), [resultByCall]);
     const collapsibleCalls = React.useMemo(() => group.calls.filter(call => !isAlwaysVisible(call)), [group.calls, isAlwaysVisible]);
     const runningCalls = React.useMemo(() => collapsibleCalls.filter(isRunning), [collapsibleCalls, isRunning]);
     const runningKeys = React.useMemo(() => runningCalls.map(callKey), [runningCalls, callKey]);
@@ -405,7 +400,6 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
         return <ToolCallSequence
             group={group}
             resultByCall={resultByCall}
-            subagentRuns={props.subagentRuns}
             questions={props.questions}
             hideReasoning={hideReasoning}
             target={target}

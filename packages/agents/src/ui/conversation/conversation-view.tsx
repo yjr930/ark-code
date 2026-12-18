@@ -26,7 +26,7 @@ import { quoteFromSelection, writeReferenceClipboard } from './conversation-refe
 import { readConversationViewState, writeConversationViewState, type ConversationViewState } from './conversation-view-state';
 import { clearPendingReferenceHighlight, peekPendingReferenceHighlight } from './reference-highlight';
 import { rangesForQuote } from './rendered-text';
-import type { FileLinkResolution } from './file-links';
+import { FILE_LINK_PATH_ATTRIBUTE, type FileLinkResolution } from './file-links';
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
 import { TurnView } from './turn';
@@ -68,18 +68,22 @@ const bottomThreshold = 96;
 const referenceHighlightName = 'arkcode-agents-reference';
 
 interface ConversationContextMenuState {
-    reference: Reference;
+    reference?: Reference;
+    link?: string;
     left: number;
     top: number;
     anchorTop: number;
-    range: Range;
+    range?: Range;
     focusTarget?: HTMLElement;
 }
 
-const contextMenuItems: readonly ConversationContextMenuItem[] = [
-    { id: 'copy', label: 'Copy' },
-    { id: 'copyReference', label: 'Copy Reference' }
-];
+/** Reads the destination of a rendered link, falling back to the path of a file link. */
+function linkTargetOf(anchor: Element | null | undefined): string | undefined {
+    if (!anchor) return undefined;
+    const href = anchor.getAttribute('href');
+    if (href) return href;
+    return anchor.getAttribute(FILE_LINK_PATH_ATTRIBUTE) ?? undefined;
+}
 
 /** Keys that scroll the transcript when the transcript or one of its descendants has the focus. */
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
@@ -1136,34 +1140,52 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         noteUserScroll(upward ? 'up' : 'down', event.currentTarget);
     };
     const handleTranscriptContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
-        const selection = window.getSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
-        const range = selection.getRangeAt(0);
-        if (range.collapsed) return;
         const content = event.currentTarget.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
-        if (!content || !content.contains(range.commonAncestorContainer)) return;
-        const reference = quoteFromSelection(content, {
-            workspaceId: clientState.workspace?.id,
-            sessionId,
-            leafEntryId: snapshot?.leafEntryId
-        });
-        if (!reference) return;
+        if (!content) return;
+        const targetElement = event.target instanceof Element ? event.target : undefined;
+        const anchor = targetElement?.closest('a');
+        const link = anchor && content.contains(anchor) ? linkTargetOf(anchor) : undefined;
+        let reference: Reference | undefined;
+        let range: Range | undefined;
+        const selection = window.getSelection();
+        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+            const selected = selection.getRangeAt(0);
+            if (!selected.collapsed && content.contains(selected.commonAncestorContainer)) {
+                reference = quoteFromSelection(content, {
+                    workspaceId: clientState.workspace?.id,
+                    sessionId,
+                    leafEntryId: snapshot?.leafEntryId
+                });
+                if (reference) range = selected.cloneRange();
+            }
+        }
+        if (!reference && !link) return;
         event.preventDefault();
         setContextMenu({
-            reference,
+            ...(reference ? { reference } : {}),
+            ...(link ? { link } : {}),
             left: event.clientX,
             top: event.clientY,
             anchorTop: event.clientY,
-            range: range.cloneRange(),
+            ...(range ? { range } : {}),
             focusTarget: document.activeElement instanceof HTMLElement ? document.activeElement : undefined
         });
         setContextMenuIndex(0);
     };
     const closeContextMenu = React.useCallback(() => setContextMenu(undefined), []);
+    const contextMenuItems = React.useMemo<ConversationContextMenuItem[]>(() => {
+        if (!contextMenu) return [];
+        const items: ConversationContextMenuItem[] = [];
+        if (contextMenu.reference) items.push({ id: 'copy', label: 'Copy' });
+        if (contextMenu.link) items.push({ id: 'copyLink', label: 'Copy Link' });
+        if (contextMenu.reference) items.push({ id: 'copyReference', label: 'Copy Reference' });
+        return items;
+    }, [contextMenu]);
     const selectContextMenuItem = (item: ConversationContextMenuItem) => {
         const menu = contextMenu;
         if (!menu) return;
         const restoreSelection = (): void => {
+            if (!menu.range) return;
             if (menu.focusTarget && menu.focusTarget.isConnected) menu.focusTarget.focus();
             const selection = window.getSelection();
             if (!selection) return;
@@ -1171,6 +1193,12 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             selection.addRange(menu.range);
         };
         setContextMenu(undefined);
+        if (item.id === 'copyLink') {
+            restoreSelection();
+            if (menu.link) copyText(menu.link);
+            return;
+        }
+        if (!menu.reference) return;
         if (item.id === 'copy') {
             restoreSelection();
             try {

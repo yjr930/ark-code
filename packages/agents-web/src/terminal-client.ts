@@ -363,6 +363,17 @@ export class TerminalClient {
     await this.copySelection(false);
   }
 
+  async copyLink(target: string): Promise<void> {
+    const value = target.trim();
+    if (!value) return;
+    try {
+      await this.writeClipboard(value);
+      this.notify("Link copied.", false);
+    } catch (reason) {
+      this.notify(`Cannot copy the link: ${reason instanceof Error ? reason.message : "Clipboard access is unavailable"}.`, true);
+    }
+  }
+
   private queueCopyOnSelection() {
     if (this.copySelectionTimer !== undefined) window.clearTimeout(this.copySelectionTimer);
     this.copySelectionTimer = undefined;

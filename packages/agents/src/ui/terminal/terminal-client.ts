@@ -492,6 +492,19 @@ export class TerminalClient {
         await this.copyText(text, false);
     }
 
+    async copyLink(target: string): Promise<void> {
+        const value = target.trim();
+        if (!value) {
+            return;
+        }
+        try {
+            await this.writeClipboardText(value);
+            this.notify('Link copied.', false);
+        } catch (reason) {
+            this.notify(`Cannot copy the link: ${describeError(reason, 'clipboard access is unavailable')}`, true);
+        }
+    }
+
     private scheduleCopyOnSelection(hasSelection: boolean): void {
         this.cancelCopyOnSelection();
         if (!hasSelection) {

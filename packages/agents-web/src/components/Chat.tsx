@@ -22,7 +22,6 @@ import { BackgroundQuestions } from "./BackgroundQuestions";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { subagentCallTasks, subagentElapsedMs, subagentFinished, subagentListItems, subagentResultTasks, subagentStateLabel, type SubagentCallTask, type SubagentListItem } from "../subagent-view";
 import { pinnedPiArkLink } from "../../../agent-service/src/internal-links";
-import { isSubagentActive } from "../../../agent-service/src/subagent-types";
 
 const RoleLabels = createContext({ user: "User", assistant: "AI" });
 const SubagentRunsContext = createContext<SubagentRun[]>([]);
@@ -504,7 +503,6 @@ function ToolCallSequence({ group, resultByCall, hideReasoning, target, stateKey
 }) {
   const approvalUi = useContext(ToolApprovalUiContext);
   const questionUi = useContext(QuestionUiContext);
-  const subagentRuns = useContext(SubagentRunsContext);
   const expanded = disclosureOpen ?? target;
   const targetOpenedRef = useRef(false);
   useLayoutEffect(() => {
@@ -514,14 +512,9 @@ function ToolCallSequence({ group, resultByCall, hideReasoning, target, stateKey
     }
   }, [disclosureOpen, onDisclosureChange, stateKey, target]);
   const callKey = (call: ContentBlock) => call.id || `#${group.calls.indexOf(call)}`;
-  const isAlwaysVisible = (call: ContentBlock) => Boolean(call.id && (approvalUi?.byToolCall.has(call.id) || questionUi?.groups.get(call.id)?.status === "pending"));
-  const isRunning = (call: ContentBlock) => {
-    const result = resultByCall.get(call);
-    if (!result) return true;
-    if (call.name !== "subagent" && result.toolName !== "subagent") return false;
-    const run = subagentRuns.find((item) => item.toolCallId === call.id);
-    return Boolean(run?.tasks.some((task) => isSubagentActive(task.state)));
-  };
+  const isSubagentCall = (call: ContentBlock) => call.name === "subagent" || resultByCall.get(call)?.toolName === "subagent";
+  const isAlwaysVisible = (call: ContentBlock) => isSubagentCall(call) || Boolean(call.id && (approvalUi?.byToolCall.has(call.id) || questionUi?.groups.get(call.id)?.status === "pending"));
+  const isRunning = (call: ContentBlock) => Boolean(!resultByCall.get(call));
   const collapsibleCalls = group.calls.filter((call) => !isAlwaysVisible(call));
   const runningKeys = collapsibleCalls.filter(isRunning).map(callKey);
   const runningKeyList = runningKeys.join("|");

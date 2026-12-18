@@ -89,7 +89,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 片段引用把会话消息、Editor 选区与 Markdown 渲染视图中的选区变成可回到来源的引用对象。共享模型与字符串规则位于 `packages/references`（包名 `@arkcode/references`），包含引用对象类型、标签规则、定位字符串、剪贴板编解码与提示文本清单的生成与解析。该包不依赖其它工作区包，桌面端三个界面与 Node 测试共同引用它。
 
-采集入口分为三处。会话消息的右键菜单在 `packages/agents/src/ui/conversation/conversation-view.tsx` 与 `conversation-reference.ts` 中，多选消息按消息内容元素切分并记录消息标识列表。Editor 的命令 `arkcode.editor.copyReference` 由 `packages/editor-app/src/browser/editor-reference-contribution.ts` 注册到 `EditorContextMenu.CUT_COPY_PASTE`。Markdown 渲染视图的右键菜单由 `markdown-reference-contribution.ts` 与 `markdown-editor-widget.tsx` 提供，渲染块带 `data-block-id`，渲染文本到源码范围的映射位于 `markdown-reference.ts`。
+采集入口分为三处。会话消息的右键菜单在 `packages/agents/src/ui/conversation/conversation-view.tsx` 与 `conversation-reference.ts` 中，多选消息按消息内容元素切分并记录消息标识列表。Editor 的命令 `arkcode.editor.copyReference` 由 `packages/editor-app/src/browser/editor-reference-contribution.ts` 注册到 `EditorContextMenu.CUT_COPY_PASTE`。Markdown 渲染视图的右键菜单由 `markdown-reference-contribution.ts` 与 `markdown-editor-widget.tsx` 提供，渲染块带 `data-block-id`，渲染文本到源码范围的映射位于 `markdown-reference.ts`。Markdown 渲染视图的右键菜单在选区上提供 Copy 与 Copy Reference，在链接上提供 Copy Link，链接目标来自渲染链接节点的 `href` 属性。
 
 剪贴板携带 HTML 标记与纯文本两种格式。Editor 与 Markdown 渲染视图通过 `window.arkClipboard` 让主进程调用 Electron 的 `clipboard.write`，写入过程不改动页面选区。会话采集复用输入框 chip 的离屏节点写法。输入框粘贴时从 HTML 标记还原引用 chip，草稿格式版本 3 在信封中保存引用对象。提示文本在位点留下引用标记并在末尾追加引用清单，服务端不感知引用，用户消息解析清单并渲染为引用卡片。
 
