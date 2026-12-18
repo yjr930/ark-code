@@ -2059,16 +2059,19 @@ function tarExecutable() {
     return 'tar';
 }
 
+/** Zip extraction of large IDE archives can take several minutes on Windows and POSIX. */
+const ARCHIVE_EXTRACT_TIMEOUT_MS = 30 * 60 * 1000;
+
 /** Extracts a .zip or .tar.gz archive into destination and rejects escaping symlinks. */
 export async function extractArchive(archivePath, destination) {
     await mkdir(destination, { recursive: true });
     const lower = archivePath.toLowerCase();
     if (lower.endsWith('.zip')) {
         if (process.platform !== 'win32') {
-            runCommand('unzip', ['-q', archivePath, '-d', destination]);
+            runCommand('unzip', ['-q', archivePath, '-d', destination], { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
         } else {
             const script = `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${powershellLiteral(archivePath)} -DestinationPath ${powershellLiteral(destination)} -Force`;
-            runCommand('powershell.exe', powershellScript(script));
+            runCommand('powershell.exe', powershellScript(script), { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
         }
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
         runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination]);
