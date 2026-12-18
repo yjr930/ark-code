@@ -174,9 +174,8 @@
 }
 
 /*
- * Page navigation at the bottom of the sidebar.
- * The two entries share one weight, so Memory and Settings read as peer destinations;
- * only the active entry carries the accent marker and the count badge of pending suggestions.
+ * Page navigation at the bottom of the sidebar. Memory is the single entry, so the active entry
+ * carries the accent marker and the count badge of pending suggestions.
  * A 1 px hairline separates the navigation from the session list above. The top padding is larger
  * than the bottom one, because the last session row sits against the hairline while the last page
  * row needs the same breathing room as the sidebar edge. The navigation paints the sidebar colour
@@ -195,7 +194,7 @@
 }
 
 /*
- * Footer rows follow the Web page navigation row: 36 px high, a 16 px icon, a 9 px gap and a 7 px
+ * The Memory footer row follows the Web page navigation row: 36 px high, a 16 px icon, a 9 px gap and a 7 px
  * corner. The active row carries the same 2 px accent marker as the selected session row.
  */
 .arkcode-agents-shell-page {

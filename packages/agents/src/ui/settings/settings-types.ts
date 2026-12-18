@@ -13,28 +13,38 @@ export type AgentsSettingsSection =
     | 'session-automation'
     | 'approvals';
 
+/** The two places a settings value lives: the installation (Global) or the bound workspace. */
+export type AgentsSettingsScope = 'global' | 'workspace';
+
 export interface AgentsSettingsSectionProps {
     service: AgentsService;
     platform: AgentsUiPlatform;
     client: AgentsClientStore;
     active?: boolean;
+    /**
+     * The scope the settings page currently shows. Sections that cover both scopes render only the
+     * blocks and rows of this scope. Dialog callers leave the scope unset, and those sections then
+     * render every scope as before.
+     */
+    scope?: AgentsSettingsScope;
 }
 
 export interface AgentsSettingsSectionInfo {
     id: AgentsSettingsSection;
     label: string;
     description: string;
+    scopes: AgentsSettingsScope[];
 }
 
 export const agentsSettingsSections: AgentsSettingsSectionInfo[] = [
-    { id: 'providers', label: 'Models & providers', description: 'Provider credentials in Global, available models, default model and model presets in each workspace' },
-    { id: 'general', label: 'Agent behavior', description: 'Shared instructions and conversation defaults' },
-    { id: 'skills', label: 'Skills', description: 'Agent skills available globally and in each workspace' },
-    { id: 'mcp', label: 'MCP', description: 'Agent tool servers, connection state, and diagnostics' },
-    { id: 'extensions', label: 'Extensions', description: 'User-installed extensions and the tools they register' },
-    { id: 'project-instructions', label: 'Project instructions', description: 'Instruction files sent to each session, through the system prompt or a hidden message' },
-    { id: 'session-automation', label: 'Session automation', description: 'Generated titles, session grouping, idle compaction, and the utility model' },
-    { id: 'approvals', label: 'Command approval', description: 'Delete command approval mode, auto-deny message, and the workspace override' }
+    { id: 'providers', label: 'Models & providers', description: 'Provider credentials in Global, available models, default model and model presets in each workspace', scopes: ['global', 'workspace'] },
+    { id: 'general', label: 'Agent behavior', description: 'Shared instructions and conversation defaults', scopes: ['global'] },
+    { id: 'skills', label: 'Skills', description: 'Agent skills available globally and in each workspace', scopes: ['global', 'workspace'] },
+    { id: 'mcp', label: 'MCP', description: 'Agent tool servers, connection state, and diagnostics', scopes: ['global', 'workspace'] },
+    { id: 'extensions', label: 'Extensions', description: 'User-installed extensions and the tools they register', scopes: ['global'] },
+    { id: 'project-instructions', label: 'Project instructions', description: 'Instruction files sent to each session, through the system prompt or a hidden message', scopes: ['workspace'] },
+    { id: 'session-automation', label: 'Session automation', description: 'Generated titles, session grouping, idle compaction, and the utility model', scopes: ['global'] },
+    { id: 'approvals', label: 'Command approval', description: 'Delete command approval mode, auto-deny message, and the workspace override', scopes: ['global', 'workspace'] }
 ];
 
 /**

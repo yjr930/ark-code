@@ -32,6 +32,7 @@ import { WorkbenchModeService } from './workbench-mode-service';
 import { WorkspaceIcons } from './workspace-icons';
 import { WorkspaceRailContribution } from './workspace-rail-contribution';
 import '../../src/browser/style/app-bar.css';
+import '../../src/browser/style/settings-page.css';
 
 @injectable()
 class ArkTerminalFrontendContribution extends TerminalFrontendContribution {

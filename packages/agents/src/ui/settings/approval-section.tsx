@@ -4,6 +4,7 @@ import { useAgentsClientState } from '../client/agents-client';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, errorText } from './sections';
+import { SettingsSearchRow } from './settings-search';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 const MODES: Array<{ value: DeleteCommandApprovalMode; label: string; description: string }> = [
@@ -82,9 +83,11 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
 
     const globalMessageChanged = Boolean(view && globalMessage.trim() !== view.global.deleteCommandsDenyMessage);
     const workspaceMessageChanged = Boolean(override && workspaceMessage.trim() !== override.deleteCommandsDenyMessage);
+    const showGlobal = props.scope === undefined || props.scope === 'global';
+    const showWorkspace = props.scope === undefined || props.scope === 'workspace';
 
     return <>
-        <SectionShell
+        {showGlobal && <SectionShell
             icon="warning"
             title="Delete command approval"
             description="Delete commands can wait for approval, run without asking, or be denied automatically. Each workspace inherits this global default unless it has an override."
@@ -114,19 +117,23 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                             onChange={event => setGlobalMessage(event.target.value)}
                         />
                     </Field>
-                    <div className="arkcode-agents-settings-actions">
+                    <SettingsSearchRow
+                        className="arkcode-agents-settings-actions"
+                        mark={false}
+                        texts={['Auto-deny message', 'The model receives this message followed by the blocked command.', 'Save message', 'Cancel']}
+                    >
                         <button type="button" disabled={busy || !globalMessageChanged} onClick={() => setGlobalMessage(view.global.deleteCommandsDenyMessage)}>Cancel</button>
                         <button type="button" className="primary" disabled={busy || !globalMessageChanged || !globalMessage.trim()} onClick={() => saveGlobal({ ...view.global, deleteCommandsDenyMessage: globalMessage.trim() }, 'Auto-deny message saved.')}>Save message</button>
-                    </div>
+                    </SettingsSearchRow>
                 </>}
                 <p className="arkcode-agents-settings-muted">Current global mode: {modeLabel(view.global.deleteCommands)}. The effective mode for {workspace?.name || 'this workspace'} is {modeLabel(view.effective.deleteCommands)}.</p>
             </div>}
-        </SectionShell>
-        <SectionShell icon="folder" title="Workspace override" description="Inherit the global default or keep a mode and auto-deny message for the selected workspace.">
+        </SectionShell>}
+        {showWorkspace && <SectionShell icon="folder" title="Workspace override" description="Inherit the global default or keep a mode and auto-deny message for the selected workspace.">
             {!workspace && <p className="arkcode-agents-settings-muted">Open a workspace to configure an override.</p>}
             {workspace && !view && !error && <div className="arkcode-agents-settings-loading">Loading command approval…</div>}
             {workspace && view && <div className="arkcode-agents-settings-form">
-                <Field label="Workspace" plain>
+                <Field label="Workspace" plain searchTexts={[workspace.name, workspace.path]}>
                     <div className="arkcode-agents-settings-static">
                         <strong>{workspace.name}</strong>
                         <small>{workspace.path}</small>
@@ -183,18 +190,22 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                                 onChange={event => setWorkspaceMessage(event.target.value)}
                             />
                         </Field>
-                        <div className="arkcode-agents-settings-actions">
+                        <SettingsSearchRow
+                            className="arkcode-agents-settings-actions"
+                            mark={false}
+                            texts={['Workspace auto-deny message', 'The model receives this message for commands blocked in this workspace.', 'Save message', 'Cancel']}
+                        >
                             <button type="button" disabled={busy || !workspaceMessageChanged} onClick={() => setWorkspaceMessage(override.deleteCommandsDenyMessage)}>Cancel</button>
                             <button type="button" className="primary" disabled={busy || !workspaceMessageChanged || !workspaceMessage.trim()} onClick={() => saveWorkspace({
                                 useGlobal: false,
                                 deleteCommands: 'deny',
                                 deleteCommandsDenyMessage: workspaceMessage.trim()
                             }, 'Workspace auto-deny message saved.')}>Save message</button>
-                        </div>
+                        </SettingsSearchRow>
                     </>}
                 </>}
             </div>}
-        </SectionShell>
+        </SectionShell>}
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
     </>;

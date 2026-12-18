@@ -4,6 +4,7 @@ import { useAgentsClientState } from '../client/agents-client';
 import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, errorText } from './sections';
+import { SettingsSearchRow } from './settings-search';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 /**
@@ -61,6 +62,10 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
         ).finally(() => setSaving(false));
     };
 
+    if (props.scope === 'global') {
+        return <></>;
+    }
+
     return <SectionShell
         icon="file"
         title="Project instructions"
@@ -88,7 +93,10 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
                     onChange={value => setDraft({ ...draft, mode: value as ProjectInstructionsMode })}
                 />
             </Field>
-            <div className="arkcode-agents-parity-files">
+            <SettingsSearchRow
+                className="arkcode-agents-parity-files"
+                texts={['Detected files', ...response.files.map(file => file.path), 'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']}
+            >
                 <span>Detected files</span>
                 {response.files.length === 0
                     ? <p className="arkcode-agents-settings-muted">No project instruction files were found in the workspace or its parent directories.</p>
@@ -99,7 +107,7 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
                             {file.empty && <em>empty</em>}
                         </li>)}
                     </ul>}
-            </div>
+            </SettingsSearchRow>
             <Field
                 label="Additional instructions after the generated text"
                 hint={messageMode
@@ -114,7 +122,11 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
                     onChange={event => setDraft({ ...draft, append: event.target.value })}
                 />
             </Field>
-            <div className="arkcode-agents-settings-actions">
+            <SettingsSearchRow
+                className="arkcode-agents-settings-actions"
+                mark={false}
+                texts={['Delivery mode', 'Additional instructions after the generated text', 'Save project instructions', 'Cancel', 'project instructions']}
+            >
                 <button type="button" disabled={busy || !changed} onClick={() => {
                     if (saved) {
                         setDraft(saved);
@@ -124,7 +136,7 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
                 }}>Cancel</button>
                 <button type="button" className="primary" disabled={busy || !changed} onClick={save}>{saving ? 'Saving…' : 'Save project instructions'}</button>
                 {notice && <span className="arkcode-agents-settings-notice">{notice}</span>}
-            </div>
+            </SettingsSearchRow>
             {messageMode
                 ? <div className="arkcode-agents-parity-preview">
                     <span>Injected message text</span>

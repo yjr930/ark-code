@@ -5,6 +5,7 @@ import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-sel
 import { AgentsDialog } from '../dialog';
 import { AgentsIcon } from '../icons';
 import { Field, SettingsBlockGroup, errorText } from './sections';
+import { SettingsSearchRow, SettingsSearchUnfiltered } from './settings-search';
 import type { AgentsSettingsSectionProps } from './settings-types';
 
 /** The service reports the plugin of a custom Provider with the Provider row; the shared type omits the fields. */
@@ -139,7 +140,11 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
                     </div>
                 </Field>
                 {plugins.plugins.length > 0
-                    ? <div className="arkcode-agents-parity-list">{plugins.plugins.map(plugin => <div className="arkcode-agents-parity-row" key={plugin.id}>
+                    ? <div className="arkcode-agents-parity-list">{plugins.plugins.map(plugin => <SettingsSearchRow
+                        className="arkcode-agents-parity-row"
+                        key={plugin.id}
+                        texts={[plugin.name, plugin.id, plugin.description, plugin.baseUrl, plugin.path, 'provider plugin', 'plugin']}
+                    >
                         <div className="arkcode-agents-parity-row-main">
                             <div className="arkcode-agents-parity-row-title">
                                 <strong>{plugin.name}</strong>
@@ -149,12 +154,16 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
                             <span><em>Base URL</em><code>{plugin.baseUrl}</code></span>
                             <code className="arkcode-agents-parity-path" title={plugin.path}>{plugin.path}</code>
                         </div>
-                    </div>)}</div>
+                    </SettingsSearchRow>)}</div>
                     : <p className="arkcode-agents-settings-muted">No provider plugins are installed. Add a plugin file to the directory above, then reload the plugin list.</p>}
-                {plugins.errors.length > 0 && <div className="arkcode-agents-settings-error" role="alert">
+                {plugins.errors.length > 0 && <SettingsSearchRow
+                    className="arkcode-agents-settings-error"
+                    role="alert"
+                    texts={['Plugin diagnostics', ...plugins.errors.map(diagnostic => `${diagnostic.path} ${diagnostic.message}`)]}
+                >
                     <strong>Plugin diagnostics</strong>
                     {plugins.errors.map((diagnostic, index) => <p key={`${diagnostic.path}:${index}`}><code>{diagnostic.path}</code> {diagnostic.message}</p>)}
-                </div>}
+                </SettingsSearchRow>}
             </div>}
         </SettingsBlockGroup>
         <SettingsBlockGroup
@@ -165,7 +174,20 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
             </button>}
         >
             {instances.length > 0
-                ? <div className="arkcode-agents-parity-list">{instances.map(instance => <div className="arkcode-agents-parity-row" key={instance.id}>
+                ? <div className="arkcode-agents-parity-list">{instances.map(instance => <SettingsSearchRow
+                    className="arkcode-agents-parity-row"
+                    key={instance.id}
+                    texts={[
+                        instance.name,
+                        instance.pluginName,
+                        instance.plugin,
+                        instance.id,
+                        instance.configured ? 'Authenticated' : 'Credential required',
+                        instance.pluginAvailable === false ? 'Plugin missing' : '',
+                        'provider instance',
+                        'custom provider'
+                    ]}
+                >
                     <div className="arkcode-agents-parity-row-main">
                         <div className="arkcode-agents-parity-row-title">
                             <strong>{instance.name}</strong>
@@ -180,12 +202,12 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
                             <AgentsIcon name="trash" size={14} />Delete
                         </button>
                     </div>
-                </div>)}</div>
+                </SettingsSearchRow>)}</div>
                 : <p className="arkcode-agents-settings-muted">No custom Provider instances exist. Add an instance to use a provider plugin in this runtime.</p>}
         </SettingsBlockGroup>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
-        {createOpen && <AgentsDialog
+        {createOpen && <SettingsSearchUnfiltered><AgentsDialog
             title="Add provider instance"
             description="Choose an installed provider plugin, name the channel, and save its API key."
             icon="plus"
@@ -216,8 +238,8 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
                 </Field>
                 {createError && <div className="arkcode-agents-settings-error" role="alert">{createError}</div>}
             </form>
-        </AgentsDialog>}
-        {deleting && <AgentsDialog
+        </AgentsDialog></SettingsSearchUnfiltered>}
+        {deleting && <SettingsSearchUnfiltered><AgentsDialog
             title={`Delete ${deleting.name}?`}
             description="Ark Code removes this custom Provider, its saved credential and its model selections. The provider plugin stays installed."
             icon="trash"
@@ -227,6 +249,6 @@ export function ProviderPluginsBlock(props: AgentsSettingsSectionProps): React.R
                 <button type="button" className="arkcode-agents-secondary-button" disabled={deletingBusy} onClick={() => setDeleting(undefined)}>Cancel</button>
                 <button type="button" className="arkcode-agents-danger-button" disabled={deletingBusy} onClick={() => remove(deleting)}>{deletingBusy ? 'Deleting…' : 'Delete provider'}</button>
             </>}
-        />}
+        /></SettingsSearchUnfiltered>}
     </>;
 }

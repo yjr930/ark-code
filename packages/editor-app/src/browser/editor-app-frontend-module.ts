@@ -28,9 +28,21 @@ import { createArkFileNavigatorWidget } from './explorer/explorer-container';
 import { ExplorerInlineEditService } from './explorer/explorer-inline-edit';
 import { SearchInWorkspaceResultTreeWidget } from '@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget';
 import { createArkSearchInWorkspaceResultTreeWidget } from './search/ark-search-in-workspace-result-tree-widget';
+import { PreferencesWidget } from '@theia/preferences/lib/browser/views/preference-widget';
+import { PreferencesEditorWidget } from '@theia/preferences/lib/browser/views/preference-editor-widget';
+import { PreferencesTreeWidget } from '@theia/preferences/lib/browser/views/preference-tree-widget';
+import { createPreferencesWidgetContainer } from '@theia/preferences/lib/browser/views/preference-widget-bindings';
+import { PreferenceOpenHandler } from '@theia/preferences/lib/browser/preference-open-handler';
+import {
+    ArkPreferencesEditorWidgetStub,
+    ArkPreferencesTreeWidgetStub,
+    ArkPreferencesWidget
+} from './settings/ark-preferences-widget';
+import { ArkPreferenceOpenHandler } from './settings/ark-preference-open-handler';
 import '../../src/browser/style/image-preview.css';
 import '../../src/browser/style/tab-icon-action.css';
 import '../../src/browser/style/explorer-inline-edit.css';
+import '../../src/browser/style/ark-preferences.css';
 
 export default new ContainerModule((
     bind: interfaces.Bind,
@@ -84,4 +96,13 @@ export default new ContainerModule((
     );
 
     rebind(TabBarRendererFactory).toFactory(({ container }) => () => createArkTabBarRenderer(container));
+
+    rebind(PreferencesWidget).toDynamicValue(({ container }) => {
+        const child = createPreferencesWidgetContainer(container);
+        child.rebind(PreferencesEditorWidget).to(ArkPreferencesEditorWidgetStub).inSingletonScope();
+        child.rebind(PreferencesTreeWidget).to(ArkPreferencesTreeWidgetStub).inSingletonScope();
+        child.rebind(PreferencesWidget).to(ArkPreferencesWidget).inSingletonScope();
+        return child.get(PreferencesWidget);
+    }).inSingletonScope();
+    rebind(PreferenceOpenHandler).to(ArkPreferenceOpenHandler).inSingletonScope();
 });

@@ -979,6 +979,16 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         <button type="button" title="New session" aria-label="New session" onClick={createSession}>
                             <AgentsIcon name="plus" size={14} />
                         </button>
+                        <button
+                            type="button"
+                            className={page === 'settings' ? 'active' : ''}
+                            title="Settings"
+                            aria-label="Settings"
+                            aria-pressed={page === 'settings'}
+                            onClick={() => updateShellState({ page: shellStateRef.current.page === 'settings' ? 'session' : 'settings' })}
+                        >
+                            <AgentsIcon name="gear" size={14} />
+                        </button>
                     </div>
                 </div>
                 <div className="arkcode-agents-shell-sessions">
@@ -1013,15 +1023,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                         <AgentsIcon name="sparkles" size={14} />
                         <span>Memory</span>
                         {pendingMemoryCount > 0 && <span className="arkcode-agents-shell-page-badge" title={`${pendingMemoryCount} pending memory suggestions`}>{pendingMemoryCount}</span>}
-                    </button>
-                    <button
-                        type="button"
-                        className={`arkcode-agents-shell-page ${page === 'settings' ? 'active' : ''}`}
-                        aria-current={page === 'settings' ? 'page' : undefined}
-                        onClick={() => updateShellState({ page: shellStateRef.current.page === 'settings' ? 'session' : 'settings' })}
-                    >
-                        <AgentsIcon name="wrench" size={14} />
-                        <span>Settings</span>
                     </button>
                 </nav>
             </aside>

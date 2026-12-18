@@ -1,0 +1,368 @@
+.arkcode-settings-page,
+.arkcode-settings-page * {
+  box-sizing: border-box;
+}
+
+.arkcode-settings-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--theia-editor-background);
+  color: var(--theia-editor-foreground);
+  font-family: var(--theia-ui-font-family);
+  font-size: var(--theia-ui-font-size1);
+}
+
+.arkcode-settings-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 20px 32px 12px;
+}
+
+.arkcode-settings-title {
+  margin: 0;
+  font-size: var(--theia-ui-font-size2);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.arkcode-settings-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.arkcode-settings-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 32px 16px;
+}
+
+.arkcode-settings-search {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
+  border-radius: 2px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+}
+
+.arkcode-settings-search:focus-within {
+  border-color: var(--theia-focusBorder);
+}
+
+.arkcode-settings-search-icon {
+  flex: none;
+  color: var(--theia-descriptionForeground);
+  font-size: 14px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.arkcode-settings-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--theia-input-foreground);
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.arkcode-settings-search-input::placeholder {
+  color: var(--theia-descriptionForeground);
+}
+
+.arkcode-settings-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.arkcode-settings-search-clear {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--theia-descriptionForeground);
+  cursor: pointer;
+}
+
+.arkcode-settings-search-clear:hover {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
+}
+
+.arkcode-settings-search-clear:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+}
+
+.arkcode-settings-scopes {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.arkcode-settings-scope {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--theia-editor-foreground);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.arkcode-settings-scope:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+}
+
+.arkcode-settings-scope[aria-selected='true'] {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+
+.arkcode-settings-scope:disabled {
+  color: var(--theia-descriptionForeground);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.arkcode-settings-scope:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+}
+
+.arkcode-settings-body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.arkcode-settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+  background: var(--theia-sideBar-background);
+}
+
+.arkcode-settings-category {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--theia-sideBar-foreground, var(--theia-editor-foreground));
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.arkcode-settings-category:hover {
+  background: var(--theia-list-hoverBackground);
+}
+
+.arkcode-settings-category[aria-current='page'] {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+
+.arkcode-settings-category:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+}
+
+.arkcode-settings-category-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  line-height: 1;
+}
+
+.arkcode-settings-category-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arkcode-settings-category-count {
+  flex: none;
+  color: var(--theia-descriptionForeground);
+  font-size: var(--theia-ui-font-size1);
+}
+
+.arkcode-settings-category[aria-current='page'] .arkcode-settings-category-count {
+  color: inherit;
+}
+
+.arkcode-settings-page-content {
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 32px 48px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.arkcode-settings-search-empty {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 48px 16px;
+  color: var(--theia-descriptionForeground);
+  text-align: center;
+}
+
+.arkcode-settings-search-empty p {
+  margin: 0;
+}
+
+.arkcode-settings-page-content[data-searching='true']:not(:has([data-settings-search-item])) .arkcode-settings-search-empty {
+  display: flex;
+}
+
+.arkcode-settings-section {
+  min-width: 0;
+  margin-bottom: 24px;
+}
+
+.arkcode-settings-section:last-child {
+  margin-bottom: 0;
+}
+
+.arkcode-settings-section-head h3 {
+  margin: 0 0 4px;
+  font-size: var(--theia-ui-font-size2);
+  font-weight: 600;
+}
+
+.arkcode-settings-section-head p {
+  margin: 0 0 12px;
+  color: var(--theia-descriptionForeground);
+}
+
+.arkcode-settings-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+}
+
+.arkcode-settings-item[hidden] {
+  display: none;
+}
+
+.arkcode-settings-item-copy {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.arkcode-settings-item-copy strong {
+  color: var(--theia-editor-foreground);
+  font-weight: 600;
+}
+
+.arkcode-settings-item-copy span {
+  color: var(--theia-descriptionForeground);
+  line-height: 1.4;
+}
+
+.arkcode-settings-item-control {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
+  .arkcode-settings-header {
+    padding: 16px 16px 12px;
+  }
+
+  .arkcode-settings-toolbar {
+    flex-wrap: wrap;
+    padding: 0 16px 12px;
+  }
+
+  .arkcode-settings-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .arkcode-settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+  }
+
+  .arkcode-settings-category {
+    width: auto;
+  }
+
+  .arkcode-settings-page-content {
+    padding: 16px 16px 32px;
+  }
+
+  .arkcode-settings-item-control {
+    margin-left: 0;
+  }
+}

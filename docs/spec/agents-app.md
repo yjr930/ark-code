@@ -41,7 +41,7 @@ Web UI 的 Settings > Maintenance 页面继续提供服务更新与回滚入口�
 
 Agent 应用的外壳结构如下。
 
-- 左侧栏包含会话列表、Memory 页面入口、Settings 页面入口与宽度调整条。
+- 左侧栏包含会话列表、宽度调整条与底部的 Memory 页面入口。Sessions 标题栏的右端提供齿轮图标按钮，点击后主区域在 Settings 页面与当前页面之间切换。
 - 主区域按当前页面显示会话、设置、Memory 或空状态。
 - 服务未连接或不兼容时，主区域显示对应面板与操作按钮。
 - 外壳状态与会话存储位于 `AgentsShellSession`，不随 React 页面卸载而销毁，因此切换应用后仍保留会话、页面与设置状态。
@@ -59,12 +59,16 @@ Agent 应用的外壳结构如下。
 | `client` | `AgentsClient` 状态存储、IndexedDB 会话缓存与流式事件应用 |
 | `conversation` | 会话视图、输入区、消息与轮次、工具调用、审批与问题卡片、子代理徽标、草稿与附件 |
 | `pages` | Memory 页面、条目编辑、提案审阅与设置分区 |
-| `settings` | 设置对话框、分区列表、模型预设、provider 插件、审批、项目指令与会话自动化 |
+| `settings` | 设置页面与对话框、分区列表、搜索过滤、模型预设、provider 插件、审批、项目指令与会话自动化 |
 | `about` | About Ark Code 对话框的 Agent Service 标签页，显示服务来源、更新、回滚、重启与安装详情 |
 | `terminal` | 终端页面、终端客户端、外观、设置、查找、上下文菜单与对话框 |
 | `controls` 与 `style` | 下拉控件、等级标签、样式与调色板生成文件 |
 
 界面组件与 Web UI 的对应组件在交互上保持一致。桌面界面使用 `--arkcode-agents-*` 前缀的调色板变量，Web 界面使用不带前缀的同一组角色，生成来源都在 `packages/palette`。
+
+Agent 设置页面由 `src/ui/settings/settings-dialog.tsx` 的 `AgentsSettingsDialog` 渲染。桌面端以 `page` 模式挂载在 `packages/app-bar/src/browser/settings-page.tsx` 的共享设置外壳 `SettingsPage` 上，Web 端继续使用对话框模式。页面分类与作用域由 `src/ui/settings/settings-types.ts` 的 `agentsSettingsSections` 定义，左侧只列出当前作用域可用的分类，右侧一次只渲染当前分类，内容区按作用域与分类的组合分别保留滚动位置。各分区通过 `AgentsSettingsSectionProps` 的 `scope` 属性裁剪到当前作用域的内容块。作用域切换提供 Global 与 Workspace 两个选项，工作区未打开时 Workspace 不可用，工作区关闭时页面回退到 Global。
+
+搜索框只过滤当前分类的行，过滤规则位于 `src/ui/settings/settings-search.tsx`。命中的行带 `data-settings-search-item` 标记，标题命中的行通过 `SettingsHeadingScope` 保留其全部子行，设置页面内打开的对话框通过 `SettingsSearchUnfiltered` 跳过过滤，分类内没有命中行时外壳显示统一的空状态。
 
 Agent 界面提供会话内检索与跨会话检索。会话标题栏右侧的搜索按钮与全局 Find 命令共同打开会话内查找栏，快捷键为 macOS 上的 `⌘F` 与其它系统上的 `Ctrl+F`，查找栏组件位于 `src/ui/conversation/session-find-bar.tsx`，匹配、高亮与展开逻辑位于 `src/ui/conversation/conversation-find.ts`，全局命令路由位于 `src/electron-browser/agents-conversation-find-contribution.ts`。查找栏按 AI 消息、User 消息、Tool calls 与 Sub-agent 分类过滤，默认开启 AI 与 User，关闭 Tool calls 与 Sub-agent，并使用 CSS Custom Highlight 标记全部匹配与当前匹配。Tool calls 覆盖非 Sub-agent 工具调用的参数、工具返回内容与 Compact 或 Branch summary 行，Sub-agent 调用继续归入 Sub-agent 类别；查找栏开启 Tool calls 时会挂载尚未展开的工具详情内容，并在命中折叠的工具调用行时展开对应工具序列与详情。新的查询或过滤条件默认选中最后一个匹配，从搜索结果定位目标消息时优先让消息开头显示在顶部边缘下方。
 
@@ -87,6 +91,8 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 终端数据由 Theia 后端的 `LocalTerminalHost` 处理，实现在 `src/backend/terminal/terminal-service.ts`。每个 Theia 后端进程持有单个 `LocalTerminalHost`，它按工作区目录路径管理 `node-pty` 终端，并保存带偏移的输出分块历史，前端重新连接时按偏移回放输出。`LocalTerminalHost` 提供 `rename` 方法，校验去除首尾空白后的标题并把新标题更新到内存中的终端信息。shell 解析与进程启动复用从 agent-service 适配的文件 `src/backend/terminal/terminal-shells.ts` 与 `src/backend/terminal/node-pty-spawn-helper.ts`。IDE 终端设置由 `src/backend/terminal/terminal-settings.ts` 中的 `IdeTerminalSettings` 保存在 `<ARKCODE_HOME>/ide-terminal.json`。
 
 `src/common/agents-api.ts` 中的 `selectTerminalWorkspace(path)` RPC 把当前 Theia 工作区目录绑定到终端宿主，`renameTerminal(id, title)` RPC 由 `AgentsBackendService` 委托给 `LocalTerminalHost` 更新终端标题。前端 `src/electron-browser/terminal-app.tsx` 调用 `selectTerminalWorkspace(path)` 命令并直接渲染 `TerminalPage`，终端页面不依赖 agent-service 的连接状态。`src/ui/terminal/terminal-page.tsx` 通过 `workspacePath` 属性接收工作区路径。终端页面负责渲染、查找、上下文菜单与设置，并支持双击标签标题或按 F2 内联重命名终端标签，上下文菜单提供 Rename Terminal 入口，按 Enter 或失焦提交，按 Escape 取消。`TerminalApp` 启用 `keepAlive`，切换到其他应用时 `TerminalPage` 与 xterm 实例继续保留在隐藏容器中，返回 Terminal 时无需重新加载。
+
+终端设置是 `TerminalPage` 内的页面内视图，由 `src/ui/terminal/terminal-settings.tsx` 的 `TerminalSettingsDialog` 渲染在共享设置外壳 `SettingsPage` 上，分类为 Shell、Appearance 与 Interaction，作用域只有 Global。终端侧栏标题行的齿轮按钮在设置视图与终端视图之间切换，打开设置视图时终端面板保持挂载并隐藏，返回终端后 xterm 实例与终端输出保持原样。设置视图的搜索框只过滤当前分类的行。
 
 ## 平台适配
 

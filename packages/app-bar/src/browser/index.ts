@@ -70,6 +70,16 @@ export {
     FileRevealTarget
 } from './file-reveal-service';
 export { RichClipboardContent, writeRichClipboard } from './rich-clipboard';
+export {
+    SettingsCategoryOption,
+    SettingsPage,
+    SettingsPageProps,
+    SettingsScopeOption,
+    SettingsSearch,
+    SettingsSearchContext,
+    SettingsSearchEmpty,
+    useSettingsSearch
+} from './settings-page';
 export { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
 export { TitleBarMenuContribution, TitleBarMenuOptions } from './title-bar-menu-contribution';
 export {

@@ -1,0 +1,112 @@
+.ark-preferences-widget {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ark-preferences-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--theia-editor-background);
+  color: var(--theia-editor-foreground);
+}
+
+.ark-preferences-root .ark-preferences-page {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ark-preferences-root .ark-preferences-category-head {
+  margin-bottom: 4px;
+}
+
+.ark-preferences-root .ark-preferences-json-button {
+  padding: 4px 12px;
+  border: 1px solid var(--theia-button-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
+  border-radius: 2px;
+  background: var(--theia-button-background);
+  color: var(--theia-button-foreground);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.ark-preferences-root .ark-preferences-json-button:hover {
+  background: var(--theia-button-hoverBackground);
+}
+
+.ark-preferences-root .ark-preferences-json-button:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: 1px;
+}
+
+/*
+ * The host element carries the Theia settings container class so the original preference row styles keep
+ * applying to the renderer markup. The shell already provides the page layout, so the host stays a block.
+ */
+.ark-preferences-root .ark-preferences-content.theia-settings-container {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  grid-template-areas: none;
+  grid-template-columns: none;
+  grid-template-rows: none;
+}
+
+.ark-preferences-root .ark-preferences-content .settings-section {
+  margin-top: 0;
+  margin-bottom: 8px;
+  padding-top: 0;
+  padding-left: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .settings-section > li {
+  margin: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .settings-section > li.settings-section-subcategory-title {
+  margin: 18px 0 4px;
+  font-size: var(--theia-ui-font-size2);
+  font-weight: 600;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref {
+  padding: 12px 12px 14px;
+  border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+  background: transparent;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref:hover:not(:focus) {
+  background-color: var(--theia-settings-rowHoverBackground, var(--theia-list-hoverBackground));
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref:focus {
+  background-color: var(--theia-settings-focusedRowBackground, var(--theia-list-hoverBackground));
+  outline: 1px solid var(--theia-settings-focusedRowBorder, var(--theia-focusBorder));
+  outline-offset: -1px;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-name {
+  font-weight: 600;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-content-container .pref-description {
+  color: var(--theia-descriptionForeground);
+  line-height: 1.5;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-content-container .pref-input {
+  max-width: none;
+}
+
+.ark-preferences-root .ark-preferences-content .theia-select-component {
+  max-width: none;
+}

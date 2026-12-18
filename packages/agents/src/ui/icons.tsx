@@ -42,6 +42,7 @@ import {
     RefreshCw,
     RotateCcw,
     Search,
+    Settings,
     Sparkles,
     Star,
     Tag,
@@ -105,7 +106,8 @@ export type AgentsIconName =
     | 'book-open'
     | 'package-open'
     | 'rotate-ccw'
-    | 'external-link';
+    | 'external-link'
+    | 'gear';
 
 /**
  * Lucide components for every name the shells use. The choice mirrors the icon the Web UI
@@ -163,7 +165,8 @@ const icons: Record<AgentsIconName, LucideIcon> = {
     'book-open': BookOpen,
     'package-open': PackageOpen,
     'rotate-ccw': RotateCcw,
-    'external-link': ExternalLink
+    'external-link': ExternalLink,
+    gear: Settings
 };
 
 /** Size the shells used before the switch to Lucide; call sites override it per placement. */

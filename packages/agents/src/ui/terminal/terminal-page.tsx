@@ -325,6 +325,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     pasteDialogRef.current = pasteDialog;
     const pendingFocusRef = React.useRef<string | undefined>(undefined);
     const previousActiveRef = React.useRef('');
+    const settingsWasOpenRef = React.useRef(false);
     const storageKey = React.useMemo(() => workspacePath ? `${ACTIVE_TAB_KEY}:${workspacePath}` : ACTIVE_TAB_KEY, [workspacePath]);
 
     const showNotice = React.useCallback((message: string, error: boolean): void => {
@@ -531,6 +532,19 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         });
         return () => window.cancelAnimationFrame(frame);
     }, [activeId]);
+
+    // Hidden terminal panes keep their sessions; refit the visible pane after the settings page closes.
+    React.useEffect(() => {
+        const wasOpen = settingsWasOpenRef.current;
+        settingsWasOpenRef.current = settingsOpen;
+        if (!wasOpen || settingsOpen) {
+            return;
+        }
+        const frame = window.requestAnimationFrame(() => {
+            clients.current.get(activeIdRef.current)?.fit();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [settingsOpen]);
 
     const onClient = React.useCallback((id: string, client: TerminalClient | null): void => {
         if (client) {
@@ -1039,6 +1053,16 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     <button type="button" title="Refresh terminals" aria-label="Refresh terminals" disabled={loading} onClick={() => void syncTabs(activeIdRef.current)}>
                         <AgentsIcon name="refresh" size={14} />
                     </button>
+                    <button
+                        type="button"
+                        className={settingsOpen ? 'active' : ''}
+                        title="Settings"
+                        aria-label="Settings"
+                        aria-pressed={settingsOpen}
+                        onClick={() => setSettingsOpen(current => !current)}
+                    >
+                        <AgentsIcon name="gear" size={14} />
+                    </button>
                 </div>
             </div>
             <div className="arkcode-terminal-list" role="tablist" aria-label="Terminal tabs" aria-orientation="vertical">
@@ -1110,76 +1134,81 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                     </div>;
                 })}
             </div>
-            <button type="button" className={`arkcode-terminal-sidebar-settings ${settingsOpen ? 'active' : ''}`} onClick={() => setSettingsOpen(current => !current)}>
-                <AgentsIcon name="wrench" size={14} />
-                <span>Settings</span>
-            </button>
         </aside>
         <div className="arkcode-terminal-rail" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" onPointerDown={beginResize} />
         <main className="arkcode-terminal-main">
-            <header className="arkcode-terminal-head">
-                <div className="arkcode-terminal-heading">
-                    <AgentsIcon name="terminal" size={14} />
-                    <h2>{selected?.title ?? 'Terminal'}</h2>
-                    {selected && <span className={`arkcode-terminal-status ${statusTone}`} role="status">
-                        <span className="arkcode-terminal-status-dot" aria-hidden="true" />
-                        {statusText}
-                    </span>}
-                    {selected && <span className="arkcode-terminal-zoom" title="Terminal zoom" aria-label={`Terminal zoom ${appearance.zoom} percent`}>
-                        {appearance.zoom}%
-                    </span>}
-                    {workspacePath && <span className="arkcode-terminal-path" title={workspacePath}>{workspacePath}</span>}
-                </div>
-                <div className="arkcode-terminal-toolbar" role="toolbar" aria-label="Terminal actions">
-                    <TerminalToolbarTip
-                        label="Copy terminal selection"
-                        hint={`Copy selection (${TERMINAL_COPY_SHORTCUT})`}
-                        disabled={!selectedState?.hasSelection}
-                        onClick={() => void clients.current.get(activeId)?.copy()}
-                    ><AgentsIcon name="copy" size={14} /></TerminalToolbarTip>
-                    <TerminalToolbarTip
-                        label="Paste into terminal"
-                        hint={`Paste from clipboard (${TERMINAL_PASTE_SHORTCUT})`}
-                        disabled={!canPaste}
-                        onClick={() => void clients.current.get(activeId)?.paste()}
-                    ><AgentsIcon name="clipboard" size={14} /></TerminalToolbarTip>
-                    <TerminalToolbarTip
-                        label="Fit terminal"
-                        hint="Fit terminal to the window"
-                        disabled={!selected}
-                        onClick={() => clients.current.get(activeId)?.fit()}
-                    ><AgentsIcon name="expand" size={14} /></TerminalToolbarTip>
-                </div>
-            </header>
-            {selected && selectedState?.mouseReporting && <div className="arkcode-terminal-mouse-hint" role="note">
-                Mouse reporting is on. Hold Shift to select text.
-            </div>}
-            {selected && <div className={`arkcode-terminal-statusbar ${statusTone}`} role="status" aria-live="polite">
-                <span className="arkcode-terminal-statusbar-message">
-                    {lastMessage
-                        ? <>
-                            <span className="arkcode-terminal-statusbar-label">Last message</span>
-                            <span className="arkcode-terminal-statusbar-message-text">{lastMessage.text}</span>
-                            <span className="arkcode-terminal-statusbar-time">{messageTime(lastMessage.at)}</span>
-                        </>
-                        : <span className="arkcode-terminal-statusbar-message-text">No client messages yet</span>}
-                </span>
-                <button
-                    type="button"
-                    className="arkcode-terminal-statusbar-retry"
-                    aria-label="Reconnect terminal"
-                    disabled={closing.has(selected.id)}
-                    onClick={() => clients.current.get(selected.id)?.retry()}
-                ><AgentsIcon name="refresh" size={12} />Retry</button>
-            </div>}
-            {findOpen && selected && <TerminalFindBar
-                query={findQuery}
-                focusToken={findFocusToken}
-                onQueryChange={changeFindQuery}
-                onFind={findInTerminal}
-                onClose={closeFind}
-            />}
-            <div className="arkcode-terminal-panels">
+            {settingsOpen
+                ? <TerminalSettingsDialog
+                    service={props.service}
+                    appearance={appearance}
+                    onAppearanceChange={changeAppearance}
+                    onClose={() => setSettingsOpen(false)}
+                />
+                : <>
+                    <header className="arkcode-terminal-head">
+                        <div className="arkcode-terminal-heading">
+                            <AgentsIcon name="terminal" size={14} />
+                            <h2>{selected?.title ?? 'Terminal'}</h2>
+                            {selected && <span className={`arkcode-terminal-status ${statusTone}`} role="status">
+                                <span className="arkcode-terminal-status-dot" aria-hidden="true" />
+                                {statusText}
+                            </span>}
+                            {selected && <span className="arkcode-terminal-zoom" title="Terminal zoom" aria-label={`Terminal zoom ${appearance.zoom} percent`}>
+                                {appearance.zoom}%
+                            </span>}
+                            {workspacePath && <span className="arkcode-terminal-path" title={workspacePath}>{workspacePath}</span>}
+                        </div>
+                        <div className="arkcode-terminal-toolbar" role="toolbar" aria-label="Terminal actions">
+                            <TerminalToolbarTip
+                                label="Copy terminal selection"
+                                hint={`Copy selection (${TERMINAL_COPY_SHORTCUT})`}
+                                disabled={!selectedState?.hasSelection}
+                                onClick={() => void clients.current.get(activeId)?.copy()}
+                            ><AgentsIcon name="copy" size={14} /></TerminalToolbarTip>
+                            <TerminalToolbarTip
+                                label="Paste into terminal"
+                                hint={`Paste from clipboard (${TERMINAL_PASTE_SHORTCUT})`}
+                                disabled={!canPaste}
+                                onClick={() => void clients.current.get(activeId)?.paste()}
+                            ><AgentsIcon name="clipboard" size={14} /></TerminalToolbarTip>
+                            <TerminalToolbarTip
+                                label="Fit terminal"
+                                hint="Fit terminal to the window"
+                                disabled={!selected}
+                                onClick={() => clients.current.get(activeId)?.fit()}
+                            ><AgentsIcon name="expand" size={14} /></TerminalToolbarTip>
+                        </div>
+                    </header>
+                    {selected && selectedState?.mouseReporting && <div className="arkcode-terminal-mouse-hint" role="note">
+                        Mouse reporting is on. Hold Shift to select text.
+                    </div>}
+                    {selected && <div className={`arkcode-terminal-statusbar ${statusTone}`} role="status" aria-live="polite">
+                        <span className="arkcode-terminal-statusbar-message">
+                            {lastMessage
+                                ? <>
+                                    <span className="arkcode-terminal-statusbar-label">Last message</span>
+                                    <span className="arkcode-terminal-statusbar-message-text">{lastMessage.text}</span>
+                                    <span className="arkcode-terminal-statusbar-time">{messageTime(lastMessage.at)}</span>
+                                </>
+                                : <span className="arkcode-terminal-statusbar-message-text">No client messages yet</span>}
+                        </span>
+                        <button
+                            type="button"
+                            className="arkcode-terminal-statusbar-retry"
+                            aria-label="Reconnect terminal"
+                            disabled={closing.has(selected.id)}
+                            onClick={() => clients.current.get(selected.id)?.retry()}
+                        ><AgentsIcon name="refresh" size={12} />Retry</button>
+                    </div>}
+                    {findOpen && selected && <TerminalFindBar
+                        query={findQuery}
+                        focusToken={findFocusToken}
+                        onQueryChange={changeFindQuery}
+                        onFind={findInTerminal}
+                        onClose={closeFind}
+                    />}
+                </>}
+            <div className="arkcode-terminal-panels" hidden={settingsOpen}>
                 {notice && <div className={`arkcode-terminal-notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>
                     <span>{notice.message}</span>
                     <button type="button" title="Dismiss message" aria-label="Dismiss message" onClick={() => setNotice(null)}>
@@ -1217,12 +1246,6 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                 </div>}
             </div>
         </main>
-        {settingsOpen && <TerminalSettingsDialog
-            service={props.service}
-            appearance={appearance}
-            onAppearanceChange={changeAppearance}
-            onClose={() => setSettingsOpen(false)}
-        />}
         {contextMenu && contextEntries.length > 0 && <TerminalContextMenu
             x={contextMenu.x}
             y={contextMenu.y}

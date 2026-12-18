@@ -18,7 +18,8 @@
 .arkcode-agents-conversation,
 .arkcode-agents-session-list,
 .arkcode-agents-settings-dialog,
-.arkcode-agents-settings-page {
+.arkcode-agents-settings-page,
+.arkcode-agents-settings-shell {
     /* The type scale, the content column and every layout token live in tokens.css. */
     color: var(--arkcode-agents-text);
     font-family: var(--arkcode-agents-font-family);
@@ -29,6 +30,7 @@
 .arkcode-agents-session-list *,
 .arkcode-agents-settings-dialog *,
 .arkcode-agents-settings-page *,
+.arkcode-agents-settings-shell *,
 .arkcode-agents-composer *,
 .arkcode-agents-dialog * {
     box-sizing: border-box;
@@ -42,6 +44,10 @@
 .arkcode-agents-settings-page input,
 .arkcode-agents-settings-page select,
 .arkcode-agents-settings-page textarea,
+.arkcode-agents-settings-shell button,
+.arkcode-agents-settings-shell input,
+.arkcode-agents-settings-shell select,
+.arkcode-agents-settings-shell textarea,
 .arkcode-agents-composer button,
 .arkcode-agents-dialog button,
 .arkcode-agents-conversation input,
@@ -1394,6 +1400,9 @@
 .arkcode-agents-settings-page .arkcode-agents-settings-field select,
 .arkcode-agents-settings-page .arkcode-agents-auth-flow select,
 .arkcode-agents-settings-page .arkcode-agents-parity-tier select,
+.arkcode-agents-settings-shell .arkcode-agents-settings-field select,
+.arkcode-agents-settings-shell .arkcode-agents-auth-flow select,
+.arkcode-agents-settings-shell .arkcode-agents-parity-tier select,
 .arkcode-agents-settings-dialog .arkcode-agents-settings-field select {
     height: var(--arkcode-agents-control-default);
     min-height: var(--arkcode-agents-control-default);
@@ -1822,122 +1831,6 @@
     font-size: var(--arkcode-agents-font-ui);
 }
 
-.arkcode-agents-settings-page-header {
-    min-height: 64px;
-    padding: 0 24px;
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    border-bottom: 1px solid var(--arkcode-agents-line-soft);
-    background: var(--arkcode-agents-bg);
-}
-
-.arkcode-agents-settings-page-header h2 {
-    margin: 0 0 4px;
-    font-size: var(--arkcode-agents-font-title);
-    font-weight: 700;
-}
-
-.arkcode-agents-settings-page-header p {
-    margin: 0;
-    color: var(--arkcode-agents-muted);
-    font-size: var(--arkcode-agents-font-body);
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-layout {
-    grid-template-columns: 206px minmax(0, 1fr);
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-tabs {
-    padding: 24px 12px;
-    gap: 4px;
-    background: var(--arkcode-agents-surface);
-}
-
-.arkcode-agents-settings-nav-label {
-    padding: 0 8px 8px;
-    color: var(--arkcode-agents-muted-2);
-    font-size: var(--arkcode-agents-font-caption);
-    font-weight: 600;
-    letter-spacing: .08em;
-    text-transform: uppercase;
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-tabs button:focus-visible {
-    outline: var(--arkcode-agents-focus-ring);
-    outline-offset: -2px;
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-tabs button {
-    position: relative;
-    width: 100%;
-    min-height: 40px;
-    padding: 8px 8px;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    border-radius: 4px;
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-tabs button.active::before {
-    position: absolute;
-    top: 11px;
-    bottom: 11px;
-    left: 0;
-    width: 2px;
-    border-radius: 4px;
-    background: var(--arkcode-agents-accent);
-    content: "";
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-tabs button small {
-    display: none;
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-content {
-    padding: 24px clamp(20px, 4vw, 56px) 48px;
-    scroll-behavior: auto;
-}
-
-.arkcode-agents-settings-page .arkcode-agents-settings-section {
-    max-width: 880px;
-    margin-bottom: 24px;
-}
-
-@media (max-width: 760px) {
-    .arkcode-agents-settings-page .arkcode-agents-settings-layout {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: auto minmax(0, 1fr);
-    }
-
-    .arkcode-agents-settings-page .arkcode-agents-settings-tabs {
-        padding: 8px;
-        flex-direction: row;
-        overflow-x: auto;
-        scrollbar-width: none;
-        border-right: 0;
-        border-bottom: 1px solid var(--arkcode-agents-line-soft);
-    }
-
-    .arkcode-agents-settings-page .arkcode-agents-settings-tabs::-webkit-scrollbar {
-        display: none;
-    }
-
-    .arkcode-agents-settings-page .arkcode-agents-settings-nav-label {
-        display: none;
-    }
-
-    .arkcode-agents-settings-page .arkcode-agents-settings-tabs button {
-        width: auto;
-        flex: none;
-    }
-
-    .arkcode-agents-settings-page .arkcode-agents-settings-content {
-        padding: 16px 12px 40px;
-    }
-}
 /* ----- settings: pi-ark style resource sections ------------------------- */
 
 .arkcode-agents-settings-header-actions {
@@ -2746,6 +2639,7 @@
 .arkcode-agents-conversation svg,
 .arkcode-agents-session-list svg,
 .arkcode-agents-settings-page svg,
+.arkcode-agents-settings-shell svg,
 .arkcode-agents-settings-dialog svg,
 .arkcode-agents-dialog svg,
 .arkcode-agents-composer svg {

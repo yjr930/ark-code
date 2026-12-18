@@ -65,14 +65,23 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 `packages/editor-app/src/browser/editor-app-frontend-module.ts` 绑定 Editor 应用及其配套服务。
 
 - `EditorApp` 声明应用入口，工作台左侧只保留 Explorer、Search 与 Source Control 三个视图，不显示右侧与底部面板。
-- Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
+- Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。内联编辑输入框自行处理键盘事件，因此在重命名或新建过程中输入字符不会触发树自带的搜索过滤与键盘操作。
 - Search 视图由 `search/ark-search-in-workspace-result-tree-widget.ts` 中的 `ArkSearchInWorkspaceResultTreeWidget` 扩展，在 Theia 内容检索结果之外，通过 `FileSearchService` 匹配工作区内文件路径中的文件名与目录名，并把路径命中显示为可打开的合成结果行。该组件尊重大小写、包含与排除 glob、忽略文件设置与搜索取消，路径结果不计入替换操作，点击路径结果会打开文件顶部；相关结果树绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。Search 视图的默认排除项在根目录 `package.json` 的 `theia.frontend.config.preferences` 中以 `search.exclude` 声明，其中保留 `**/node_modules` 并加入 `.arkcode`。
-- 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
+- 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏标题行还显示设置齿轮按钮，账户菜单不显示在这一行，左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
 - Editor 应用激活时，`ctrlcmd+b` 绑定到 `core.toggle.left.panel` 命令，用于折叠与展开左侧边栏，在 macOS 上对应 Cmd+B，在 Windows 与 Linux 上对应 Ctrl+B。快捷键通过上下文键 `arkcodeEditorAppActive` 限定在 Editor 应用内生效。折叠时左侧边栏宽度收为 0 并完全隐藏，主区域占据释放的空间，展开时恢复之前的宽度。
 - Editor 主内容区域标签栏的最左侧固定显示一个用于折叠与展开左侧边栏的小图标按钮，按钮图标与提示随左侧边栏状态变化。没有打开文件标签时，主内容区域保留同样样式的常驻标签栏行并显示该按钮。
 - 标签栏由 `ArkTabBarRenderer` 与 `ArkTabBarToolbarRegistry` 定制。`TabIconActionContribution` 与 `TabBarToolbarItemFilter` 是对外扩展点，`markdown-editor` 通过这些扩展点向 Markdown 标签加入切换与工具栏项。
 - 图片预览由 `ImagePreviewOpenHandler`、预览组件与后端端点组成。后端 `packages/editor-app/src/node/image-preview-endpoint.ts` 提供 `/arkcode-image` 端点，Markdown 编辑器复用该端点的 URL 生成函数。
 - `QuickInputPasteContribution` 处理快速输入框的粘贴。代码注释说明核心的捕获阶段快捷键会截获粘贴事件，因此这里注册透传的快捷键与粘贴处理器。
+- 设置页面由 `settings/ark-preferences-widget.tsx` 的 `ArkPreferencesWidget` 实现，`editor-app-frontend-module.ts` 将 Theia 的 `PreferencesWidget` 重绑定为该组件，并把 Theia 的偏好编辑区与偏好树控件替换为轻量占位实现，相关说明见[设置页面外壳](#设置页面外壳)。
+
+## 设置页面外壳
+
+Editor、Agent 与 Terminal 三处设置页面共用 `packages/app-bar/src/browser/settings-page.tsx` 提供的 `SettingsPage`，样式位于 `packages/app-bar/src/browser/style/settings-page.css`，类名统一使用 `arkcode-settings-` 前缀。页面由四部分组成。页头显示标题与操作按钮，工具栏包含搜索框与作用域标签，主体左侧是分类导航，右侧是当前分类的内容区。内容区占据全部可用宽度并拥有自己的滚动容器，因此每个分类分别保留滚动位置。搜索框只过滤当前分类的行，`SettingsSearchContext` 把解析后的查询词传给内容区，Agent 与 Terminal 页面通过 `useSettingsSearch` 判断行是否匹配，Editor 页面在挂载偏好节点前按同一查询词过滤，内容区没有命中行时外壳显示统一的空状态。作用域标签按页面提供的范围渲染，需要区分安装级与工作区级的页面提供 Global 与 Workspace 两个选项，工作区未打开时 Workspace 不可用；终端设置只提供 Global。
+
+Editor 设置页面由 `packages/editor-app/src/browser/settings/ark-preferences-widget.tsx` 的 `ArkPreferencesWidget` 承担，该组件扩展 Theia 的 `PreferencesWidget` 并挂载在共享设置页面上。分类列表来自 `PreferenceTreeModel` 的顶层分类节点，作用域标签的 Global 对应 `PreferenceScope.User`，Workspace 对应 `PreferenceScope.Workspace`。切换作用域与输入搜索词都会同步到 Theia 的作用域标签栏与搜索栏控件，因此通过 Theia 命令或其它入口修改搜索词与作用域时页面随之更新。内容区按当前分类遍历树节点，使用 Theia 的偏好节点渲染器按作用域有效性与搜索词过滤后逐行挂载，偏好值变化时通知已挂载的渲染器刷新。页头的 Open Settings (JSON) 按钮执行 Theia 的用户设置或工作区设置 JSON 命令。`packages/editor-app/src/browser/settings/ark-preference-open-handler.ts` 的 `ArkPreferenceOpenHandler` 替换 Theia 的 `PreferenceOpenHandler`。打开偏好地址时该处理器先打开设置页面，再切到目标偏好所在的分类并清除搜索词，目标偏好在当前作用域无效而用户级有效时切到 Global，最后把目标行滚动到可见区域并聚焦。
+
+设计理由。Theia 的偏好页面把布局、分类树、搜索与作用域切换绑定在自身的 DOM 结构上，扩展声明的偏好项则依赖 Theia 的节点渲染器与命令。自定义页面保留 Theia 的偏好模型、渲染器与命令，只替换页面布局，使扩展定义的偏好项可以继续显示和编辑，同时让 Editor、Agent 与 Terminal 的设置页面拥有一致的外观、分类导航与搜索行为。
 
 ## Markdown 编辑器
 

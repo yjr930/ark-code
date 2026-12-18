@@ -25,10 +25,13 @@
     "@theia/file-search": "1.74.0",
     "@theia/filesystem": "1.74.0",
     "@theia/navigator": "1.74.0",
+    "@theia/preferences": "1.74.0",
     "@theia/search-in-workspace": "1.74.0",
     "@theia/workspace": "1.74.0"
   },
   "devDependencies": {
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
     "@types/node": "24",
     "typescript": "~5.9.3"
   }

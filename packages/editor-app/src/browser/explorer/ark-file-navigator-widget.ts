@@ -13,6 +13,7 @@ import { ExplorerInlineEditService } from './explorer-inline-edit';
 export class ArkFileNavigatorWidget extends FileNavigatorWidget {
     protected inlineEditor: ExplorerInlineEditService | undefined;
     protected inlineInput: HTMLInputElement | undefined;
+    protected inlineInputKeyDownCleanup: (() => void) | undefined;
     protected finishingInlineEdit = false;
 
     constructor(
@@ -41,7 +42,6 @@ export class ArkFileNavigatorWidget extends FileNavigatorWidget {
                 ref: this.setInlineInput,
                 onClick: (event: React.MouseEvent<HTMLInputElement>) => event.stopPropagation(),
                 onDoubleClick: (event: React.MouseEvent<HTMLInputElement>) => event.stopPropagation(),
-                onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => this.handleInlineKeyDown(event),
                 onKeyUp: (event: React.KeyboardEvent<HTMLInputElement>) => event.stopPropagation(),
                 onBlur: (event: React.FocusEvent<HTMLInputElement>) => {
                     void this.handleInlineBlur(event);
@@ -54,6 +54,8 @@ export class ArkFileNavigatorWidget extends FileNavigatorWidget {
 
     protected readonly setInlineInput = (input: HTMLInputElement | null): void => {
         if (!input) {
+            this.inlineInputKeyDownCleanup?.();
+            this.inlineInputKeyDownCleanup = undefined;
             if (this.inlineInput) {
                 this.inlineInput = undefined;
             }
@@ -62,7 +64,11 @@ export class ArkFileNavigatorWidget extends FileNavigatorWidget {
         if (this.inlineInput === input) {
             return;
         }
+        this.inlineInputKeyDownCleanup?.();
         this.inlineInput = input;
+        const listener = (event: KeyboardEvent) => this.handleInlineKeyDown(event, input);
+        input.addEventListener('keydown', listener, true);
+        this.inlineInputKeyDownCleanup = () => input.removeEventListener('keydown', listener, true);
         const state = this.inlineEditor?.state;
         input.focus();
         if (state && state.selectionEnd > 0) {
@@ -72,11 +78,14 @@ export class ArkFileNavigatorWidget extends FileNavigatorWidget {
         }
     };
 
-    protected handleInlineKeyDown(event: React.KeyboardEvent<HTMLInputElement>): void {
+    protected handleInlineKeyDown(event: KeyboardEvent, input: HTMLInputElement): void {
         event.stopPropagation();
+        if (event.isComposing || event.keyCode === 229) {
+            return;
+        }
         if (event.key === 'Enter') {
             event.preventDefault();
-            void this.finishInlineEdit('commit', event.currentTarget);
+            void this.finishInlineEdit('commit', input);
         } else if (event.key === 'Escape') {
             event.preventDefault();
             void this.finishInlineEdit('cancel');

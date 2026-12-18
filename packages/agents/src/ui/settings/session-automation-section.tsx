@@ -3,6 +3,7 @@ import type { ModelPreferences, SessionAutomationSettings } from '../../common/a
 import { useAgentsClientState } from '../client/agents-client';
 import { AgentsIcon } from '../icons';
 import { Field, SectionShell, SettingsModelSelect, ToggleRow, errorText } from './sections';
+import { SettingsSearchRow } from './settings-search';
 import { enabledModelOptions, modelReferenceValue, parseModelReference, type AgentsSettingsSectionProps } from './settings-types';
 
 const MAX_NAMING_PROMPT_LENGTH = 4000;
@@ -130,6 +131,9 @@ export function SessionAutomationSettingsSection(props: AgentsSettingsSectionPro
     const namingPromptValid = namingPrompt.trim().length > 0 && namingPrompt.length <= MAX_NAMING_PROMPT_LENGTH;
     const idleCompact = draft ? idleCompactOf(draft) : undefined;
     const modelOptions = enabledModelOptions(preferences?.models ?? []);
+    if (props.scope === 'workspace') {
+        return <></>;
+    }
 
     return <SectionShell
         icon="clock"
@@ -210,7 +214,11 @@ export function SessionAutomationSettingsSection(props: AgentsSettingsSectionPro
             <Field label="Naming prompt" hint="The instruction is sent as an extra user message after the conversation. The session does not store it, and later requests do not include it.">
                 <textarea rows={6} value={namingPrompt} disabled={busy} onChange={event => setNamingPrompt(event.target.value)} />
             </Field>
-            <div className="arkcode-agents-settings-actions">
+            <SettingsSearchRow
+                className="arkcode-agents-settings-actions"
+                mark={false}
+                texts={['Naming prompt', 'Reset to default', 'Save naming prompt', 'Cancel']}
+            >
                 <button type="button" className="arkcode-agents-settings-secondary" disabled={busy || !response?.defaultPrompt || namingPrompt === response.defaultPrompt} onClick={() => setNamingPrompt(response?.defaultPrompt ?? '')}>Reset to default</button>
                 <button type="button" disabled={busy || !namingPromptChanged} onClick={() => {
                     if (draft) {
@@ -220,7 +228,7 @@ export function SessionAutomationSettingsSection(props: AgentsSettingsSectionPro
                 }}>Cancel</button>
                 <button type="button" className="primary" disabled={busy || !namingPromptChanged || !namingPromptValid} onClick={() => save({ ...draft, autoName: { ...draft.autoName, prompt: namingPrompt } }, 'Naming prompt saved.')}>{saving ? 'Saving…' : 'Save naming prompt'}</button>
                 {notice && <span className="arkcode-agents-settings-notice">{notice}</span>}
-            </div>
+            </SettingsSearchRow>
             {namingPrompt.length > MAX_NAMING_PROMPT_LENGTH && <div className="arkcode-agents-settings-error">The naming prompt must be {MAX_NAMING_PROMPT_LENGTH} characters or fewer.</div>}
         </div>}
         {error && <div className="arkcode-agents-settings-error" role="alert">{error}</div>}
