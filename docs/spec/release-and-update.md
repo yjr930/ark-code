@@ -71,7 +71,7 @@ Windows 的启动器和 Electron 窗口共用 `packaging/icons/arkcode-ide.ico`�
 服务更新只安装一个 `agent-service` 发行目录，Web UI 随该目录的 `dist/agents-web/` 在同一个事务中切换，没有单独的 Web 归档、组件条目或任务组件。回滚到旧版分体发行时，如果目标服务发行目录没有 `dist/agents-web/`，运行时使用 `<prefix>/releases/agents-web/<同一版本>/` 作为 Web UI 目录。Agent Service 的候选版本查询与更新请求接受 `allowPrerelease` 参数，省略时默认允许预发布版本，显式传入 false 时只检查稳定版本。
 当 IDE 连接到远程 Agent Service 时，候选版本查询与更新通过已连接服务的 API 执行，并使用远程服务器的安装目录；IDE 本机的安装目录命令行只用于已连接服务是同一台主机上的安装版服务。
 
-IDE 更新使用同一套安装与切换结构。切换阶段停止记录的旧 IDE 进程，启动目标版本并沿用记录的工作区，新进程存活后提交注册表。IDE 的界面更新入口位于 About 对话框，通过 `<prefix>/bin/arkcode.mjs` 调用更新命令。源码检出运行时不支持安装更新，对话框会显示对应提示。
+IDE 更新使用同一套安装与切换结构。切换阶段停止记录的旧 IDE 进程，启动目标版本并沿用记录的工作区，新进程存活后提交注册表。切换 helper 通过 About 对话框或 IDE 终端启动时位于旧 IDE 的进程树内，停止旧 IDE 的过程保留切换 helper 及其子进程，其余旧 IDE 进程树成员逐个结束，helper 因此可以在旧 IDE 退出后继续启动目标版本并提交注册表。IDE 的界面更新入口位于 About 对话框，通过 `<prefix>/bin/arkcode.mjs` 调用更新命令。源码检出运行时不支持安装更新，对话框会显示对应提示。
 
 Ark Code 与 Agent Service 的界面更新入口都位于 About Ark Code 对话框。`Ark Code` 标签页显示版本、来源标识、发行或源码路径、候选版本检查、更新进度与五个步骤，并处理更新、回滚、取消与确认重启操作。`Agent Service` 标签页显示单个服务组件、来源标识、服务发行路径、随服务捆绑的 Web UI、更新源与已连接 IDE 客户端，提供预发布版本开关、检查更新、更新、带内联确认的回滚、任务进度以及确认重启与取消操作。两个标签页的 Installation details 默认折叠。
 

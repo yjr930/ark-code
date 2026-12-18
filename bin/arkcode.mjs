@@ -95,6 +95,7 @@ import {
     SCHEMA_VERSION,
     selectReleaseCandidate,
     stageReleasePayload,
+    terminateProcessTree,
     updateJob,
     validateRegistry,
     validateVersion,
@@ -1837,25 +1838,17 @@ async function failActiveJob(prefix, jobId, message, log = null) {
     return null;
 }
 
-function forceKillProcessTree(pid) {
-    if (isWindows) {
-        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
-    } else {
-        signalProcessGroup(pid, 'SIGKILL');
-    }
+function forceKillProcessTree(pid, { preservePid = null } = {}) {
+    terminateProcessTree(pid, { preservePid, signal: 'SIGKILL' });
 }
 
-async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000) {
+async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000, { preservePid = null } = {}) {
     if (!isAlive(pid)) {
         return;
     }
-    if (isWindows) {
-        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
-    } else {
-        signalProcessGroup(pid, 'SIGTERM');
-    }
+    terminateProcessTree(pid, { preservePid, signal: isWindows ? 'SIGKILL' : 'SIGTERM' });
     if (!(await waitForExit(pid, timeoutMilliseconds))) {
-        forceKillProcessTree(pid);
+        forceKillProcessTree(pid, { preservePid });
         if (!(await waitForExit(pid, 5000))) {
             throw new Error(`The ${label} ${pid} is still running.`);
         }
@@ -2243,7 +2236,9 @@ async function switchPendingIde(context, { jobId, pending, log }) {
         if (isAlive(runningPid)) {
             await log(`Stopping Ark Code IDE ${record.version ?? 'unknown'} (pid ${runningPid}) before switching to ${targetVersion}.`);
             try {
-                await stopProcess(runningPid, `Ark Code IDE ${record.version ?? 'unknown'}`, 10000);
+                // The switch helper can run inside the old IDE process tree (spawned by the About
+                // dialog or an IDE terminal), and Windows taskkill /T would end the helper itself.
+                await stopProcess(runningPid, `Ark Code IDE ${record.version ?? 'unknown'}`, 10000, { preservePid: process.pid });
             } catch (error) {
                 const message = `Cannot stop the running Ark Code IDE process ${runningPid}: ${error.message}`;
                 await finishJob(prefix, jobId, 'failed', 'failed', { error: message, message });

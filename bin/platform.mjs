@@ -848,6 +848,144 @@ export async function releaseRestartLock(prefix, jobId) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Process tree helpers
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Selects the process tree rooted at rootPid from [pid, parentPid] pairs. preservePid and its
+ * descendants form the protected set. selfInside reports whether preservePid is a positive
+ * process id inside the tree that differs from rootPid.
+ */
+export function selectProcessTree(pairs, rootPid, preservePid = null) {
+    const children = new Map();
+    for (const entry of pairs ?? []) {
+        if (!Array.isArray(entry) || entry.length < 2) {
+            continue;
+        }
+        const [pid, parentPid] = entry;
+        if (!Number.isInteger(pid) || !Number.isInteger(parentPid) || pid <= 0 || parentPid < 0) {
+            continue;
+        }
+        const list = children.get(parentPid);
+        if (list) {
+            list.push(pid);
+        } else {
+            children.set(parentPid, [pid]);
+        }
+    }
+    function collect(startPid) {
+        if (!Number.isInteger(startPid) || startPid <= 0) {
+            return [];
+        }
+        const visited = new Set([startPid]);
+        const collected = [startPid];
+        for (let index = 0; index < collected.length; index += 1) {
+            for (const child of children.get(collected[index]) ?? []) {
+                if (visited.has(child)) {
+                    continue;
+                }
+                visited.add(child);
+                collected.push(child);
+            }
+        }
+        return collected;
+    }
+    const tree = collect(rootPid);
+    const preserveValid = Number.isInteger(preservePid) && preservePid > 0;
+    const selfInside = preserveValid && preservePid !== rootPid && tree.includes(preservePid);
+    const protectedPids = preserveValid ? new Set(collect(preservePid)) : new Set();
+    const targets = tree.filter(pid => !protectedPids.has(pid));
+    return { tree, targets, selfInside };
+}
+
+function parseProcessPairs(output) {
+    const pairs = [];
+    for (const line of String(output ?? '').split(/\r?\n/)) {
+        const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+        if (!match) {
+            continue;
+        }
+        pairs.push([Number(match[1]), Number(match[2])]);
+    }
+    return pairs;
+}
+
+function readProcessPairs() {
+    if (process.platform === 'win32') {
+        const script = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }';
+        const result = spawnSync('powershell.exe', powershellScript(script), {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 60000
+        });
+        if (result.error || result.status !== 0) {
+            return [];
+        }
+        return parseProcessPairs(result.stdout);
+    }
+    const result = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' });
+    if (result.error || result.status !== 0) {
+        return [];
+    }
+    return parseProcessPairs(result.stdout);
+}
+
+function signalProcessTree(rootPid, signal) {
+    if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/PID', String(rootPid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+        return;
+    }
+    for (const target of [-rootPid, rootPid]) {
+        try {
+            process.kill(target, signal);
+        } catch {
+            // The process or its group is already gone.
+        }
+    }
+}
+
+function signalProcessOnly(rootPid, signal) {
+    if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/PID', String(rootPid), '/F'], { encoding: 'utf8', windowsHide: true });
+        return;
+    }
+    try {
+        process.kill(rootPid, signal);
+    } catch {
+        // The process is already gone.
+    }
+}
+
+/**
+ * Terminates rootPid and its process tree. When preservePid is inside the tree, each target
+ * process is signalled individually so the preserved process survives the termination.
+ */
+export function terminateProcessTree(rootPid, options = {}) {
+    const { preservePid = null, signal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM' } = options;
+    if (preservePid === null) {
+        signalProcessTree(rootPid, signal);
+        return;
+    }
+    const pairs = readProcessPairs();
+    if (pairs.length === 0) {
+        signalProcessOnly(rootPid, signal);
+        return;
+    }
+    const selection = selectProcessTree(pairs, rootPid, preservePid);
+    if (!selection.selfInside) {
+        signalProcessTree(rootPid, signal);
+        return;
+    }
+    for (const pid of selection.targets) {
+        try {
+            process.kill(pid, signal);
+        } catch {
+            // The process already exited.
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Update jobs and logs
 // ---------------------------------------------------------------------------------------------
 
