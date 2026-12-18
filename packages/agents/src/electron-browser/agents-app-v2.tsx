@@ -13,10 +13,11 @@ import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { inject, injectable, named } from '@theia/core/shared/inversify';
 import * as React from '@theia/core/shared/react';
 import type { AgentServicePhase, AgentServiceStatus } from '../common/agent-service-api';
-import type { AgentMessage, SessionInfo, Workspace } from '../common/agents-types';
+import type { AgentMessage, SessionInfo, SessionSearchFilters, Workspace } from '../common/agents-types';
 import { focusComposerEditingTarget } from '../ui/conversation/composer-editing';
 import { pendingMemoryProposalId } from '../ui/conversation/tool-call';
 import { AgentsMemoryPage } from '../ui/pages/memory-page';
+import { normalizeSessionSearchQuery, sessionSearchFiltersKey } from '../ui/session-search-cache';
 import { normalizeAgentsSettingsSection } from '../ui/settings/settings-types';
 import {
     AgentsClientStore,
@@ -26,7 +27,10 @@ import {
     AgentsSettingsDialog,
     AgentsUiProvider,
     ConversationView,
+    DEFAULT_SESSION_SEARCH_FILTERS,
     SessionList,
+    SessionSearchInputRow,
+    SessionSearchPage,
     useAgentsClientState,
     useAgentsSession,
     type AgentsSessionOpenOptions,
@@ -44,6 +48,16 @@ export { AgentsService };
 /** Page the main column of the shell renders; the session pane keeps the state of the shell. */
 export type AgentsShellPage = 'session' | 'settings' | 'memory';
 
+/** Main view inside the session page while a session search is active. */
+export type AgentsSessionSearchView = 'results' | 'session';
+
+/** Active session search state stored in one history entry. */
+export interface AgentsSessionSearchNavigationState {
+    query: string;
+    filters: SessionSearchFilters;
+    view: AgentsSessionSearchView;
+}
+
 /** Navigation state of the Agents app stored in one history entry. */
 export interface AgentsNavigationState {
     workspaceId?: string;
@@ -54,6 +68,7 @@ export interface AgentsNavigationState {
     page?: AgentsShellPage;
     settingsSection?: AgentsSettingsSection;
     memoryProposalId?: string;
+    searchState?: AgentsSessionSearchNavigationState;
 }
 
 /** Shell state that stays in the Agents app contribution while the React tree is unmounted. */
@@ -63,6 +78,10 @@ interface AgentsShellNavigationState {
     memoryProposalId?: string;
     message?: string;
     leafEntryId?: string;
+    sessionSearchOpen: boolean;
+    sessionSearchQuery: string;
+    sessionSearchFilters: SessionSearchFilters;
+    sessionSearchView: AgentsSessionSearchView;
 }
 
 interface AgentsShellNavigationApi {
@@ -72,6 +91,62 @@ interface AgentsShellNavigationApi {
 interface AgentsNavigationBridge {
     reportState(state: AgentsShellNavigationState): void;
     register(api: AgentsShellNavigationApi): () => void;
+}
+
+function normalizeSessionSearchFilters(value: unknown): SessionSearchFilters {
+    if (!value || typeof value !== 'object') {
+        return { ...DEFAULT_SESSION_SEARCH_FILTERS };
+    }
+    const source = value as Record<string, unknown>;
+    return {
+        includeAssistant: typeof source.includeAssistant === 'boolean'
+            ? source.includeAssistant
+            : DEFAULT_SESSION_SEARCH_FILTERS.includeAssistant,
+        includeUser: typeof source.includeUser === 'boolean'
+            ? source.includeUser
+            : DEFAULT_SESSION_SEARCH_FILTERS.includeUser,
+        includeToolCalls: typeof source.includeToolCalls === 'boolean'
+            ? source.includeToolCalls
+            : DEFAULT_SESSION_SEARCH_FILTERS.includeToolCalls,
+        includeSubagent: typeof source.includeSubagent === 'boolean'
+            ? source.includeSubagent
+            : DEFAULT_SESSION_SEARCH_FILTERS.includeSubagent
+    };
+}
+
+function readSessionSearchNavigationState(value: unknown): AgentsSessionSearchNavigationState | undefined {
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+    const source = value as Record<string, unknown>;
+    if (typeof source.query !== 'string' || source.query.trim().length === 0) {
+        return undefined;
+    }
+    return {
+        query: source.query,
+        filters: normalizeSessionSearchFilters(source.filters),
+        view: source.view === 'session' ? 'session' : 'results'
+    };
+}
+
+function buildSessionSearchNavigationState(
+    state: Pick<AgentsShellNavigationState, 'sessionSearchOpen' | 'sessionSearchQuery' | 'sessionSearchFilters' | 'sessionSearchView'>
+): AgentsSessionSearchNavigationState | undefined {
+    if (!state.sessionSearchOpen || state.sessionSearchQuery.trim().length === 0) {
+        return undefined;
+    }
+    return {
+        query: state.sessionSearchQuery,
+        filters: { ...state.sessionSearchFilters },
+        view: state.sessionSearchView === 'session' ? 'session' : 'results'
+    };
+}
+
+function isSearchResultsVisible(state: AgentsShellNavigationState): boolean {
+    return state.page === 'session'
+        && state.sessionSearchOpen
+        && state.sessionSearchQuery.trim().length > 0
+        && state.sessionSearchView === 'results';
 }
 
 /** Reads the state of an Agents history entry and drops malformed fields. */
@@ -90,6 +165,8 @@ export function readAgentsNavigationState(value: unknown): AgentsNavigationState
     if (page) result.page = page;
     if (typeof source.settingsSection === 'string' && source.settingsSection) result.settingsSection = normalizeAgentsSettingsSection(source.settingsSection);
     if (typeof source.memoryProposalId === 'string' && source.memoryProposalId) result.memoryProposalId = source.memoryProposalId;
+    const searchState = readSessionSearchNavigationState(source.searchState);
+    if (searchState) result.searchState = searchState;
     return result;
 }
 
@@ -225,7 +302,14 @@ export class AgentsAppV2 implements AppContribution {
     protected shellSession: AgentsShellSession | undefined;
 
     /** Shell page state that outlives the React tree, so app switches and history entries keep it. */
-    protected shellNavigationState: AgentsShellNavigationState = { page: 'session', settingsSection: 'providers' };
+    protected shellNavigationState: AgentsShellNavigationState = {
+        page: 'session',
+        settingsSection: 'providers',
+        sessionSearchOpen: false,
+        sessionSearchQuery: '',
+        sessionSearchFilters: { ...DEFAULT_SESSION_SEARCH_FILTERS },
+        sessionSearchView: 'results'
+    };
 
     /** Navigation API of the mounted AgentsShell, or undefined while another app is current. */
     protected mountedShellNavigation: AgentsShellNavigationApi | undefined;
@@ -261,6 +345,7 @@ export class AgentsAppV2 implements AppContribution {
         const storeState = this.shellSession?.store.getState();
         const workspace = storeState?.workspace;
         const shell = this.shellNavigationState;
+        const searchState = buildSessionSearchNavigationState(shell);
         return {
             ...(workspace ? { workspaceId: workspace.id, workspacePath: workspace.path } : {}),
             ...(storeState?.activeSessionId ? { sessionId: storeState.activeSessionId } : {}),
@@ -268,7 +353,8 @@ export class AgentsAppV2 implements AppContribution {
             ...(shell.leafEntryId ? { leafEntryId: shell.leafEntryId } : {}),
             page: shell.page,
             settingsSection: shell.settingsSection,
-            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {})
+            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {}),
+            ...(searchState ? { searchState } : {})
         };
     }
 
@@ -430,15 +516,14 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         settingsSection: normalizeAgentsSettingsSection(props.initialShellState?.settingsSection),
         memoryProposalId: props.initialShellState?.memoryProposalId,
         message: props.initialShellState?.message,
-        leafEntryId: props.initialShellState?.leafEntryId
+        leafEntryId: props.initialShellState?.leafEntryId,
+        sessionSearchOpen: props.initialShellState?.sessionSearchOpen ?? false,
+        sessionSearchQuery: props.initialShellState?.sessionSearchQuery ?? '',
+        sessionSearchFilters: normalizeSessionSearchFilters(props.initialShellState?.sessionSearchFilters),
+        sessionSearchView: props.initialShellState?.sessionSearchView === 'session' ? 'session' : 'results'
     }));
     const shellStateRef = React.useRef(shellState);
     shellStateRef.current = shellState;
-    const updateShellState = React.useCallback((patch: Partial<AgentsShellNavigationState>): void => {
-        const next = { ...shellStateRef.current, ...patch };
-        shellStateRef.current = next;
-        setShellState(next);
-    }, []);
     const page = shellState.page;
     const settingsSection = shellState.settingsSection;
     const memoryProposalId = shellState.memoryProposalId;
@@ -480,6 +565,7 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         const storeState = store.getState();
         const shell = shellStateRef.current;
         const workspace = storeState.workspace;
+        const searchState = buildSessionSearchNavigationState(shell);
         return {
             ...(workspace ? { workspaceId: workspace.id, workspacePath: workspace.path } : {}),
             ...(storeState.activeSessionId ? { sessionId: storeState.activeSessionId } : {}),
@@ -487,7 +573,8 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
             ...(shell.leafEntryId ? { leafEntryId: shell.leafEntryId } : {}),
             page: shell.page,
             settingsSection: shell.settingsSection,
-            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {})
+            ...(shell.memoryProposalId ? { memoryProposalId: shell.memoryProposalId } : {}),
+            ...(searchState ? { searchState } : {})
         };
     }, [store]);
 
@@ -500,6 +587,66 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         history.push({ appId: 'agents', state: buildAgentNavigationState() });
     }, [props.navigationHistory, props.navigationBridge, buildAgentNavigationState]);
 
+    /** Updates the shell state and records the search results page when it becomes the visible main view. */
+    const updateShellState = React.useCallback((patch: Partial<AgentsShellNavigationState>): void => {
+        const previous = shellStateRef.current;
+        const next = { ...previous, ...patch };
+        shellStateRef.current = next;
+        setShellState(next);
+        if (navigationMutationRef.current > 0) {
+            return;
+        }
+        if (!isSearchResultsVisible(previous) && isSearchResultsVisible(next)) {
+            navigationMutationRef.current += 1;
+            try {
+                pushAgentHistory();
+            } finally {
+                navigationMutationRef.current -= 1;
+            }
+        }
+    }, [pushAgentHistory]);
+
+    const previousEntryMatchesSearchResults = React.useCallback((state: AgentsShellNavigationState): boolean => {
+        const history = props.navigationHistory;
+        if (!history || history.index <= 0) {
+            return false;
+        }
+        const previous = history.entries[history.index - 1];
+        if (!previous || previous.appId !== 'agents') {
+            return false;
+        }
+        const parsed = readAgentsNavigationState(previous.state);
+        const searchState = parsed?.searchState;
+        if (!parsed || !searchState || searchState.view !== 'results') {
+            return false;
+        }
+        if ((parsed.page ?? 'session') !== 'session') {
+            return false;
+        }
+        if (normalizeSessionSearchQuery(searchState.query) !== normalizeSessionSearchQuery(state.sessionSearchQuery)) {
+            return false;
+        }
+        return sessionSearchFiltersKey(searchState.filters) === sessionSearchFiltersKey(state.sessionSearchFilters);
+    }, [props.navigationHistory]);
+
+    /** Shows the kept results page and records a history entry when it was hidden behind a session. */
+    const showSearchResultsPage = React.useCallback((): void => {
+        updateShellState({ page: 'session', sessionSearchView: 'results' });
+    }, [updateShellState]);
+
+    const backToSearchResults = React.useCallback((): void => {
+        const history = props.navigationHistory;
+        if (history && !history.isRestoring && previousEntryMatchesSearchResults(shellStateRef.current)) {
+            void history.back().then(moved => {
+                if (!moved) {
+                    showSearchResultsPage();
+                }
+            }, () => showSearchResultsPage());
+            return;
+        }
+        showSearchResultsPage();
+    }, [props.navigationHistory, previousEntryMatchesSearchResults, showSearchResultsPage]);
+
     // A session row is a navigation to the session pane, so the page state follows the click.
     const selectSessionFromList = React.useCallback((sessionId: string): void => {
         const changed = store.getState().activeSessionId !== sessionId;
@@ -510,6 +657,47 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         }
         void selection;
     }, [selectSession, store, updateShellState, pushAgentHistory]);
+
+    const openSessionSearch = React.useCallback((): void => {
+        updateShellState({
+            sessionSearchOpen: true,
+            sessionSearchQuery: '',
+            sessionSearchFilters: { ...DEFAULT_SESSION_SEARCH_FILTERS },
+            sessionSearchView: 'results'
+        });
+    }, [updateShellState]);
+
+    const closeSessionSearch = React.useCallback((): void => {
+        updateShellState({
+            sessionSearchOpen: false,
+            sessionSearchQuery: '',
+            sessionSearchView: 'results'
+        });
+    }, [updateShellState]);
+
+    const changeSessionSearchQuery = React.useCallback((query: string): void => {
+        updateShellState({
+            sessionSearchOpen: true,
+            sessionSearchQuery: query,
+            sessionSearchView: 'results'
+        });
+    }, [updateShellState]);
+
+    const changeSessionSearchFilters = React.useCallback((filters: SessionSearchFilters): void => {
+        updateShellState({ sessionSearchFilters: filters, sessionSearchView: 'results' });
+    }, [updateShellState]);
+
+    const openSessionSearchResult = React.useCallback((sessionId: string, messageId: string): void => {
+        navigationMutationRef.current += 1;
+        try {
+            updateShellState({ page: 'session', message: messageId || undefined, leafEntryId: undefined, sessionSearchView: 'session' });
+            const selection = selectSession(sessionId, messageId ? { message: messageId } : undefined);
+            pushAgentHistory();
+            void selection;
+        } finally {
+            navigationMutationRef.current -= 1;
+        }
+    }, [selectSession, updateShellState, pushAgentHistory]);
 
     // Session links arrive from rendered messages, so the platform callback reads the latest store.
     const selectSessionRef = React.useRef(selectSession);
@@ -651,12 +839,17 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                 } : undefined;
                 await selectSessionRef.current(state.sessionId, options);
             }
+            const searchState = state.searchState;
             updateShellState({
                 page: state.page ?? 'session',
                 ...(state.settingsSection ? { settingsSection: state.settingsSection } : {}),
                 memoryProposalId: state.memoryProposalId,
                 message: state.message,
-                leafEntryId: state.leafEntryId
+                leafEntryId: state.leafEntryId,
+                sessionSearchOpen: Boolean(searchState),
+                sessionSearchQuery: searchState?.query ?? '',
+                sessionSearchFilters: searchState ? { ...searchState.filters } : { ...DEFAULT_SESSION_SEARCH_FILTERS },
+                sessionSearchView: searchState?.view ?? 'results'
             });
         } finally {
             navigationMutationRef.current -= 1;
@@ -711,6 +904,8 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const activeSession = activeSessionId ? clientState.sessions.find(session => session.id === activeSessionId) : undefined;
     const pendingMemoryCount = clientState.memory?.proposals.filter(proposal => proposal.status === 'pending').length ?? 0;
     const workspaceId = clientState.workspace?.id;
+    const searchActive = shellState.sessionSearchOpen && shellState.sessionSearchQuery.trim().length > 0;
+    const resultsVisible = searchActive && shellState.sessionSearchView === 'results';
 
     // The Memory badge of the sidebar needs the snapshot before the page is opened; one load per
     // bound workspace is enough, because every Memory request of the page refreshes the snapshot.
@@ -768,6 +963,16 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                 <div className="arkcode-agents-shell-sessions-header">
                     <span>Sessions</span>
                     <div className="arkcode-agents-shell-session-actions">
+                        <button
+                            type="button"
+                            className={shellState.sessionSearchOpen ? 'active' : ''}
+                            title="Search sessions"
+                            aria-label="Search sessions"
+                            aria-pressed={shellState.sessionSearchOpen}
+                            onClick={() => shellState.sessionSearchOpen ? closeSessionSearch() : openSessionSearch()}
+                        >
+                            <AgentsIcon name="search" size={14} />
+                        </button>
                         <button type="button" title="New session group" aria-label="New session group" onClick={() => setGroupOpen(true)}>
                             <AgentsIcon name="folder-plus" size={14} />
                         </button>
@@ -777,6 +982,13 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                     </div>
                 </div>
                 <div className="arkcode-agents-shell-sessions">
+                    {shellState.sessionSearchOpen && <SessionSearchInputRow
+                        query={shellState.sessionSearchQuery}
+                        filters={shellState.sessionSearchFilters}
+                        onQueryChange={changeSessionSearchQuery}
+                        onFiltersChange={changeSessionSearchFilters}
+                        onClose={closeSessionSearch}
+                    />}
                     <SessionList
                         client={store}
                         activeSessionId={activeSessionId}
@@ -837,19 +1049,31 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
                             onReviewProposal={proposalId => updateShellState({ memoryProposalId: proposalId })}
                             onShowSession={() => updateShellState({ page: 'session' })}
                         />
-                        : activeSessionId
-                            ? <AgentsSessionPane
-                                client={store}
-                                sessionId={activeSessionId}
-                                session={activeSession}
-                                onReviewMemory={openMemoryProposal}
-                            />
-                            : <div className="arkcode-agents-shell-empty">
+                        : <div className="arkcode-agents-shell-session-area">
+                            {searchActive && <div className="arkcode-agents-shell-search-results" hidden={!resultsVisible}>
+                                <SessionSearchPage
+                                    client={store}
+                                    query={shellState.sessionSearchQuery}
+                                    filters={shellState.sessionSearchFilters}
+                                    visible={resultsVisible}
+                                    onOpenResult={openSessionSearchResult}
+                                />
+                            </div>}
+                            {!resultsVisible && (activeSessionId
+                                ? <AgentsSessionPane
+                                    client={store}
+                                    sessionId={activeSessionId}
+                                    session={activeSession}
+                                    onReviewMemory={openMemoryProposal}
+                                    onBackToSearch={searchActive && shellState.sessionSearchView === 'session' ? backToSearchResults : undefined}
+                                />
+                                : <div className="arkcode-agents-shell-empty">
                                 <span className="arkcode-agents-shell-empty-mark"><AgentsIcon name="sparkles" size={20} /></span>
                                 <h2>{emptyTitle}</h2>
                                 <p>{emptyText}</p>
                                 <button type="button" disabled={busy} onClick={createSession}><AgentsIcon name="plus" size={14} />New session</button>
-                            </div>}
+                            </div>)}
+                        </div>}
             </main>
             {groupOpen && <AgentsNameDialog
                 title="Create session group"
@@ -966,6 +1190,8 @@ interface AgentsSessionPaneProps {
     session?: SessionInfo;
     /** Opens the Memory page on the proposal of a `memory_propose` result. */
     onReviewMemory(proposalId: string): void;
+    /** Returns from a search result session to the cached search results page. */
+    onBackToSearch?: () => void;
 }
 
 function AgentsSessionPane(props: AgentsSessionPaneProps): React.ReactElement {
@@ -992,6 +1218,7 @@ function AgentsSessionPane(props: AgentsSessionPaneProps): React.ReactElement {
             hideReasoning={clientState.settings?.conversation.hideReasoning ?? false}
             markdownLineBreaks={clientState.settings?.conversation.markdownLineBreaks ?? true}
             onReviewMemory={props.onReviewMemory}
+            onBackToSearch={props.onBackToSearch}
             composer={managed ? undefined : <AgentsComposer
                 client={props.client}
                 sessionId={props.sessionId}

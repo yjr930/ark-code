@@ -654,6 +654,7 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
     const [subscriptionMode, setSubscriptionMode] = React.useState(false);
     const [apiKey, setApiKey] = React.useState('');
     const [modelSearch, setModelSearch] = React.useState('');
+    const [modelProviderFilter, setModelProviderFilter] = React.useState('');
     const [busy, setBusy] = React.useState(false);
     const [refreshing, setRefreshing] = React.useState(false);
     const [preferencesBusy, setPreferencesBusy] = React.useState(false);
@@ -877,12 +878,22 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
     const thinkingLevels = defaultModel?.thinkingLevels?.length ? defaultModel.thinkingLevels : THINKING_LEVELS;
     const defaultModelLabel = defaultModel ? `${defaultModel.name || defaultModel.id} · ${defaultModel.providerName}` : 'No model selected';
     const providersById = new Map((settings?.providers ?? []).map(provider => [provider.id, provider]));
+    const modelProviderOptions = (settings?.providers ?? [])
+        .filter(provider => provider.configured === true)
+        .map(provider => ({ value: provider.id, label: provider.name, description: provider.authLabel }));
+    const activeModelProvider = modelProviderOptions.some(option => option.value === modelProviderFilter)
+        ? modelProviderFilter
+        : (modelProviderOptions.find(option => option.value === manageProvider)?.value
+            ?? modelProviderOptions.find(option => option.value === preferences?.defaultProvider)?.value
+            ?? modelProviderOptions[0]?.value
+            ?? '');
     const term = modelSearch.trim().toLowerCase();
-    const matches = (preferences?.models ?? []).filter(model => !term
-        || model.name.toLowerCase().includes(term)
-        || model.id.toLowerCase().includes(term)
-        || model.providerName.toLowerCase().includes(term));
-    // Every Provider with a catalog appears, so the list reads the same for configured and new Providers.
+    const matches = (preferences?.models ?? []).filter(model => term
+        ? model.name.toLowerCase().includes(term)
+            || model.id.toLowerCase().includes(term)
+            || model.providerName.toLowerCase().includes(term)
+        : model.provider === activeModelProvider);
+    // Without a search term the list shows the selected configured Provider; a search term matches every Provider.
     const modelGroups: Array<{ id: string; name: string; configured: boolean; models: ModelPreferenceOption[] }> = [];
     for (const model of matches) {
         const group = modelGroups.find(item => item.id === model.provider);
@@ -960,6 +971,16 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                     title="Models shown in Ark Code"
                     description="Checked models appear in new and existing session model menus of this workspace. The starred model is the default for new sessions."
                     action={<>
+                        <PopoverSelect
+                            className="arkcode-agents-model-provider-filter"
+                            ariaLabel="Select provider for the model list"
+                            placeholder="No configured provider"
+                            menuWidth="trigger"
+                            disabled={modelProviderOptions.length === 0}
+                            value={activeModelProvider}
+                            options={modelProviderOptions}
+                            onChange={setModelProviderFilter}
+                        />
                         <label className="arkcode-agents-model-search">
                             <AgentsIcon name="search" size={12} />
                             <input type="search" value={modelSearch} placeholder="Search models" aria-label="Search models" onChange={event => setModelSearch(event.target.value)} />
@@ -1013,7 +1034,13 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                                 </div>;
                             })}
                         </div>) : <div className="arkcode-agents-model-preferences-empty">
-                            {preferences.models.length ? 'No model matches this search.' : 'No model is available. Configure a Provider in the Global block, then refresh the model catalog.'}
+                            {preferences.models.length === 0
+                                ? 'No model is available. Configure a Provider in the Global block, then refresh the model catalog.'
+                                : term
+                                    ? 'No model matches this search.'
+                                    : modelProviderOptions.length === 0
+                                        ? 'No configured Provider is available. Configure a Provider in the Global block.'
+                                        : 'No model is available for the selected Provider.'}
                         </div>}
                     </div>}
                 </SettingsBlockGroup>

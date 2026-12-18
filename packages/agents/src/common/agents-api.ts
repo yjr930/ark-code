@@ -51,6 +51,8 @@ import type {
     SessionGroup,
     SessionInfo,
     SessionModelOption,
+    SessionSearchFilters,
+    SessionSearchResponse,
     SkillSelection,
     SkillsResponse,
     SubagentSessionState,
@@ -121,6 +123,7 @@ export const AGENT_COMMANDS = [
     'reloadExtensions',
     'resolveFileLinks',
     'searchWorkspaceFiles',
+    'searchSessions',
     'openExternal',
     'listTerminals',
     'createTerminal',
@@ -387,6 +390,7 @@ export interface AgentsService {
 
     resolveFileLinks(paths: string[], basePath?: string): Promise<{ links: FileLink[] }>;
     searchWorkspaceFiles(query: string): Promise<import('./agents-types').FileSearchEntry[]>;
+    searchSessions(query: string, filters: SessionSearchFilters): Promise<SessionSearchResponse>;
     openExternal(url: string): Promise<void>;
 
     listTerminals(): Promise<TerminalInfo[]>;

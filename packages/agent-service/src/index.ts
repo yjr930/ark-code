@@ -13,6 +13,7 @@ import { BLOCKING_JOB_STATUSES, ComponentService, SERVICE_API, isSemVerVersion, 
 import { AuthService } from "./auth.js";
 import { arkHome, ensurePiArkAgentState, ensureWorkspaceState, loadConfig, loadGlobalPreferences, loadMemoryDefaults, migrateLegacyDesktopData, piArkAgentDir, saveApprovalSettings, saveCacheRetentionPreference, saveWorkspaceDefinitions, saveGlobalPreferences, saveGlobalProjectInstructions, saveGlobalSystemPrompt, saveMemoryDefaults, saveTerminalSettings, type TerminalSettings, type GlobalPreferences, type WorkspaceDefinition } from "./config.js";
 import { createSessionGroup, deleteSessionGroup, listSessionGroups, moveSessionGroup, renameSessionGroup } from "./session-metadata.js";
+import { parseSessionSearchFilters, searchSessions } from "./session-search.js";
 import { DEFAULT_AUTO_NAME_PROMPT } from "./session-automation-settings.js";
 import { getApprovalSettingsView, saveWorkspaceApprovalSettings } from "./approval-settings.js";
 import { McpService } from "./mcp.js";
@@ -640,6 +641,13 @@ app.get<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/sessi
 app.get<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/session-statuses", async (request) => ({
   statuses: agents.statuses(workspaces.get(request.params.workspaceId)),
 }));
+app.get<{ Params: { workspaceId: string }; Querystring: { q?: string; ai?: string; user?: string; subagent?: string; tool?: string } }>("/api/workspaces/:workspaceId/session-search", async (request) => {
+  const workspace = workspaces.get(request.params.workspaceId);
+  return searchSessions(workspace, {
+    query: request.query.q ?? "",
+    filters: parseSessionSearchFilters(request.query),
+  });
+});
 app.post<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/sessions", async (request, reply) => {
   const created = await agents.create(workspaces.get(request.params.workspaceId));
   return reply.code(201).send(created);

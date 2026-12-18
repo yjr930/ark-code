@@ -191,6 +191,15 @@ export const api = {
   moveSessionGroup: (workspaceId: string, groupId: string, direction: "up" | "down") => request<{ groups: import("./types").SessionGroup[] }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
   deleteSessionGroup: (workspaceId: string, groupId: string) => request<void>(`/api/workspaces/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}`, { method: "DELETE" }),
   searchWorkspaceFiles: (workspaceId: string, query: string, limit = 20) => request<import("./types").FileSearchResponse>(`/api/workspaces/${encodeURIComponent(workspaceId)}/file-search?q=${encodeURIComponent(query)}&limit=${limit}`),
+  searchSessions: (workspaceId: string, query: string, filters: import("./types").SessionSearchFilters, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    params.set("q", query);
+    params.set("ai", filters.includeAssistant ? "1" : "0");
+    params.set("user", filters.includeUser ? "1" : "0");
+    params.set("subagent", filters.includeSubagent ? "1" : "0");
+    params.set("tool", filters.includeToolCalls ? "1" : "0");
+    return request<import("./types").SessionSearchResponse>(`/api/workspaces/${encodeURIComponent(workspaceId)}/session-search?${params.toString()}`, { signal });
+  },
   files: (workspaceId: string, path: string) => request<{ entries: import("./types").FileEntry[] }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}`),
   file: (workspaceId: string, path: string) => request<import("./types").FileContent>(`/api/workspaces/${encodeURIComponent(workspaceId)}/file?path=${encodeURIComponent(path)}`),
   fileImageUrl: (workspaceId: string, path: string) => withBasePath(`/api/workspaces/${encodeURIComponent(workspaceId)}/image?path=${encodeURIComponent(path)}`),

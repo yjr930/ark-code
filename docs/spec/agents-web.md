@@ -29,6 +29,8 @@ Web UI 以同源方式访问服务，入口集中在 `src/api.ts`。
 
 内部会话链接与文件链接通过链接解析模块处理，点击后切换到目标会话或文件页面。
 
+Web UI 提供与桌面 Agent 一致的会话内检索与跨会话检索。会话内查找栏位于 `src/components/SessionFindBar.tsx`，匹配与高亮逻辑位于 `src/session-find.ts`，标题栏搜索按钮与 `⌘F` 或 `Ctrl+F` 打开查找栏，过滤项包含 AI 消息、User 消息、Tool calls 与 Sub-agent，默认开启 AI 与 User，关闭 Tool calls 与 Sub-agent，新的查询或过滤条件默认选中最后一个匹配，从搜索结果定位目标消息时优先让消息开头显示在顶部边缘下方。Tool calls 覆盖非 Sub-agent 工具调用的参数、工具返回内容与 Compact 或 Branch summary 行，Sub-agent 调用继续归入 Sub-agent 类别，命中折叠的工具调用行时会自动展开对应工具序列与详情。Sessions 标题栏的搜索按钮在 `src/App.tsx` 中打开会话列表顶部的搜索输入行，查询非空时主区域显示 `src/components/SessionSearchResults.tsx` 中的分组结果，点击结果通过 `sessionPermalink` 定位到目标消息。检索请求通过 `api.searchSessions` 调用 agent-service 接口，组件内置输入防抖与请求取消。检索结果同时包含会话显式名称的命中项，类别标记为 `Session`，点击后通过不带消息参数的会话链接打开该会话的最新位置。点击结果后搜索视图切换为 `session`，搜索输入、过滤项与结果页继续保留，结果页隐藏挂载并保留滚动位置，同时组件维护最多 8 条按工作区、规范化查询与过滤条件索引的响应缓存。会话标题前的返回按钮在存在搜索结果时显示，点击后返回结果页。搜索结果页与结果会话都写入浏览器历史状态，`src/navigation-history.ts` 的会话搜索载荷保存工作区、查询、过滤条件与视图，浏览器前进后退在结果页与目标会话之间切换。
+
 ## 数据与状态
 
 - 会话缓存保存在 IndexedDB，数据库名按部署路径与用户名区分，对象仓库包含快照、界面状态、会话列表与文件链接，实现在 `src/session-cache.ts`。

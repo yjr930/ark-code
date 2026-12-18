@@ -19,6 +19,7 @@ import {
     Eye,
     EyeOff,
     File,
+    Filter,
     Folder,
     FolderPlus,
     GitFork,
@@ -72,6 +73,7 @@ export type AgentsIconName =
     | 'expand'
     | 'eye'
     | 'eye-off'
+    | 'filter'
     | 'package'
     | 'puzzle'
     | 'refresh'
@@ -128,6 +130,7 @@ const icons: Record<AgentsIconName, LucideIcon> = {
     expand: Maximize2,
     eye: Eye,
     'eye-off': EyeOff,
+    filter: Filter,
     package: Package,
     puzzle: Puzzle,
     refresh: RefreshCw,

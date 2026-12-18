@@ -46,8 +46,9 @@ Agent 应用的外壳结构如下。
 - 服务未连接或不兼容时，主区域显示对应面板与操作按钮。
 - 外壳状态与会话存储位于 `AgentsShellSession`，不随 React 页面卸载而销毁，因此切换应用后仍保留会话、页面与设置状态。
 - `AgentsPlatform` 封装打开文件、切换应用与写入导航历史的操作。
+- `src/electron-browser/agents-file-drop-contribution.ts` 在窗口捕获阶段处理外部文件拖放，按当前应用把文件打开到 Editor、把绝对路径插入输入框或粘贴到 Terminal，规则见 [IDE 外壳](ide-shell.md#应用切换模型)。
 
-`agents-app-v2.tsx` 中的导航状态包含工作区、会话、消息、页面与设置分区，通过 `NavigationHistoryService` 与 Editor 的导航记录共同工作。
+`agents-app-v2.tsx` 中的导航状态包含工作区、会话、消息、页面、设置分区与活动的会话搜索状态，通过 `NavigationHistoryService` 与 Editor 的导航记录共同工作。活动搜索状态记录查询、过滤条件与视图，历史恢复会恢复搜索行的打开状态、查询内容、过滤条件与视图，缺少搜索状态的历史条目会清除并隐藏搜索结果视图。
 
 ## 界面组件地图
 
@@ -64,6 +65,10 @@ Agent 应用的外壳结构如下。
 | `controls` 与 `style` | 下拉控件、等级标签、样式与调色板生成文件 |
 
 界面组件与 Web UI 的对应组件在交互上保持一致。桌面界面使用 `--arkcode-agents-*` 前缀的调色板变量，Web 界面使用不带前缀的同一组角色，生成来源都在 `packages/palette`。
+
+Agent 界面提供会话内检索与跨会话检索。会话标题栏右侧的搜索按钮与全局 Find 命令共同打开会话内查找栏，快捷键为 macOS 上的 `⌘F` 与其它系统上的 `Ctrl+F`，查找栏组件位于 `src/ui/conversation/session-find-bar.tsx`，匹配、高亮与展开逻辑位于 `src/ui/conversation/conversation-find.ts`，全局命令路由位于 `src/electron-browser/agents-conversation-find-contribution.ts`。查找栏按 AI 消息、User 消息、Tool calls 与 Sub-agent 分类过滤，默认开启 AI 与 User，关闭 Tool calls 与 Sub-agent，并使用 CSS Custom Highlight 标记全部匹配与当前匹配。Tool calls 覆盖非 Sub-agent 工具调用的参数、工具返回内容与 Compact 或 Branch summary 行，Sub-agent 调用继续归入 Sub-agent 类别；查找栏开启 Tool calls 时会挂载尚未展开的工具详情内容，并在命中折叠的工具调用行时展开对应工具序列与详情。新的查询或过滤条件默认选中最后一个匹配，从搜索结果定位目标消息时优先让消息开头显示在顶部边缘下方。
+
+Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，主区域显示 `src/ui/session-search-page.tsx` 中的分组结果。过滤控件位于 `src/ui/session-search-controls.tsx`，结果通过 `AgentsClientStore.searchSessions` 与 agent-service 的会话检索接口读取。会话搜索的视图状态包含 `results` 与 `session` 两种值。点击结果后外壳保留搜索行的查询内容与过滤条件，将视图切换为 `session` 并按消息位置打开目标会话，会话标题栏在标题前显示返回按钮。会话名称命中的结果标记为 `Session` 类别，点击后打开该会话并直接显示最新位置。搜索期间结果页保持挂载并在会话视图中隐藏，因此响应内容、加载状态与滚动位置在返回结果页后继续保留。`src/ui/session-search-cache.ts` 维护最多 8 条按工作区标识、规范化查询与过滤条件索引的模块级响应缓存，重新挂载的结果页直接显示同一查询的缓存响应，重试操作会清除对应缓存并重新请求。搜索结果页成为独立的历史条目，点击结果会为带搜索视图 `session` 的目标会话写入历史条目，服务端扫描上限位于 `session-search.ts`。标题前的返回按钮在前一条历史记录为匹配的搜索结果条目时优先调用 `navigationHistory.back()`，否则显示缓存结果并记录新的历史条目。在会话视图中编辑查询或过滤条件会切回 `results` 视图。前端输入使用防抖并忽略过期响应。
 
 输入框的撤销与重做由 `src/ui/conversation/composer-history.ts` 记录草稿快照与纯文本光标位置。浏览器的原生撤销栈会把脚本插入的粘贴并入相邻步骤，并且 `src/ui/conversation/composer.tsx` 重建引用与附件节点后该栈失效，所以输入框拥有焦点时 `agents-text-editing-contribution.ts` 把快捷键、编辑菜单与右键菜单的撤销与重做交给这份历史，其他输入控件继续使用浏览器原生命令。
 

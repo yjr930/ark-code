@@ -21,6 +21,9 @@ export const TERMINAL_CLOSE_TAB_SHORTCUT = IS_MAC_CLIENT ? '⌘W' : 'Ctrl+Shift+
 /** Shortcut that opens the terminal find bar. */
 export const TERMINAL_FIND_SHORTCUT = IS_MAC_CLIENT ? '⌘F' : 'Ctrl+Shift+F';
 
+/** Shortcut that opens the in-session find bar of the Agent conversation. */
+export const SESSION_FIND_SHORTCUT = IS_MAC_CLIENT ? '⌘F' : 'Ctrl+F';
+
 /** Shortcut that enlarges the terminal font. */
 export const TERMINAL_ZOOM_IN_SHORTCUT = IS_MAC_CLIENT ? '⌘=' : 'Ctrl+Shift+=';
 

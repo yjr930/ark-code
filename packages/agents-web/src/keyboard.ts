@@ -16,6 +16,8 @@ export const TERMINAL_NEW_TAB_SHORTCUT = IS_MAC_CLIENT ? '⌘T' : 'Ctrl+Shift+T'
 export const TERMINAL_CLOSE_TAB_SHORTCUT = IS_MAC_CLIENT ? '⌘W' : 'Ctrl+Shift+W';
 /** Shortcut that opens the terminal search bar. */
 export const TERMINAL_FIND_SHORTCUT = IS_MAC_CLIENT ? '⌘F' : 'Ctrl+Shift+F';
+/** Shortcut that opens the session search bar. */
+export const SESSION_FIND_SHORTCUT = IS_MAC_CLIENT ? '⌘F' : 'Ctrl+F';
 /** Shortcut that increases the terminal font zoom. */
 export const TERMINAL_ZOOM_IN_SHORTCUT = IS_MAC_CLIENT ? '⌘=' : 'Ctrl+Shift+=';
 /** Shortcut that decreases the terminal font zoom. */

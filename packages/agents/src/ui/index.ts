@@ -21,6 +21,22 @@ export {
     type AgentsSessionView
 } from './client/agents-client';
 export { ConversationView, type ConversationViewProps } from './conversation/conversation-view';
+export { SessionFindBar, type SessionFindBarProps } from './conversation/session-find-bar';
+export {
+    activeConversationFindTarget,
+    registerConversationFindTarget,
+    type ConversationFindTarget
+} from './conversation/conversation-find';
+export {
+    DEFAULT_SESSION_SEARCH_FILTERS,
+    MAX_SESSION_SEARCH_QUERY_LENGTH,
+    SessionSearchFiltersPopover,
+    SessionSearchInputRow,
+    sessionSearchFiltersAreDefault,
+    type SessionSearchFiltersPopoverProps,
+    type SessionSearchInputRowProps
+} from './session-search-controls';
+export { SessionSearchPage, type SessionSearchPageProps } from './session-search-page';
 export { AgentsComposer, type AgentsComposerProps } from './conversation/composer';
 export { MessageView, type MessageViewProps } from './conversation/message';
 export { ApprovalCard, type ApprovalCardProps } from './conversation/approval-card';

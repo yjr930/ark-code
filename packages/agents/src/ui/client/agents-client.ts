@@ -1591,6 +1591,10 @@ export class AgentsClientStore {
         return this.service.searchWorkspaceFiles(query);
     }
 
+    async searchSessions(query: string, filters: import('../../common/agents-types').SessionSearchFilters): Promise<import('../../common/agents-types').SessionSearchResponse> {
+        return this.service.searchSessions(query, filters);
+    }
+
     async updateQueue(sessionId: string, itemId: string, change: QueueUpdate): Promise<void> {
         const state = await this.run(sessionId, () => this.service.updateQueue(sessionId, itemId, change, this.nextOperationId()));
         this.applyQueue(sessionId, state.queue, state.queueRevision);

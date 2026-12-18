@@ -15,6 +15,7 @@ import { isSubagentActive } from '../../common/subagent-types';
 import { AgentsClientStore, useAgentsClientState, useAgentsSession } from '../client/agents-client';
 import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
+import { SESSION_FIND_SHORTCUT } from '../keyboard';
 import { AgentsNameDialog } from '../dialog';
 import { sessionDisplayTitle } from '../session-list';
 import { readStored, useAgentsUi, writeStored } from '../platform';
@@ -30,6 +31,9 @@ import { FILE_LINK_PATH_ATTRIBUTE, type FileLinkResolution } from './file-links'
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
 import { TurnView } from './turn';
+import { registerConversationFindTarget } from './conversation-find';
+import { ConversationFindToolContentContext } from './conversation-find-context';
+import { SessionFindBar } from './session-find-bar';
 import { userMessageText } from './user-message-text';
 
 /**
@@ -56,6 +60,8 @@ export interface ConversationViewProps {
     emptyDescription?: React.ReactNode;
     /** Opens the pending suggestion of a `memory_propose` result; the row hides the action without it. */
     onReviewMemory?: (proposalId: string) => void;
+    /** Returns from a search result session to the cached search results page. */
+    onBackToSearch?: () => void;
 }
 
 /** Matches the draft storage key of AgentsComposer so a rolled back message can be edited again. */
@@ -292,6 +298,9 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [questionBusyId, setQuestionBusyId] = React.useState<string>();
     const [subagentOpen, setSubagentOpen] = React.useState(initialViewState?.subagentOpen ?? false);
     const [branchBusy, setBranchBusy] = React.useState<string>();
+    const [findOpen, setFindOpen] = React.useState(false);
+    const [findRequestKey, setFindRequestKey] = React.useState(0);
+    const [findToolContentActive, setFindToolContentActive] = React.useState(false);
     const [composerRevision, setComposerRevision] = React.useState(0);
     const [atBottom, setAtBottom] = React.useState(initialViewState?.follow ?? true);
     const [contextMenu, setContextMenu] = React.useState<ConversationContextMenuState>();
@@ -330,7 +339,16 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     React.useEffect(() => {
         setRenameOpen(false);
         setSessionLinkCopied(false);
+        setFindOpen(false);
+        setFindRequestKey(0);
     }, [sessionId]);
+
+    React.useEffect(() => registerConversationFindTarget({
+        revealFind: () => {
+            setFindOpen(true);
+            setFindRequestKey(key => key + 1);
+        }
+    }), []);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -649,6 +667,19 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         writeConversationViewState(sessionId, { follow: false, scrollTop: lastScrollTopRef.current });
     }, [sessionId]);
 
+    /** Stops follow mode before a find navigation scrolls the transcript to a match. */
+    const stopFollowingForFind = React.useCallback(() => {
+        followRef.current = false;
+        userScrollIntentRef.current = null;
+        if (pinScrollFrameRef.current !== undefined) {
+            cancelAnimationFrame(pinScrollFrameRef.current);
+            pinScrollFrameRef.current = undefined;
+        }
+        pinScrollRef.current = false;
+        setAtBottom(false);
+        writeConversationViewState(sessionId, { follow: false });
+    }, [sessionId]);
+
     /**
      * Records an explicit reader scroll direction and stops following an upward scroll at once,
      * before the browser reports the position and before a pending frame can write the bottom.
@@ -777,13 +808,47 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         if (!element || !targetMessageId || !snapshot) return;
         const key = `${sessionId}:${targetMessageId}`;
         if (scrolledTargetRef.current === key) return;
-        const target = element.querySelector<HTMLElement>(`#arkcode-agents-message-${targetMessageId}`);
-        if (!target) return;
-        scrolledTargetRef.current = key;
-        followRef.current = false;
-        userScrollIntentRef.current = null;
-        setAtBottom(false);
-        target.scrollIntoView({ block: 'center' });
+        const targetSelector = `#arkcode-agents-message-${targetMessageId}`;
+        const initialTarget = element.querySelector<HTMLElement>(targetSelector);
+        if (!initialTarget) return;
+        let frame: number | undefined;
+        let cancelled = false;
+
+        const applyTargetScroll = (allowRetry: boolean): void => {
+            if (cancelled || scrolledTargetRef.current === key) return;
+            const target = element.querySelector<HTMLElement>(targetSelector);
+            if (!target) return;
+            const targetRect = target.getBoundingClientRect();
+            const containerRect = element.getBoundingClientRect();
+            const unmeasured = targetRect.height <= 0 || element.clientHeight <= 0;
+            if (unmeasured && allowRetry) {
+                frame = requestAnimationFrame(() => {
+                    frame = undefined;
+                    applyTargetScroll(false);
+                });
+                return;
+            }
+            scrolledTargetRef.current = key;
+            followRef.current = false;
+            userScrollIntentRef.current = null;
+            setAtBottom(false);
+            if (unmeasured) return;
+            const stickyHeight = element.querySelector<HTMLElement>('.arkcode-agents-sticky-user')?.getBoundingClientRect().height ?? 0;
+            const topMargin = 12;
+            const availableHeight = Math.max(0, element.clientHeight - stickyHeight - topMargin);
+            const targetTop = targetRect.top - containerRect.top + element.scrollTop;
+            const alignedTop = targetTop - stickyHeight - topMargin;
+            const centeredTop = alignedTop - Math.max(0, (availableHeight - targetRect.height) / 2);
+            const desiredTop = targetRect.height <= availableHeight ? centeredTop : alignedTop;
+            const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+            element.scrollTop = Math.min(Math.max(desiredTop, 0), maxTop);
+        };
+
+        applyTargetScroll(true);
+        return () => {
+            cancelled = true;
+            if (frame !== undefined) cancelAnimationFrame(frame);
+        };
     }, [sessionId, snapshot, targetMessageId]);
 
     const changeDisclosure = React.useCallback((key: string, open: boolean) => {
@@ -1245,6 +1310,15 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         {props.showHeader !== false && <header className="arkcode-agents-conversation-head">
             <div className="arkcode-agents-conversation-head-inner">
                 <div className="arkcode-agents-conversation-title">
+                    {props.onBackToSearch && <button
+                        type="button"
+                        className="arkcode-agents-title-action arkcode-agents-conversation-back"
+                        title="Back to search results"
+                        aria-label="Back to search results"
+                        onClick={props.onBackToSearch}
+                    >
+                        <AgentsIcon name="chevron-left" size={14} />
+                    </button>}
                     <h2>{title}</h2>
                     {!readOnly && <button type="button" className="arkcode-agents-title-action" title="Rename session" aria-label="Rename session" disabled={!snapshot} onClick={() => setRenameOpen(true)}>
                         <AgentsIcon name="pencil" size={14} />
@@ -1264,6 +1338,23 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     </span>}
                 </div>
                 <div className="arkcode-agents-conversation-actions">
+                    <button
+                        type="button"
+                        className={`arkcode-agents-title-action ${findOpen ? 'active' : ''}`}
+                        title={`Search in session (${SESSION_FIND_SHORTCUT})`}
+                        aria-label={`Search in session (${SESSION_FIND_SHORTCUT})`}
+                        aria-pressed={findOpen}
+                        onClick={() => {
+                            if (findOpen) {
+                                setFindOpen(false);
+                            } else {
+                                setFindOpen(true);
+                                setFindRequestKey(key => key + 1);
+                            }
+                        }}
+                    >
+                        <AgentsIcon name="search" size={14} />
+                    </button>
                     <span className="arkcode-agents-context-usage" title="Context usage">{contextPercent === undefined || contextPercent === null ? '—' : `${contextPercent.toFixed(1)}%`}</span>
                     <button
                         type="button"
@@ -1277,6 +1368,15 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                     </button>
                 </div>
             </div>
+            <SessionFindBar
+                open={findOpen}
+                requestKey={findRequestKey}
+                sessionId={sessionId}
+                scrollRef={scrollRef}
+                onBeforeScroll={stopFollowingForFind}
+                onToolCallsFilterChange={setFindToolContentActive}
+                onClose={() => setFindOpen(false)}
+            />
         </header>}
         {readOnly && <div className="arkcode-agents-branch-banner">
             <span>Historical conversation branch</span>
@@ -1294,6 +1394,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         <div className="arkcode-agents-conversation-main">
             <div className="arkcode-agents-conversation-column">
                 {subagentOpen && subagentItems.length > 0 && <SubagentList items={subagentItems} sessionId={sessionId} onOpenSession={id => openSessionLink({ sessionId: id })} />}
+                <ConversationFindToolContentContext.Provider value={findToolContentActive}>
                 <div
                     ref={scrollRef}
                     className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
@@ -1384,6 +1485,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         element.scrollTop = element.scrollHeight;
                     }}><AgentsIcon name="arrow-down" size={14} />Latest</button>}
                 </div>
+                </ConversationFindToolContentContext.Provider>
                 {view.error && <div className="arkcode-agents-inline-error" role="status">
                     <span>{view.error}</span>
                     <button type="button" title="Dismiss" aria-label="Dismiss" onClick={() => client.clearError(sessionId)}><AgentsIcon name="x" size={12} /></button>

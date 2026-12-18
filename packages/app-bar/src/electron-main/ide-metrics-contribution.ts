@@ -1,3 +1,4 @@
+import { availableParallelism, cpus } from 'node:os';
 import type { ElectronMainApplicationContribution } from '@theia/core/lib/electron-main/electron-main-application';
 import { injectable } from '@theia/core/shared/inversify';
 import { app, ipcMain } from '@theia/electron/shared/electron';
@@ -13,7 +14,8 @@ interface CpuSample {
 
 /**
  * Answers the renderer request for the CPU and memory usage of the IDE and agent-service process
- * trees. Electron reports only the processes it manages, so the main process reads the host process
+ * trees. CPU percentages are shares of the whole machine over all logical CPUs. Electron reports
+ * only the processes it manages, so the main process reads the host process
  * table to include the Theia backend, plugin hosts, language servers and the separately started
  * agent service with its child processes.
  */
@@ -37,8 +39,9 @@ export class IdeMetricsContribution implements ElectronMainApplicationContributi
 
     protected async readMetrics(): Promise<IdeMetrics> {
         const entries = await readProcessTable();
+        const logicalCpuCount = readLogicalCpuCount();
         if (entries.length === 0) {
-            return { ide: this.readElectronMetrics() };
+            return { ide: this.readElectronMetrics(logicalCpuCount) };
         }
         const cpuPercentByPid = this.sampleCpuPercent(entries);
         const childrenByParent = new Map<number, ProcessEntry[]>();
@@ -62,18 +65,19 @@ export class IdeMetricsContribution implements ElectronMainApplicationContributi
                 idePids.delete(pid);
             }
         }
-        const ide = this.sumGroup(idePids, entries, cpuPercentByPid);
+        const ide = this.sumGroup(idePids, entries, cpuPercentByPid, logicalCpuCount);
         if (!agentPids) {
             return { ide };
         }
-        const agentService = this.sumGroup(agentPids, entries, cpuPercentByPid);
+        const agentService = this.sumGroup(agentPids, entries, cpuPercentByPid, logicalCpuCount);
         return { ide, agentService };
     }
 
     /**
-     * Computes per-process CPU percent from the previous sample. A process seen before uses the
-     * delta from its previous cumulative CPU time over the sample window. A new process uses its
-     * average CPU time over its elapsed lifetime. Missing pids are dropped from the sample map.
+     * Computes per-process CPU percent relative to one core from the previous sample. A process
+     * seen before uses the delta from its previous cumulative CPU time over the sample window. A
+     * new process uses its average CPU time over its elapsed lifetime. Missing pids are dropped
+     * from the sample map.
      */
     protected sampleCpuPercent(entries: ProcessEntry[]): Map<number, number> {
         const now = Date.now() / 1000;
@@ -119,11 +123,16 @@ export class IdeMetricsContribution implements ElectronMainApplicationContributi
         return normalized.includes('agent-service/') && normalized.endsWith('dist/index.js');
     }
 
-    /** Sums the memory and CPU percent of the selected tree and counts its pids. */
+    /**
+     * Sums the memory and CPU percent of the selected tree and counts its pids. The summed per-core
+     * CPU percent is divided by the logical CPU count so the result is a share of the whole machine
+     * over all logical CPUs.
+     */
     protected sumGroup(
         pids: Set<number>,
         entries: ProcessEntry[],
-        cpuPercentByPid: Map<number, number>
+        cpuPercentByPid: Map<number, number>,
+        logicalCpuCount: number
     ): IdeMetricsGroup {
         let cpuPercent = 0;
         let memoryBytes = 0;
@@ -134,14 +143,16 @@ export class IdeMetricsContribution implements ElectronMainApplicationContributi
             memoryBytes += entry.rssBytes;
             cpuPercent += cpuPercentByPid.get(entry.pid) ?? 0;
         }
-        return { cpuPercent, memoryBytes, processCount: pids.size };
+        return { cpuPercent: cpuPercent / logicalCpuCount, memoryBytes, processCount: pids.size };
     }
 
     /**
      * Fallback when the host process table is unavailable. It sums Electron's own process metrics,
-     * which cover only Electron-managed processes and leave the agent service out.
+     * which cover only Electron-managed processes and leave the agent service out. Electron reports
+     * CPU usage relative to one core, so the sum is divided by the logical CPU count to report a
+     * share of the whole machine over all logical CPUs.
      */
-    protected readElectronMetrics(): IdeMetricsGroup {
+    protected readElectronMetrics(logicalCpuCount: number): IdeMetricsGroup {
         const metrics = app.getAppMetrics();
         let cpuPercent = 0;
         let memoryBytes = 0;
@@ -150,8 +161,14 @@ export class IdeMetricsContribution implements ElectronMainApplicationContributi
             // Electron reports workingSetSize in kilobytes.
             memoryBytes += (metric.memory?.workingSetSize ?? 0) * 1024;
         }
-        return { cpuPercent, memoryBytes, processCount: metrics.length };
+        return { cpuPercent: cpuPercent / logicalCpuCount, memoryBytes, processCount: metrics.length };
     }
+}
+
+/** Returns the host logical CPU count, clamped to at least 1. */
+function readLogicalCpuCount(): number {
+    const count = typeof availableParallelism === 'function' ? availableParallelism() : cpus().length;
+    return Math.max(1, count);
 }
 
 /** Collects the root pids and every transitive child pid from the parent-to-children index. */

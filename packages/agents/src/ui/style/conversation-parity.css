@@ -347,3 +347,126 @@
 ::highlight(arkcode-agents-reference) {
     background-color: rgba(255, 214, 102, 0.45);
 }
+
+/* ----- in-session find bar ---------------------------------------------- */
+
+/* The find bar anchors below the conversation header at the right edge of the message column.
+   The header stacking context sits above the sticky user row (z-index 40) and below menus and dialogs. */
+.arkcode-agents-conversation-head {
+    position: relative;
+    z-index: 50;
+}
+
+/* The search toggle shows the open state with the accent tint, while the rail toggle stays muted. */
+.arkcode-agents-conversation-actions .arkcode-agents-title-action[aria-pressed="true"] {
+    color: var(--arkcode-agents-text-accent);
+    background: var(--arkcode-agents-surface-accent-soft);
+}
+
+.arkcode-agents-find-bar {
+    position: absolute;
+    top: calc(100% + var(--arkcode-agents-space-md));
+    right: 20px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: var(--arkcode-agents-space-xs);
+    padding: var(--arkcode-agents-space-xs) var(--arkcode-agents-space-sm);
+    border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-border-control);
+    border-radius: var(--arkcode-agents-radius-menu);
+    background: var(--arkcode-agents-surface-overlay);
+    color: var(--arkcode-agents-text-body);
+    box-shadow: var(--arkcode-agents-shadow-popover);
+}
+
+.arkcode-agents-find-bar-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-find-bar-input {
+    width: 220px;
+    min-width: 0;
+    height: 26px;
+    padding: 0 var(--arkcode-agents-space-xs);
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--arkcode-agents-text-strong);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+}
+
+.arkcode-agents-find-bar-input::placeholder {
+    color: var(--arkcode-agents-text-faint);
+}
+
+.arkcode-agents-find-bar-count {
+    min-width: 58px;
+    color: var(--arkcode-agents-text-muted);
+    font-size: var(--arkcode-agents-font-caption);
+    text-align: center;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.arkcode-agents-find-bar-button,
+.arkcode-agents-find-bar .arkcode-agents-search-filters-button {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    flex: none;
+    color: var(--arkcode-agents-text-muted);
+    border: 0;
+    border-radius: var(--arkcode-agents-radius-small);
+    background: transparent;
+    cursor: pointer;
+}
+
+.arkcode-agents-find-bar-button:hover:not(:disabled),
+.arkcode-agents-find-bar .arkcode-agents-search-filters-button:hover,
+.arkcode-agents-find-bar .arkcode-agents-search-filters-button.active {
+    color: var(--arkcode-agents-text-strong);
+    background: var(--arkcode-agents-surface-hover);
+}
+
+.arkcode-agents-find-bar-button:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.arkcode-agents-find-bar-button:focus-visible,
+.arkcode-agents-find-bar .arkcode-agents-search-filters-button:focus-visible {
+    outline: var(--arkcode-agents-focus-ring);
+    outline-offset: -1px;
+}
+
+.arkcode-agents-find-bar .arkcode-agents-search-filters-button.filtered {
+    color: var(--arkcode-agents-text-accent);
+}
+
+@media (max-width: 640px) {
+    .arkcode-agents-find-bar {
+        right: 10px;
+        left: 10px;
+    }
+
+    .arkcode-agents-find-bar-input {
+        width: auto;
+        flex: 1;
+    }
+}
+
+::highlight(arkcode-agents-find) {
+    background-color: rgba(242, 198, 109, 0.34);
+    background-color: color-mix(in srgb, var(--arkcode-agents-warning, #f2c66d) 34%, transparent);
+}
+
+::highlight(arkcode-agents-find-current) {
+    background-color: rgba(242, 198, 109, 0.72);
+    background-color: color-mix(in srgb, var(--arkcode-agents-warning, #f2c66d) 72%, transparent);
+}

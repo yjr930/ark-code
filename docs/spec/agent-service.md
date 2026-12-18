@@ -55,7 +55,7 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 - 设置，包含全局设置、模型与 provider、模型预设、系统提示、项目指令、终端、技能、MCP、扩展与 provider 插件。
 - 工作区文件，包含列表、搜索、内容、图片、下载与文件链接解析。
 - 终端，包含创建、列表、关闭以及 WebSocket 数据流。
-- 会话，包含列表、状态、分组、重命名、分叉、回滚、队列、重新加载、中断、问题答复与工具审批。
+- 会话，包含列表、状态、分组、重命名、分叉、回滚、队列、重新加载、中断、问题答复、工具审批与会话检索。
 - 工作区记忆，由 `src/memory-routes.ts` 单独注册。
 - 组件管理，包含组件状态、候选版本、更新与回滚任务、重启交接与取消。
 
@@ -75,6 +75,8 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 - `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。
 - `src/workspace-memory.ts` 实现工作区记忆的读取、保存、提案与导出。
 - 旧版会话与委派记录可以直接读取，读取逻辑在 `src/session-reader.ts`、`src/session-list.ts` 与 `src/subagent-store.ts`。
+
+会话检索由 `src/session-search.ts` 实现，对应 `GET /api/workspaces/:workspaceId/session-search` 路由。检索复用会话列表摘要与 `buildSessionDisplayMessages` 的消息投影，按关键词与 AI 消息、User 消息、Tool calls、Sub-agent 四个过滤项扫描会话文件，返回按会话分组的结果与消息定位标识。子代理会话默认跳过，开启 Sub-agent 过滤后纳入检索，其命中的消息统一归入 Sub-agent 类别。会话检索同时匹配会话的显式名称，名称命中的结果使用 `session` 类别与空消息标识，即使消息正文没有命中仍返回该会话分组。普通会话的 Tool calls 过滤项默认关闭，开启后覆盖非 Sub-agent 工具调用的名称与参数、工具返回内容以及 Compact 或 Branch summary 行，`subagent` 工具的调用与返回不计入 Tool calls；普通会话的 AI 消息过滤项覆盖助手文本消息。查询参数 `ai`、`user`、`tool` 与 `subagent` 分别对应四个过滤项。检索实现设置候选会话数量、单文件大小、总读取字节、并发数、每会话匹配数、总匹配数与时间预算上限，触达上限时在响应中返回截断标记。
 
 流式事件的处理见 `src/agents.ts`。服务把模型产生的增量转换为精简事件，避免重复发送完整消息内容导致传输量随回复长度快速增长。会话空闲回收的条件也在该文件中定义。
 

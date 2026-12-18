@@ -14,6 +14,8 @@ export interface ComposerEditingTarget {
     focus(): void;
     /** Appends files to the composer attachments. */
     addFiles(files: readonly File[]): void;
+    /** Inserts plain text at the caret as if pasted, without adding attachments. */
+    pasteText(text: string): void;
     /** Applies one composer undo step and returns false when no step is available. */
     undo(): boolean;
     /** Applies one composer redo step and returns false when no step is available. */
@@ -54,5 +56,18 @@ export function focusComposerEditingTarget(): boolean {
     }
     focusRequested = false;
     current.focus();
+    return true;
+}
+
+/**
+ * Inserts plain text into the registered composer as if pasted, without requiring the input to own
+ * the focus. The composer places the text at the draft caret, or at the end when the caret sits
+ * outside the input, and focuses the input afterwards. Returns false when no composer is mounted.
+ */
+export function pasteTextIntoComposer(text: string): boolean {
+    if (!current) {
+        return false;
+    }
+    current.pasteText(text);
     return true;
 }

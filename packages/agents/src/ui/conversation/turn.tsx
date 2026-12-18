@@ -138,7 +138,7 @@ function buildTranscriptModel(messages: AgentMessage[], active: boolean, previou
             groupsBySegment.set(segment.key, cachedGroups);
             continue;
         }
-        const nextGroups = buildToolCallGroups(segment.messages, pairedToolResults);
+        const nextGroups = buildToolCallGroups(segment.messages, pairedToolResults, resultByCall);
         const previousGroups = previous?.groupsBySegment.get(segment.key);
         const groups = previousGroups && previousGroups.length === nextGroups.length
             ? nextGroups.map((group, index) => {
@@ -391,7 +391,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
         </div>;
     };
 
-    const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults)).map((group, groupIndex) => {
+    const renderToolGroups = (items: AgentMessage[], segmentKey: string) => (model.groupsBySegment.get(segmentKey) ?? buildToolCallGroups(items, pairedToolResults, resultByCall)).map((group, groupIndex) => {
         if (group.type === 'message') return renderMessage(group.message, `message-${groupIndex}`);
         const first = group.messages[0];
         const firstCallId = group.calls[0]?.id || 0;

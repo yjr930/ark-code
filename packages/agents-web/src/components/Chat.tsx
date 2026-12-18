@@ -1,6 +1,6 @@
 import { FormEvent, Fragment, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId, type ClipboardEvent as ReactClipboardEvent, type ReactNode, type WheelEvent as ReactWheelEvent } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Copy, File as FileIcon, FileText, GitFork, Info, Link2, LoaderCircle, Paperclip, Pencil, RefreshCw, RotateCcw, ShieldAlert, Sparkles, Trash2, TriangleAlert, Undo2, UserRound, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, ChevronLeft, ChevronUp, CircleStop, Clock3, Copy, File as FileIcon, FileText, GitFork, Info, Link2, LoaderCircle, Paperclip, Pencil, RefreshCw, RotateCcw, Search, ShieldAlert, Sparkles, Trash2, TriangleAlert, Undo2, UserRound, X } from "lucide-react";
 import { api, websocketUrl } from "../api";
 import { connectTimeoutMs, connectionWatchdogIntervalMs, isConnectionStale, reconnectDelay } from "../connection-retry";
 import { buildConversationSegments, buildToolCallGroups, toolCallLabel, toolSequenceToggleAnchor, type ToolCallGroup } from "../conversation";
@@ -17,6 +17,8 @@ import { ComposerSuggest } from "./ComposerSuggest";
 import { applySuggestion, detectTrigger, filterSuggestItems, splitMcpQuery, type SuggestItem, type Trigger } from "../composer-suggest";
 import { autonameCommandArguments, compactCommandInstructions, reloadCommandArguments, withBuiltinCommands } from "../slash-commands";
 import { SubagentBadge, SubagentList, SessionReference } from "./SubagentRun";
+import { SessionFindBar } from "./SessionFindBar";
+import { IS_MAC_CLIENT, SESSION_FIND_SHORTCUT } from "../keyboard";
 import { QuestionCard } from "./QuestionCard";
 import { BackgroundQuestions } from "./BackgroundQuestions";
 import { ToolApprovalCard } from "./ToolApprovalCard";
@@ -586,7 +588,7 @@ function TurnMessages({ messages, active, targetMessageId, hideReasoning, rollba
   let latestUserMessage: AgentMessage | undefined;
   if (rollbackEntryId) for (let index = messages.length - 1; index >= 0; index -= 1) { const candidate = messages[index]; if (candidate.role === "user") { latestUserMessage = candidate; break; } }
   const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>, foldReasoning = false, sequenceToggle?: { call: ContentBlock; node: ReactNode }) => pairedToolResults.has(message) ? null : <FeedMessage message={message} hiddenCalls={hiddenCalls} sequenceToggle={sequenceToggle} idByMessage={idByMessage} resultByCall={resultByCall} targetMessageId={targetMessageId} hideReasoning={hideReasoning || foldReasoning} canRollback={message === latestUserMessage} rollbackTargetId={rollbackEntryId} disclosures={disclosures} onDisclosureChange={onDisclosureChange} onImageOpen={onImageOpen} onCopyLink={onCopyLink} onFork={onFork} onRollback={onRollback} key={key} />;
-  const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults).map((group, groupIndex) => {
+  const renderToolGroups = (items: AgentMessage[]) => buildToolCallGroups(items, pairedToolResults, resultByCall).map((group, groupIndex) => {
     if (group.type === "message") return renderMessage(group.message, `message-${groupIndex}`);
     const first = group.messages[0];
     const stateKey = `tool-sequence:${first.entryId || first.messageId || groupIndex}:${group.calls[0].id || 0}`;
@@ -616,7 +618,7 @@ function TurnMessages({ messages, active, targetMessageId, hideReasoning, rollba
 function number(value: number): string { return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value); }
 function fileData(file: File): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1] || ""); reader.onerror = () => reject(reader.error || new Error("Cannot read attachment")); reader.readAsDataURL(file); }); }
 
-export function Chat({ workspace, session, sessions, sessionStatuses, targetMessageId, leafEntryId, restorePosition, hideReasoning, onSessionChanged, onSessionForked, onOpenMemory }: { workspace: Workspace; session: SessionInfo; sessions: SessionInfo[]; sessionStatuses: Record<string, SessionRuntimeStatus>; targetMessageId?: string; leafEntryId?: string; restorePosition?: { scrollTop: number; followOutput: boolean }; hideReasoning: boolean; onSessionChanged: () => void; onSessionForked: (sessionId: string) => void; onOpenMemory: (proposalId: string) => void }) {
+export function Chat({ workspace, session, sessions, sessionStatuses, targetMessageId, leafEntryId, restorePosition, hideReasoning, onSessionChanged, onSessionForked, onOpenMemory, onBackToSearch }: { workspace: Workspace; session: SessionInfo; sessions: SessionInfo[]; sessionStatuses: Record<string, SessionRuntimeStatus>; targetMessageId?: string; leafEntryId?: string; restorePosition?: { scrollTop: number; followOutput: boolean }; hideReasoning: boolean; onSessionChanged: () => void; onSessionForked: (sessionId: string) => void; onOpenMemory: (proposalId: string) => void; onBackToSearch?: () => void }) {
   const cacheKey = sessionCacheKey(workspace.id, session.id) + (leafEntryId ? `:${leafEntryId}` : "");
   const [cachedSnapshot] = useState<AgentSnapshot | null>(() => {
     const cached = getCachedSessionSnapshot(cacheKey);
@@ -638,6 +640,8 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const reloadRequestRef = useRef<symbol | null>(null);
   const [chatWidth, setChatWidth] = useState<ChatWidth>(() => (localStorage.getItem("arkcode-chat-width") as ChatWidth) || "wide");
   const [infoOpen, setInfoOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusRequest, setFindFocusRequest] = useState(0);
   const [renameOpen, setRenameOpen] = useState(false);
   const [imageOpen, setImageOpen] = useState<{ source: string; alt: string } | null>(null);
   const [rollbackEntryId, setRollbackEntryId] = useState<string | null>(null);
@@ -690,6 +694,15 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     });
   }, []);
 
+  /** Stops follow mode before a find navigation scrolls the conversation to a match. */
+  const stopFollowingForFind = useCallback(() => {
+    followOutputRef.current = false;
+    if (programmaticScrollClearFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(programmaticScrollClearFrameRef.current);
+      programmaticScrollClearFrameRef.current = undefined;
+    }
+    programmaticScrollRef.current = false;
+  }, []);
   /** Marks the scroll events of a scripted scroll assignment as programmatic, so that they keep the follow flag untouched. */
   const markProgrammaticScroll = useCallback(() => {
     programmaticScrollRef.current = true;
@@ -728,6 +741,26 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   }, [commandNotice]);
 
   useEffect(() => { sessionListedRef.current = sessions.some((item) => item.id === session.id); }, [session.id, sessions]);
+
+  useEffect(() => {
+    const handleFindShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "f") return;
+      const modifier = IS_MAC_CLIENT ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!modifier) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(true);
+      setFindFocusRequest((value) => value + 1);
+    };
+    window.addEventListener("keydown", handleFindShortcut, true);
+    return () => window.removeEventListener("keydown", handleFindShortcut, true);
+  }, []);
+
+  useEffect(() => {
+    setFindOpen(false);
+    setFindFocusRequest(0);
+  }, [session.id]);
 
   useEffect(() => { void api.sessionModels(workspace.id).then((result) => setModels(result.models)).catch(() => setModels([])); }, [workspace.id]);
   useEffect(() => { if (snapshot) cacheSessionSnapshot(cacheKey, snapshot); }, [cacheKey, snapshot]);
@@ -1006,10 +1039,35 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     if (restorePosition || !resolvedTargetMessageId || !snapshot) return;
     const key = `${session.id}:${resolvedTargetMessageId}`;
     if (scrolledPermalinkRef.current === key) return;
-    const element = document.getElementById(`message-${resolvedTargetMessageId}`);
-    if (!element) return;
-    const frame = window.requestAnimationFrame(() => { scrolledPermalinkRef.current = key; element.scrollIntoView({ behavior: "smooth", block: "center" }); });
-    return () => window.cancelAnimationFrame(frame);
+    const conversation = conversationRef.current;
+    if (!conversation) return;
+    let attempts = 0;
+    let frame = 0;
+    let cancelled = false;
+    const scrollToTarget = () => {
+      if (cancelled) return;
+      const element = document.getElementById(`message-${resolvedTargetMessageId}`);
+      if (!element || !element.isConnected) return;
+      const rect = element.getBoundingClientRect();
+      if (conversation.clientHeight < 1 || rect.height < 1 || element.offsetHeight < 1) {
+        if (attempts < 60) { attempts += 1; frame = window.requestAnimationFrame(scrollToTarget); }
+        return;
+      }
+      const conversationRect = conversation.getBoundingClientRect();
+      const stickyHeight = conversation.querySelector<HTMLElement>(".conversation-sticky-user")?.getBoundingClientRect().height || 0;
+      const topMargin = 12;
+      const available = Math.max(0, conversation.clientHeight - stickyHeight - topMargin);
+      const targetTop = conversation.scrollTop + rect.top - conversationRect.top;
+      const desired = rect.height <= available
+        ? targetTop - stickyHeight - topMargin - (available - rect.height) / 2
+        : targetTop - stickyHeight - topMargin;
+      const maxScroll = Math.max(0, conversation.scrollHeight - conversation.clientHeight);
+      const top = Math.min(maxScroll, Math.max(0, desired));
+      scrolledPermalinkRef.current = key;
+      conversation.scrollTo({ top, behavior: "smooth" });
+    };
+    frame = window.requestAnimationFrame(scrollToTarget);
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
   }, [resolvedTargetMessageId, restorePosition, session.id, snapshot]);
   const isLoading = snapshot === null;
   const active = Boolean(snapshot && !snapshot.isIdle);
@@ -1450,8 +1508,9 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
 
   return <RoleLabels.Provider value={roles}><SubagentRunsContext.Provider value={subagentRuns}><LiveNestedToolsContext.Provider value={liveNestedTools}><QuestionUiContext.Provider value={questionUi}><ToolApprovalUiContext.Provider value={toolApprovalUi}><OpenMemoryContext.Provider value={onOpenMemory}><section className={`chat-page ${leafEntryId ? "historical-branch" : ""} chat-width-${chatWidth}`} aria-busy={isLoading}>
     <div className="chat-top">{origin && <div className="parent-agent-bar" aria-label="Parent Agent status"><Sparkles size={14} /><span>Parent Agent</span>{origin.parentDeleted ? <strong>Session deleted</strong> : <SessionReference className="parent-agent-title" link={internalSessionLink(workspace.id, origin.parentSessionId)}>{parentSession?.name || parentSession?.firstMessage || "Parent Agent"}</SessionReference>}<SubagentBadge items={agentItems} open={subagentListOpen} onToggle={() => setSubagentListOpen((open) => !open)} /><span className={`status-dot ${parentStatus?.state === "error" ? "error" : ""}`} title={parentStatus?.errorMessage}><i className={parentStatus?.state === "running" ? "working" : parentStatus?.state === "error" ? "error" : ""} /><span>{parentStatus?.waitingForApproval ? "waiting for approval" : parentStatus?.state || "ready"}</span></span>{!origin.parentDeleted && <SessionReference className="parent-request-link" link={origin.parentLink} leafEntryId={origin.parentLeafEntryId}>Open parent request</SessionReference>}</div>}<header className="page-header chat-header">
-      <div className="chat-title"><h2>{title}</h2><button className="subtle-icon-button" title="Rename session" disabled={isLoading || Boolean(leafEntryId)} onClick={() => setRenameOpen(true)}><Pencil size={14} /></button>{!isSubagent && <SubagentBadge items={agentItems} open={subagentListOpen} onToggle={() => setSubagentListOpen((open) => !open)} />}<span className={`status-dot ${statusIsError ? "error" : ""}`} role="status" title={runtimeError || (statusIsError || commandNotice ? displayStatus : undefined)}><i className={statusIsError ? "error" : active || isLoading || commandBusy || idleSubagentsWorking ? "working" : ""} /><span>{displayStatus}</span></span></div>
-      <div className="chat-header-actions"><span className="chat-context-usage" aria-label={sessionContextPercent == null ? "Context usage unavailable" : `Context usage ${sessionContextPercent.toFixed(1)}%`}>{sessionContextPercent == null ? "—" : `${sessionContextPercent.toFixed(1)}%`}</span><div className="session-info-root" ref={infoRef}><button className="subtle-icon-button" title="Session information" disabled={isLoading} aria-expanded={infoOpen} onClick={() => setInfoOpen((current) => !current)}><Info size={16} /></button>{infoOpen && <div className="session-info-panel"><h3>Session information</h3><dl><div><dt>Created</dt><dd>{new Date(session.created).toLocaleString()}</dd></div><div><dt>Updated</dt><dd>{new Date(session.modified).toLocaleString()}</dd></div><div><dt>Messages</dt><dd>{snapshot?.totalDisplayMessages ?? session.messageCount}</dd></div><div><dt>Context</dt><dd>{sessionContextPercent == null ? "Unknown" : `${sessionContextPercent.toFixed(1)}% · ${number(snapshot?.stats?.contextUsage?.tokens || 0)} / ${number(snapshot?.stats?.contextUsage?.contextWindow || 0)}`}</dd></div><div><dt>Cache retention</dt><dd className="session-retention-cell"><span>{cacheRetentionSource === "session" ? "Session override" : cacheRetentionValue ? "Default" : "Unknown"}</span><span className="session-retention-control" role="group" aria-label="Cache retention">{(["short", "long"] as const).map((value) => <button type="button" className={cacheRetentionValue === value ? "active" : ""} aria-pressed={cacheRetentionValue === value} disabled={isLoading || Boolean(leafEntryId)} title={`Use ${value} prompt cache retention for this Session`} onClick={() => send({ type: "set-cache-retention", value })} key={value}>{value}</button>)}</span></dd></div>{!isSubagent && <div><dt>Model preset</dt><dd className="session-preset-cell"><Select ariaLabel="Session model preset" value={presetValue} options={presetOptions} disabled={isLoading || active || Boolean(leafEntryId)} onChange={(value) => { send({ type: "set-model-preset", presetId: value }); }} /></dd></div>}<div><dt>Input total</dt><dd>{number(snapshot?.stats?.tokens.input ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.inputMs} description="Time spent in model requests before the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Output total</dt><dd>{number(snapshot?.stats?.tokens.output ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.outputMs} description="Time spent in model requests after the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Model speed</dt><ModelSpeedCell speed={snapshot?.modelSpeed} /></div><div><dt>Cost</dt><dd>${number(snapshot?.stats?.cost ?? 0)}</dd></div></dl><div className="session-info-actions"><button type="button" onClick={() => void navigator.clipboard.writeText(sessionPermalink(workspace.id, session.id, undefined, leafEntryId)).then(() => { setSessionLinkCopied(true); window.setTimeout(() => setSessionLinkCopied(false), 1200); })}>{sessionLinkCopied ? <Check size={14} /> : <Link2 size={14} />}{sessionLinkCopied ? "Session URL copied" : "Copy session URL"}</button><div className="chat-width-control" aria-label="Conversation width">{(["compact", "wide", "full"] as const).map((width) => <button className={chatWidth === width ? "active" : ""} title={`${width} conversation width`} onClick={() => selectWidth(width)} key={width}>{width}</button>)}</div></div></div>}</div></div>
+      <div className="chat-title">{onBackToSearch && <button type="button" className="subtle-icon-button chat-back-to-search" title="Back to search results" aria-label="Back to search results" onClick={onBackToSearch}><ChevronLeft size={16} /></button>}<h2>{title}</h2><button className="subtle-icon-button" title="Rename session" disabled={isLoading || Boolean(leafEntryId)} onClick={() => setRenameOpen(true)}><Pencil size={14} /></button>{!isSubagent && <SubagentBadge items={agentItems} open={subagentListOpen} onToggle={() => setSubagentListOpen((open) => !open)} />}<span className={`status-dot ${statusIsError ? "error" : ""}`} role="status" title={runtimeError || (statusIsError || commandNotice ? displayStatus : undefined)}><i className={statusIsError ? "error" : active || isLoading || commandBusy || idleSubagentsWorking ? "working" : ""} /><span>{displayStatus}</span></span></div>
+      <div className="chat-header-actions"><button type="button" className={`subtle-icon-button chat-search-toggle ${findOpen ? "active" : ""}`} title={`Search in session (${SESSION_FIND_SHORTCUT})`} aria-label={`Search in session (${SESSION_FIND_SHORTCUT})`} aria-pressed={findOpen} onClick={() => { if (findOpen) setFindOpen(false); else { setFindOpen(true); setFindFocusRequest((value) => value + 1); } }}><Search size={16} /></button><span className="chat-context-usage" aria-label={sessionContextPercent == null ? "Context usage unavailable" : `Context usage ${sessionContextPercent.toFixed(1)}%`}>{sessionContextPercent == null ? "—" : `${sessionContextPercent.toFixed(1)}%`}</span><div className="session-info-root" ref={infoRef}><button className="subtle-icon-button" title="Session information" disabled={isLoading} aria-expanded={infoOpen} onClick={() => setInfoOpen((current) => !current)}><Info size={16} /></button>{infoOpen && <div className="session-info-panel"><h3>Session information</h3><dl><div><dt>Created</dt><dd>{new Date(session.created).toLocaleString()}</dd></div><div><dt>Updated</dt><dd>{new Date(session.modified).toLocaleString()}</dd></div><div><dt>Messages</dt><dd>{snapshot?.totalDisplayMessages ?? session.messageCount}</dd></div><div><dt>Context</dt><dd>{sessionContextPercent == null ? "Unknown" : `${sessionContextPercent.toFixed(1)}% · ${number(snapshot?.stats?.contextUsage?.tokens || 0)} / ${number(snapshot?.stats?.contextUsage?.contextWindow || 0)}`}</dd></div><div><dt>Cache retention</dt><dd className="session-retention-cell"><span>{cacheRetentionSource === "session" ? "Session override" : cacheRetentionValue ? "Default" : "Unknown"}</span><span className="session-retention-control" role="group" aria-label="Cache retention">{(["short", "long"] as const).map((value) => <button type="button" className={cacheRetentionValue === value ? "active" : ""} aria-pressed={cacheRetentionValue === value} disabled={isLoading || Boolean(leafEntryId)} title={`Use ${value} prompt cache retention for this Session`} onClick={() => send({ type: "set-cache-retention", value })} key={value}>{value}</button>)}</span></dd></div>{!isSubagent && <div><dt>Model preset</dt><dd className="session-preset-cell"><Select ariaLabel="Session model preset" value={presetValue} options={presetOptions} disabled={isLoading || active || Boolean(leafEntryId)} onChange={(value) => { send({ type: "set-model-preset", presetId: value }); }} /></dd></div>}<div><dt>Input total</dt><dd>{number(snapshot?.stats?.tokens.input ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.inputMs} description="Time spent in model requests before the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Output total</dt><dd>{number(snapshot?.stats?.tokens.output ?? 0)}<ModelCallTime milliseconds={snapshot?.modelSpeed?.outputMs} description="Time spent in model requests after the first token; tool execution, waiting and idle time are excluded" /></dd></div><div><dt>Model speed</dt><ModelSpeedCell speed={snapshot?.modelSpeed} /></div><div><dt>Cost</dt><dd>${number(snapshot?.stats?.cost ?? 0)}</dd></div></dl><div className="session-info-actions"><button type="button" onClick={() => void navigator.clipboard.writeText(sessionPermalink(workspace.id, session.id, undefined, leafEntryId)).then(() => { setSessionLinkCopied(true); window.setTimeout(() => setSessionLinkCopied(false), 1200); })}>{sessionLinkCopied ? <Check size={14} /> : <Link2 size={14} />}{sessionLinkCopied ? "Session URL copied" : "Copy session URL"}</button><div className="chat-width-control" aria-label="Conversation width">{(["compact", "wide", "full"] as const).map((width) => <button className={chatWidth === width ? "active" : ""} title={`${width} conversation width`} onClick={() => selectWidth(width)} key={width}>{width}</button>)}</div></div></div>}</div></div>
+      <SessionFindBar open={findOpen} sessionId={session.id} conversationRef={conversationRef} focusRequest={findFocusRequest} onBeforeScroll={stopFollowingForFind} onClose={() => setFindOpen(false)} />
     </header>
     {connectFailures >= connectFailureNoticeLimit && <div className="chat-connection-notice" role="alert"><TriangleAlert size={14} /><span>Cannot reach the Ark Code agent service.</span><span className="chat-connection-notice-detail">Retrying the connection in the background.</span></div>}
     {leafEntryId && <div className="historical-branch-banner"><span>Historical conversation branch</span><SessionReference link={`agent://workspace/${encodeURIComponent(workspace.id)}/session/${encodeURIComponent(session.id)}`}>Open current conversation</SessionReference></div>}

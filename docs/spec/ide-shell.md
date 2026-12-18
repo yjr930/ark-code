@@ -20,6 +20,8 @@ Editor 的导航记录以主编辑区域的当前标签页为目标。文件标�
 
 设计理由。Agent 与 Terminal 需要独占整个工作区，同时保留工作区切换能力，因此外壳采用应用切换条加常驻工作区栏的结构。应用切换保留会话与页面状态，状态存储位于 React 组件树之外，见 `packages/agents/src/electron-browser/agents-app-v2.tsx` 中的 `AgentsShellSession`。
 
+外部文件拖放由 `packages/agents/src/electron-browser/agents-file-drop-contribution.ts` 在窗口捕获阶段处理，监听器依据 `dataTransfer.types` 中的 `Files` 识别来自操作系统的文件，编辑器标签、会话列表与资源管理器中的内部拖动保持原有处理。当前应用为 Editor 时，拖入文件通过 `OpenerService` 打开，文件类型判断、大文件与二进制文件确认弹窗、图片预览与 Markdown 编辑器沿用已有打开规则。当前应用为 Agent 时，每个文件的绝对路径按行分隔插入当前会话输入框的草稿文本。当前应用为 Terminal 时，每个文件的绝对路径按空格分隔粘贴到当前活动终端。桌面端的文件路径解析使用 Electron 的 `getPathForFile`，Web UI 没有这项处理。
+
 ## 标题栏、菜单与窗口
 
 `packages/app-bar/src/browser/title-bar-menu-registry.ts` 维护标题栏菜单，`ArkGlobalMenusContribution` 注册全局菜单项。`EditorModeCommandRegistry` 替换 Theia 的 `CommandRegistry`，让菜单、命令面板与快捷键读取后端命令可见性。
@@ -52,7 +54,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 状态栏最右侧的资源读数按固定间隔轮询，显示当前分组的 CPU 百分比与内存大小。条目可以点击，点击后在 IDE 进程树与 agent-service 进程树之间切换，所选分组保存在 `localStorage`。悬浮提示列出两个分组的 CPU、内存与进程数，并标出当前显示的分组。渲染侧实现在 `packages/app-bar/src/browser/ark-status-bar-contribution.ts`，协议定义位于 `packages/app-bar/src/common/ide-metrics.ts`。
 
-读数由 Electron 主进程计算，渲染进程通过预加载脚本暴露的 `window.arkIdeMetrics` 取得结果。`packages/app-bar/src/electron-main/process-metrics.ts` 读取主机进程表，`packages/app-bar/src/electron-main/ide-metrics-contribution.ts` 按父子关系聚合进程树并计算 CPU 与内存。IDE 分组包含主进程及其全部后代，例如渲染进程、GPU 进程、network utility 进程、Theia 后端、插件宿主与语言服务。agent-service 分组取命令行匹配 `agent-service` 下 `dist/index.js` 的进程及其后代，包含 MCP 子进程。CPU 由相邻两次采样的累计 CPU 时间差计算，进程表不可用时回退到 Electron 自身报告的进程数据。
+读数由 Electron 主进程计算，渲染进程通过预加载脚本暴露的 `window.arkIdeMetrics` 取得结果。`packages/app-bar/src/electron-main/process-metrics.ts` 读取主机进程表，`packages/app-bar/src/electron-main/ide-metrics-contribution.ts` 按父子关系聚合进程树并计算 CPU 与内存。IDE 分组包含主进程及其全部后代，例如渲染进程、GPU 进程、network utility 进程、Theia 后端、插件宿主与语言服务。agent-service 分组取命令行匹配 `agent-service` 下 `dist/index.js` 的进程及其后代，包含 MCP 子进程。CPU 由相邻两次采样的累计 CPU 时间差计算，累加后的 CPU 百分比除以主机的逻辑 CPU 数量，使 100% 对应全部逻辑 CPU 均处于忙碌状态，进程表不可用时回退到 Electron 自身报告的进程数据。
 
 设计理由。Electron 的 `app.getAppMetrics()` 只报告 Electron 自己启动的进程，以 `ELECTRON_RUN_AS_NODE` 启动的 Theia 后端与插件宿主、语言服务，以及独立运行的 agent-service 都不在其中，只累加该接口会漏掉接近一半的占用。条目同时提供纯文本的 `accessibilityInformation`，因为 Theia 状态栏在缺少该字段时会把状态栏文字与 tooltip 对象拼接成 aria-label。
 
@@ -62,6 +64,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 - `EditorApp` 声明应用入口，工作台左侧只保留 Explorer、Search 与 Source Control 三个视图，不显示右侧与底部面板。
 - Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
+- Search 视图由 `search/ark-search-in-workspace-result-tree-widget.ts` 中的 `ArkSearchInWorkspaceResultTreeWidget` 扩展，在 Theia 内容检索结果之外，通过 `FileSearchService` 匹配工作区内文件路径中的文件名与目录名，并把路径命中显示为可打开的合成结果行。该组件尊重大小写、包含与排除 glob、忽略文件设置与搜索取消，路径结果不计入替换操作，点击路径结果会打开文件顶部；相关结果树绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
 - 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
 - Editor 应用激活时，`ctrlcmd+b` 绑定到 `core.toggle.left.panel` 命令，用于折叠与展开左侧边栏，在 macOS 上对应 Cmd+B，在 Windows 与 Linux 上对应 Ctrl+B。快捷键通过上下文键 `arkcodeEditorAppActive` 限定在 Editor 应用内生效。折叠时左侧边栏宽度收为 0 并完全隐藏，主区域占据释放的空间，展开时恢复之前的宽度。
 - Editor 主内容区域标签栏的最左侧固定显示一个用于折叠与展开左侧边栏的小图标按钮，按钮图标与提示随左侧边栏状态变化。没有打开文件标签时，主内容区域保留同样样式的常驻标签栏行并显示该按钮。

@@ -25,6 +25,7 @@
     "@theia/file-search": "1.74.0",
     "@theia/filesystem": "1.74.0",
     "@theia/navigator": "1.74.0",
+    "@theia/search-in-workspace": "1.74.0",
     "@theia/workspace": "1.74.0"
   },
   "devDependencies": {

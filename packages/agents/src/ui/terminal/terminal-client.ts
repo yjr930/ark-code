@@ -105,6 +105,9 @@ interface TerminalLineLink {
 /** Live panes; the desktop shell looks up the pane whose xterm input owns the focus. */
 const liveClients = new Set<TerminalClient>();
 
+/** Pane currently marked active by the terminal view. */
+let activeClient: TerminalClient | undefined;
+
 /**
  * Returns the pane whose xterm input owns the focus.
  *
@@ -119,6 +122,17 @@ export function focusedTerminalClient(): TerminalClient | undefined {
         }
     }
     return undefined;
+}
+
+/**
+ * Returns the pane that should receive desktop shell actions.
+ *
+ * The focused pane wins so pasted text lands where the user is typing; otherwise the pane marked
+ * active in the terminal view is used, since focus may sit on a dialog or the window itself when
+ * a file is dropped on the Terminal app.
+ */
+export function activeTerminalClient(): TerminalClient | undefined {
+    return focusedTerminalClient() ?? activeClient;
 }
 
 function describeError(reason: unknown, fallback: string): string {
@@ -843,12 +857,18 @@ export class TerminalClient {
     setActive(active: boolean): void {
         this.active = active;
         if (active) {
+            if (!this.disposed) {
+                activeClient = this;
+            }
             this.refreshTheme(this.themeType);
             this.scheduleFit();
             if (document.activeElement === document.body) {
                 this.terminal.focus();
             }
         } else {
+            if (activeClient === this) {
+                activeClient = undefined;
+            }
             this.terminal.blur();
         }
     }
@@ -980,6 +1000,9 @@ export class TerminalClient {
 
     dispose(): void {
         this.disposed = true;
+        if (activeClient === this) {
+            activeClient = undefined;
+        }
         this.cancelCopyOnSelection();
         if (this.fitFrame !== undefined) {
             window.cancelAnimationFrame(this.fitFrame);

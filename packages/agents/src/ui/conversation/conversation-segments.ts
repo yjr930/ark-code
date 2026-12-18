@@ -92,7 +92,8 @@ export function toolSequenceToggleAnchor(messages: AgentMessage[], calls: Conten
     return undefined;
 }
 
-export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>): ToolCallGroup[] {
+export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, resultByCall?: ReadonlyMap<ContentBlock, AgentMessage>): ToolCallGroup[] {
+    const isSubagentCall = (call: ContentBlock): boolean => call.name === 'subagent' || resultByCall?.get(call)?.toolName === 'subagent';
     const groups: ToolCallGroup[] = [];
     let current: Extract<ToolCallGroup, { type: 'tools' }> | undefined;
     // Only associate standalone reasoning with a sequence once the next call arrives.
@@ -116,6 +117,13 @@ export function buildToolCallGroups(messages: AgentMessage[], pairedResults: Rea
             flushReasoning();
             current = undefined;
             groups.push({ type: 'message', message });
+            continue;
+        }
+        // A subagent call owns a group so the runs before and after it stay separate.
+        if (calls.some(isSubagentCall)) {
+            groups.push({ type: 'tools', messages: [...reasoning, message], calls });
+            reasoning.length = 0;
+            current = undefined;
             continue;
         }
         const mixed = content.some(block => block.type === 'image' || block.type === 'text' && block.text?.trim());

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, TerminalSquare } from "lucide-react";
+import { Archive, Box, ChevronDown, ChevronLeft, ChevronRight, Files as FilesIcon, FolderPlus, Settings as Gear, LoaderCircle, Menu, MessageSquare, Plus, RotateCw, Search, TerminalSquare, X } from "lucide-react";
 import { api, openEvents } from "./api";
 import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import { Chat } from "./components/Chat";
@@ -8,18 +8,20 @@ import { MarkdownLineBreaksContext } from "./components/Markdown";
 import { FileLinksContext } from "./file-links";
 import { initializeFileLinks } from "./file-link-dom";
 import { SessionList } from "./components/SessionList";
+import { DEFAULT_SESSION_SEARCH_FILTERS, SessionSearchFilters } from "./components/SessionSearchFilters";
+import { SessionSearchResults } from "./components/SessionSearchResults";
 import { WorkspaceList } from "./components/WorkspaceList";
 import { appLocation, fileLocation, memoryLocation, parseInternalSessionLink, readPermalink, sessionLocation, sessionPermalink, workspaceLocation, type AppPage, type InternalSessionTarget } from "./permalinks";
 import { conversationSticksToBottom } from "./conversation-scroll";
 import { basePath } from "./base-path";
-import { readAgentReturnPosition, withAgentReturnPosition } from "./navigation-history";
+import { readAgentReturnPosition, readSessionSearch, withAgentReturnPosition, withSessionSearch, type SessionSearchHistoryState, type SessionSearchHistoryView } from "./navigation-history";
 import { cacheSessionList, cacheSessionUiState, deleteCachedSessionSnapshot, getCachedSessionList, getCachedSessionUiState, initializeSessionCache, sessionCacheKey } from "./session-cache";
 import { SessionPrefetcher, type SessionPrefetchTarget } from "./session-prefetch";
 import { resolveActiveSessionId } from "./session-selection";
 import { acknowledgeSessionStatus, countWorkingSessions, mergeSessionStatuses, readViewedRevisions, saveViewedRevision, type SessionStatusMap } from "./session-status";
 import { readAppearance, saveAppearance, subscribeAppearance, type AppearanceSettings } from "./appearance";
 import { WEB_SERVICE_API, WEB_VERSION, formatServiceApiRange, supportsServiceApi } from "./version";
-import type { SessionInfo, Workspace } from "./types";
+import type { SessionInfo, SessionSearchFilters as SessionSearchFilterValues, SessionSearchMatch, Workspace } from "./types";
 import { workspaceRelativeDirectory } from "../../agents/src/common/file-link-rules";
 
 const Files = lazy(() => import("./components/Files").then((module) => ({ default: module.Files })));
@@ -49,6 +51,16 @@ function parseWorkspaceIdEvent(data: string): string | undefined {
   }
 }
 
+type SessionSearchView = SessionSearchHistoryView;
+
+/** Reads the search payload of a reloaded history entry when it belongs to the linked workspace. */
+function readInitialSessionSearch(workspaceId: string | undefined): SessionSearchHistoryState | undefined {
+  const search = readSessionSearch(window.history.state);
+  if (!search) return undefined;
+  if (workspaceId && workspaceId !== search.workspaceId) return undefined;
+  return search;
+}
+
 function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVersion: string; serviceApi: number }) {
   return <main className="service-incompatible">
     <div className="service-incompatible-card">
@@ -68,6 +80,7 @@ function ServiceIncompatibleScreen({ serviceVersion, serviceApi }: { serviceVers
 
 export default function App() {
   const initialPermalink = useRef(readPermalink());
+  const initialSearch = useRef<SessionSearchHistoryState | undefined>(readInitialSessionSearch(initialPermalink.current.workspaceId)).current;
   const pendingInternalTarget = useRef<InternalSessionTarget | undefined>(undefined);
   const lastSessionByWorkspace = useRef<Record<string, string>>({});
   const pendingNewSessionByWorkspace = useRef<Record<string, string>>({});
@@ -113,9 +126,39 @@ export default function App() {
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [workspacesExpanded, setWorkspacesExpanded] = useState(() => localStorage.getItem("arkcode-workspaces-expanded") !== "false");
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(() => Boolean(initialSearch));
+  const [searchQuery, setSearchQuery] = useState(() => initialSearch?.query || "");
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(() => (initialSearch ? initialSearch.query.trim() : ""));
+  const [searchFilters, setSearchFilters] = useState<SessionSearchFilterValues>(() => (initialSearch ? { ...initialSearch.filters } : DEFAULT_SESSION_SEARCH_FILTERS));
+  const [searchView, setSearchView] = useState<SessionSearchView>(() => (initialSearch ? initialSearch.view : "results"));
+  const sessionSearchInputRef = useRef<HTMLInputElement>(null);
+  const searchActive = searchOpen && searchQuery.trim().length > 0;
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearchQuery(trimmed), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setDebouncedSearchQuery(searchQuery.trim());
+  }, [searchFilters]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      sessionSearchInputRef.current?.focus();
+      sessionSearchInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchOpen]);
 
   const loadWorkspaces = useCallback(async () => {
     setWorkspacesLoading(true);
@@ -239,6 +282,21 @@ export default function App() {
       selectionRevision.current += 1;
       pendingInternalTarget.current = undefined;
       setRestorePosition(readAgentReturnPosition(window.history.state, target));
+      const restoredSearch = readSessionSearch(window.history.state);
+      const activeSearch = restoredSearch && restoredSearch.workspaceId === targetWorkspace ? restoredSearch : undefined;
+      if (activeSearch) {
+        setSearchOpen(true);
+        setSearchQuery(activeSearch.query);
+        setDebouncedSearchQuery(activeSearch.query.trim());
+        setSearchFilters(activeSearch.filters);
+        setSearchView(activeSearch.view);
+      } else {
+        setSearchOpen(false);
+        setSearchQuery("");
+        setDebouncedSearchQuery("");
+        setSearchFilters(DEFAULT_SESSION_SEARCH_FILTERS);
+        setSearchView("results");
+      }
       setHistoryRevision((revision) => revision + 1);
       setPage(target.page); setSidebar(false); setError("");
       setMemoryTarget(target.page === "memory" ? { workspaceId: targetWorkspace, proposalId: target.workspaceId ? target.proposalId : undefined } : undefined);
@@ -405,6 +463,99 @@ export default function App() {
       localStorage.setItem("arkcode-workspaces-expanded", String(!current));
       return !current;
     });
+  }
+
+  function searchHistoryPayload(view: SessionSearchView, queryText: string, filters: SessionSearchFilterValues): SessionSearchHistoryState | undefined {
+    if (!workspaceId) return undefined;
+    if (!queryText.trim()) return undefined;
+    return { workspaceId, query: queryText, filters: { ...filters }, view };
+  }
+
+  function clearSearchHistoryState() {
+    if (!readSessionSearch(window.history.state)) return;
+    window.history.replaceState(withSessionSearch(window.history.state, undefined), "", window.location.href);
+  }
+
+  function toggleSessionSearch() {
+    if (searchOpen) {
+      closeSessionSearch();
+      return;
+    }
+    setSearchFilters(DEFAULT_SESSION_SEARCH_FILTERS);
+    setSearchView("results");
+    setSearchOpen(true);
+  }
+
+  function closeSessionSearch() {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setDebouncedSearchQuery("");
+    setSearchView("results");
+    clearSearchHistoryState();
+  }
+
+  function changeSearchQuery(nextQuery: string) {
+    setSearchQuery(nextQuery);
+    if (!nextQuery.trim()) {
+      setSearchView("results");
+      clearSearchHistoryState();
+      return;
+    }
+    const alreadyShowingResults = searchActive && searchView === "results";
+    setSearchView("results");
+    if (page !== "agent") return;
+    const payload = searchHistoryPayload("results", nextQuery, searchFilters);
+    if (!payload) return;
+    const current = readSessionSearch(window.history.state);
+    if (alreadyShowingResults && current && current.workspaceId === workspaceId && current.view === "results") {
+      window.history.replaceState(withSessionSearch(window.history.state, payload), "", window.location.href);
+    } else {
+      window.history.pushState(withSessionSearch(null, payload), "", window.location.href);
+    }
+  }
+
+  function changeSearchFilters(nextFilters: SessionSearchFilterValues) {
+    setSearchFilters(nextFilters);
+    if (!searchQuery.trim()) return;
+    const alreadyShowingResults = searchActive && searchView === "results";
+    setSearchView("results");
+    if (page !== "agent") return;
+    const payload = searchHistoryPayload("results", searchQuery, nextFilters);
+    if (!payload) return;
+    const current = readSessionSearch(window.history.state);
+    if (alreadyShowingResults && current && current.workspaceId === workspaceId && current.view === "results") {
+      window.history.replaceState(withSessionSearch(window.history.state, payload), "", window.location.href);
+    } else {
+      window.history.pushState(withSessionSearch(null, payload), "", window.location.href);
+    }
+  }
+
+  function openSessionSearchMatch(match: SessionSearchMatch) {
+    const payload = searchHistoryPayload("session", searchQuery, searchFilters);
+    const messageId = match.messageId || undefined;
+    setRestorePosition(undefined);
+    setMemoryTarget(undefined);
+    pendingInternalTarget.current = undefined;
+    selectionRevision.current += 1;
+    setStatusesByWorkspace((workspaces) => ({ ...workspaces, [workspaceId]: acknowledgeSessionStatus(workspaces[workspaceId] || {}, match.sessionId) }));
+    setSessionId(match.sessionId);
+    setTargetMessageId(messageId);
+    setLeafEntryId(undefined);
+    setPage("agent");
+    setSidebar(false);
+    setSearchView("session");
+    window.history.pushState(payload ? withSessionSearch(null, payload) : null, "", sessionPermalink(workspaceId, match.sessionId, messageId));
+  }
+
+  function backToSearchResults() {
+    const current = readSessionSearch(window.history.state);
+    if (current && current.workspaceId === workspaceId && current.view === "session") {
+      window.history.back();
+      return;
+    }
+    setSearchView("results");
+    const payload = searchHistoryPayload("results", searchQuery, searchFilters);
+    if (payload && page === "agent") window.history.pushState(withSessionSearch(window.history.state, payload), "", window.location.href);
   }
 
   function beginSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
@@ -609,7 +760,12 @@ export default function App() {
         <button className={page === "settings" ? "active" : ""} onClick={() => selectPage("settings")}><Gear size={16} /><span>Settings</span></button>
       </nav>
       <section className="sidebar-section sessions-section">
-        <div className="sidebar-section-header"><span>Sessions</span><div className="sidebar-header-actions"><button className={`icon-button ${showArchivedSessions ? "active" : ""}`} title={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-label={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-pressed={showArchivedSessions} onClick={() => setShowArchivedSessions((current) => !current)}><Archive size={14} /></button><button className="icon-button" title="New session group" aria-label="New session group" onClick={() => setCreateGroupOpen(true)}><FolderPlus size={14} /></button><button className="icon-button" title="New session" aria-label="New session" onClick={() => void createSession()}><Plus size={15} /></button></div></div>
+        <div className="sidebar-section-header"><span>Sessions</span><div className="sidebar-header-actions"><button className={`icon-button ${showArchivedSessions ? "active" : ""}`} title={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-label={showArchivedSessions ? "Hide archived sessions" : "Show archived sessions"} aria-pressed={showArchivedSessions} onClick={() => setShowArchivedSessions((current) => !current)}><Archive size={14} /></button><button className={`icon-button ${searchOpen ? "active" : ""}`} title={searchOpen ? "Close session search" : "Search sessions"} aria-label={searchOpen ? "Close session search" : "Search sessions"} aria-pressed={searchOpen} aria-expanded={searchOpen} onClick={toggleSessionSearch}><Search size={14} /></button><button className="icon-button" title="New session group" aria-label="New session group" onClick={() => setCreateGroupOpen(true)}><FolderPlus size={14} /></button><button className="icon-button" title="New session" aria-label="New session" onClick={() => void createSession()}><Plus size={15} /></button></div></div>
+        {searchOpen && <div className="sidebar-session-search" role="search" aria-label="Search sessions">
+          <div className="sidebar-session-search-field"><Search size={13} aria-hidden="true" /><input ref={sessionSearchInputRef} type="text" placeholder="Search sessions" aria-label="Search sessions" maxLength={200} autoComplete="off" spellCheck={false} value={searchQuery} onChange={(event) => changeSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSessionSearch(); } }} /></div>
+          <SessionSearchFilters filters={searchFilters} onChange={changeSearchFilters} />
+          <button type="button" className="icon-button sidebar-session-search-close" title="Close session search" aria-label="Close session search" onClick={closeSessionSearch}><X size={14} /></button>
+        </div>}
         {workspace && <SessionList workspaceId={workspace.id} sessions={workspaceSessions} statuses={sessionStatuses} activeSessionId={page === "agent" ? sessionId : ""} showArchived={showArchivedSessions} memoryActive={page === "memory"} createGroupOpen={createGroupOpen} onSelect={selectSession} onOpenMemory={() => openMemory()} onCreateGroupClose={() => setCreateGroupOpen(false)} onChanged={refreshSessions} />}
       </section>
     </aside>
@@ -618,7 +774,10 @@ export default function App() {
     <main className="content-area">
       {error && <div className="global-error">{error}</div>}
       {!workspace && page !== "settings" && (workspacesLoading ? <div className="page-loading"><LoaderCircle size={20} />Loading workspaces</div> : <div className="no-session"><Box size={30} /><h2>No open workspace</h2><p>Add an existing server directory to start working.</p><button className="primary-button" onClick={() => setAddWorkspaceOpen(true)}><Plus size={16} />Add workspace</button></div>)}
-      {workspace && page === "agent" && (selectedSession ? <Chat key={`${workspace.id}:${workspace.path}:${selectedSession.id}:${targetMessageId || "latest"}:${leafEntryId || "active"}:${historyRevision}`} restorePosition={restorePosition?.workspaceId === workspace.id && restorePosition.sessionId === selectedSession.id && restorePosition.messageId === targetMessageId && restorePosition.leafEntryId === leafEntryId ? restorePosition : undefined} workspace={workspace} session={selectedSession} sessions={workspaceSessions} sessionStatuses={sessionStatuses} targetMessageId={targetMessageId} leafEntryId={leafEntryId} hideReasoning={appearance.hideReasoning} onSessionChanged={refreshSessions} onOpenMemory={openMemory} onSessionForked={(createdSessionId) => void openCreatedSession(createdSessionId)} /> : loadingSessions ? <div className="page-loading"><LoaderCircle size={20} />Loading sessions</div> : <div className="no-session"><MessageSquare size={30} /><h2>Start a new session</h2><p>Each session stays inside {workspace.name}.</p><button className="primary-button" onClick={() => void createSession()}><Plus size={16} />New session</button></div>)}
+      {workspace && page === "agent" && <>
+        {searchActive && <div className="session-search-host" hidden={searchView !== "results"}><SessionSearchResults workspaceId={workspace.id} query={searchQuery.trim()} requestQuery={debouncedSearchQuery} filters={searchFilters} hidden={searchView !== "results"} onOpenMatch={openSessionSearchMatch} /></div>}
+        {(!searchActive || searchView === "session") && (selectedSession ? <Chat key={`${workspace.id}:${workspace.path}:${selectedSession.id}:${targetMessageId || "latest"}:${leafEntryId || "active"}:${historyRevision}`} restorePosition={restorePosition?.workspaceId === workspace.id && restorePosition.sessionId === selectedSession.id && restorePosition.messageId === targetMessageId && restorePosition.leafEntryId === leafEntryId ? restorePosition : undefined} workspace={workspace} session={selectedSession} sessions={workspaceSessions} sessionStatuses={sessionStatuses} targetMessageId={targetMessageId} leafEntryId={leafEntryId} hideReasoning={appearance.hideReasoning} onSessionChanged={refreshSessions} onOpenMemory={openMemory} onSessionForked={(createdSessionId) => void openCreatedSession(createdSessionId)} onBackToSearch={searchActive && searchView === "session" ? backToSearchResults : undefined} /> : loadingSessions ? <div className="page-loading"><LoaderCircle size={20} />Loading sessions</div> : <div className="no-session"><MessageSquare size={30} /><h2>Start a new session</h2><p>Each session stays inside {workspace.name}.</p><button className="primary-button" onClick={() => void createSession()}><Plus size={16} />New session</button></div>)}
+      </>}
       <Suspense fallback={<div className="page-loading"><LoaderCircle size={20} />Loading page</div>}>
         {workspace && page === "memory" && <Memory key={workspace.id} workspace={workspace} proposalId={activeMemoryTarget?.proposalId} onReview={openMemory} onOpenSettings={openMemorySettings} />}
         {workspace && page === "files" && <Files key={workspace.id} workspace={workspace} target={fileTarget.workspaceId === workspaceId ? fileTarget : undefined} onNavigate={openFileTarget} />}

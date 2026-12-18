@@ -27,6 +27,41 @@ export interface SessionGroup {
   name: string;
 }
 
+export interface SessionSearchFilters {
+  includeAssistant: boolean;
+  includeUser: boolean;
+  includeSubagent: boolean;
+  includeToolCalls: boolean;
+}
+
+export interface SessionSearchMatch {
+  sessionId: string;
+  messageId: string;
+  category: "assistant" | "user" | "subagent" | "tool" | "session";
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+  timestamp?: number;
+}
+
+export interface SessionSearchGroup {
+  sessionId: string;
+  title: string;
+  modified: string;
+  archived: boolean;
+  subagent: boolean;
+  matches: SessionSearchMatch[];
+}
+
+export interface SessionSearchResponse {
+  query: string;
+  filters: SessionSearchFilters;
+  groups: SessionSearchGroup[];
+  totalMatches: number;
+  truncated: boolean;
+  scannedSessions: number;
+}
+
 export interface SessionRuntimeStatus {
   id: string;
   state: "ready" | "running" | "error";

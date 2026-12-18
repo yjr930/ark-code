@@ -26,6 +26,8 @@ import { ArkBadgeService } from './ark-badge-service';
 import { ArkFileTreeDecoratorAdapter } from './explorer/ark-file-tree-decorator-adapter';
 import { createArkFileNavigatorWidget } from './explorer/explorer-container';
 import { ExplorerInlineEditService } from './explorer/explorer-inline-edit';
+import { SearchInWorkspaceResultTreeWidget } from '@theia/search-in-workspace/lib/browser/search-in-workspace-result-tree-widget';
+import { createArkSearchInWorkspaceResultTreeWidget } from './search/ark-search-in-workspace-result-tree-widget';
 import '../../src/browser/style/image-preview.css';
 import '../../src/browser/style/tab-icon-action.css';
 import '../../src/browser/style/explorer-inline-edit.css';
@@ -76,6 +78,9 @@ export default new ContainerModule((
     bind(MenuContribution).toService(ArkExplorerCommandContribution);
     rebind(FileNavigatorWidget).toDynamicValue(ctx =>
         createArkFileNavigatorWidget(ctx.container, ctx.container.get(ExplorerInlineEditService))
+    );
+    rebind(SearchInWorkspaceResultTreeWidget).toDynamicValue(ctx =>
+        createArkSearchInWorkspaceResultTreeWidget(ctx.container)
     );
 
     rebind(TabBarRendererFactory).toFactory(({ container }) => () => createArkTabBarRenderer(container));

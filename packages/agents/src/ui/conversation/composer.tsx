@@ -731,6 +731,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const suggestionCacheRef = React.useRef<ComposerSuggestionCache>({});
     // Reads the attachment handler of the latest render, because the registry outlives a render.
     const addFilesRef = React.useRef<(files: FileList | readonly File[] | null) => void>(() => undefined);
+    // Reads the plain-text insertion handler of the latest render, for the same reason.
+    const pasteTextRef = React.useRef<(text: string) => void>(() => undefined);
     const attachEditor = React.useCallback((element: HTMLDivElement | null): void => {
         editorRef.current = element;
         setEditorElement(element);
@@ -987,6 +989,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
             element: editorElement,
             focus: () => editorElement.focus(),
             addFiles: files => addFilesRef.current(files),
+            pasteText: text => pasteTextRef.current(text),
             undo: () => undoRef.current(),
             redo: () => redoRef.current()
         });
@@ -1469,6 +1472,21 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         ), offset, true, 'other');
     };
     addFilesRef.current = addFiles;
+
+    /** Inserts plain text at the caret, or at the end when the caret is outside the input. */
+    const pasteText = (text: string): void => {
+        const normalized = text.replace(/\r\n?/g, '\n');
+        if (!normalized) return;
+        const editor = editorRef.current;
+        const offset = (editor ? caretPlainOffset(editor) : undefined) ?? totalTextLength(segmentsRef.current);
+        applySegments(insertSegmentsAt(
+            segmentsRef.current,
+            offset,
+            [{ kind: 'text', text: normalized }]
+        ), offset + normalized.length, false, 'other');
+        editor?.focus();
+    };
+    pasteTextRef.current = pasteText;
 
     const removeAttachment = (id: string): void => {
         const removed = attachmentsRef.current.find(attachment => attachment.id === id);

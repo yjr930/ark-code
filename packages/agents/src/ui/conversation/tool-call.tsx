@@ -5,6 +5,7 @@ import type { SubagentRun } from '../../common/subagent-types';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import { compactDuration, formatNumber, formatToolArgumentValue, formatMessageTime, toolCallPreview, toolResultPreview } from './conversation-format';
 import { contentBlocks, toolCallLabel } from './conversation-segments';
+import { ConversationFindToolContentContext } from './conversation-find-context';
 import type { ParsedSessionLink } from './markdown';
 import { Markdown, parseSessionLink } from './markdown';
 import { QuestionCard } from './question-card';
@@ -227,7 +228,8 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
     const statusClass = `status-${status.toLowerCase()}`;
     const running = Boolean(call && !result);
     const open = disclosureOpen ?? (target && !running);
-    const contentMounted = useHasOpened(open);
+    const forceFindToolContent = React.useContext(ConversationFindToolContentContext);
+    const contentMounted = useHasOpened(open) || forceFindToolContent;
 
     React.useLayoutEffect(() => {
         if (target && !running && !targetOpenedRef.current) {

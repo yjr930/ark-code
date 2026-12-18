@@ -135,5 +135,39 @@ for (const [name, { buildToolCallGroups, collapsedToolCalls, toolSequenceToggleA
             const userSegment = segments.find(segment => segment.type === 'message' && segment.message === plainUser);
             assert.ok(userSegment);
         });
+
+        test('a subagent call forms its own group between surrounding runs', () => {
+            const a = call('a'), b = call('b');
+            const sub = { type: 'toolCall', name: 'subagent', id: 'sub' };
+            const messages = [assistant(a), assistant(sub), assistant(b)];
+            assert.deepEqual(buildToolCallGroups(messages, new Set()), [
+                { type: 'tools', messages: [assistant(a)], calls: [a] },
+                { type: 'tools', messages: [assistant(sub)], calls: [sub] },
+                { type: 'tools', messages: [assistant(b)], calls: [b] },
+            ]);
+        });
+
+        test('a paired result naming subagent splits groups through the result map', () => {
+            const a = call('a'), b = call('b');
+            const generic = { type: 'toolCall', name: 'delegate', id: 's' };
+            const subResult = { role: 'toolResult', toolCallId: generic.id, toolName: 'subagent', isError: false };
+            const messages = [assistant(a), assistant(generic), assistant(b)];
+            assert.deepEqual(buildToolCallGroups(messages, new Set([subResult]), new Map([[generic, subResult]])), [
+                { type: 'tools', messages: [assistant(a)], calls: [a] },
+                { type: 'tools', messages: [assistant(generic)], calls: [generic] },
+                { type: 'tools', messages: [assistant(b)], calls: [b] },
+            ]);
+        });
+
+        test('reasoning before a subagent message joins the subagent group', () => {
+            const a = call('a');
+            const sub = { type: 'toolCall', name: 'subagent', id: 'sub' };
+            const reasoning = assistant(thinking('plan'));
+            const messages = [assistant(a), reasoning, assistant(sub)];
+            assert.deepEqual(buildToolCallGroups(messages, new Set()), [
+                { type: 'tools', messages: [assistant(a)], calls: [a] },
+                { type: 'tools', messages: [reasoning, assistant(sub)], calls: [sub] },
+            ]);
+        });
     });
 }

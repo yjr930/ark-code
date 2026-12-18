@@ -72,6 +72,8 @@ import type {
     SessionGroup,
     SessionInfo,
     SessionModelOption,
+    SessionSearchFilters,
+    SessionSearchResponse,
     SkillSelection,
     SkillsResponse,
     SubagentSessionState,
@@ -582,6 +584,10 @@ export class AgentsBackendService implements AgentsService {
 
     searchWorkspaceFiles(query: string): Promise<FileSearchEntry[]> {
         return this.api().searchWorkspaceFiles(this.boundWorkspaceId(), query);
+    }
+
+    searchSessions(query: string, filters: SessionSearchFilters): Promise<SessionSearchResponse> {
+        return this.api().searchSessions(this.boundWorkspaceId(), query, filters);
     }
 
     openExternal(url: string): Promise<void> {

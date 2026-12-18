@@ -52,7 +52,8 @@ function isInstructionsMessage(message: AgentMessage): boolean {
 
 export type ToolCallGroup = { type: "message"; message: AgentMessage } | { type: "tools"; messages: AgentMessage[]; calls: ContentBlock[] };
 
-export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>): ToolCallGroup[] {
+export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, resultByCall?: ReadonlyMap<ContentBlock, AgentMessage>): ToolCallGroup[] {
+  const isSubagentCall = (call: ContentBlock): boolean => call.name === "subagent" || resultByCall?.get(call)?.toolName === "subagent";
   const groups: ToolCallGroup[] = [];
   let current: Extract<ToolCallGroup, { type: "tools" }> | undefined;
   // Keep standalone reasoning with the next call, or leave it alone if the next message is prose.
@@ -74,6 +75,13 @@ export function buildToolCallGroups(messages: AgentMessage[], pairedResults: Rea
       flushReasoning();
       current = undefined;
       groups.push({ type: "message", message });
+      continue;
+    }
+    // A subagent call owns a group so the runs before and after it stay separate.
+    if (calls.some(isSubagentCall)) {
+      groups.push({ type: "tools", messages: [...pendingReasoning, message], calls });
+      pendingReasoning.length = 0;
+      current = undefined;
       continue;
     }
     const mixed = content.some((block) => block.type === "text" ? Boolean(block.text?.trim()) : block.type !== "thinking" && block.type !== "toolCall");

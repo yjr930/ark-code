@@ -48,6 +48,8 @@ import type {
     SessionInfo,
     SessionModelOption,
     SessionRuntimeStatus,
+    SessionSearchFilters,
+    SessionSearchResponse,
     SkillSelection,
     SkillsResponse,
     SubagentSessionState,
@@ -432,6 +434,16 @@ export class AgentServiceClient {
     async searchWorkspaceFiles(workspaceId: string, query: string): Promise<FileSearchEntry[]> {
         const response = await this.request<ServiceFileSearchResponse>('GET', this.workspacePath(workspaceId, `/file-search?q=${encodeURIComponent(query)}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
         return Array.isArray(response.entries) ? response.entries : [];
+    }
+
+    searchSessions(workspaceId: string, query: string, filters: SessionSearchFilters): Promise<SessionSearchResponse> {
+        const params = new URLSearchParams();
+        params.set('q', query);
+        params.set('ai', filters.includeAssistant ? '1' : '0');
+        params.set('user', filters.includeUser ? '1' : '0');
+        params.set('subagent', filters.includeSubagent ? '1' : '0');
+        params.set('tool', filters.includeToolCalls ? '1' : '0');
+        return this.request<SessionSearchResponse>('GET', this.workspacePath(workspaceId, `/session-search?${params.toString()}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
     }
 
     async listTerminals(workspaceId: string): Promise<TerminalInfo[]> {
