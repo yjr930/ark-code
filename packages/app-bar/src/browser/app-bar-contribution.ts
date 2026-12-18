@@ -9,6 +9,10 @@ export interface AppContribution {
     readonly label: string;
     readonly iconClass?: string;
     readonly area?: AppContributionArea;
+    /**
+     * A keepAlive app stays mounted while another app is current, so its React state and DOM survive app switches.
+     */
+    readonly keepAlive?: boolean;
     /** Position in the app bar; lower values come first. */
     readonly order?: number;
     activate?(): void;

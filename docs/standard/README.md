@@ -169,7 +169,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 - 业务代码不直接判断平台。平台差异集中在下列位置，新增差异也放在对应位置：
   - Electron 主进程窗口与菜单：`packages/*/src/electron-main`
   - Electron 前端外壳：`packages/*/src/electron-browser`
-  - 主机侧系统调用（shell、路径、外部程序、进程表）：`packages/agent-service/src` 中的 `terminal-shells.ts`、`terminal.ts`、`node-pty-spawn-helper.ts`、`file-links.ts`、`windows-bash-job.ts`，`packages/agents/src/backend/agent-service/external-links.ts`，以及 `packages/app-bar/src/electron-main/process-metrics.ts`
+  - 主机侧系统调用（shell、路径、外部程序、进程表）：`packages/agent-service/src` 中的 `terminal-shells.ts`、`terminal.ts`、`node-pty-spawn-helper.ts`、`file-links.ts`、`windows-bash-job.ts`，`packages/agents/src/backend/terminal` 中的 `terminal-shells.ts`、`terminal-service.ts`、`node-pty-spawn-helper.ts`，`packages/agents/src/backend/agent-service/external-links.ts`，以及 `packages/app-bar/src/electron-main/process-metrics.ts`
   - 界面快捷键文字：`packages/agents/src/ui/keyboard.ts` 与 Web 辅助文件 `packages/agents-web/src/keyboard.ts` 都按客户端平台生成快捷键文字，Theia 包继续使用 `@theia/core/lib/common/os` 的 `isOSX`
   - 开发启动器：`scripts/arkcode-dev/arkcode.mjs` 顶部的平台常量与 `killProcessTree`、`activateWindow`
 - 快捷键使用 Theia 的 `ctrlcmd` 写法；界面上显示的快捷键文字按平台显示。

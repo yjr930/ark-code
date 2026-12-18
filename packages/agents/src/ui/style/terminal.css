@@ -187,6 +187,31 @@
     white-space: nowrap;
 }
 
+.arkcode-terminal-tab-editing {
+    min-width: 0;
+    height: var(--arkcode-agents-bar-height);
+    padding: 0 var(--arkcode-agents-space-sm);
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--arkcode-agents-space-sm);
+}
+
+.arkcode-terminal-tab-rename {
+    min-width: 0;
+    height: calc(var(--arkcode-agents-bar-height) - 8px);
+    padding: 0 var(--arkcode-agents-space-sm);
+    flex: 1;
+    color: var(--arkcode-agents-text-strong);
+    border: 1px solid var(--arkcode-agents-accent);
+    border-radius: var(--arkcode-agents-radius-small);
+    background: var(--arkcode-agents-input);
+    font: inherit;
+    font-size: var(--arkcode-agents-font-body);
+    outline: var(--arkcode-agents-focus-ring-inset);
+    outline-offset: -1px;
+}
+
 .arkcode-terminal-tab-close {
     width: 26px;
     height: 28px;

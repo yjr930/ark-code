@@ -3,6 +3,7 @@ import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
 import { Message } from '@theia/core/shared/@lumino/messaging';
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
 import { AppBarService } from './app-bar-service';
+import { AppContribution } from './app-bar-contribution';
 
 @injectable()
 export class AppHostWidget extends ReactWidget {
@@ -10,6 +11,9 @@ export class AppHostWidget extends ReactWidget {
 
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
+
+    /** Visited keepAlive apps, kept in view order. */
+    protected readonly keepAliveApps = new Map<string, AppContribution>();
 
     constructor() {
         super();
@@ -40,17 +44,35 @@ export class AppHostWidget extends ReactWidget {
 
     protected override render(): React.ReactNode {
         const app = this.appBarService.currentApp;
+        if (app && app.area !== 'shell' && app.render && app.keepAlive === true) {
+            this.keepAliveApps.set(app.id, app);
+        }
+        const persistent = [...this.keepAliveApps.values()].map(visited => (
+            <div
+                key={visited.id}
+                className={`arkcode-app-host-content arkcode-app-host-content-${visited.id}`}
+                style={visited.id === app?.id ? undefined : { display: 'none' }}
+            >
+                {visited.render?.()}
+            </div>
+        ));
         if (app?.area === 'shell') {
-            return undefined;
+            return persistent.length > 0 ? <>{persistent}</> : undefined;
         }
         if (app?.render) {
+            if (app.keepAlive === true) {
+                return <>{persistent}</>;
+            }
             return (
-                <div className={`arkcode-app-host-content arkcode-app-host-content-${app.id}`}>
-                    {app.render()}
-                </div>
+                <>
+                    {persistent}
+                    <div className={`arkcode-app-host-content arkcode-app-host-content-${app.id}`}>
+                        {app.render()}
+                    </div>
+                </>
             );
         }
-        return (
+        const placeholder = (
             <div className='arkcode-app-host-content'>
                 {app
                     ? (
@@ -65,6 +87,15 @@ export class AppHostWidget extends ReactWidget {
                         </section>
                     )}
             </div>
+        );
+        if (persistent.length === 0) {
+            return placeholder;
+        }
+        return (
+            <>
+                {persistent}
+                {placeholder}
+            </>
         );
     }
 }

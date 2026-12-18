@@ -515,7 +515,7 @@ function ToolCallSequence({ group, resultByCall, hideReasoning, target, stateKey
   }, [disclosureOpen, onDisclosureChange, stateKey, target]);
   const callKey = (call: ContentBlock) => call.id || `#${group.calls.indexOf(call)}`;
   const isSubagentCall = (call: ContentBlock) => call.name === "subagent" || resultByCall.get(call)?.toolName === "subagent";
-  const isAlwaysVisible = (call: ContentBlock) => isSubagentCall(call) || Boolean(call.id && (approvalUi?.byToolCall.has(call.id) || questionUi?.groups.get(call.id)?.status === "pending"));
+  const isAlwaysVisible = (call: ContentBlock) => isSubagentCall(call) || call.name === "question" || resultByCall.get(call)?.toolName === "question" || Boolean(call.id && (approvalUi?.byToolCall.has(call.id) || questionUi?.groups.get(call.id)?.status === "pending"));
   const isRunning = (call: ContentBlock) => Boolean(!resultByCall.get(call));
   const collapsibleCalls = group.calls.filter((call) => !isAlwaysVisible(call));
   const runningKeys = collapsibleCalls.filter(isRunning).map(callKey);

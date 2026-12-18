@@ -55,14 +55,10 @@ import type {
     SubagentSessionState,
     SubscriptionAuthFlow,
     SystemPromptPreview,
-    TerminalInfo,
-    TerminalSettings,
-    TerminalSettingsResponse,
     WorkspaceApprovalSettingsInput,
     WorkspaceBinaryFile,
     WorkspaceMemorySettingsResponse
 } from '../../common/agents-types';
-import type { TerminalDimensions } from '../../common/agent-terminals';
 import type { QuestionAnswer } from '../../common/questions';
 import type { ModelPreferencesInput } from '../../common/agents-api';
 import type { AgentServiceHttp, AgentServiceRequestOptions } from './http';
@@ -88,7 +84,6 @@ import type {
     ServiceSkillsResponse,
     ServiceSkillsSaveResponse,
     ServiceStatusesResponse,
-    ServiceTerminalsResponse,
     ServiceWorkspace
 } from './types';
 
@@ -444,27 +439,6 @@ export class AgentServiceClient {
         params.set('subagent', filters.includeSubagent ? '1' : '0');
         params.set('tool', filters.includeToolCalls ? '1' : '0');
         return this.request<SessionSearchResponse>('GET', this.workspacePath(workspaceId, `/session-search?${params.toString()}`), undefined, { timeoutMs: FILE_SEARCH_TIMEOUT_MS });
-    }
-
-    async listTerminals(workspaceId: string): Promise<TerminalInfo[]> {
-        const response = await this.request<ServiceTerminalsResponse>('GET', this.workspacePath(workspaceId, '/terminals'));
-        return Array.isArray(response.terminals) ? response.terminals : [];
-    }
-
-    createTerminal(workspaceId: string, dimensions?: TerminalDimensions): Promise<TerminalInfo> {
-        return this.request<TerminalInfo>('POST', this.workspacePath(workspaceId, '/terminals'), dimensions ?? {});
-    }
-
-    deleteTerminal(workspaceId: string, terminalId: string): Promise<void> {
-        return this.request<void>('DELETE', this.workspacePath(workspaceId, `/terminals/${encodeURIComponent(terminalId)}`));
-    }
-
-    getTerminalSettings(): Promise<TerminalSettingsResponse> {
-        return this.request<TerminalSettingsResponse>('GET', '/api/settings/terminal');
-    }
-
-    saveTerminalSettings(settings: TerminalSettings): Promise<TerminalSettingsResponse> {
-        return this.request<TerminalSettingsResponse>('PUT', '/api/settings/terminal', settings);
     }
 
     // ----- MCP advanced capabilities -------------------------------------

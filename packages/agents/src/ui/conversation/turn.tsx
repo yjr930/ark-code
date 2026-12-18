@@ -234,7 +234,9 @@ function ToolCallSequence(props: {
     const callKey = React.useCallback((call: ContentBlock): string => call.id || `#${group.calls.indexOf(call)}`, [group.calls]);
     const isSubagentCall = React.useCallback((call: ContentBlock): boolean => {
         const result = resultByCall.get(call);
-        return call.name === 'subagent' || result?.toolName === 'subagent';
+        const name = call.name;
+        const toolName = result?.toolName;
+        return name === 'subagent' || name === 'question' || toolName === 'subagent' || toolName === 'question';
     }, [resultByCall]);
     const isAlwaysVisible = React.useCallback((call: ContentBlock): boolean =>
         isSubagentCall(call) || Boolean(call.id && questions.groups.get(call.id)?.status === 'pending'), [isSubagentCall, questions.groups]);

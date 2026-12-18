@@ -125,11 +125,13 @@ export const AGENT_COMMANDS = [
     'searchWorkspaceFiles',
     'searchSessions',
     'openExternal',
+    'selectTerminalWorkspace',
     'listTerminals',
     'createTerminal',
     'attachTerminal',
     'writeTerminal',
     'resizeTerminal',
+    'renameTerminal',
     'closeTerminal',
     'getTerminalSettings',
     'saveTerminalSettings',
@@ -393,11 +395,13 @@ export interface AgentsService {
     searchSessions(query: string, filters: SessionSearchFilters): Promise<SessionSearchResponse>;
     openExternal(url: string): Promise<void>;
 
+    selectTerminalWorkspace(path: string): Promise<void>;
     listTerminals(): Promise<TerminalInfo[]>;
     createTerminal(dimensions?: TerminalDimensions): Promise<TerminalInfo>;
     attachTerminal(id: string, offset?: number): Promise<TerminalSnapshot>;
     writeTerminal(id: string, data: string): Promise<void>;
     resizeTerminal(id: string, cols: number, rows: number): Promise<TerminalInfo>;
+    renameTerminal(id: string, title: string): Promise<TerminalInfo>;
     closeTerminal(id: string): Promise<void>;
     getTerminalSettings(): Promise<TerminalSettingsResponse>;
     saveTerminalSettings(settings: TerminalSettingsView): Promise<TerminalSettingsResponse>;

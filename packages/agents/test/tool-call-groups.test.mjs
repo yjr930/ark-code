@@ -169,5 +169,47 @@ for (const [name, { buildToolCallGroups, collapsedToolCalls, toolSequenceToggleA
                 { type: 'tools', messages: [reasoning, assistant(sub)], calls: [sub] },
             ]);
         });
+
+        test('a question call forms its own group between surrounding runs', () => {
+            const a = call('a'), b = call('b');
+            const q = { type: 'toolCall', name: 'question', id: 'q' };
+            const messages = [assistant(a), assistant(q), assistant(b)];
+            assert.deepEqual(buildToolCallGroups(messages, new Set()), [
+                { type: 'tools', messages: [assistant(a)], calls: [a] },
+                { type: 'tools', messages: [assistant(q)], calls: [q] },
+                { type: 'tools', messages: [assistant(b)], calls: [b] },
+            ]);
+        });
+
+        test('a paired result naming question splits groups through the result map', () => {
+            const a = call('a'), b = call('b');
+            const generic = { type: 'toolCall', name: 'ask', id: 'q' };
+            const questionResult = { role: 'toolResult', toolCallId: generic.id, toolName: 'question', isError: false };
+            const messages = [assistant(a), assistant(generic), assistant(b)];
+            assert.deepEqual(buildToolCallGroups(messages, new Set([questionResult]), new Map([[generic, questionResult]])), [
+                { type: 'tools', messages: [assistant(a)], calls: [a] },
+                { type: 'tools', messages: [assistant(generic)], calls: [generic] },
+                { type: 'tools', messages: [assistant(b)], calls: [b] },
+            ]);
+        });
+
+        test('a question call beside a normal call keeps both calls and anchors on the question call', () => {
+            const a = call('a');
+            const q = { type: 'toolCall', name: 'question', id: 'q' };
+            const mixed = assistant(text('checking'), q, a);
+            const groups = buildToolCallGroups([mixed], new Set());
+            assert.deepEqual(groups, [
+                { type: 'tools', messages: [mixed], calls: [q, a] },
+            ]);
+            assert.equal(toolSequenceToggleAnchor([mixed], [q, a]), q);
+        });
+
+        test('a question_background call stays excluded from group calls', () => {
+            const bg = { type: 'toolCall', name: 'question_background', id: 'bg' };
+            const message = assistant(bg);
+            assert.deepEqual(buildToolCallGroups([message], new Set()), [
+                { type: 'message', message },
+            ]);
+        });
     });
 }

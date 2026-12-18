@@ -81,6 +81,8 @@ interface ContextMenuState {
 
 export interface TerminalPageProps {
     service: AgentsService;
+    /** Local workspace directory the shell bound before mounting the page. */
+    workspacePath: string;
     /** Subscribes to host frames; the shell owns the connection. */
     subscribeFrame(listener: (frame: AgentsFrame) => void): () => void;
     /** Palette of the surrounding host, used to refresh the xterm theme. */
@@ -231,6 +233,10 @@ function TerminalPane(props: TerminalPaneProps): React.ReactElement {
     }, [props.closing]);
 
     React.useEffect(() => {
+        clientRef.current?.setTitle(props.info.title);
+    }, [props.info.title]);
+
+    React.useEffect(() => {
         clientRef.current?.setAppearance(props.appearance);
     }, [props.appearance]);
 
@@ -286,12 +292,18 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     const [loading, setLoading] = React.useState(true);
     const [creating, setCreating] = React.useState(false);
     const [closing, setClosing] = React.useState<ReadonlySet<string>>(() => new Set());
-    const [workspacePath, setWorkspacePath] = React.useState('');
+    const [workspacePath, setWorkspacePath] = React.useState(props.workspacePath);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
     const [appearance, setAppearance] = React.useState<NormalizedTerminalAppearance>(() => ({ ...DEFAULT_TERMINAL_APPEARANCE }));
     const [sidebarWidth, setSidebarWidth] = React.useState(260);
     const [resizing, setResizing] = React.useState(false);
     const [contextMenu, setContextMenu] = React.useState<ContextMenuState>();
+    const [renamingId, setRenamingId] = React.useState<string | undefined>();
+    const [renameDraft, setRenameDraft] = React.useState('');
+    const renameDraftRef = React.useRef('');
+    renameDraftRef.current = renameDraft;
+    const renameActiveRef = React.useRef(false);
+    const renameInputRef = React.useRef<HTMLInputElement | null>(null);
     const [pasteDialog, setPasteDialog] = React.useState<PasteDialogState>();
     const [closeDialog, setCloseDialog] = React.useState<CloseDialogState>();
     const [findOpen, setFindOpen] = React.useState(false);
@@ -463,22 +475,13 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         }
     }, [createTab, props.service, showNotice]);
 
-    // Load the workspace path, restore the selected tab, then read the terminal list.
+    // Apply the bound workspace path, restore the selected tab, then read the terminal list.
     React.useEffect(() => {
         let cancelled = false;
+        const path = props.workspacePath;
+        workspaceKey.current = path;
+        setWorkspacePath(path);
         void (async () => {
-            let path = '';
-            try {
-                const state = await props.service.getState();
-                path = state.runtime.workspace?.path ?? '';
-            } catch {
-                // The terminal list still loads; the active tab simply falls back to the first one.
-            }
-            if (cancelled) {
-                return;
-            }
-            workspaceKey.current = path;
-            setWorkspacePath(path);
             const restore = storage ? await readValue(storage, path ? `${ACTIVE_TAB_KEY}:${path}` : ACTIVE_TAB_KEY, '') : '';
             if (!cancelled) {
                 await syncTabs(restore);
@@ -487,7 +490,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         return () => {
             cancelled = true;
         };
-    }, [props.service, storage, syncTabs]);
+    }, [props.workspacePath, storage, syncTabs]);
 
     React.useEffect(() => props.subscribeFrame(frame => {
         for (const client of clients.current.values()) {
@@ -639,6 +642,73 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         setNotice(null);
     }, []);
 
+    const focusTabButton = React.useCallback((id: string): void => {
+        window.requestAnimationFrame(() => {
+            document.getElementById(`arkcode-terminal-tab-${id}`)?.focus();
+        });
+    }, []);
+
+    const startRename = React.useCallback((id: string): void => {
+        const tab = tabsRef.current.find(entry => entry.id === id);
+        if (!tab) {
+            return;
+        }
+        if (activeIdRef.current !== id) {
+            selectTab(id);
+        }
+        renameActiveRef.current = true;
+        renameDraftRef.current = tab.title;
+        setRenameDraft(tab.title);
+        setRenamingId(id);
+        setNotice(null);
+    }, [selectTab]);
+
+    const finishRename = React.useCallback((id: string): void => {
+        renameActiveRef.current = false;
+        setRenamingId(undefined);
+        focusTabButton(id);
+    }, [focusTabButton]);
+
+    const cancelRename = React.useCallback((id: string): void => {
+        finishRename(id);
+    }, [finishRename]);
+
+    const commitRename = React.useCallback(async (id: string): Promise<void> => {
+        if (!renameActiveRef.current) {
+            return;
+        }
+        const value = renameDraftRef.current.trim();
+        const current = tabsRef.current.find(tab => tab.id === id);
+        finishRename(id);
+        if (!value || !current || value === current.title) {
+            return;
+        }
+        try {
+            const info = await props.service.renameTerminal(id, value);
+            if (!mounted.current) {
+                return;
+            }
+            setTabs(list => list.map(tab => tab.id === info.id ? info : tab));
+        } catch (reason) {
+            if (!mounted.current) {
+                return;
+            }
+            showNotice(`Cannot rename terminal: ${describeError(reason)}`, true);
+        }
+    }, [finishRename, props.service, showNotice]);
+
+    React.useEffect(() => {
+        if (!renamingId) {
+            return;
+        }
+        const input = renameInputRef.current;
+        if (!input) {
+            return;
+        }
+        input.focus();
+        input.select();
+    }, [renamingId]);
+
     const cycleTab = React.useCallback((step: 1 | -1): void => {
         const list = tabsRef.current;
         if (list.length === 0) {
@@ -746,6 +816,15 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     }, [adjustZoom, createTab, cycleTab, openFind, requestCloseTab, updateAppearance]);
 
     const navigate = React.useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
+        if (event.key === 'F2') {
+            const target = tabs[index];
+            if (!target) {
+                return;
+            }
+            event.preventDefault();
+            startRename(target.id);
+            return;
+        }
         let next = index;
         if (event.key === 'ArrowDown') {
             next = (index + 1) % tabs.length;
@@ -765,7 +844,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         }
         selectTab(target.id);
         document.getElementById(`arkcode-terminal-tab-${target.id}`)?.focus();
-    }, [selectTab, tabs]);
+    }, [selectTab, startRename, tabs]);
 
     const beginResize = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
         event.preventDefault();
@@ -923,6 +1002,15 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             });
             contextEntries.push({
                 kind: 'item',
+                id: 'rename-terminal',
+                label: 'Rename Terminal',
+                onSelect: () => {
+                    closeContextMenu(false);
+                    startRename(id);
+                }
+            });
+            contextEntries.push({
+                kind: 'item',
                 id: 'close-terminal',
                 label: 'Close Terminal',
                 shortcut: TERMINAL_CLOSE_TAB_SHORTCUT,
@@ -966,20 +1054,49 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                         ? 'exited'
                         : state?.connection === 'connected' ? 'ready' : state?.connection === 'connecting' || !state ? 'pending' : 'error';
                     return <div key={tab.id} className={`arkcode-terminal-tab-row ${tab.id === activeId ? 'active' : ''}`}>
-                        <button
-                            id={`arkcode-terminal-tab-${tab.id}`}
-                            type="button"
-                            role="tab"
-                            className="arkcode-terminal-tab-open"
-                            aria-selected={tab.id === activeId}
-                            tabIndex={tab.id === activeId ? 0 : -1}
-                            title={tab.shell ? `${tab.title} — ${tab.shell}` : tab.title}
-                            onClick={() => selectTab(tab.id)}
-                            onKeyDown={event => navigate(event, index)}
-                        >
-                            <span className={`arkcode-terminal-tab-dot ${tone}`} aria-hidden="true" />
-                            <span className="arkcode-terminal-tab-title">{tab.title}</span>
-                        </button>
+                        {renamingId === tab.id
+                            ? <span className="arkcode-terminal-tab-editing">
+                                <span className={`arkcode-terminal-tab-dot ${tone}`} aria-hidden="true" />
+                                <input
+                                    ref={renameInputRef}
+                                    type="text"
+                                    className="arkcode-terminal-tab-rename"
+                                    aria-label="Rename terminal"
+                                    maxLength={80}
+                                    value={renameDraft}
+                                    onChange={event => {
+                                        renameDraftRef.current = event.target.value;
+                                        setRenameDraft(event.target.value);
+                                    }}
+                                    onKeyDown={event => {
+                                        if (event.key === 'Enter') {
+                                            event.preventDefault();
+                                            event.stopPropagation();
+                                            void commitRename(tab.id);
+                                        } else if (event.key === 'Escape') {
+                                            event.preventDefault();
+                                            event.stopPropagation();
+                                            cancelRename(tab.id);
+                                        }
+                                    }}
+                                    onBlur={() => void commitRename(tab.id)}
+                                />
+                            </span>
+                            : <button
+                                id={`arkcode-terminal-tab-${tab.id}`}
+                                type="button"
+                                role="tab"
+                                className="arkcode-terminal-tab-open"
+                                aria-selected={tab.id === activeId}
+                                tabIndex={tab.id === activeId ? 0 : -1}
+                                title={tab.shell ? `${tab.title} — ${tab.shell}` : tab.title}
+                                onClick={() => selectTab(tab.id)}
+                                onDoubleClick={() => startRename(tab.id)}
+                                onKeyDown={event => navigate(event, index)}
+                            >
+                                <span className={`arkcode-terminal-tab-dot ${tone}`} aria-hidden="true" />
+                                <span className="arkcode-terminal-tab-title">{tab.title}</span>
+                            </button>}
                         <button
                             type="button"
                             className="arkcode-terminal-tab-close"

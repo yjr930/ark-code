@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { Disposable } from '@theia/core/lib/common/disposable';
@@ -94,9 +94,10 @@ import { AgentServiceHttpError, type AgentServiceHttp } from './agent-service/ht
 import { withConversation } from './agent-service/preferences';
 import { AgentServiceClient } from './agent-service/service-client';
 import { readSessionSnapshot, SessionStream } from './agent-service/session-stream';
-import { TerminalStream } from './agent-service/terminal-stream';
 import { openExternalUrl } from './agent-service/external-links';
 import type { ServiceSessionMetadata } from './agent-service/types';
+import { LocalTerminalHost, type LocalTerminalEvent, type LocalTerminalSession } from './terminal/terminal-service';
+import { IdeTerminalSettings } from './terminal/terminal-settings';
 
 /**
  * Fallback interval of the session status refresh.
@@ -129,15 +130,16 @@ const STATUS_POLL_WARNING_INTERVAL_MS = 30_000;
 /**
  * RPC facade of one Theia frontend connection.
  *
- * Every instance owns the workspace binding of that window together with its agent and
- * terminal WebSockets. Frames are pushed to that RPC client only, so two windows bound to
- * different workspaces cannot see each other's output.
+ * Every instance owns the workspace binding of that window together with its agent streams
+ * and terminal attachments. Frames are pushed to that RPC client only, so two windows bound
+ * to different workspaces cannot see each other's output.
  */
 export class AgentsBackendService implements AgentsService {
 
     protected workspaceValue: Workspace | undefined;
     protected readonly sessions = new Map<string, SessionStream>();
-    protected readonly terminals = new Map<string, TerminalStream>();
+    protected readonly terminalSessions = new Map<string, LocalTerminalSession>();
+    protected terminalWorkspacePath: string | undefined;
     protected readonly authFlows = new Map<string, SubscriptionAuthFlow>();
     protected readonly authPollers = new Map<string, NodeJS.Timeout>();
     protected readonly authPolling = new Set<string>();
@@ -163,7 +165,9 @@ export class AgentsBackendService implements AgentsService {
 
     constructor(
         protected readonly connection: AgentServiceConnection,
-        protected readonly client: AgentsClient
+        protected readonly client: AgentsClient,
+        protected readonly terminalHost: LocalTerminalHost,
+        protected readonly terminalSettings: IdeTerminalSettings
     ) {
         const status = connection.currentStatus;
         this.wasConnected = status.phase === 'connected';
@@ -187,10 +191,10 @@ export class AgentsBackendService implements AgentsService {
             stream.close();
         }
         this.sessions.clear();
-        for (const stream of this.terminals.values()) {
-            stream.close();
+        for (const session of this.terminalSessions.values()) {
+            session.dispose();
         }
-        this.terminals.clear();
+        this.terminalSessions.clear();
     }
 
     // ----- State and workspace selection -------------------------------------------------
@@ -596,25 +600,68 @@ export class AgentsBackendService implements AgentsService {
 
     // ----- Terminals ---------------------------------------------------------------------
 
-    listTerminals(): Promise<TerminalInfo[]> {
-        return this.api().listTerminals(this.boundWorkspaceId());
+    async selectTerminalWorkspace(path: string): Promise<void> {
+        const wanted = resolve(path);
+        let isDirectory = false;
+        try {
+            isDirectory = existsSync(wanted) && statSync(wanted).isDirectory();
+        } catch {
+            isDirectory = false;
+        }
+        if (!isDirectory) {
+            throw new Error('Open a workspace directory to use Terminal.');
+        }
+        this.terminalWorkspacePath = wanted;
     }
 
-    createTerminal(dimensions?: TerminalDimensions): Promise<TerminalInfo> {
-        return this.api().createTerminal(this.boundWorkspaceId(), dimensions);
+    protected requireTerminalWorkspacePath(): string {
+        if (!this.terminalWorkspacePath) {
+            throw new Error('Open a workspace directory to use Terminal.');
+        }
+        return this.terminalWorkspacePath;
+    }
+
+    listTerminals(): Promise<TerminalInfo[]> {
+        try {
+            return Promise.resolve(this.terminalHost.list(this.requireTerminalWorkspacePath()));
+        } catch (error) {
+            return Promise.reject(error);
+        }
+    }
+
+    async createTerminal(dimensions?: TerminalDimensions): Promise<TerminalInfo> {
+        const workspacePath = this.requireTerminalWorkspacePath();
+        const settings = await this.terminalSettings.load();
+        return this.terminalHost.create(workspacePath, settings.settings, dimensions);
     }
 
     attachTerminal(id: string, offset?: number): Promise<TerminalSnapshot> {
-        return this.terminalStream(id).attach(this.boundWorkspaceId(), offset ?? 0);
+        try {
+            const workspacePath = this.requireTerminalWorkspacePath();
+            const previous = this.terminalSessions.get(id);
+            if (previous) {
+                this.terminalSessions.delete(id);
+                previous.dispose();
+            }
+            const session = this.terminalHost.attach(
+                workspacePath,
+                id,
+                offset ?? 0,
+                event => this.handleTerminalEvent(id, event)
+            );
+            this.terminalSessions.set(id, session);
+            return Promise.resolve(session.snapshot);
+        } catch (error) {
+            return Promise.reject(error);
+        }
     }
 
     writeTerminal(id: string, data: string): Promise<void> {
-        const stream = this.terminals.get(id);
-        if (!stream) {
-            return Promise.reject(new Error(`Terminal ${id} is not attached to the agent service.`));
+        if (!this.terminalSessions.has(id)) {
+            return Promise.reject(new Error(`Terminal ${id} is not attached to the terminal host.`));
         }
         try {
-            stream.write(data);
+            this.terminalHost.write(this.requireTerminalWorkspacePath(), id, data);
             return Promise.resolve();
         } catch (error) {
             return Promise.reject(error);
@@ -622,34 +669,58 @@ export class AgentsBackendService implements AgentsService {
     }
 
     resizeTerminal(id: string, cols: number, rows: number): Promise<TerminalInfo> {
-        const stream = this.terminals.get(id);
-        if (!stream) {
-            return Promise.reject(new Error(`Terminal ${id} is not attached to the agent service.`));
+        if (!this.terminalSessions.has(id)) {
+            return Promise.reject(new Error(`Terminal ${id} is not attached to the terminal host.`));
         }
         try {
-            return Promise.resolve(stream.resize(cols, rows));
+            return Promise.resolve(this.terminalHost.resize(this.requireTerminalWorkspacePath(), id, cols, rows));
+        } catch (error) {
+            return Promise.reject(error);
+        }
+    }
+
+    renameTerminal(id: string, title: string): Promise<TerminalInfo> {
+        try {
+            return Promise.resolve(this.terminalHost.rename(this.requireTerminalWorkspacePath(), id, title));
         } catch (error) {
             return Promise.reject(error);
         }
     }
 
     async closeTerminal(id: string): Promise<void> {
-        const workspaceId = this.boundWorkspaceId();
         try {
-            await this.api().deleteTerminal(workspaceId, id);
+            try {
+                this.terminalHost.close(this.requireTerminalWorkspacePath(), id);
+            } catch (error) {
+                if (!isUnknownTerminalError(error)) {
+                    throw error;
+                }
+            }
         } finally {
-            const stream = this.terminals.get(id);
-            this.terminals.delete(id);
-            stream?.close();
+            const session = this.terminalSessions.get(id);
+            this.terminalSessions.delete(id);
+            session?.dispose();
         }
     }
 
     getTerminalSettings(): Promise<TerminalSettingsResponse> {
-        return this.api().getTerminalSettings();
+        return this.terminalSettings.load();
     }
 
     saveTerminalSettings(settings: TerminalSettings): Promise<TerminalSettingsResponse> {
-        return this.api().saveTerminalSettings(settings);
+        return this.terminalSettings.save(settings);
+    }
+
+    protected handleTerminalEvent(id: string, event: LocalTerminalEvent): void {
+        if (event.type === 'data') {
+            this.emit({ type: 'terminal', terminalId: id, event: 'data', data: event.data, offset: event.offset });
+            return;
+        }
+        if (event.type === 'exit') {
+            this.emit({ type: 'terminal', terminalId: id, event: 'exit', exitCode: event.exitCode });
+            return;
+        }
+        this.emit({ type: 'terminal', terminalId: id, event: 'closed' });
     }
 
     // ----- Session details and approvals ------------------------------------------------
@@ -1001,11 +1072,6 @@ export class AgentsBackendService implements AgentsService {
         for (const stream of this.sessions.values()) {
             stream.close();
         }
-        for (const [terminalId, stream] of this.terminals) {
-            stream.close();
-            this.emit({ type: 'terminal', terminalId, event: 'closed' });
-        }
-        this.terminals.clear();
     }
 
     protected async reopenSessions(): Promise<void> {
@@ -1437,10 +1503,6 @@ export class AgentsBackendService implements AgentsService {
                 stream.close();
             }
             this.sessions.clear();
-            for (const stream of this.terminals.values()) {
-                stream.close();
-            }
-            this.terminals.clear();
             this.stopStatusRefresh();
         }
         this.workspaceValue = workspace;
@@ -1470,15 +1532,6 @@ export class AgentsBackendService implements AgentsService {
         return stream;
     }
 
-    protected terminalStream(id: string): TerminalStream {
-        let stream = this.terminals.get(id);
-        if (!stream) {
-            stream = new TerminalStream(id, () => this.connection.requireHttp(), frame => this.emit(frame));
-            this.terminals.set(id, stream);
-        }
-        return stream;
-    }
-
     protected emit(frame: AgentsFrame): void {
         if (this.disposed) {
             return;
@@ -1492,6 +1545,11 @@ export class AgentsBackendService implements AgentsService {
             console.warn(`[agent-service] frame delivery failed: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
+}
+
+function isUnknownTerminalError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /unknown terminal|no such terminal|terminal\b.*(not found|does not exist|not known)/i.test(message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

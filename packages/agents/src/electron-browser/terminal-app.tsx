@@ -8,16 +8,15 @@ import * as React from '@theia/core/shared/react';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import type { AgentsFrame } from '../common/agents-api';
 import { TerminalPage } from '../ui/terminal/terminal-page';
-import { AgentServiceFrontendStatus } from './agent-service-connection';
 import { AgentsConnection } from './agents-connection';
-import { agentsStorageAdapter, AgentsService, selectRendererWorkspace, toFileUri } from './agents-platform';
+import { agentsStorageAdapter, AgentsService, rendererWorkspacePath, toFileUri } from './agents-platform';
 
 /**
  * Desktop entry of the Terminal app.
  *
  * The app bar owns the entry; `TerminalPage` renders the sidebar with the terminal tabs and
- * the xterm panes. Terminals run in the agents host, so the same host serves both this page
- * and the Web gateway.
+ * the xterm panes. Terminals run in the local terminal host of the IDE backend, so the app
+ * binds the renderer workspace directory before it mounts the page.
  */
 @injectable()
 export class TerminalApp implements AppContribution {
@@ -26,15 +25,13 @@ export class TerminalApp implements AppContribution {
     readonly iconClass = 'codicon codicon-terminal';
     readonly area = 'full';
     readonly order = 30;
+    readonly keepAlive = true;
 
     @inject(AgentsService)
     protected readonly service: AgentsService;
 
     @inject(AgentsConnection)
     protected readonly connection: AgentsConnection;
-
-    @inject(AgentServiceFrontendStatus)
-    protected readonly serviceStatus: AgentServiceFrontendStatus;
 
     @inject(ThemeService)
     protected readonly themeService: ThemeService;
@@ -55,7 +52,6 @@ export class TerminalApp implements AppContribution {
         return <TerminalShell
             service={this.service}
             connection={this.connection}
-            serviceStatus={this.serviceStatus}
             themeService={this.themeService}
             storageService={this.storageService}
             workspaceService={this.workspaceService}
@@ -68,7 +64,6 @@ export class TerminalApp implements AppContribution {
 interface TerminalShellProps {
     service: AgentsService;
     connection: AgentsConnection;
-    serviceStatus: AgentServiceFrontendStatus;
     themeService: ThemeService;
     storageService: StorageService;
     workspaceService: WorkspaceService;
@@ -121,38 +116,44 @@ function TerminalShell(props: TerminalShellProps): React.ReactElement {
         return () => disposable.dispose();
     }, [props.themeService]);
 
-    // TerminalPage restores a tab and may create a shell on mount. Bind the directory first.
-    const [connected, setConnected] = React.useState(props.serviceStatus.current.phase === 'connected');
-    const [bound, setBound] = React.useState(false);
+    // TerminalPage restores a tab and may create a shell on mount. Bind the local directory first.
+    const [workspacePath, setWorkspacePath] = React.useState<string>();
     const [error, setError] = React.useState<string>();
     React.useEffect(() => {
-        setConnected(props.serviceStatus.current.phase === 'connected');
-        const disposable = props.serviceStatus.onDidChange(status => setConnected(status.phase === 'connected'));
-        return () => disposable.dispose();
-    }, [props.serviceStatus]);
-    React.useEffect(() => {
-        setBound(false);
+        setWorkspacePath(undefined);
         setError(undefined);
-        if (!connected) {
-            return;
-        }
         let cancelled = false;
-        void selectRendererWorkspace(props.service, props.workspaceService).then(() => {
-            if (!cancelled) setBound(true);
-        }, reason => {
-            if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
-        });
+        void (async () => {
+            try {
+                await props.workspaceService.ready;
+                const directory = props.workspaceService.workspace;
+                if (!directory?.isDirectory) {
+                    throw new Error('Open a workspace directory to use Agent and Terminal.');
+                }
+                const path = rendererWorkspacePath(directory.resource);
+                await props.service.selectTerminalWorkspace(path);
+                if (!cancelled) {
+                    setWorkspacePath(path);
+                }
+            } catch (reason) {
+                if (!cancelled) {
+                    setError(reason instanceof Error ? reason.message : String(reason));
+                }
+            }
+        })();
         return () => { cancelled = true; };
-    }, [connected, props.service, props.workspaceService]);
+    }, [props.service, props.workspaceService]);
 
-    if (!connected || !bound) {
-        return <div role={error ? 'alert' : 'status'}>
-            {error ?? (connected ? 'Loading workspace…' : 'Waiting for the agent service…')}
-        </div>;
+    if (error) {
+        return <div role="alert">{error}</div>;
+    }
+    if (workspacePath === undefined) {
+        return <div role="status">Loading workspace…</div>;
     }
 
     return <TerminalPage
         service={props.service}
+        workspacePath={workspacePath}
         subscribeFrame={subscribeFrame}
         theme={theme}
         storage={storage}

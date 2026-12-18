@@ -53,7 +53,12 @@ function isInstructionsMessage(message: AgentMessage): boolean {
 export type ToolCallGroup = { type: "message"; message: AgentMessage } | { type: "tools"; messages: AgentMessage[]; calls: ContentBlock[] };
 
 export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, resultByCall?: ReadonlyMap<ContentBlock, AgentMessage>): ToolCallGroup[] {
-  const isSubagentCall = (call: ContentBlock): boolean => call.name === "subagent" || resultByCall?.get(call)?.toolName === "subagent";
+  const isPinnedCall = (call: ContentBlock): boolean => {
+    const name = call.name;
+    const toolName = resultByCall?.get(call)?.toolName;
+    return name === "subagent" || name === "question" || name === "question_background"
+      || toolName === "subagent" || toolName === "question" || toolName === "question_background";
+  };
   const groups: ToolCallGroup[] = [];
   let current: Extract<ToolCallGroup, { type: "tools" }> | undefined;
   // Keep standalone reasoning with the next call, or leave it alone if the next message is prose.
@@ -77,8 +82,8 @@ export function buildToolCallGroups(messages: AgentMessage[], pairedResults: Rea
       groups.push({ type: "message", message });
       continue;
     }
-    // A subagent call owns a group so the runs before and after it stay separate.
-    if (calls.some(isSubagentCall)) {
+    // A subagent or question call owns a group so the runs before and after it stay separate.
+    if (calls.some(isPinnedCall)) {
       groups.push({ type: "tools", messages: [...pendingReasoning, message], calls });
       pendingReasoning.length = 0;
       current = undefined;

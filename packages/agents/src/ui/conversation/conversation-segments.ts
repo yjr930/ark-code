@@ -93,7 +93,12 @@ export function toolSequenceToggleAnchor(messages: AgentMessage[], calls: Conten
 }
 
 export function buildToolCallGroups(messages: AgentMessage[], pairedResults: ReadonlySet<AgentMessage>, resultByCall?: ReadonlyMap<ContentBlock, AgentMessage>): ToolCallGroup[] {
-    const isSubagentCall = (call: ContentBlock): boolean => call.name === 'subagent' || resultByCall?.get(call)?.toolName === 'subagent';
+    const isPinnedCall = (call: ContentBlock): boolean => {
+        const name = call.name;
+        const toolName = resultByCall?.get(call)?.toolName;
+        return name === 'subagent' || name === 'question' || name === 'question_background'
+            || toolName === 'subagent' || toolName === 'question' || toolName === 'question_background';
+    };
     const groups: ToolCallGroup[] = [];
     let current: Extract<ToolCallGroup, { type: 'tools' }> | undefined;
     // Only associate standalone reasoning with a sequence once the next call arrives.
@@ -119,8 +124,8 @@ export function buildToolCallGroups(messages: AgentMessage[], pairedResults: Rea
             groups.push({ type: 'message', message });
             continue;
         }
-        // A subagent call owns a group so the runs before and after it stay separate.
-        if (calls.some(isSubagentCall)) {
+        // A subagent or question call owns a group so the runs before and after it stay separate.
+        if (calls.some(isPinnedCall)) {
             groups.push({ type: 'tools', messages: [...reasoning, message], calls });
             reasoning.length = 0;
             current = undefined;

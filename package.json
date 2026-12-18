@@ -1,6 +1,6 @@
 {
   "name": "ark-code",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "private": true,
   "description": "Ark Code IDE application based on Eclipse Theia.",
   "main": "lib/backend/start.js",
@@ -50,7 +50,11 @@
           "dark": "ark-dark"
         },
         "preferences": {
-          "window.title": "${rootName}"
+          "window.title": "${rootName}",
+          "search.exclude": {
+            "**/node_modules": true,
+            ".arkcode": true
+          }
         },
         "reloadOnReconnect": true
       }

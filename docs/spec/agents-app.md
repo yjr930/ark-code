@@ -9,12 +9,12 @@
 | 层 | 目录 | 入口 | 职责 |
 | --- | --- | --- | --- |
 | Electron 主进程 | `src/electron-main` | `agents-electron-main-module.ts` | 迁移旧版桌面设置到 `<ARKCODE_HOME>` |
-| Theia 后端 | `src/backend` | `agents-backend-module.ts` | 服务连接管理、每窗口服务门面、会话与终端数据流 |
+| Theia 后端 | `src/backend` | `agents-backend-module.ts` | 服务连接管理、每窗口服务门面、会话数据流、本地终端宿主与终端设置 |
 | 桌面前端 | `src/electron-browser` | `agents-electron-frontend-module.ts` | Agent 与 Terminal 应用、命令、状态栏与平台适配 |
 | 共享定义 | `src/common` | `agents-api.ts`、`agent-service-api.ts` | RPC 命令名、帧类型与接口 |
 | 共享界面 | `src/ui` | `index.ts`、`platform.ts` | 会话、输入、设置、记忆、终端与样式组件 |
 
-`src/common/agents-api.ts` 定义 RPC 路径 `/services/arkcode-agents` 与命令名列表，该列表需要与 `AgentsService` 以及服务端请求分发保持一致。`src/common/agent-service-api.ts` 定义服务连接 RPC 路径 `/services/arkcode-agent-service`。
+`src/common/agents-api.ts` 定义 RPC 路径 `/services/arkcode-agents` 与命令名列表，该列表需要与 `AgentsService` 以及服务端请求分发保持一致。该文件同时定义 `selectTerminalWorkspace(path)` 命令，用于把 Theia 工作区目录绑定到 IDE 本地终端宿主。`src/common/agent-service-api.ts` 定义服务连接 RPC 路径 `/services/arkcode-agent-service`。
 
 ## 服务连接与生命周期
 
@@ -26,9 +26,9 @@ Theia 后端持有一个 `AgentServiceConnection`，见 `src/backend/agent-servi
 - 健康探测访问 `/api/health` 与 `/api/auth/session`，请求头携带客户端标识、版本与所需 `serviceApi`。
 - 连接状态包含 `unknown`、`stopped`、`unreachable`、`unauthorized`、`incompatible` 与 `connected`。探测结果缓存 2 秒，后台降级探测间隔 30 秒。
 
-每打开一个窗口，Theia 后端创建一个 `AgentsBackendService`，见 `src/backend/agents-backend-service.ts`。该门面绑定当前工作区，为每个会话与终端维护独立的 WebSocket 流，并把服务数据转换为前端帧。一个门面的帧只发送给自己的 RPC 客户端。
+每打开一个窗口，Theia 后端创建一个 `AgentsBackendService`，见 `src/backend/agents-backend-service.ts`。该门面绑定当前工作区，为每个会话维护独立的 WebSocket 流，并把服务数据转换为前端帧。终端相关的 RPC 方法委托给 `LocalTerminalHost` 与 `IdeTerminalSettings`，终端帧通过 `AgentsService` 的 RPC 推送客户端发送到前端。一个门面的帧只发送给自己的 RPC 客户端。
 
-设计理由。服务进程与 IDE 分离后可以独立更新与重启，IDE 只持有连接与状态。窗口门面隔离工作区与会话流，切换工作区时关闭旧流，避免多个窗口互相收到对方的数据。
+设计理由。服务进程与 IDE 分离后可以独立更新与重启，IDE 通过连接与后端门面获取会话数据。窗口门面隔离工作区与会话流，切换工作区时关闭旧流，避免多个窗口互相收到对方的数据。终端宿主位于 Theia 后端，IDE 终端在 agent-service 未连接时仍然可以使用。
 
 前端通过 `AgentsServiceContribution` 展示服务状态并提供启动、连接与停止命令，通过 `AgentServiceFrontendStatus` 获取最新状态。状态栏条目位于 `agents-service-contribution.ts` 与 `agents-status-bar-contribution.ts`。
 
@@ -84,7 +84,9 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 设计理由。渲染进程的内存主要来自多个会话的完整快照对象图，把非活动快照存成字符串能显著降低同等内容的占用，同步解析的时间远小于重新请求快照的等待，因此切换体验与视图全部常驻一致。关闭后台会话流解决的是 agent-service 侧的会话运行时占用。
 
-终端数据由 `TerminalStream` 与 `terminal-client.ts` 处理，终端页面负责渲染、查找、上下文菜单与设置。
+终端数据由 Theia 后端的 `LocalTerminalHost` 处理，实现在 `src/backend/terminal/terminal-service.ts`。每个 Theia 后端进程持有单个 `LocalTerminalHost`，它按工作区目录路径管理 `node-pty` 终端，并保存带偏移的输出分块历史，前端重新连接时按偏移回放输出。`LocalTerminalHost` 提供 `rename` 方法，校验去除首尾空白后的标题并把新标题更新到内存中的终端信息。shell 解析与进程启动复用从 agent-service 适配的文件 `src/backend/terminal/terminal-shells.ts` 与 `src/backend/terminal/node-pty-spawn-helper.ts`。IDE 终端设置由 `src/backend/terminal/terminal-settings.ts` 中的 `IdeTerminalSettings` 保存在 `<ARKCODE_HOME>/ide-terminal.json`。
+
+`src/common/agents-api.ts` 中的 `selectTerminalWorkspace(path)` RPC 把当前 Theia 工作区目录绑定到终端宿主，`renameTerminal(id, title)` RPC 由 `AgentsBackendService` 委托给 `LocalTerminalHost` 更新终端标题。前端 `src/electron-browser/terminal-app.tsx` 调用 `selectTerminalWorkspace(path)` 命令并直接渲染 `TerminalPage`，终端页面不依赖 agent-service 的连接状态。`src/ui/terminal/terminal-page.tsx` 通过 `workspacePath` 属性接收工作区路径。终端页面负责渲染、查找、上下文菜单与设置，并支持双击标签标题或按 F2 内联重命名终端标签，上下文菜单提供 Rename Terminal 入口，按 Enter 或失焦提交，按 Escape 取消。`TerminalApp` 启用 `keepAlive`，切换到其他应用时 `TerminalPage` 与 xterm 实例继续保留在隐藏容器中，返回 Terminal 时无需重新加载。
 
 ## 平台适配
 

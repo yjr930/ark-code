@@ -16,7 +16,7 @@
 | `packages/plugin-ext` | 本地维护的 `@theia/plugin-ext` 1.74.0，移除了 debug、task 与 console 模块 | `src/main` 资源与 `lib/` 预编译产物 |
 | `packages/agents` | 桌面 Agent 应用与 Terminal 应用，运行在 Theia 前端、后端与 Electron 主进程 | `src/electron-browser/agents-electron-frontend-module.ts`、`src/backend/agents-backend-module.ts`、`src/electron-main/agents-electron-main-module.ts` |
 | `packages/agents-web` | Web UI 源码包，由 `agent-service` 托管，版本跟随服务版本 | `src/main.tsx`，构建产物写入 `app/lib/agents-web`，发布时进入服务发行目录的 `dist/agents-web/` |
-| `packages/agent-service` | HTTPS 服务进程，托管 pi 会话、终端、设置、文件、记忆、组件更新与随服务发布的 Web UI | `src/index.ts`，构建产物写入 `packages/agent-service/dist` |
+| `packages/agent-service` | HTTPS 服务进程，托管 pi 会话、设置、文件、记忆、组件更新、Web UI 终端与随服务发布的 Web UI | `src/index.ts`，构建产物写入 `packages/agent-service/dist` |
 | `packages/browser` | 空目录占位，当前没有源码 | 无 |
 | `lib/` | Theia 构建产物与 `lib/agents-web` Web 源码构建产物 | `app/package.json` 的 `main` 指向 `lib/backend/start.js` |
 
@@ -26,10 +26,10 @@
 
 1. Electron 主进程。加载 `packages/app-bar` 与 `packages/agents` 的 electron-main 模块，负责窗口、菜单、工作区页面与会话迁移。
 2. Electron 渲染进程。加载 Theia 前端模块与各包的 browser、electron-browser 模块，包含 Editor、Agent、Terminal 三个应用。
-3. Theia 后端。加载各包的 node 与 backend 模块，包含 `packages/agents/src/backend` 与 `editor-app` 的图片端点。它通过 RPC 向渲染进程暴露 `AgentsService` 与 `AgentServiceConnection`。
-4. `agent-service` 进程。独立运行在 Node.js 中，通过 HTTPS 提供 REST、SSE 与 WebSocket，托管 pi 核心与 Web UI 静态文件，Web UI 来自服务发行目录的 `dist/agents-web/` 或源码构建产物 `app/lib/agents-web`。
+3. Theia 后端。加载各包的 node 与 backend 模块，包含 `packages/agents/src/backend`、IDE 本地终端宿主与 `editor-app` 的图片端点。它通过 RPC 向渲染进程暴露 `AgentsService` 与 `AgentServiceConnection`。
+4. `agent-service` 进程。独立运行在 Node.js 中，通过 HTTPS 提供 REST、SSE 与 WebSocket，托管 pi 核心、Web UI 静态文件与 Web UI 终端，Web UI 来自服务发行目录的 `dist/agents-web/` 或源码构建产物 `app/lib/agents-web`。
 
-桌面 IDE 与 Web UI 使用同一个 `agent-service`。桌面 IDE 的 Theia 后端通过 `AgentServiceConnection` 发现并管理服务进程，桌面前端通过 Theia RPC 访问后端门面，后端门面再通过 HTTP、SSE 与 WebSocket 访问服务。Web UI 直接以同源方式访问服务的 HTTP、SSE 与 WebSocket。
+桌面 IDE 与 Web UI 使用同一个 `agent-service`。桌面 IDE 的 Theia 后端通过 `AgentServiceConnection` 发现并管理服务进程，桌面前端通过 Theia RPC 访问后端门面，后端门面再通过 HTTP、SSE 与 WebSocket 访问服务。桌面 IDE 的终端由 Theia 后端的本地终端宿主运行，Web UI 的终端通过 agent-service 的终端接口运行。Web UI 直接以同源方式访问服务的 HTTP、SSE 与 WebSocket。
 
 服务进程可以由开发启动器或安装目录的 `arkcode` CLI 启动，IDE 后端也会调用该 CLI 执行启动、停止与重启。两者共用 `<ARKCODE_HOME>` 下的配置。
 
@@ -43,7 +43,8 @@
 | 健康与兼容性探测 | `packages/agents/src/backend/agent-service/connection.ts` | 访问 `/api/health` 与 `/api/auth/session`，用请求头携带客户端标识与所需 `serviceApi` |
 | 会话事件流 | `packages/agents/src/backend/agent-service/events.ts`、`packages/agents-web/src/api.ts` | 订阅 `/api/events` 的 SSE，收到工作区状态变化后拉取会话状态 |
 | 会话数据流 | `packages/agents/src/backend/agent-service/session-stream.ts`、`packages/agents-web/src/components/Chat.tsx` | `/ws/agent/{workspaceId}/{sessionId}`，传输快照、增量事件与命令 |
-| 终端数据流 | `packages/agents/src/backend/agent-service/terminal-stream.ts`、`packages/agents-web/src/terminal-client.ts` | `/ws/terminal/{workspaceId}/{terminalId}`，传输输出、输入、调整大小与退出事件 |
+| 终端数据流（Web UI） | `packages/agent-service/src/terminal.ts`、`packages/agents-web/src/terminal-client.ts` | 通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}`，传输输出、输入、调整大小与退出事件 |
+| 终端数据流（IDE） | `packages/agents/src/backend/terminal/terminal-service.ts` | 在 Theia 后端本地运行 `node-pty` 终端，通过 `AgentsService` RPC 推送终端帧，并保存带偏移的输出分块历史用于重新连接回放 |
 
 `serviceApi` 是服务与客户端的接口版本。服务在 `/api/health` 返回该版本，IDE 与 Web 在启动时检查兼容性。版本清单在 `packages/agent-service/src/components.ts`、`packages/agents/src/backend/agent-service/connection.ts` 与 `packages/agents-web/vite.config.ts`。
 
@@ -62,6 +63,7 @@
 | --- | --- | --- |
 | `<ARKCODE_HOME>`，默认 `~/.arkcode` | 服务配置、TLS 证书、认证会话、日志、记忆、安装位置索引、pi 全局目录 | `packages/agent-service/src/config.ts` |
 | `<ARKCODE_HOME>/pi-agent` | pi 的全局设置、认证、模型缓存、provider 插件与技能 | `packages/agent-service/src/config.ts` |
+| `<ARKCODE_HOME>/ide-terminal.json` | IDE 终端设置 | `packages/agents/src/backend/terminal/terminal-settings.ts` |
 | `<workspace>/.arkcode/agents` | 会话 JSONL、会话元数据、工作区设置、附件、subagent 记录、工作区技能 | `packages/agent-service/src/config.ts` |
 | `<prefix>` | 安装目录，包含组件注册表 `components.json`、本地更新源 `feed`、服务与 IDE 发行目录、运行目录与日志，服务发行目录的 `dist/agents-web/` 保存随服务发布的 Web UI | `bin/platform.mjs` |
 | 工作区 `release/` | 源码检出的快照、更新源、状态与运行实例记录 | `scripts/arkcode-dev/arkcode.mjs` |

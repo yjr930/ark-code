@@ -52,16 +52,16 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 
 - 健康与认证，包含健康检查、登录、登出与会话查询。
 - 工作区与目录，包含工作区列表、创建、修改、移动与删除。
-- 设置，包含全局设置、模型与 provider、模型预设、系统提示、项目指令、终端、技能、MCP、扩展与 provider 插件。
+- 设置，包含全局设置、模型与 provider、模型预设、系统提示、项目指令、终端（供 Web UI 使用）、技能、MCP、扩展与 provider 插件。
 - 工作区文件，包含列表、搜索、内容、图片、下载与文件链接解析。
-- 终端，包含创建、列表、关闭以及 WebSocket 数据流。
+- 终端，包含创建、列表、关闭以及 WebSocket 数据流，终端接口与 WebSocket 端点供 Web UI 使用。
 - 会话，包含列表、状态、分组、重命名、分叉、回滚、队列、重新加载、中断、问题答复、工具审批与会话检索。
 - 工作区记忆，由 `src/memory-routes.ts` 单独注册。
 - 组件管理，包含组件状态、候选版本、更新与回滚任务、重启交接与取消。
 
 事件通过 SSE 广播，包含 `/api/events` 与 `/api/components/events` 两个端点，共用同一个广播器。事件类型包含会话状态变化、任务变化与组件变化。
 
-WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。
+WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。
 
 ## pi 集成
 

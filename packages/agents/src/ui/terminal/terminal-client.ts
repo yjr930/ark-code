@@ -894,6 +894,11 @@ export class TerminalClient {
         this.closing = closing;
     }
 
+    setTitle(title: string): void {
+        this.info = { ...this.info, title };
+        this.terminal.textarea?.setAttribute('aria-label', `Terminal input: ${title}`);
+    }
+
     /** Hands a pushed frame to the pane when it belongs to this terminal. */
     handleFrame(frame: AgentsFrame): void {
         if (frame.type !== 'terminal' || frame.terminalId !== this.info.id || this.disposed) {

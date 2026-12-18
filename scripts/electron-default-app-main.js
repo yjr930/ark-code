@@ -181,7 +181,9 @@ function lastRecentWorkspaceDirectory(configDirectory) {
 
 /**
  * Resolves an installed IDE release for a Dock click or a no-argument launch. Returns null when
- * the prefix has no installed IDE release, so the development fallback can take over.
+ * the prefix has no installed IDE release, so the development fallback can take over. The
+ * working directory switches to the release directory so the launch matches `arkcode-ide
+ * launch`, whose working directory is the version directory.
  */
 function resolveInstalledDockLaunch() {
     const arkHome = arkcodeHomeDirectory();
@@ -201,6 +203,7 @@ function resolveInstalledDockLaunch() {
     if (!isDirectory(releasePath) || !isFile(join(releasePath, 'package.json'))) {
         throw new Error(`Ark Code IDE release ${releasePath} does not exist or has no package.json. Reinstall Ark Code or refresh the system app entry.`);
     }
+    process.chdir(releasePath);
     const envVersion = typeof process.env.ARKCODE_IDE_VERSION === 'string' ? process.env.ARKCODE_IDE_VERSION.trim() : '';
     const registeredVersion = typeof ideEntry.version === 'string' ? ideEntry.version.trim() : '';
     const version = envVersion || registeredVersion;

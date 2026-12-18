@@ -16,6 +16,8 @@ IDE 有三个应用，分别是 Editor、Agent 与 Terminal。应用通过 `pack
 
 `ApplicationShellWithAppBar` 替换了 Theia 的 `ApplicationShell`，负责在切换应用时保留工作区栏与导航状态。`NavigationHistoryService` 记录各应用的导航状态，Agent 与 Editor 都向该服务写入状态，`NavigationHistoryContribution` 提供前进与后退入口。
 
+`AppContribution` 提供可选的 `keepAlive` 标记。`packages/app-bar/src/browser/app-host-widget.tsx` 中的 `AppHostWidget` 把访问过的 `keepAlive` 应用保留在隐藏容器中，切换应用时只改变容器的显示状态。`packages/agents/src/electron-browser/terminal-app.tsx` 中的 `TerminalApp` 启用该标记，因此终端页面的 React 状态、xterm 实例与 DOM 在应用切换后继续保留，切回 Terminal 时无需重新加载或回放输出。
+
 Editor 的导航记录以主编辑区域的当前标签页为目标。文件标签页记录资源 URI 与文本编辑器的视图状态，视图状态包含光标、选区与滚动位置。图片预览与 Markdown 编辑器按资源 URI 记录，设置页等非文件控件按控件标识记录。切换标签页时追加一条记录。关闭当前标签页时把接管显示位置的标签页追加为一条记录，因此紧接着的后退会重新打开刚关闭的文件并恢复光标位置。关闭最后一个标签页时追加一条空编辑器记录。同一文件内的跨行光标移动按 1 秒窗口合并，同一行内的光标移动、输入引起的位移与滚动位置更新当前记录。布局初始化完成前跳过记录，初始化完成后把恢复的活动标签页写入当前记录。恢复记录时优先激活已存在的标签页，标签页已关闭时重新打开文件并应用视图状态，文件不存在时跳过该记录并提示一次。鼠标侧键与 Theia 的 Go Back 与 Go Forward 命令都调用这条统一历史。
 
 设计理由。Agent 与 Terminal 需要独占整个工作区，同时保留工作区切换能力，因此外壳采用应用切换条加常驻工作区栏的结构。应用切换保留会话与页面状态，状态存储位于 React 组件树之外，见 `packages/agents/src/electron-browser/agents-app-v2.tsx` 中的 `AgentsShellSession`。
@@ -64,7 +66,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 - `EditorApp` 声明应用入口，工作台左侧只保留 Explorer、Search 与 Source Control 三个视图，不显示右侧与底部面板。
 - Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
-- Search 视图由 `search/ark-search-in-workspace-result-tree-widget.ts` 中的 `ArkSearchInWorkspaceResultTreeWidget` 扩展，在 Theia 内容检索结果之外，通过 `FileSearchService` 匹配工作区内文件路径中的文件名与目录名，并把路径命中显示为可打开的合成结果行。该组件尊重大小写、包含与排除 glob、忽略文件设置与搜索取消，路径结果不计入替换操作，点击路径结果会打开文件顶部；相关结果树绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。
+- Search 视图由 `search/ark-search-in-workspace-result-tree-widget.ts` 中的 `ArkSearchInWorkspaceResultTreeWidget` 扩展，在 Theia 内容检索结果之外，通过 `FileSearchService` 匹配工作区内文件路径中的文件名与目录名，并把路径命中显示为可打开的合成结果行。该组件尊重大小写、包含与排除 glob、忽略文件设置与搜索取消，路径结果不计入替换操作，点击路径结果会打开文件顶部；相关结果树绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。Search 视图的默认排除项在根目录 `package.json` 的 `theia.frontend.config.preferences` 中以 `search.exclude` 声明，其中保留 `**/node_modules` 并加入 `.arkcode`。
 - 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
 - Editor 应用激活时，`ctrlcmd+b` 绑定到 `core.toggle.left.panel` 命令，用于折叠与展开左侧边栏，在 macOS 上对应 Cmd+B，在 Windows 与 Linux 上对应 Ctrl+B。快捷键通过上下文键 `arkcodeEditorAppActive` 限定在 Editor 应用内生效。折叠时左侧边栏宽度收为 0 并完全隐藏，主区域占据释放的空间，展开时恢复之前的宽度。
 - Editor 主内容区域标签栏的最左侧固定显示一个用于折叠与展开左侧边栏的小图标按钮，按钮图标与提示随左侧边栏状态变化。没有打开文件标签时，主内容区域保留同样样式的常驻标签栏行并显示该按钮。
@@ -115,7 +117,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 
 `packages/plugin-ext` 是本地维护的 `@theia/plugin-ext` 1.74.0 副本。该目录保存移除了 debug、task 与 console 模块后的预编译产物与资源，`node_modules/@theia/plugin-ext` 指向该工作区包。升级 Theia 时需要按原流程重新复制并再次移除这些模块。相关理由见归档设计文档 [editor-app-final.md](../archive/design/editor-app-final.md) 与 `packages/plugin-ext/README.md`。
 
-根目录的 `theiaPluginsExcludeIds` 记录不随 IDE 分发的插件清单，`scripts/prune-plugins.mjs` 依据该清单清理插件目录。
+根目录的 `theiaPluginsExcludeIds` 记录不随 IDE 分发的插件清单，`scripts/prune-plugins.mjs` 依据该清单清理插件目录。`scripts/electron-start.js` 把 `THEIA_DEFAULT_PLUGINS` 指向发布目录下 `plugins` 目录的绝对路径，Dock 启动入口把工作目录切换到发布目录。
 
 ## 构建与快照的关系
 
