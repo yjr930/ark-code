@@ -88,7 +88,6 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
 
     return <>
         {showGlobal && <SectionShell
-            icon="warning"
             title="Delete command approval"
             description="Delete commands can wait for approval, run without asking, or be denied automatically. Each workspace inherits this global default unless it has an override."
             action={<button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={() => void load()}>
@@ -107,8 +106,9 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                     />
                 </Field>
                 {globalMode === 'deny' && <>
-                    <Field label="Auto-deny message" hint="The model receives this message followed by the blocked command.">
+                    <Field label="Auto-deny message" wide hint="The model receives this message followed by the blocked command.">
                         <textarea
+                            className="arkcode-agents-approval-message"
                             rows={3}
                             maxLength={2000}
                             value={globalMessage}
@@ -118,7 +118,7 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                         />
                     </Field>
                     <SettingsSearchRow
-                        className="arkcode-agents-settings-actions"
+                        className="arkcode-agents-settings-actions arkcode-agents-approval-message-actions"
                         mark={false}
                         texts={['Auto-deny message', 'The model receives this message followed by the blocked command.', 'Save message', 'Cancel']}
                     >
@@ -126,10 +126,10 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                         <button type="button" className="primary" disabled={busy || !globalMessageChanged || !globalMessage.trim()} onClick={() => saveGlobal({ ...view.global, deleteCommandsDenyMessage: globalMessage.trim() }, 'Auto-deny message saved.')}>Save message</button>
                     </SettingsSearchRow>
                 </>}
-                <p className="arkcode-agents-settings-muted">Current global mode: {modeLabel(view.global.deleteCommands)}. The effective mode for {workspace?.name || 'this workspace'} is {modeLabel(view.effective.deleteCommands)}.</p>
+                <p className="arkcode-agents-settings-muted arkcode-agents-approval-note">Current global mode: {modeLabel(view.global.deleteCommands)}. The effective mode for {workspace?.name || 'this workspace'} is {modeLabel(view.effective.deleteCommands)}.</p>
             </div>}
         </SectionShell>}
-        {showWorkspace && <SectionShell icon="folder" title="Workspace override" description="Inherit the global default or keep a mode and auto-deny message for the selected workspace.">
+        {showWorkspace && <SectionShell title="Workspace override" description="Inherit the global default or keep a mode and auto-deny message for the selected workspace.">
             {!workspace && <p className="arkcode-agents-settings-muted">Open a workspace to configure an override.</p>}
             {workspace && !view && !error && <div className="arkcode-agents-settings-loading">Loading command approval…</div>}
             {workspace && view && <div className="arkcode-agents-settings-form">
@@ -180,8 +180,9 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                         />
                     </Field>
                     {overrideMode === 'deny' && <>
-                        <Field label="Workspace auto-deny message" hint="The model receives this message for commands blocked in this workspace.">
+                        <Field label="Workspace auto-deny message" wide hint="The model receives this message for commands blocked in this workspace.">
                             <textarea
+                                className="arkcode-agents-approval-message"
                                 rows={3}
                                 maxLength={2000}
                                 value={workspaceMessage}
@@ -191,7 +192,7 @@ export function ApprovalSettingsSection(props: AgentsSettingsSectionProps): Reac
                             />
                         </Field>
                         <SettingsSearchRow
-                            className="arkcode-agents-settings-actions"
+                            className="arkcode-agents-settings-actions arkcode-agents-approval-message-actions"
                             mark={false}
                             texts={['Workspace auto-deny message', 'The model receives this message for commands blocked in this workspace.', 'Save message', 'Cancel']}
                         >

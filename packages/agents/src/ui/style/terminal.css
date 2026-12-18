@@ -543,6 +543,7 @@
 /* ----- terminal settings page ------------------------------------------ */
 
 .arkcode-terminal-settings-page {
+    --arkcode-terminal-settings-hairline: var(--arkcode-settings-hairline, var(--theia-widget-border, var(--theia-editorGroup-border)));
     flex: 1 1 auto;
     width: 100%;
     max-width: none;
@@ -556,77 +557,137 @@
     overscroll-behavior: contain;
 }
 
-.arkcode-terminal-settings-page .arkcode-settings-item-control {
-    min-width: 0;
-    max-width: 100%;
+.arkcode-terminal-settings-page .arkcode-settings-section {
+    margin-bottom: 28px;
 }
 
-.arkcode-terminal-settings-close,
-.arkcode-terminal-settings-save,
-.arkcode-terminal-settings-secondary {
-    padding: 4px 12px;
+.arkcode-terminal-settings-page .arkcode-settings-section:last-child {
+    margin-bottom: 0;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 360px);
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--arkcode-terminal-settings-hairline);
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item:last-child {
+    border-bottom: 0;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item.arkcode-terminal-settings-font-family-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 504px);
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item.arkcode-terminal-settings-font-family-row .arkcode-settings-item-control {
+    max-width: 504px;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item.arkcode-terminal-settings-row-top,
+.arkcode-terminal-settings-page .arkcode-settings-item:has(textarea) {
+    align-items: start;
+    padding-top: 12px;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item:has(+ .arkcode-terminal-settings-hint),
+.arkcode-terminal-settings-page .arkcode-settings-item:has(+ .arkcode-terminal-settings-actions) {
+    border-bottom: 0;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item-copy strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item-copy span {
+    max-width: 720px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-terminal-settings-page .arkcode-settings-item-control {
+    width: 100%;
+    min-width: 0;
+    max-width: 360px;
+    justify-content: flex-end;
+}
+
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-save,
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-secondary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    border-radius: 2px;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--arkcode-terminal-settings-hairline);
+    border-radius: 4px;
     font: inherit;
-    font-size: inherit;
+    font-size: 12.5px;
     line-height: 1.4;
+    white-space: nowrap;
     cursor: pointer;
 }
 
-.arkcode-terminal-settings-close,
-.arkcode-terminal-settings-save {
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-secondary {
+    color: var(--theia-editor-foreground);
+    background: var(--theia-input-background, transparent);
+}
+
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-secondary:hover:not(:disabled) {
+    background: var(--theia-list-hoverBackground);
+}
+
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-save {
     color: var(--theia-button-foreground);
-    border: 1px solid var(--theia-button-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
+    border-color: var(--theia-button-border, var(--arkcode-terminal-settings-hairline));
     background: var(--theia-button-background);
 }
 
-.arkcode-terminal-settings-close:hover:not(:disabled),
-.arkcode-terminal-settings-save:hover:not(:disabled) {
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-save:hover:not(:disabled) {
     background: var(--theia-button-hoverBackground);
 }
 
-.arkcode-terminal-settings-secondary {
-    color: var(--theia-button-secondaryForeground, var(--theia-editor-foreground));
-    border: 1px solid var(--theia-button-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    background: var(--theia-button-secondaryBackground, var(--theia-input-background));
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-save:disabled {
+    color: var(--theia-descriptionForeground);
+    border-color: var(--theia-widget-border, var(--theia-editorGroup-border));
+    background: transparent;
+    opacity: 1;
+    cursor: default;
 }
 
-.arkcode-terminal-settings-secondary:hover:not(:disabled) {
-    background: var(--theia-button-secondaryHoverBackground, var(--theia-list-hoverBackground));
-}
-
-.arkcode-terminal-settings-close:focus-visible,
-.arkcode-terminal-settings-save:focus-visible,
-.arkcode-terminal-settings-secondary:focus-visible {
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-secondary:focus-visible,
+.arkcode-terminal-settings-page button.arkcode-terminal-settings-save:focus-visible {
     outline: 1px solid var(--theia-focusBorder);
     outline-offset: 1px;
 }
 
-.arkcode-terminal-settings-save:disabled {
-    opacity: 0.45;
-    cursor: default;
-}
-
 .arkcode-terminal-settings-notice {
-    margin-bottom: 16px;
-    padding: 8px 10px;
     display: flex;
     align-items: flex-start;
     gap: 8px;
+    margin-bottom: 16px;
+    padding: 10px 12px;
     color: var(--theia-editor-foreground);
-    border: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-    border-radius: 2px;
+    border: 1px solid var(--arkcode-terminal-settings-hairline);
+    border-radius: 4px;
     background: var(--theia-editorWidget-background, var(--theia-input-background));
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
     line-height: 1.5;
 }
 
 .arkcode-terminal-settings-notice.error {
     color: var(--theia-errorForeground, var(--theia-editorError-foreground));
     border-color: var(--theia-inputValidation-errorBorder, var(--theia-errorForeground, var(--theia-editorError-foreground)));
+    background: color-mix(
+        in srgb,
+        var(--theia-errorForeground, var(--theia-editorError-foreground)) 8%,
+        var(--theia-editorWidget-background, var(--theia-input-background))
+    );
 }
 
 .arkcode-terminal-settings-notice > svg {
@@ -641,60 +702,70 @@
 }
 
 .arkcode-terminal-settings-loading {
-    margin: 0;
     display: flex;
     align-items: center;
     gap: 6px;
+    margin: 0;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
+    line-height: 1.5;
 }
 
 .arkcode-terminal-spin {
     animation: arkcode-agents-spin 1s linear infinite;
 }
 
-.arkcode-terminal-settings-input,
-.arkcode-terminal-settings-textarea {
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control input.arkcode-terminal-settings-input {
+    width: 100%;
+    height: 30px;
     min-width: 0;
-    min-height: 28px;
     padding: 0 8px;
     color: var(--theia-input-foreground, var(--theia-editor-foreground));
-    border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-terminal-settings-hairline));
+    border-radius: 4px;
     background: var(--theia-input-background);
-    font: inherit;
-    font-size: inherit;
+    font-size: 12.5px;
 }
 
-.arkcode-terminal-settings-input {
-    width: 220px;
-    max-width: 100%;
-}
-
-.arkcode-terminal-settings-input-wide {
-    width: 260px;
-}
-
-.arkcode-terminal-settings-input-number {
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control input.arkcode-terminal-settings-input.arkcode-terminal-settings-input-number {
     width: 96px;
+    justify-self: end;
 }
 
-.arkcode-terminal-settings-textarea {
-    width: 320px;
-    max-width: 100%;
-    min-height: 56px;
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item.arkcode-terminal-settings-font-family-row .arkcode-settings-item-control input.arkcode-terminal-settings-input {
+    width: 100%;
+    font-size: 12.5px;
+}
+
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control textarea.arkcode-terminal-settings-textarea {
+    width: 100%;
     padding: 6px 8px;
-    resize: vertical;
+    color: var(--theia-input-foreground, var(--theia-editor-foreground));
+    border: 1px solid var(--theia-input-border, var(--arkcode-terminal-settings-hairline));
+    border-radius: 4px;
+    background: var(--theia-input-background);
     font-family: var(--theia-code-font-family, monospace);
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: vertical;
 }
 
-.arkcode-terminal-settings-input:focus-visible,
-.arkcode-terminal-settings-textarea:focus-visible {
-    outline: none;
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control textarea.arkcode-terminal-settings-textarea-args {
+    height: 76px;
+}
+
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control textarea.arkcode-terminal-settings-textarea-env {
+    height: 92px;
+}
+
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control input.arkcode-terminal-settings-input:focus,
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control textarea.arkcode-terminal-settings-textarea:focus {
     border-color: var(--theia-focusBorder);
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
 }
 
-.arkcode-terminal-settings-page .arkcode-settings-item-control input[type='checkbox'] {
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-settings-item-control input[type='checkbox'] {
     width: 16px;
     height: 16px;
     margin: 0;
@@ -702,45 +773,101 @@
 }
 
 /*
- * The shell profile is a popover trigger: the root spans the field width, and the trigger takes the
- * 28 px box, the line and the radius of the neighbouring inputs, because the trigger of the shared
- * control carries the 30 px toolbar height.
+ * The shell profile, right-click and paste controls are popover selects. The trigger takes the box of
+ * the neighbouring fields, and the icon replaces the shared background chevron so the padding matches
+ * the 8 px inset of the text inputs.
  */
-.arkcode-terminal-settings-select {
-    width: 220px;
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-terminal-settings-select {
+    width: 100%;
     max-width: 100%;
     min-width: 0;
 }
 
-.arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger {
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger {
     width: 100%;
-    height: 28px;
-    min-height: 28px;
-    padding: 0 26px 0 8px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 8px;
+    gap: 6px;
     color: var(--theia-input-foreground, var(--theia-editor-foreground));
-    border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-terminal-settings-hairline));
+    border-radius: 4px;
     background-color: var(--theia-input-background);
-    font-size: inherit;
-    line-height: 26px;
+    background-image: none;
+    font-size: 13px;
+    line-height: 1.4;
 }
 
-.arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger:focus-visible {
-    outline: none;
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+}
+
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger > svg {
+    display: block;
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--theia-descriptionForeground);
+}
+
+.arkcode-settings-page.arkcode-terminal-settings-page .arkcode-terminal-settings-select .arkcode-agents-popover-select-trigger:focus-visible {
     border-color: var(--theia-focusBorder);
-}
-
-.arkcode-terminal-settings-actions {
-    margin-top: 16px;
-    display: flex;
-    justify-content: flex-start;
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
 }
 
 .arkcode-terminal-settings-hint {
-    margin: 8px 0 0;
+    margin: 12px 0 0;
     color: var(--theia-descriptionForeground);
-    font-size: inherit;
+    font-size: 12px;
     line-height: 1.5;
+}
+
+.arkcode-terminal-settings-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--arkcode-terminal-settings-hairline);
+}
+
+.arkcode-terminal-settings-page .arkcode-terminal-settings-keyboard-row .arkcode-settings-item-copy {
+    gap: 6px;
+}
+
+.arkcode-terminal-settings-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 24px;
+    max-width: 720px;
+    margin: 6px 0 0;
+    padding: 0;
+    line-height: 1.7;
+}
+
+.arkcode-terminal-settings-shortcut {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+}
+
+.arkcode-terminal-settings-shortcut dt {
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.7;
+}
+
+.arkcode-terminal-settings-shortcut dd {
+    margin: 0;
+    color: var(--theia-editor-foreground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 12.5px;
+    line-height: 1.7;
+    text-align: right;
 }
 
 /* ----- terminal interactions ------------------------------------------- */

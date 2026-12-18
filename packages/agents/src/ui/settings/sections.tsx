@@ -3,7 +3,7 @@ import type { CacheRetentionValue, ExtensionsResponse, GlobalSettings, McpBrowse
 import { useAgentsClientState } from '../client/agents-client';
 import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
-import { AgentsIcon, type AgentsIconName } from '../icons';
+import { AgentsIcon } from '../icons';
 import { ModelPresetsBlock } from './model-presets-section';
 import { ProviderPluginsBlock } from './provider-plugins-section';
 import { SettingsHeadingScope, SettingsSearchRow, useSettingsSearch } from './settings-search';
@@ -38,13 +38,17 @@ export function closestThinkingLevel(levels: readonly GlobalSettings['thinkingLe
 
 const pendingNote = 'This section is a placeholder for the settings phase; the runtime commands already exist in AgentsService.';
 
-export function SectionShell(props: { title: string; description?: string; icon?: AgentsIconName; action?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
-    return <section className="arkcode-agents-settings-section">
+export function SectionShell(props: { title: string; description?: string; action?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
+    return <section className="arkcode-settings-section arkcode-agents-settings-section">
         <SettingsHeadingScope heading={[props.title, props.description ?? pendingNote]}>
-            <div className="arkcode-agents-settings-section-title">
-                <AgentsIcon name={props.icon ?? 'info'} size={16} />
-                <div><h3>{props.title}</h3><p>{props.description ?? pendingNote}</p></div>
-                {props.action && <div className="arkcode-agents-settings-section-action">{props.action}</div>}
+            <div className="arkcode-settings-section-head arkcode-agents-settings-section-head">
+                <div className="arkcode-agents-settings-section-head-copy">
+                    <div className="arkcode-agents-settings-section-head-row">
+                        <h3>{props.title}</h3>
+                        {props.action && <div className="arkcode-agents-settings-section-action">{props.action}</div>}
+                    </div>
+                    <p>{props.description ?? pendingNote}</p>
+                </div>
             </div>
             {props.children}
         </SettingsHeadingScope>
@@ -56,11 +60,13 @@ export function SectionShell(props: { title: string; description?: string; icon?
  * scope, so every control inside a block writes to the same place.
  */
 export function SettingsBlock(props: { title: string; description: string; children?: React.ReactNode }): React.ReactElement {
-    return <section className="arkcode-agents-settings-block">
+    return <section className="arkcode-settings-section arkcode-agents-settings-block">
         <SettingsHeadingScope heading={[props.title, props.description]}>
-            <header className="arkcode-agents-settings-block-head">
-                <h3>{props.title}</h3>
-                <p>{props.description}</p>
+            <header className="arkcode-settings-section-head arkcode-agents-settings-block-head">
+                <div className="arkcode-agents-settings-section-head-copy">
+                    <h3>{props.title}</h3>
+                    <p>{props.description}</p>
+                </div>
             </header>
             <div className="arkcode-agents-settings-block-body">{props.children}</div>
         </SettingsHeadingScope>
@@ -72,8 +78,13 @@ export function SettingsBlockGroup(props: { title: string; description: string; 
     return <div className="arkcode-agents-settings-group">
         <SettingsHeadingScope heading={[props.title, props.description]}>
             <div className="arkcode-agents-settings-group-head">
-                <div><strong>{props.title}</strong><span>{props.description}</span></div>
-                {props.action && <div className="arkcode-agents-settings-group-action">{props.action}</div>}
+                <div className="arkcode-agents-settings-group-head-copy">
+                    <div className="arkcode-agents-settings-group-head-row">
+                        <strong>{props.title}</strong>
+                        {props.action && <div className="arkcode-agents-settings-group-action">{props.action}</div>}
+                    </div>
+                    <span>{props.description}</span>
+                </div>
             </div>
             {props.children}
         </SettingsHeadingScope>
@@ -97,25 +108,35 @@ export function ToggleRow(props: { title: string; description: string; checked: 
     if (!search.matches(props.title, props.description)) {
         return null;
     }
-    return <div className="arkcode-agents-settings-toggle-row" data-settings-search-item="">
-        <div><strong>{props.title}</strong><span>{props.description}</span></div>
-        <SettingsToggle checked={props.checked} disabled={props.disabled} label={props.title} onChange={props.onChange} />
+    return <div className="arkcode-settings-item arkcode-agents-settings-toggle-row" data-settings-search-item="">
+        <div className="arkcode-settings-item-copy">
+            <strong>{props.title}</strong>
+            <span>{props.description}</span>
+        </div>
+        <div className="arkcode-settings-item-control">
+            <SettingsToggle checked={props.checked} disabled={props.disabled} label={props.title} onChange={props.onChange} />
+        </div>
     </div>;
 }
 
-export function Field(props: { label: string; children: React.ReactNode; hint?: string; plain?: boolean; searchTexts?: Array<string | number | boolean | null | undefined> }): React.ReactElement | null {
+export function Field(props: { label: string; children: React.ReactNode; hint?: string; plain?: boolean; wide?: boolean; searchTexts?: Array<string | number | boolean | null | undefined> }): React.ReactElement | null {
     const search = useSettingsSearch();
     if (!search.matches(props.label, props.hint, ...(props.searchTexts ?? []))) {
         return null;
     }
     const content = <>
-        <span>{props.label}</span>
-        {props.children}
-        {props.hint && <small>{props.hint}</small>}
+        <div className="arkcode-settings-item-copy">
+            <strong>{props.label}</strong>
+            {props.hint && <span>{props.hint}</span>}
+        </div>
+        <div className="arkcode-settings-item-control">{props.children}</div>
     </>;
+    const className = props.wide
+        ? 'arkcode-settings-item arkcode-agents-settings-field arkcode-agents-settings-field-stacked'
+        : 'arkcode-settings-item arkcode-agents-settings-field';
     return props.plain
-        ? <div className="arkcode-agents-settings-field" data-settings-search-item="">{content}</div>
-        : <label className="arkcode-agents-settings-field" data-settings-search-item="">{content}</label>;
+        ? <div className={className} data-settings-search-item="">{content}</div>
+        : <label className={className} data-settings-search-item="">{content}</label>;
 }
 
 /**
@@ -171,7 +192,7 @@ export function SettingsModelSelect(props: { models: ModelOption[]; value: strin
                     type="button"
                     role="option"
                     aria-selected={!props.value}
-                    className={!props.value ? 'active' : undefined}
+                    className={`arkcode-agents-model-option${!props.value ? ' active' : ''}`}
                     onClick={() => {
                         props.onChange('');
                         setOpen(false);
@@ -185,7 +206,7 @@ export function SettingsModelSelect(props: { models: ModelOption[]; value: strin
                     type="button"
                     role="option"
                     aria-selected={model.id === props.value}
-                    className={model.id === props.value ? 'active' : undefined}
+                    className={`arkcode-agents-model-option${model.id === props.value ? ' active' : ''}`}
                     key={model.id}
                     onClick={() => {
                         props.onChange(model.id);
@@ -250,7 +271,7 @@ function SettingsProviderSelect(props: { providers: ProviderOption[]; value: str
                     type="button"
                     role="option"
                     aria-selected={provider.id === props.value}
-                    className={provider.id === props.value ? 'active' : undefined}
+                    className={`arkcode-agents-model-option${provider.id === props.value ? ' active' : ''}`}
                     key={provider.id}
                     onClick={() => {
                         props.onChange(provider.id);
@@ -413,10 +434,10 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
         return <></>;
     }
     return <>
-        <SectionShell icon="wrench" title="System prompt" description="Additional instructions shared by every workspace. Changes apply to newly opened sessions.">
+        <SectionShell title="System prompt" description="Additional instructions shared by every workspace. Changes apply to newly opened sessions.">
             {!settings && !promptError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
             {settings && <div className="arkcode-agents-settings-form">
-                <Field label="Global append content">
+                <Field label="Global append content" wide>
                     <textarea rows={6} className="arkcode-agents-settings-system-prompt" value={systemPrompt} placeholder="Add shared instructions for your Agent" onChange={event => setSystemPrompt(event.target.value)} />
                 </Field>
                 <SettingsSearchRow
@@ -435,7 +456,7 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             </div>}
             {promptError && <div className="arkcode-agents-settings-error" role="alert">{promptError}</div>}
             <SettingsSearchRow
-                className="arkcode-agents-parity-inline"
+                className="arkcode-agents-settings-actions"
                 texts={['Preview the effective system prompt', 'Hide the effective system prompt', 'Reload preview', 'effective system prompt', 'system prompt preview']}
             >
                 <button type="button" className="arkcode-agents-settings-secondary" aria-expanded={promptPreviewOpen} onClick={togglePromptPreview}>
@@ -457,7 +478,7 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             </div>}
             {promptPreviewError && <div className="arkcode-agents-settings-error" role="alert">{promptPreviewError}</div>}
         </SectionShell>
-        <SectionShell icon="wrench" title="Agent defaults" description="Conversation behavior shared by all workspaces.">
+        <SectionShell title="Agent defaults" description="Conversation behavior shared by all workspaces.">
             {!settings && !defaultsError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
             {settings && <div className="arkcode-agents-settings-form">
                 <div className="arkcode-agents-settings-row">
@@ -504,7 +525,7 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             </div>}
             {defaultsError && <div className="arkcode-agents-settings-error" role="alert">{defaultsError}</div>}
         </SectionShell>
-        <SectionShell icon="clock" title="Prompt cache retention" description="How long a provider keeps the prompt cache entry each model request writes. A session can override this value in its information panel.">
+        <SectionShell title="Prompt cache retention" description="How long a provider keeps the prompt cache entry each model request writes. A session can override this value in its information panel.">
             <div className="arkcode-agents-settings-form">
                 <Field label="Default retention" hint="Sent with every model request that has no session override.">
                     <PopoverSelect
@@ -523,7 +544,7 @@ export function GeneralSettingsSection(props: AgentsSettingsSectionProps): React
             </div>
             {retentionError && <div className="arkcode-agents-settings-error" role="alert">{retentionError}</div>}
         </SectionShell>
-        <SectionShell icon="eye" title="Conversation display" description="How conversations and Markdown render in Ark Code.">
+        <SectionShell title="Conversation display" description="How conversations and Markdown render in Ark Code.">
             {!settings && !conversationError && <div className="arkcode-agents-settings-loading">Loading settings…</div>}
             {settings && <div className="arkcode-agents-settings-form">
                 <div className="arkcode-agents-settings-toggle-list">
@@ -951,7 +972,7 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                     </Field>
                 </div>
                 {credentialProvider && <SettingsSearchRow
-                    className="arkcode-agents-provider-status-row"
+                    className="arkcode-settings-item arkcode-agents-provider-status-row"
                     texts={[
                         credentialProvider.name,
                         credentialProvider.id,
@@ -961,23 +982,29 @@ export function ProvidersSettingsSection(props: AgentsSettingsSectionProps): Rea
                         'credential'
                     ]}
                 >
-                    <div className={`arkcode-agents-provider-status-inline ${credentialProvider.configured ? 'configured' : 'missing'}`}>
-                        <i />
-                        <span>{credentialProvider.configured
-                            ? `Authenticated${credentialProvider.authLabel ? ` · ${credentialProvider.authLabel}` : credentialProvider.authSource ? ` · ${credentialProvider.authSource}` : ''}`
-                            : 'Authentication required'}</span>
+                    <div className="arkcode-settings-item-copy">
+                        <span className={`arkcode-agents-provider-status-inline ${credentialProvider.configured ? 'configured' : 'missing'}`}>
+                            <i />
+                            <strong>{credentialProvider.configured
+                                ? `Authenticated${credentialProvider.authLabel ? ` · ${credentialProvider.authLabel}` : credentialProvider.authSource ? ` · ${credentialProvider.authSource}` : ''}`
+                                : 'Authentication required'}</strong>
+                        </span>
                     </div>
-                    {credentialProvider.canDisconnect && <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={disconnect}>Disconnect</button>}
+                    <div className="arkcode-settings-item-control">
+                        {credentialProvider.canDisconnect && <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={disconnect}>Disconnect</button>}
+                    </div>
                 </SettingsSearchRow>}
                 {credentialProvider?.supportsSubscription && <SettingsSearchRow
-                    className="arkcode-agents-subscription-row"
+                    className="arkcode-settings-item arkcode-agents-subscription-row"
                     texts={['Use subscription account', credentialProvider.subscriptionName, credentialProvider.name, credentialProvider.id, 'subscription']}
                 >
-                    <div>
+                    <div className="arkcode-settings-item-copy">
                         <strong>Use subscription account</strong>
                         <span>{credentialProvider.subscriptionName}</span>
                     </div>
-                    <SettingsToggle checked={subscriptionMode} disabled={busy} label="Use subscription account" onChange={toggleSubscription} />
+                    <div className="arkcode-settings-item-control">
+                        <SettingsToggle checked={subscriptionMode} disabled={busy} label="Use subscription account" onChange={toggleSubscription} />
+                    </div>
                 </SettingsSearchRow>}
                 {showSubscription && activeFlow && activeFlow.status !== 'success' && <AuthFlowView flow={activeFlow} service={props.service} onDone={() => void refresh()} />}
                 {showSubscription && activeFlow?.status === 'success' && <p className="arkcode-agents-settings-muted">Subscription connected.</p>}
@@ -1222,10 +1249,10 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
     const descriptionLength = enabledSkills.filter(skill => !skill.explicitOnly).reduce((total, skill) => total + skill.description.length, 0);
     const estimatedTokens = Math.ceil(descriptionLength / 4);
 
-    const groups: Array<{ title: string; description: string; scope: SkillView['scope']; icon: AgentsIconName; skills: SkillView[] }> = data ? [
-        { title: 'Built-in skills', description: 'Skills shipped with Ark Code. They update with each release.', scope: 'builtin', icon: 'sparkles', skills: data.builtin },
-        { title: 'Global skills', description: 'Skills in the global agent directory. Available in every workspace.', scope: 'global', icon: 'globe', skills: data.global },
-        { title: 'Workspace skills', description: 'Skills in the selected workspace: .pi/skills and .agents/skills.', scope: 'workspace', icon: 'folder', skills: data.workspace }
+    const groups: Array<{ title: string; description: string; scope: SkillView['scope']; skills: SkillView[] }> = data ? [
+        { title: 'Built-in skills', description: 'Skills shipped with Ark Code. They update with each release.', scope: 'builtin', skills: data.builtin },
+        { title: 'Global skills', description: 'Skills in the global agent directory. Available in every workspace.', scope: 'global', skills: data.global },
+        { title: 'Workspace skills', description: 'Skills in the selected workspace: .pi/skills and .agents/skills.', scope: 'workspace', skills: data.workspace }
     ] : [];
 
     const renderRows = (skills: SkillView[], scope: SkillView['scope']): React.ReactNode => {
@@ -1307,7 +1334,6 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
         </div>}
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
         {visibleGroups.map(group => <SectionShell
-            icon={group.icon}
             title={group.title}
             description={group.description}
             key={group.scope}
@@ -1321,7 +1347,7 @@ export function SkillsSettingsSection(props: AgentsSettingsSectionProps): React.
             </Field>}
             {renderRows(group.skills, group.scope)}
         </SectionShell>)}
-        {showGlobal && data && data.diagnostics.length > 0 && <SectionShell icon="warning" title="Diagnostics" description="Problems found while scanning skill directories.">
+        {showGlobal && data && data.diagnostics.length > 0 && <SectionShell title="Diagnostics" description="Problems found while scanning skill directories.">
             {data.diagnostics.map((diagnostic, index) => <SettingsSearchRow
                 as="p"
                 className="arkcode-agents-settings-diagnostic"
@@ -1441,7 +1467,6 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
     const showBrowserRuntime = showGlobal && scopeServers.some(server => server.name === 'playwright');
 
     return <SectionShell
-        icon="link"
         title="MCP servers"
         description="Servers available to the Agent. Server definitions are managed in the runtime MCP configuration."
         action={<button type="button" className="arkcode-agents-settings-secondary" disabled={refreshing || Boolean(busy)} onClick={refresh}>
@@ -1481,19 +1506,27 @@ export function McpSettingsSection(props: AgentsSettingsSectionProps): React.Rea
                     </div>
                     <SettingsToggle checked={server.enabled} disabled={refreshing || Boolean(busy)} label={`${server.enabled ? 'Disable' : 'Enable'} ${server.name}`} onChange={checked => toggle(server.name, checked)} />
                 </div>
-                <div className="arkcode-agents-mcp-meta">
-                    <span><em>Source</em><strong>{sourceLabel(server.source)}</strong></span>
-                    <span className="arkcode-agents-mcp-transport"><em>Transport</em><strong>{server.transport || '—'}</strong></span>
-                    <span><em>Exposure</em><strong>{server.exposure || '—'}</strong></span>
-                    <span><em>Registered actions</em><strong>{server.tools.length}</strong></span>
+                <div className="arkcode-agents-mcp-meta" role="group" aria-label={`${server.name} details`}>
+                    <div className="arkcode-agents-mcp-meta-row arkcode-agents-mcp-meta-head">
+                        <span>Source</span>
+                        <span>Transport</span>
+                        <span>Exposure</span>
+                        <span>Registered actions</span>
+                    </div>
+                    <div className="arkcode-agents-mcp-meta-row">
+                        <span>{sourceLabel(server.source)}</span>
+                        <span className="arkcode-agents-mcp-transport">{server.transport || '—'}</span>
+                        <span>{server.exposure || '—'}</span>
+                        <span>{server.tools.length}</span>
+                    </div>
                 </div>
                 {server.name === 'playwright' && <div className="arkcode-agents-mcp-advanced">
                     <div><strong>Advanced capabilities</strong><span>{server.enabled ? 'Storage, network, DevTools, vision and configuration actions.' : 'Enable playwright to change advanced capabilities.'}</span></div>
                     <SettingsToggle checked={server.advanced} disabled={!server.enabled || refreshing || Boolean(busy)} label={`${server.advanced ? 'Disable' : 'Enable'} advanced capabilities of ${server.name}`} onChange={checked => toggleAdvanced(server.name, checked)} />
                 </div>}
-                {server.tools.length > 0 && <p className="arkcode-agents-settings-muted">Tools: {server.tools.join(', ')}</p>}
+                {server.tools.length > 0 && <div className="arkcode-agents-mcp-tools" role="group" aria-label={`Tools of ${server.name}`}>{server.tools.join(', ')}</div>}
                 {server.diagnostics.map((message, index) => <div className="arkcode-agents-settings-error" key={index}>{message}</div>)}
-            </SettingsSearchRow>)}</div> : <p className="arkcode-agents-settings-muted">{emptyMessage}</p>}
+            </SettingsSearchRow>)}</div> : <p className="arkcode-agents-settings-empty-note">{emptyMessage}</p>}
             {showBrowserRuntime && <SettingsSearchRow
                 className="arkcode-agents-parity-browser"
                 texts={['Browser runtime', browserLabel(browser), browser?.version, browser?.directory, 'playwright', 'Chromium headless shell', 'install browser runtime']}
@@ -1579,7 +1612,7 @@ export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): Re
             </button>
         </div>
         {notice && <div className="arkcode-agents-settings-notice">{notice}</div>}
-        {data && <SectionShell icon="puzzle" title="Installed extensions" description="Extensions in the user extension directory. Extension tools become available to the Agent in new sessions.">
+        {data && <SectionShell title="Installed extensions" description="Extensions in the user extension directory. Extension tools become available to the Agent in new sessions.">
             {data.extensions.length > 0 ? <div className="arkcode-agents-extension-list">{data.extensions.map(extension => <SettingsSearchRow
                 className="arkcode-agents-extension-row"
                 key={extension.path}
@@ -1614,7 +1647,7 @@ export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): Re
                 <p>Add a <code>.ts</code> or <code>.js</code> file to the extension directory to install one.</p>
             </div>}
         </SectionShell>}
-        {data && <SectionShell icon="package" title="Install directory" description="Ark Code loads one level of files and folders from this directory. A folder uses index.ts or a package.json with an extensions entry.">
+        {data && <SectionShell title="Install directory" description="Ark Code loads one level of files and folders from this directory. A folder uses index.ts or a package.json with an extensions entry.">
             <SettingsSearchRow
                 className="arkcode-agents-extension-row"
                 texts={[data.directory, 'Install directory', 'extension directory', 'index.ts', 'package.json', 'extensions entry']}
@@ -1626,7 +1659,7 @@ export function ExtensionsSettingsSection(props: AgentsSettingsSectionProps): Re
                 </div>
             </SettingsSearchRow>
         </SectionShell>}
-        {data && data.diagnostics.length > 0 && <SectionShell icon="warning" title="Diagnostics" description="Problems reported while loading extensions.">
+        {data && data.diagnostics.length > 0 && <SectionShell title="Diagnostics" description="Problems reported while loading extensions.">
             {data.diagnostics.map((diagnostic, index) => <SettingsSearchRow
                 as="p"
                 className="arkcode-agents-settings-diagnostic"

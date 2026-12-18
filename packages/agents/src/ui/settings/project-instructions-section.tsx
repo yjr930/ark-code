@@ -67,9 +67,8 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
     }
 
     return <SectionShell
-        icon="file"
-        title="Project instructions"
-        description="Instruction files passed to the Agent in each session. Ark Code reads the AGENTS.md, AGENTS.override.md and CLAUDE.md family files from the workspace and its parent directories."
+        title="Instruction delivery"
+        description="Ark Code reads the AGENTS.md, AGENTS.override.md and CLAUDE.md family files from the workspace and its parent directories."
         action={<button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={() => void load()}>
             <AgentsIcon name="refresh" size={14} />{loading ? 'Loading…' : 'Reload'}
         </button>}
@@ -110,6 +109,7 @@ export function ProjectInstructionsSettingsSection(props: AgentsSettingsSectionP
             </SettingsSearchRow>
             <Field
                 label="Additional instructions after the generated text"
+                wide
                 hint={messageMode
                     ? 'Placed after the generated text that lists the detected files. New sessions include it at the end of the instruction message.'
                     : 'This text applies to the session message mode only. In system prompt mode, add text to the system prompt in Agent behavior.'}

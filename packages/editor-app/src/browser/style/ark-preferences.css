@@ -21,29 +21,9 @@
   min-height: 0;
 }
 
-.ark-preferences-root .ark-preferences-category-head {
-  margin-bottom: 4px;
-}
-
-.ark-preferences-root .ark-preferences-json-button {
-  padding: 4px 12px;
-  border: 1px solid var(--theia-button-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-  border-radius: 2px;
-  background: var(--theia-button-background);
-  color: var(--theia-button-foreground);
-  font-family: inherit;
-  font-size: inherit;
-  line-height: 1.4;
-  cursor: pointer;
-}
-
-.ark-preferences-root .ark-preferences-json-button:hover {
-  background: var(--theia-button-hoverBackground);
-}
-
-.ark-preferences-root .ark-preferences-json-button:focus-visible {
-  outline: 1px solid var(--theia-focusBorder);
-  outline-offset: 1px;
+.ark-preferences-root .arkcode-settings-header-button .codicon {
+  font-size: 14px;
+  line-height: 1;
 }
 
 /*
@@ -54,6 +34,7 @@
   display: block;
   width: 100%;
   max-width: none;
+  min-width: 0;
   margin: 0;
   padding: 0;
   grid-template-areas: none;
@@ -63,50 +44,350 @@
 
 .ark-preferences-root .ark-preferences-content .settings-section {
   margin-top: 0;
-  margin-bottom: 8px;
-  padding-top: 0;
-  padding-left: 0;
+  margin-bottom: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .ark-preferences-root .ark-preferences-content .settings-section > li {
   margin: 0;
+  padding: 0;
+  list-style: none;
+  display: block;
 }
 
-.ark-preferences-root .ark-preferences-content .settings-section > li.settings-section-subcategory-title {
-  margin: 18px 0 4px;
-  font-size: var(--theia-ui-font-size2);
+.ark-preferences-root .ark-preferences-content .settings-section > li:last-child {
+  margin-bottom: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .settings-section > li.settings-section-subcategory-title,
+.ark-preferences-root .ark-preferences-content .settings-section-subcategory-title {
+  margin: 24px 0 4px;
+  padding: 0;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--theia-descriptionForeground);
+  list-style: none;
 }
 
+.ark-preferences-root .ark-preferences-content > .settings-section:first-child > li.settings-section-subcategory-title {
+  margin-top: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .settings-section > li.settings-section-category-title,
+.ark-preferences-root .ark-preferences-content .settings-section-category-title {
+  margin: 0 0 8px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--theia-editor-foreground);
+}
+
+/* Two-column preference rows. The renderer content container becomes transparent to the row grid. */
 .ark-preferences-root .ark-preferences-content li.single-pref {
-  padding: 12px 12px 14px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 320px);
+  column-gap: 24px;
+  align-items: start;
+  width: calc(100% + 2px);
+  margin: 0 0 0 -2px;
+  padding: 12px 0 12px 2px;
   border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
   background: transparent;
+  list-style: none;
+  box-sizing: border-box;
+}
+
+/* The modified indicator is the left edge of the row, which keeps the title aligned with category headings. */
+.ark-preferences-root .ark-preferences-content li.single-pref:has(.pref-context-gutter.theia-mod-item-modified) {
+  box-shadow: inset 2px 0 0 var(--theia-settings-modifiedItemIndicator, var(--theia-focusBorder));
 }
 
 .ark-preferences-root .ark-preferences-content li.single-pref:hover:not(:focus) {
-  background-color: var(--theia-settings-rowHoverBackground, var(--theia-list-hoverBackground));
+  background: transparent;
 }
 
 .ark-preferences-root .ark-preferences-content li.single-pref:focus {
-  background-color: var(--theia-settings-focusedRowBackground, var(--theia-list-hoverBackground));
-  outline: 1px solid var(--theia-settings-focusedRowBorder, var(--theia-focusBorder));
+  background: transparent;
+  outline: none;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--theia-editor-foreground);
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name .preference-leaf-headline-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name .preference-leaf-headline-prefix,
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name .preference-leaf-headline-suffix {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--theia-descriptionForeground);
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name .preference-leaf-headline-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-name .preference-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--theia-badge-background);
+  color: var(--theia-descriptionForeground);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container,
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container.boolean {
+  display: contents;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container .pref-description {
+  grid-column: 1;
+  grid-row: 2;
+  max-width: 720px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--theia-descriptionForeground);
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container .pref-description p {
+  margin: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-description a {
+  color: var(--theia-textLink-foreground);
+  text-decoration: none;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-description a:hover {
+  color: var(--theia-textLink-activeForeground, var(--theia-textLink-foreground));
+  text-decoration: underline;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container .pref-input {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: start;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 320px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container.boolean .pref-description {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-content-container.boolean .pref-input {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input > div {
+  width: 100%;
+  min-width: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input .pref-input-container {
+  width: 100%;
+  min-width: 0;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input .preference-array {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 1px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  accent-color: var(--theia-button-background);
+  cursor: pointer;
+}
+
+.ark-preferences-root .ark-preferences-content .theia-input:not([type='checkbox']),
+.ark-preferences-root .ark-preferences-content .theia-select {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--theia-input-border, var(--theia-widget-border));
+  border-radius: 4px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  box-sizing: border-box;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input textarea.theia-input {
+  width: 100%;
+  height: auto;
+  min-height: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--theia-input-border, var(--theia-widget-border));
+  border-radius: 4px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.ark-preferences-root .ark-preferences-content .theia-input:not([type='checkbox']):focus,
+.ark-preferences-root .ark-preferences-content .theia-select:focus,
+.ark-preferences-root .ark-preferences-content .pref-input textarea.theia-input:focus {
+  border-color: var(--theia-focusBorder);
+  outline: 1px solid var(--theia-focusBorder);
   outline-offset: -1px;
 }
 
-.ark-preferences-root .ark-preferences-content .pref-name {
-  font-weight: 600;
+.ark-preferences-root .ark-preferences-content .pref-input .theia-select-component {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--theia-input-border, var(--theia-widget-border));
+  border-radius: 4px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  box-sizing: border-box;
+  outline: none;
+  cursor: pointer;
 }
 
-.ark-preferences-root .ark-preferences-content .pref-content-container .pref-description {
+.ark-preferences-root .ark-preferences-content .pref-input .theia-select-component .theia-select-component-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--theia-input-foreground);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input .theia-select-component .theia-select-component-chevron {
+  flex: none;
+  margin-left: 6px;
   color: var(--theia-descriptionForeground);
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1;
 }
 
-.ark-preferences-root .ark-preferences-content .pref-content-container .pref-input {
-  max-width: none;
+.ark-preferences-root .ark-preferences-content .pref-input .theia-select-component:focus,
+.ark-preferences-root .ark-preferences-content .pref-input .theia-select-component:focus-visible {
+  border-color: var(--theia-focusBorder);
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
 }
 
-.ark-preferences-root .ark-preferences-content .theia-select-component {
-  max-width: none;
+.ark-preferences-root .ark-preferences-content .pref-input .theia-json-input {
+  color: var(--theia-textLink-foreground);
+  font-size: 13px;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.ark-preferences-root .ark-preferences-content .pref-input .theia-json-input:hover {
+  text-decoration: underline;
+}
+
+/* Context menu gutter sits inside the content padding and aligns with the preference title line. */
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-context-gutter {
+  position: absolute;
+  top: 12px;
+  left: -28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-context-gutter.theia-mod-item-modified {
+  border: 0;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-context-gutter .settings-context-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: 4px;
+  color: var(--theia-descriptionForeground);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.ark-preferences-root .ark-preferences-content li.single-pref .pref-context-gutter .settings-context-menu-btn:hover {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
 }

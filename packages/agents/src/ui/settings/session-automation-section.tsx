@@ -136,8 +136,7 @@ export function SessionAutomationSettingsSection(props: AgentsSettingsSectionPro
     }
 
     return <SectionShell
-        icon="clock"
-        title="Session automation"
+        title="Automation rules"
         description="Model generated titles, session grouping, and idle compaction of inactive sessions."
         action={<button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={() => void load()}>
             <AgentsIcon name="refresh" size={14} />{loading ? 'Loading…' : 'Reload'}
@@ -211,7 +210,7 @@ export function SessionAutomationSettingsSection(props: AgentsSettingsSectionPro
             </div>
             {minutesError && <div className="arkcode-agents-settings-error" role="alert">{minutesError}</div>}
             {maxMinutesError && <div className="arkcode-agents-settings-error" role="alert">{maxMinutesError}</div>}
-            <Field label="Naming prompt" hint="The instruction is sent as an extra user message after the conversation. The session does not store it, and later requests do not include it.">
+            <Field label="Naming prompt" wide hint="The instruction is sent as an extra user message after the conversation. The session does not store it, and later requests do not include it.">
                 <textarea rows={6} value={namingPrompt} disabled={busy} onChange={event => setNamingPrompt(event.target.value)} />
             </Field>
             <SettingsSearchRow

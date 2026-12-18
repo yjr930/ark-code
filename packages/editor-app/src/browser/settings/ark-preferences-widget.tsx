@@ -108,10 +108,11 @@ function ArkPreferencesView(props: ArkPreferencesViewProps): React.ReactElement 
             headerActions={
                 <button
                     type='button'
-                    className='ark-preferences-json-button'
+                    className='arkcode-settings-header-button'
                     onClick={props.onOpenSettingsJson}
                 >
-                    Open Settings (JSON)
+                    <span className={codicon('json')} aria-hidden='true' />
+                    <span>Open Settings (JSON)</span>
                 </button>
             }
             scopes={props.scopes}
@@ -280,15 +281,57 @@ export class ArkPreferencesWidget extends PreferencesWidget {
     }
 
     protected refreshCategories(): void {
-        const categories: SettingsCategoryOption[] = this.getCategoryNodes().map(node => ({
-            id: node.id,
-            label: this.preferenceLabelProvider.getName(node) || node.name || node.id
-        }));
+        const categories = this.buildCategoryTree();
         this.categories = categories;
-        if (this.activeCategoryId && categories.some(category => category.id === this.activeCategoryId)) {
+        if (this.activeCategoryId && this.findCategoryOption(categories, this.activeCategoryId)) {
             return;
         }
         this.activeCategoryId = categories.length > 0 ? categories[0].id : '';
+    }
+
+    protected buildCategoryTree(): SettingsCategoryOption[] {
+        return this.getCategoryNodes().map(node => this.createCategoryOption(node));
+    }
+
+    protected createCategoryOption(node: Preference.CompositeTreeNode): SettingsCategoryOption {
+        const children = this.getSubcategoryNodes(node).map(child => this.createCategoryOption(child));
+        const option: SettingsCategoryOption = {
+            id: node.id,
+            label: this.preferenceLabelProvider.getName(node) || node.name || node.id
+        };
+        if (children.length > 0) {
+            option.children = children;
+        }
+        return option;
+    }
+
+    protected getSubcategoryNodes(node: Preference.CompositeTreeNode): Preference.CompositeTreeNode[] {
+        const subcategories: Preference.CompositeTreeNode[] = [];
+        for (const child of node.children) {
+            if (
+                Preference.TreeNode.is(child)
+                && Preference.CompositeTreeNode.is(child)
+                && child.children.length > 0
+            ) {
+                subcategories.push(child);
+            }
+        }
+        return subcategories;
+    }
+
+    protected findCategoryOption(nodes: SettingsCategoryOption[], categoryId: string): SettingsCategoryOption | undefined {
+        for (const node of nodes) {
+            if (node.id === categoryId) {
+                return node;
+            }
+            if (node.children) {
+                const found = this.findCategoryOption(node.children, categoryId);
+                if (found) {
+                    return found;
+                }
+            }
+        }
+        return undefined;
     }
 
     protected getCategoryNodes(): Preference.CompositeTreeNode[] {
@@ -309,7 +352,26 @@ export class ArkPreferencesWidget extends PreferencesWidget {
         if (!this.activeCategoryId) {
             return undefined;
         }
-        return this.getCategoryNodes().find(node => node.id === this.activeCategoryId);
+        for (const category of this.getCategoryNodes()) {
+            const found = this.findCompositeNodeById(category, this.activeCategoryId);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    protected findCompositeNodeById(node: Preference.CompositeTreeNode, categoryId: string): Preference.CompositeTreeNode | undefined {
+        if (node.id === categoryId) {
+            return node;
+        }
+        for (const child of this.getSubcategoryNodes(node)) {
+            const found = this.findCompositeNodeById(child, categoryId);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
     }
 
     protected getScopeOptions(): SettingsScopeOption[] {
@@ -425,7 +487,7 @@ export class ArkPreferencesWidget extends PreferencesWidget {
         if (!this.reactRoot) {
             return;
         }
-        const activeCategory = this.categories.find(category => category.id === this.activeCategoryId);
+        const activeCategory = this.findCategoryOption(this.categories, this.activeCategoryId);
         this.reactRoot.render(
             <ArkPreferencesView
                 searchQuery={this.searchQuery}
@@ -479,6 +541,9 @@ export class ArkPreferencesWidget extends PreferencesWidget {
     protected rebuildContent(): void {
         this.disposeRenderers();
         const host = this.contentHost;
+        if (host) {
+            host.replaceChildren();
+        }
         const category = this.getActiveCategoryNode();
         const renderKey = `${this.activeCategoryId}|${this.activeScopeId}|${this.searchQuery}`;
         if (!host || !category) {
@@ -488,31 +553,36 @@ export class ArkPreferencesWidget extends PreferencesWidget {
         const scope = this.getScopeNumber(this.activeScopeId);
         const terms = getSearchTerms(this.searchQuery);
         const descendants: Preference.TreeNode[] = [];
-        for (const node of new TopDownTreeIterator(category, { pruneCollapsed: false })) {
+        for (const node of new TopDownTreeIterator(category, { pruneCollapsed: false, pruneSiblings: true })) {
             if (node === category || !Preference.TreeNode.is(node)) {
                 continue;
             }
             descendants.push(node);
         }
-        const visibleLeafIds = new Set<string>();
+        const visibleLeafNodeIds = new Set<string>();
         const visibleCompositeIds = new Set<string>();
+        const seenPreferenceIds = new Set<string>();
         for (const node of descendants) {
             if (!Preference.LeafNode.is(node) || !this.isLeafVisible(node, scope, terms)) {
                 continue;
             }
-            visibleLeafIds.add(node.id);
-            let parent = node.parent;
-            while (parent && parent !== category) {
-                if (Preference.TreeNode.is(parent)) {
-                    visibleCompositeIds.add(parent.id);
-                }
-                parent = parent.parent;
+            const preferenceId = this.getPreferenceId(node);
+            if (seenPreferenceIds.has(preferenceId)) {
+                continue;
+            }
+            seenPreferenceIds.add(preferenceId);
+            visibleLeafNodeIds.add(node.id);
+            // Composite headings render only when the composite owns at least one visible leaf directly.
+            // Groups that contain only nested composites would otherwise emit an empty heading.
+            const parent = node.parent;
+            if (parent && parent !== category && Preference.TreeNode.is(parent) && Preference.CompositeTreeNode.is(parent)) {
+                visibleCompositeIds.add(parent.id);
             }
         }
         const fragment = document.createDocumentFragment();
         for (const node of descendants) {
             if (Preference.LeafNode.is(node)) {
-                if (!visibleLeafIds.has(node.id)) {
+                if (!visibleLeafNodeIds.has(node.id)) {
                     continue;
                 }
                 const renderer = this.rendererFactory(node) as GeneralPreferenceNodeRenderer;
@@ -537,8 +607,12 @@ export class ArkPreferencesWidget extends PreferencesWidget {
         }
     }
 
+    protected getPreferenceId(node: Preference.LeafNode): string {
+        return node.preferenceId || Preference.TreeNode.getGroupAndIdFromNodeId(node.id).id;
+    }
+
     protected isLeafVisible(node: Preference.LeafNode, scope: PreferenceScope, terms: string[]): boolean {
-        const preferenceId = node.preferenceId || Preference.TreeNode.getGroupAndIdFromNodeId(node.id).id;
+        const preferenceId = this.getPreferenceId(node);
         if (!this.schemaService.isValidInScope(preferenceId, scope)) {
             return false;
         }
@@ -551,7 +625,7 @@ export class ArkPreferencesWidget extends PreferencesWidget {
     }
 
     protected trackRenderer(node: Preference.LeafNode, renderer: GeneralPreferenceNodeRenderer): void {
-        const preferenceId = node.preferenceId || renderer.id;
+        const preferenceId = this.getPreferenceId(node);
         const list = this.renderersByPreferenceId.get(preferenceId);
         if (list) {
             list.push(renderer);
@@ -587,12 +661,32 @@ export class ArkPreferencesWidget extends PreferencesWidget {
     }
 
     protected categoryContainsPreference(category: Preference.CompositeTreeNode, preferenceId: string): boolean {
-        for (const node of new TopDownTreeIterator(category, { pruneCollapsed: false })) {
-            if (Preference.LeafNode.is(node) && (node.preferenceId || Preference.TreeNode.getGroupAndIdFromNodeId(node.id).id) === preferenceId) {
+        for (const node of new TopDownTreeIterator(category, { pruneCollapsed: false, pruneSiblings: true })) {
+            if (Preference.LeafNode.is(node) && this.getPreferenceId(node) === preferenceId) {
                 return true;
             }
         }
         return false;
+    }
+
+    protected findMostSpecificCategoryForPreference(preferenceId: string): Preference.CompositeTreeNode | undefined {
+        const topLevelCategory = this.findCategoryForPreference(preferenceId);
+        if (!topLevelCategory) {
+            return undefined;
+        }
+        let selected = topLevelCategory;
+        let foundDeeper = true;
+        while (foundDeeper) {
+            foundDeeper = false;
+            for (const subcategory of this.getSubcategoryNodes(selected)) {
+                if (this.categoryContainsPreference(subcategory, preferenceId)) {
+                    selected = subcategory;
+                    foundDeeper = true;
+                    break;
+                }
+            }
+        }
+        return selected;
     }
 
     /**
@@ -607,7 +701,7 @@ export class ArkPreferencesWidget extends PreferencesWidget {
         if (this.isDisposed) {
             return false;
         }
-        const category = this.findCategoryForPreference(preferenceId);
+        const category = this.findMostSpecificCategoryForPreference(preferenceId);
         if (category) {
             this.activeCategoryId = category.id;
             const currentScope = this.getScopeNumber(this.activeScopeId);

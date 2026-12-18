@@ -40,14 +40,6 @@
 .arkcode-agents-session-list button,
 .arkcode-agents-session-list input,
 .arkcode-agents-settings-dialog button,
-.arkcode-agents-settings-page button,
-.arkcode-agents-settings-page input,
-.arkcode-agents-settings-page select,
-.arkcode-agents-settings-page textarea,
-.arkcode-agents-settings-shell button,
-.arkcode-agents-settings-shell input,
-.arkcode-agents-settings-shell select,
-.arkcode-agents-settings-shell textarea,
 .arkcode-agents-composer button,
 .arkcode-agents-dialog button,
 .arkcode-agents-conversation input,
@@ -56,6 +48,22 @@
 .arkcode-agents-composer select,
 .arkcode-agents-dialog input {
     font: inherit;
+}
+
+/*
+ * The settings roots take font-family and font-size from the shell. Copying line-height through the
+ * shorthand would reset the 1.4 line-height of the shared settings shell on buttons and controls.
+ */
+.arkcode-agents-settings-page button,
+.arkcode-agents-settings-page input,
+.arkcode-agents-settings-page select,
+.arkcode-agents-settings-page textarea,
+.arkcode-agents-settings-shell button,
+.arkcode-agents-settings-shell input,
+.arkcode-agents-settings-shell select,
+.arkcode-agents-settings-shell textarea {
+    font-family: inherit;
+    font-size: inherit;
 }
 
 @keyframes arkcode-agents-spin { to { transform: rotate(360deg); } }
@@ -1762,11 +1770,13 @@
 /* Settings empty state */
 .arkcode-agents-settings-empty {
     margin-top: 12px;
-    padding: 12px;
-    border: 1px dashed var(--arkcode-agents-line);
-    border-radius: 8px;
+    padding: 12px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     color: var(--arkcode-agents-muted);
     font-size: var(--arkcode-agents-font-body);
+    line-height: 1.5;
 }
 
 .arkcode-agents-settings-empty strong {
@@ -1906,9 +1916,11 @@
 
 .arkcode-agents-settings-actions button.primary:disabled,
 .arkcode-agents-settings-confirm-field button.primary:disabled {
-    border-color: var(--arkcode-agents-line);
-    background: var(--arkcode-agents-surface-3);
-    color: var(--arkcode-agents-muted);
+    border-color: var(--theia-widget-border, var(--theia-editorGroup-border));
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    opacity: 1;
+    cursor: default;
 }
 
 .arkcode-agents-settings-overview {

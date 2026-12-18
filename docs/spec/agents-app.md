@@ -66,7 +66,7 @@ Agent 应用的外壳结构如下。
 
 界面组件与 Web UI 的对应组件在交互上保持一致。桌面界面使用 `--arkcode-agents-*` 前缀的调色板变量，Web 界面使用不带前缀的同一组角色，生成来源都在 `packages/palette`。
 
-Agent 设置页面由 `src/ui/settings/settings-dialog.tsx` 的 `AgentsSettingsDialog` 渲染。桌面端以 `page` 模式挂载在 `packages/app-bar/src/browser/settings-page.tsx` 的共享设置外壳 `SettingsPage` 上，Web 端继续使用对话框模式。页面分类与作用域由 `src/ui/settings/settings-types.ts` 的 `agentsSettingsSections` 定义，左侧只列出当前作用域可用的分类，右侧一次只渲染当前分类，内容区按作用域与分类的组合分别保留滚动位置。各分区通过 `AgentsSettingsSectionProps` 的 `scope` 属性裁剪到当前作用域的内容块。作用域切换提供 Global 与 Workspace 两个选项，工作区未打开时 Workspace 不可用，工作区关闭时页面回退到 Global。
+Agent 设置页面由 `src/ui/settings/settings-dialog.tsx` 的 `AgentsSettingsDialog` 渲染。桌面端以 `page` 模式挂载在 `packages/app-bar/src/browser/settings-page.tsx` 的共享设置外壳 `SettingsPage` 上，Web 端继续使用对话框模式。页面分类与作用域由 `src/ui/settings/settings-types.ts` 的 `agentsSettingsSections` 定义，左侧只列出当前作用域可用的分类，右侧一次只渲染当前分类，内容区按作用域与分类的组合分别保留滚动位置。各分区通过 `AgentsSettingsSectionProps` 的 `scope` 属性裁剪到当前作用域的内容块。作用域切换提供 Global 与 Workspace 两个选项，工作区未打开时 Workspace 不可用，工作区关闭时页面回退到 Global。桌面端页面使用共享外壳的页头、搜索框、作用域切换与单分类滚动内容区，页头的刷新与关闭按钮使用共享页头按钮样式的图标按钮。设置行采用左侧名称与说明、右侧控件的两列布局，多行字段与审批自动拒绝消息字段使用占满字段宽度的堆叠布局，操作按钮与操作行也占满内容宽度并靠右对齐。内容按钮高度与输入框、选择器一致为 30 像素，禁用的主按钮与次要按钮采用相同的中性外观，空状态采用无边框的扁平样式。页面顶部的分类标题、分区标题与作用域分组标题采用递减字号，带操作按钮的分区标题保持标题行高度并把按钮对齐到内容区右边缘。MCP 服务器元数据表按来源、传输路径、暴露范围与已注册操作四列布局，传输路径列占用剩余宽度。模型预设的层级编辑行分为两行，第一行显示层级名称、模型与思考等级，第二行显示占满宽度的描述输入框。
 
 搜索框只过滤当前分类的行，过滤规则位于 `src/ui/settings/settings-search.tsx`。命中的行带 `data-settings-search-item` 标记，标题命中的行通过 `SettingsHeadingScope` 保留其全部子行，设置页面内打开的对话框通过 `SettingsSearchUnfiltered` 跳过过滤，分类内没有命中行时外壳显示统一的空状态。
 
@@ -92,7 +92,7 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 `src/common/agents-api.ts` 中的 `selectTerminalWorkspace(path)` RPC 把当前 Theia 工作区目录绑定到终端宿主，`renameTerminal(id, title)` RPC 由 `AgentsBackendService` 委托给 `LocalTerminalHost` 更新终端标题。前端 `src/electron-browser/terminal-app.tsx` 调用 `selectTerminalWorkspace(path)` 命令并直接渲染 `TerminalPage`，终端页面不依赖 agent-service 的连接状态。`src/ui/terminal/terminal-page.tsx` 通过 `workspacePath` 属性接收工作区路径。终端页面负责渲染、查找、上下文菜单与设置，并支持双击标签标题或按 F2 内联重命名终端标签，上下文菜单提供 Rename Terminal 入口，按 Enter 或失焦提交，按 Escape 取消。`TerminalApp` 启用 `keepAlive`，切换到其他应用时 `TerminalPage` 与 xterm 实例继续保留在隐藏容器中，返回 Terminal 时无需重新加载。
 
-终端设置是 `TerminalPage` 内的页面内视图，由 `src/ui/terminal/terminal-settings.tsx` 的 `TerminalSettingsDialog` 渲染在共享设置外壳 `SettingsPage` 上，分类为 Shell、Appearance 与 Interaction，作用域只有 Global。终端侧栏标题行的齿轮按钮在设置视图与终端视图之间切换，打开设置视图时终端面板保持挂载并隐藏，返回终端后 xterm 实例与终端输出保持原样。设置视图的搜索框只过滤当前分类的行。
+终端设置是 `TerminalPage` 内的页面内视图，由 `src/ui/terminal/terminal-settings.tsx` 的 `TerminalSettingsDialog` 渲染在共享设置外壳 `SettingsPage` 上，分类为 Shell、Appearance 与 Interaction，作用域只有 Global。终端侧栏标题行的齿轮按钮在设置视图与终端视图之间切换，打开设置视图时终端面板保持挂载并隐藏，返回终端后 xterm 实例与终端输出保持原样。设置视图的搜索框只过滤当前分类的行，页头的关闭按钮使用共享页头按钮样式的图标按钮。作用域选择控件在只有 Global 一个选项时隐藏。设置行使用共享行样式，控件列宽于其他设置页面，字体族行的控件列更宽，Shell 分类的保存操作靠右对齐，Interaction 分类以定义列表列出键盘快捷键。
 
 ## 平台适配
 

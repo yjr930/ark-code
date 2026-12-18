@@ -3,7 +3,7 @@ import type { ModelPreferences, ModelPreset, ModelPresetSettings, ModelPresetTie
 import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect } from '../controls/popover-select';
 import { AgentsIcon } from '../icons';
-import { Field, SettingsBlockGroup, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
+import { SettingsBlockGroup, SettingsModelSelect, THINKING_LEVELS, closestThinkingLevel, errorText } from './sections';
 import { SettingsSearchRow, useSettingsSearch } from './settings-search';
 import { enabledModelOptions, modelReferenceValue, parseModelReference, type AgentsSettingsSectionProps } from './settings-types';
 
@@ -216,11 +216,22 @@ export function ModelPresetsBlock(props: ModelPresetsBlockProps): React.ReactEle
         {stored?.source === 'global' && <p className="arkcode-agents-settings-inherited">These presets come from the installation default. Saving writes the list to this workspace.</p>}
         {!draft && !error && <div className="arkcode-agents-settings-loading">Loading model presets…</div>}
         {draft && <div className="arkcode-agents-settings-form">
-            <SettingsSearchRow className="arkcode-agents-parity-preset-bar" texts={['Default preset', 'Add preset', defaultPreset?.name]}>
-                <span>Default preset <strong>{defaultPreset?.name || 'None'}</strong></span>
-                <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={addPreset}>
-                    <AgentsIcon name="plus" size={14} />Add preset
-                </button>
+            <SettingsSearchRow
+                className="arkcode-settings-item arkcode-agents-parity-preset-bar"
+                texts={['Default preset', "New sessions of this workspace start with this preset. Use the star beside another preset to change it.", 'Add preset', defaultPreset?.name]}
+            >
+                <div className="arkcode-settings-item-copy">
+                    <strong>Default preset</strong>
+                    <span>New sessions of this workspace start with this preset. Use the star beside another preset to change it.</span>
+                </div>
+                <div className="arkcode-settings-item-control arkcode-agents-parity-preset-bar-control">
+                    <div className="arkcode-agents-settings-static">
+                        <strong title={defaultPreset?.name}>{defaultPreset?.name || 'None'}</strong>
+                    </div>
+                    <button type="button" className="arkcode-agents-settings-secondary" disabled={busy} onClick={addPreset}>
+                        <AgentsIcon name="plus" size={14} />Add preset
+                    </button>
+                </div>
             </SettingsSearchRow>
             {draft.presets.length > 0
                 ? <div className="arkcode-agents-parity-preset-tabs" role="tablist" aria-label="Model presets">
@@ -236,33 +247,37 @@ export function ModelPresetsBlock(props: ModelPresetsBlockProps): React.ReactEle
                 : <p className="arkcode-agents-settings-muted">This preset list is empty. Add a preset to configure a delegation tier.</p>}
             {selected && <div className="arkcode-agents-parity-preset">
                 <SettingsSearchRow
-                    className="arkcode-agents-parity-preset-head"
+                    className="arkcode-settings-item arkcode-agents-parity-preset-head"
                     texts={['Preset name', selected.name, selected.id, 'preset']}
                 >
-                    <Field label="Preset name" searchTexts={[selected.name]}>
-                        <input value={selected.name} disabled={busy} onChange={event => updatePreset(preset => ({ ...preset, name: event.target.value }))} />
-                    </Field>
-                    <button
-                        type="button"
-                        className={`arkcode-agents-parity-star ${selected.id === draft.defaultPresetId ? 'selected' : ''}`}
-                        aria-pressed={selected.id === draft.defaultPresetId}
-                        aria-label={selected.id === draft.defaultPresetId ? `${selected.name || 'This preset'} is the default preset` : `Use ${selected.name || 'this preset'} as the default preset`}
-                        title={selected.id === draft.defaultPresetId ? 'Default preset' : 'Set as default preset'}
-                        disabled={busy}
-                        onClick={makeDefault}
-                    ><AgentsIcon name="star" size={16} /></button>
-                    <button
-                        type="button"
-                        className="arkcode-agents-settings-secondary"
-                        title="Delete preset"
-                        aria-label={`Delete preset ${selected.name || 'unnamed'}`}
-                        disabled={busy || draft.presets.length === 1}
-                        onClick={removePreset}
-                    ><AgentsIcon name="trash" size={14} /></button>
+                    <div className="arkcode-settings-item-copy">
+                        <strong>Preset name</strong>
+                        <span>{selected.name || 'Untitled preset'}</span>
+                    </div>
+                    <div className="arkcode-settings-item-control arkcode-agents-parity-preset-actions">
+                        <input aria-label="Preset name" value={selected.name} disabled={busy} onChange={event => updatePreset(preset => ({ ...preset, name: event.target.value }))} />
+                        <button
+                            type="button"
+                            className={`arkcode-agents-parity-star ${selected.id === draft.defaultPresetId ? 'selected' : ''}`}
+                            aria-pressed={selected.id === draft.defaultPresetId}
+                            aria-label={selected.id === draft.defaultPresetId ? `${selected.name || 'This preset'} is the default preset` : `Use ${selected.name || 'this preset'} as the default preset`}
+                            title={selected.id === draft.defaultPresetId ? 'Default preset' : 'Set as default preset'}
+                            disabled={busy}
+                            onClick={makeDefault}
+                        ><AgentsIcon name="star" size={16} /></button>
+                        <button
+                            type="button"
+                            className="arkcode-agents-settings-icon-button"
+                            title="Delete preset"
+                            aria-label={`Delete preset ${selected.name || 'unnamed'}`}
+                            disabled={busy || draft.presets.length === 1}
+                            onClick={removePreset}
+                        ><AgentsIcon name="trash" size={14} /></button>
+                    </div>
                 </SettingsSearchRow>
                 <div className="arkcode-agents-parity-tiers">
                     <div className="arkcode-agents-parity-tier head" aria-hidden="true">
-                        <span>Tier</span><span>Description for the Agent</span><span>Model</span><span>Thinking level</span><span />
+                        <span>Tier</span><span>Model</span><span>Thinking level</span><span />
                     </div>
                     {selected.tiers.map(tier => <SettingsSearchRow
                         className="arkcode-agents-parity-tier"
@@ -281,14 +296,6 @@ export function ModelPresetsBlock(props: ModelPresetsBlockProps): React.ReactEle
                             value={tier.name}
                             disabled={busy}
                             onChange={event => updateTier(tier.id, current => ({ ...current, name: event.target.value }))}
-                        />
-                        <input
-                            aria-label={`Tier description in ${selected.name || 'this preset'}`}
-                            title={tier.description}
-                            placeholder="When the Agent should choose this tier"
-                            value={tier.description}
-                            disabled={busy}
-                            onChange={event => updateTier(tier.id, current => ({ ...current, description: event.target.value }))}
                         />
                         <SettingsModelSelect
                             models={modelOptions}
@@ -320,12 +327,23 @@ export function ModelPresetsBlock(props: ModelPresetsBlockProps): React.ReactEle
                             : <span className="arkcode-agents-settings-muted">Inherits the main session</span>}
                         <button
                             type="button"
-                            className="arkcode-agents-settings-secondary"
+                            className="arkcode-agents-settings-icon-button"
                             title="Delete tier"
                             aria-label={`Delete tier ${tier.name || 'unnamed'} in ${selected.name || 'this preset'}`}
                             disabled={busy || selected.tiers.length === 1}
                             onClick={() => removeTier(tier.id)}
                         ><AgentsIcon name="trash" size={14} /></button>
+                        <div className="arkcode-agents-parity-tier-description">
+                            <span>Description for the Agent</span>
+                            <input
+                                aria-label={`Tier description in ${selected.name || 'this preset'}`}
+                                title={tier.description}
+                                placeholder="When the Agent should choose this tier"
+                                value={tier.description}
+                                disabled={busy}
+                                onChange={event => updateTier(tier.id, current => ({ ...current, description: event.target.value }))}
+                            />
+                        </div>
                     </SettingsSearchRow>)}
                 </div>
                 <SettingsSearchRow className="arkcode-agents-parity-inline" texts={['Add tier', ...problems]}>

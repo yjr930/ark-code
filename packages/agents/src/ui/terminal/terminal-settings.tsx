@@ -109,12 +109,26 @@ const PASTE_CONFIRMATION_OPTIONS: Array<{ value: PasteConfirmation; label: strin
 const COPY_BEHAVIOR = IS_MAC_CLIENT
     ? 'Ctrl+C interrupts the running command.'
     : 'Ctrl+C copies the selection when text is selected; otherwise it interrupts the running command.';
-const SELECT_ALL_TEXT = TERMINAL_SELECT_ALL_SHORTCUT ? ` Select all: ${TERMINAL_SELECT_ALL_SHORTCUT}.` : '';
+
+const KEYBOARD_SHORTCUTS: Array<{ label: string; keys: string }> = [
+    { label: 'Copy', keys: TERMINAL_COPY_SHORTCUT },
+    { label: 'Paste', keys: TERMINAL_PASTE_SHORTCUT },
+    { label: 'Clear', keys: TERMINAL_CLEAR_SHORTCUT },
+    { label: 'Find', keys: TERMINAL_FIND_SHORTCUT },
+    { label: 'Zoom in', keys: TERMINAL_ZOOM_IN_SHORTCUT },
+    { label: 'Zoom out', keys: TERMINAL_ZOOM_OUT_SHORTCUT },
+    { label: 'Reset zoom', keys: TERMINAL_ZOOM_RESET_SHORTCUT },
+    { label: 'New tab', keys: TERMINAL_NEW_TAB_SHORTCUT },
+    { label: 'Close tab', keys: TERMINAL_CLOSE_TAB_SHORTCUT },
+    ...(TERMINAL_SELECT_ALL_SHORTCUT ? [{ label: 'Select all', keys: TERMINAL_SELECT_ALL_SHORTCUT }] : [])
+];
 
 interface TerminalSettingsRowProps {
     label: string;
     description?: React.ReactNode;
     htmlFor?: string;
+    topAligned?: boolean;
+    className?: string;
     children?: React.ReactNode;
 }
 
@@ -123,7 +137,11 @@ function TerminalSettingsRow(props: TerminalSettingsRowProps): React.ReactElemen
         <strong>{props.label}</strong>
         {props.description !== undefined && <span>{props.description}</span>}
     </>;
-    return <div className='arkcode-settings-item' data-settings-search-item>
+    const baseClassName = props.topAligned
+        ? 'arkcode-settings-item arkcode-terminal-settings-row-top'
+        : 'arkcode-settings-item';
+    const className = props.className ? `${baseClassName} ${props.className}` : baseClassName;
+    return <div className={className} data-settings-search-item>
         {props.htmlFor
             ? <label className='arkcode-settings-item-copy' htmlFor={props.htmlFor}>{copy}</label>
             : <div className='arkcode-settings-item-copy'>{copy}</div>}
@@ -182,7 +200,7 @@ function TerminalSettingsContent(props: TerminalSettingsContentProps): React.Rea
         : '';
     const rightClickDescription = RIGHT_CLICK_OPTIONS.find(option => option.value === current.rightClickBehavior)?.description;
     const pasteConfirmationDescription = PASTE_CONFIRMATION_OPTIONS.find(option => option.value === current.pasteConfirmation)?.description;
-    const keyboardText = `Copy: ${TERMINAL_COPY_SHORTCUT}. Paste: ${TERMINAL_PASTE_SHORTCUT}. Clear: ${TERMINAL_CLEAR_SHORTCUT}. Find: ${TERMINAL_FIND_SHORTCUT}. Zoom in: ${TERMINAL_ZOOM_IN_SHORTCUT}. Zoom out: ${TERMINAL_ZOOM_OUT_SHORTCUT}. Reset zoom: ${TERMINAL_ZOOM_RESET_SHORTCUT}. New tab: ${TERMINAL_NEW_TAB_SHORTCUT}. Close tab: ${TERMINAL_CLOSE_TAB_SHORTCUT}.${SELECT_ALL_TEXT} ${COPY_BEHAVIOR}`;
+    const keyboardText = `${KEYBOARD_SHORTCUTS.map(shortcut => `${shortcut.label}: ${shortcut.keys}`).join('. ')}. ${COPY_BEHAVIOR}`;
 
     const shellProfileMatches = search.matches('Shell profile', profileDescription, draft?.shell);
     const customShellMatches = draft?.shell === 'custom'
@@ -239,22 +257,22 @@ function TerminalSettingsContent(props: TerminalSettingsContentProps): React.Rea
                             onChange={event => props.onDraftChange({ ...draft, executable: event.target.value })}
                         />
                     </TerminalSettingsRow>}
-                    {argsMatches && <TerminalSettingsRow label='Additional arguments (JSON array)' description='Use a JSON array of strings, such as ["-l"]. [] keeps the profile arguments.' htmlFor='arkcode-terminal-settings-args'>
+                    {argsMatches && <TerminalSettingsRow label='Additional arguments (JSON array)' description='Use a JSON array of strings, such as ["-l"]. [] keeps the profile arguments.' htmlFor='arkcode-terminal-settings-args' topAligned>
                         <textarea
                             id='arkcode-terminal-settings-args'
                             rows={2}
-                            className='arkcode-terminal-settings-textarea'
+                            className='arkcode-terminal-settings-textarea arkcode-terminal-settings-textarea-args'
                             value={draft.args}
                             spellCheck={false}
                             disabled={props.saving}
                             onChange={event => props.onDraftChange({ ...draft, args: event.target.value })}
                         />
                     </TerminalSettingsRow>}
-                    {envMatches && <TerminalSettingsRow label='Environment variables' description='One KEY=VALUE per line. Values are literal text.' htmlFor='arkcode-terminal-settings-env'>
+                    {envMatches && <TerminalSettingsRow label='Environment variables' description='One KEY=VALUE per line. Values are literal text.' htmlFor='arkcode-terminal-settings-env' topAligned>
                         <textarea
                             id='arkcode-terminal-settings-env'
                             rows={4}
-                            className='arkcode-terminal-settings-textarea'
+                            className='arkcode-terminal-settings-textarea arkcode-terminal-settings-textarea-env'
                             value={draft.env}
                             spellCheck={false}
                             autoComplete='off'
@@ -264,21 +282,21 @@ function TerminalSettingsContent(props: TerminalSettingsContentProps): React.Rea
                         />
                     </TerminalSettingsRow>}
                     {shellRowsMatch && <p className='arkcode-terminal-settings-hint'>Host platform: {response.platform}. Existing terminals keep their shell; new terminals use the saved profile.</p>}
+                    <div className='arkcode-terminal-settings-actions'>
+                        <button
+                            type='button'
+                            className='arkcode-terminal-settings-save'
+                            disabled={!props.dirty || props.saving || props.loading}
+                            onClick={() => void props.onSave()}
+                        >
+                            {props.saving ? 'Saving' : 'Save shell settings'}
+                        </button>
+                    </div>
                 </TerminalSettingsSection>
-                <div className='arkcode-terminal-settings-actions'>
-                    <button
-                        type='button'
-                        className='arkcode-terminal-settings-save'
-                        disabled={!props.dirty || props.saving || props.loading}
-                        onClick={() => void props.onSave()}
-                    >
-                        {props.saving ? 'Saving' : 'Save shell settings'}
-                    </button>
-                </div>
             </>}
             {props.activeCategory === 'appearance' && <>
                 <TerminalSettingsSection title='Font' hasMatch={fontRowsMatch}>
-                    {fontFamilyMatches && <TerminalSettingsRow label='Font family' description='Installed font names separated by commas, for example Consolas, monospace.' htmlFor='arkcode-terminal-settings-font-family'>
+                    {fontFamilyMatches && <TerminalSettingsRow className='arkcode-terminal-settings-font-family-row' label='Font family' description='Installed font names separated by commas, for example Consolas, monospace.' htmlFor='arkcode-terminal-settings-font-family'>
                         <input
                             id='arkcode-terminal-settings-font-family'
                             className='arkcode-terminal-settings-input arkcode-terminal-settings-input-wide'
@@ -359,7 +377,18 @@ function TerminalSettingsContent(props: TerminalSettingsContentProps): React.Rea
                     </TerminalSettingsRow>}
                 </TerminalSettingsSection>
                 <TerminalSettingsSection title='Keyboard' hasMatch={keyboardMatches}>
-                    {keyboardMatches && <TerminalSettingsRow label='Keyboard shortcuts' description={keyboardText} />}
+                    {keyboardMatches && <div className='arkcode-settings-item arkcode-terminal-settings-keyboard-row' data-settings-search-item>
+                        <div className='arkcode-settings-item-copy'>
+                            <strong>Keyboard shortcuts</strong>
+                            <span>{COPY_BEHAVIOR}</span>
+                            <dl className='arkcode-terminal-settings-shortcuts'>
+                                {KEYBOARD_SHORTCUTS.map(shortcut => <div className='arkcode-terminal-settings-shortcut' key={shortcut.label}>
+                                    <dt>{shortcut.label}</dt>
+                                    <dd>{shortcut.keys}</dd>
+                                </div>)}
+                            </dl>
+                        </div>
+                    </div>}
                 </TerminalSettingsSection>
             </>}
         </>}
@@ -483,9 +512,14 @@ export function TerminalSettingsDialog(props: TerminalSettingsDialogProps): Reac
         title='Settings'
         className='arkcode-terminal-settings-page'
         headerActions={
-            <button type='button' className='arkcode-terminal-settings-close' onClick={props.onClose}>
-                <AgentsIcon name='x' size={14} />
-                <span>Close</span>
+            <button
+                type='button'
+                className='arkcode-settings-header-button is-icon'
+                title='Close settings'
+                aria-label='Close settings'
+                onClick={props.onClose}
+            >
+                <AgentsIcon name='x' size={16} />
             </button>
         }
         scopes={TERMINAL_SETTINGS_SCOPES}

@@ -134,10 +134,10 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
         {content}
     </div>;
     const headerActions = <>
-        <button type="button" className="arkcode-agents-icon-button" title="Refresh settings" aria-label="Refresh settings" onClick={() => setReloadToken(current => current + 1)}>
+        <button type="button" className="arkcode-settings-header-button is-icon" title="Refresh settings" aria-label="Refresh settings" onClick={() => setReloadToken(current => current + 1)}>
             <AgentsIcon name="refresh" size={16} />
         </button>
-        <button type="button" className="arkcode-agents-icon-button" title="Close settings" aria-label="Close settings" onClick={props.onClose}>
+        <button type="button" className="arkcode-settings-header-button is-icon" title="Close settings" aria-label="Close settings" onClick={props.onClose}>
             <AgentsIcon name="x" size={16} />
         </button>
     </>;
@@ -216,8 +216,10 @@ export function AgentsSettingsDialog(props: AgentsSettingsDialogProps): React.Re
                 className="arkcode-agents-settings-page-shell"
             >
                 <div className="arkcode-settings-section-head arkcode-agents-settings-category-head">
-                    <h3>{activeInfo.label}</h3>
-                    <p>{activeInfo.description}</p>
+                    <div className="arkcode-agents-settings-section-head-copy">
+                        <h3>{activeInfo.label}</h3>
+                        <p>{activeInfo.description}</p>
+                    </div>
                 </div>
                 <SettingsHeadingScope heading={[activeInfo.label, activeInfo.description]}>
                     <React.Fragment key={`${scope}:${activePageSection}:${reloadToken}`}>

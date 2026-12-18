@@ -12,6 +12,7 @@ export interface SettingsCategoryOption {
     label: string;
     icon?: React.ReactNode;
     count?: number;
+    children?: SettingsCategoryOption[];
 }
 
 export interface SettingsPageProps {
@@ -98,6 +99,29 @@ export function SettingsSearchEmpty(props: { message?: string }): React.ReactEle
     return <SettingsSearchEmptyView message={props.message} />;
 }
 
+/**
+ * Returns the ids of all categories on the path from the root to the target category, excluding the target
+ * itself. Returns undefined when the target is not present in the tree.
+ */
+function findAncestorIds(
+    categories: SettingsCategoryOption[],
+    targetId: string,
+    trail: string[] = []
+): string[] | undefined {
+    for (const category of categories) {
+        if (category.id === targetId) {
+            return trail;
+        }
+        if (category.children && category.children.length > 0) {
+            const found = findAncestorIds(category.children, targetId, [...trail, category.id]);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return undefined;
+}
+
 export function SettingsPage(props: SettingsPageProps): React.ReactElement {
     const {
         title = 'Settings',
@@ -126,7 +150,91 @@ export function SettingsPage(props: SettingsPageProps): React.ReactElement {
         }
     }), []);
 
+    const [expandedCategories, setExpandedCategories] = React.useState<Set<string>>(() => {
+        return new Set(findAncestorIds(categories, activeCategory) ?? []);
+    });
+
+    React.useEffect(() => {
+        const ancestors = findAncestorIds(categories, activeCategory) ?? [];
+        if (ancestors.length === 0) {
+            return;
+        }
+        setExpandedCategories(previous => {
+            const missing = ancestors.filter(id => !previous.has(id));
+            if (missing.length === 0) {
+                return previous;
+            }
+            const next = new Set(previous);
+            for (const id of missing) {
+                next.add(id);
+            }
+            return next;
+        });
+    }, [activeCategory, categories]);
+
+    const toggleCategory = React.useCallback((id: string) => {
+        setExpandedCategories(previous => {
+            const next = new Set(previous);
+            if (next.has(id)) {
+                next.delete(id);
+            } else {
+                next.add(id);
+            }
+            return next;
+        });
+    }, []);
+
+    const renderCategory = (category: SettingsCategoryOption, depth: number): React.ReactNode => {
+        const active = category.id === activeCategory;
+        const childCategories = category.children ?? [];
+        const hasChildren = childCategories.length > 0;
+        const expanded = expandedCategories.has(category.id);
+        const toggleLabel = `${expanded ? 'Collapse' : 'Expand'} ${category.label}`;
+        return (
+            <React.Fragment key={category.id}>
+                <div className='arkcode-settings-category-row' data-depth={depth}>
+                    <button
+                        type='button'
+                        className='arkcode-settings-category'
+                        aria-current={active ? 'page' : undefined}
+                        title={category.label}
+                        onClick={() => onSelectCategory(category.id)}
+                    >
+                        {category.icon !== undefined && category.icon !== null && (
+                            <span className='arkcode-settings-category-icon' aria-hidden='true'>{category.icon}</span>
+                        )}
+                        <span className='arkcode-settings-category-label'>{category.label}</span>
+                        {category.count !== undefined && (
+                            <span className='arkcode-settings-category-count'>{category.count}</span>
+                        )}
+                    </button>
+                    {hasChildren && (
+                        <button
+                            type='button'
+                            className='arkcode-settings-category-toggle'
+                            aria-expanded={expanded}
+                            aria-label={toggleLabel}
+                            title={toggleLabel}
+                            onClick={() => toggleCategory(category.id)}
+                        >
+                            <span
+                                className={codicon(expanded ? 'chevron-down' : 'chevron-right')}
+                                aria-hidden='true'
+                            />
+                        </button>
+                    )}
+                </div>
+                {hasChildren && expanded && (
+                    <div className='arkcode-settings-category-children' role='group' aria-label={category.label}>
+                        {childCategories.map(child => renderCategory(child, depth + 1))}
+                    </div>
+                )}
+            </React.Fragment>
+        );
+    };
+
     const rootClassName = className ? `arkcode-settings-page ${className}` : 'arkcode-settings-page';
+    const showScopes = scopes !== undefined && scopes.length > 1;
 
     return (
         <div className={rootClassName}>
@@ -159,7 +267,7 @@ export function SettingsPage(props: SettingsPageProps): React.ReactElement {
                         </button>
                     )}
                 </div>
-                {scopes && scopes.length > 0 && (
+                {showScopes && (
                     <div className='arkcode-settings-scopes' role='tablist' aria-label='Settings scopes'>
                         {scopes.map(scope => {
                             const selected = scope.id === activeScope;
@@ -182,26 +290,7 @@ export function SettingsPage(props: SettingsPageProps): React.ReactElement {
             </div>
             <div className='arkcode-settings-body'>
                 <nav className='arkcode-settings-nav' aria-label={categoriesLabel}>
-                    {categories.map(category => {
-                        const active = category.id === activeCategory;
-                        return (
-                            <button
-                                key={category.id}
-                                type='button'
-                                className='arkcode-settings-category'
-                                aria-current={active ? 'page' : undefined}
-                                onClick={() => onSelectCategory(category.id)}
-                            >
-                                {category.icon !== undefined && category.icon !== null && (
-                                    <span className='arkcode-settings-category-icon' aria-hidden='true'>{category.icon}</span>
-                                )}
-                                <span className='arkcode-settings-category-label'>{category.label}</span>
-                                {category.count !== undefined && (
-                                    <span className='arkcode-settings-category-count'>{category.count}</span>
-                                )}
-                            </button>
-                        );
-                    })}
+                    {categories.map(category => renderCategory(category, 0))}
                 </nav>
                 <div
                     className='arkcode-settings-page-content'

@@ -16,6 +16,11 @@
     box-sizing: border-box;
 }
 
+/*
+ * The settings page keeps the shell line-height of 1.4. `font: inherit` would reset line-height to
+ * the inherited normal value and shrink the scope tabs and navigation items, so the shared shell
+ * roots inherit font-family and font-size only and leave line-height to the control rules.
+ */
 .arkcode-agents-settings-page button,
 .arkcode-agents-settings-page input,
 .arkcode-agents-settings-page select,
@@ -23,7 +28,11 @@
 .arkcode-agents-settings-shell button,
 .arkcode-agents-settings-shell input,
 .arkcode-agents-settings-shell select,
-.arkcode-agents-settings-shell textarea,
+.arkcode-agents-settings-shell textarea {
+    font-family: inherit;
+    font-size: inherit;
+}
+
 .arkcode-agents-settings-dialog button,
 .arkcode-agents-settings-dialog input,
 .arkcode-agents-settings-dialog select,
@@ -224,17 +233,17 @@
     line-height: var(--arkcode-agents-line-dense);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-block {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-block {
     padding: 20px;
     border-color: var(--arkcode-agents-settings-line);
     background: var(--arkcode-agents-settings-card-surface);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-block-head, .arkcode-agents-settings-inherited) {
+.arkcode-agents-settings-dialog :is(.arkcode-agents-settings-block-head, .arkcode-agents-settings-inherited) {
     border-color: var(--arkcode-agents-settings-line);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-inherited {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-inherited {
     border-color: var(--arkcode-agents-settings-control-border);
     background: var(--arkcode-agents-surface-sunken);
 }
@@ -482,6 +491,29 @@
     display: flex;
     align-items: center;
     gap: var(--arkcode-agents-space-md);
+}
+
+/* Section and group headings keep their action buttons on the heading line. */
+.arkcode-agents-settings-section-head-row,
+.arkcode-agents-settings-group-head-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--arkcode-agents-space-md) var(--arkcode-agents-space-lg);
+    min-width: 0;
+}
+
+.arkcode-agents-settings-section-head-row .arkcode-agents-settings-section-action,
+.arkcode-agents-settings-group-head-row .arkcode-agents-settings-group-action {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--arkcode-agents-space-md);
+    margin-left: auto;
 }
 
 .arkcode-agents-settings-actions button,
@@ -940,9 +972,30 @@
 
 .arkcode-agents-parity-tier {
     display: grid;
-    grid-template-columns: minmax(0, .8fr) minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, .9fr) auto;
+    grid-template-columns: 140px 220px 180px minmax(0, 1fr);
     align-items: center;
     gap: var(--arkcode-agents-space-md);
+}
+
+.arkcode-agents-parity-tier > .arkcode-agents-settings-icon-button {
+    justify-self: end;
+}
+
+.arkcode-agents-parity-tier-description {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--arkcode-agents-space-md);
+    min-width: 0;
+}
+
+.arkcode-agents-parity-tier-description > span {
+    color: var(--arkcode-agents-text-faint);
+    font-size: var(--arkcode-agents-font-micro);
+    line-height: var(--arkcode-agents-line-micro);
+    letter-spacing: .04em;
+    text-transform: uppercase;
 }
 
 .arkcode-agents-parity-tier.head {
@@ -1351,7 +1404,7 @@
  * The memory page reuses the section classes, so every rule here is scoped to the
  * settings shell and the settings dialog.
  */
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) {
+.arkcode-agents-settings-dialog {
     background: var(--arkcode-agents-settings-page-surface);
 }
 
@@ -1361,49 +1414,49 @@
     box-shadow: var(--arkcode-agents-shadow-dialog-web);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-section {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-section {
     padding: 20px;
     border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
     border-radius: var(--arkcode-agents-radius-card);
     background: var(--arkcode-agents-settings-card-surface);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-section-title {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-section-title {
     gap: 11px;
     margin-bottom: 20px;
     padding-bottom: 0;
     border-bottom: 0;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-section-title h3 {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-section-title h3 {
     margin: 0 0 5px;
     font-size: var(--arkcode-agents-font-title);
     line-height: 19px;
     font-weight: 700;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-section-title p {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-section-title p {
     font-size: var(--arkcode-agents-font-dense);
     line-height: var(--arkcode-agents-line-dense);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-form,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-row {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-form,
+.arkcode-agents-settings-dialog .arkcode-agents-settings-row {
     gap: 20px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field {
     gap: var(--arkcode-agents-space-md);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field > span {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field > span {
     font-size: var(--arkcode-agents-font-dense);
     line-height: var(--arkcode-agents-line-dense);
     font-weight: 650;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field input,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field select {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field input,
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field select {
     height: var(--arkcode-agents-settings-control-height);
     min-height: var(--arkcode-agents-settings-control-height);
     padding: 0 11px;
@@ -1413,14 +1466,14 @@
     line-height: 36px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field select {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field select {
     padding-right: 26px;
     line-height: 36px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow input,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow select,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-parity-tier select {
+.arkcode-agents-settings-dialog .arkcode-agents-auth-flow input,
+.arkcode-agents-settings-dialog .arkcode-agents-auth-flow select,
+.arkcode-agents-settings-dialog .arkcode-agents-parity-tier select {
     height: var(--arkcode-agents-settings-control-height);
     min-height: var(--arkcode-agents-settings-control-height);
     padding: 0 11px;
@@ -1430,12 +1483,12 @@
     line-height: 36px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow select,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-parity-tier select {
+.arkcode-agents-settings-dialog .arkcode-agents-auth-flow select,
+.arkcode-agents-settings-dialog .arkcode-agents-parity-tier select {
     padding-right: 26px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field textarea {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field textarea {
     min-height: 92px;
     padding: 11px;
     border-color: var(--arkcode-agents-settings-control-border);
@@ -1444,11 +1497,11 @@
     line-height: var(--arkcode-agents-line-body);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-field textarea.arkcode-agents-settings-system-prompt {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-field textarea.arkcode-agents-settings-system-prompt {
     min-height: 180px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-model-picker .arkcode-agents-model-trigger {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-model-picker .arkcode-agents-model-trigger {
     height: var(--arkcode-agents-settings-control-height);
     min-height: var(--arkcode-agents-settings-control-height);
     padding: 0 26px 0 11px;
@@ -1465,12 +1518,12 @@
  * places that swapped a native select for the popover control: the `Field` rows, the provider
  * sign-in prompt and the tier row of the preset editor.
  */
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select {
+.arkcode-agents-settings-dialog :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select {
     width: 100%;
     min-width: 0;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select-trigger {
+.arkcode-agents-settings-dialog :is(.arkcode-agents-settings-field, .arkcode-agents-auth-flow, .arkcode-agents-parity-tier) .arkcode-agents-popover-select-trigger {
     width: 100%;
     min-width: 0;
     height: var(--arkcode-agents-settings-control-height);
@@ -1505,9 +1558,9 @@
     min-width: 148px;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-actions button,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-confirm-field button,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-auth-flow button {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-actions button,
+.arkcode-agents-settings-dialog .arkcode-agents-settings-confirm-field button,
+.arkcode-agents-settings-dialog .arkcode-agents-auth-flow button {
     min-height: var(--arkcode-agents-settings-button-height);
     padding: 0 11px;
     border-color: var(--arkcode-agents-settings-control-border);
@@ -1516,8 +1569,8 @@
     line-height: var(--arkcode-agents-line-body);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-actions button.primary,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-confirm-field button.primary {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-actions button.primary,
+.arkcode-agents-settings-dialog .arkcode-agents-settings-confirm-field button.primary {
     min-height: var(--arkcode-agents-settings-button-height);
     padding: 0 11px;
     border-radius: var(--arkcode-agents-settings-radius-button-primary);
@@ -1525,7 +1578,7 @@
     line-height: var(--arkcode-agents-line-body);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-secondary {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-secondary {
     min-height: var(--arkcode-agents-settings-button-height);
     padding: 0 11px;
     border-color: var(--arkcode-agents-settings-control-border);
@@ -1534,60 +1587,60 @@
     line-height: var(--arkcode-agents-line-body);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-overview {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-overview {
     border: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
     border-radius: var(--arkcode-agents-radius-card);
     background: var(--arkcode-agents-settings-card-surface);
 }
 
 /* The two 8% divider lines in the provider card and the 12% card ring share one visible step. */
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-provider-status-row,
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-model-preferences {
+.arkcode-agents-settings-dialog .arkcode-agents-provider-status-row,
+.arkcode-agents-settings-dialog .arkcode-agents-model-preferences {
     border-top-color: var(--arkcode-agents-settings-line);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-subscription-row {
+.arkcode-agents-settings-dialog .arkcode-agents-subscription-row {
     border-color: var(--arkcode-agents-settings-line);
 }
 
 /* Sub-panels sit on the sunken surface; the 14% control border stays visible there in both themes. */
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) :is(.arkcode-agents-model-preferences-list, .arkcode-agents-settings-static, .arkcode-agents-skill-details, .arkcode-agents-mcp-meta, .arkcode-agents-mcp-advanced, .arkcode-agents-skill-row, .arkcode-agents-extension-row) {
+.arkcode-agents-settings-dialog :is(.arkcode-agents-model-preferences-list, .arkcode-agents-settings-static, .arkcode-agents-skill-details, .arkcode-agents-mcp-meta, .arkcode-agents-mcp-advanced, .arkcode-agents-skill-row, .arkcode-agents-extension-row) {
     border-color: var(--arkcode-agents-settings-control-border);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-model-preference-row {
+.arkcode-agents-settings-dialog .arkcode-agents-model-preference-row {
     border-top-color: var(--arkcode-agents-settings-control-border);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-tabs {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-tabs {
     border-right-color: var(--arkcode-agents-settings-line);
     background: var(--arkcode-agents-settings-nav-surface);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle-list {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle-list {
     margin-top: 18px;
     border-top: 0;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle-row {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle-row {
     min-height: var(--arkcode-agents-settings-row-height);
     padding: 9px 0;
     gap: 20px;
     border-bottom: var(--arkcode-agents-border-width) solid var(--arkcode-agents-settings-line);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle-row strong {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle-row strong {
     font-size: var(--arkcode-agents-font-body);
     line-height: var(--arkcode-agents-line-body);
     font-weight: 700;
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle-row span {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle-row span {
     font-size: var(--arkcode-agents-font-dense);
     line-height: var(--arkcode-agents-line-dense);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle {
     width: 34px;
     height: 19px;
     padding: 2px;
@@ -1596,7 +1649,7 @@
     background: var(--arkcode-agents-switch-track);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle > span {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle > span {
     top: 2px;
     left: 2px;
     width: 15px;
@@ -1604,16 +1657,16 @@
     background: var(--arkcode-agents-switch-knob);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle.enabled {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle.enabled {
     background: var(--arkcode-agents-switch-track-on);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-settings-toggle.enabled > span {
+.arkcode-agents-settings-dialog .arkcode-agents-settings-toggle.enabled > span {
     background: var(--arkcode-agents-switch-knob-on);
     transform: translateX(15px);
 }
 
-:is(.arkcode-agents-settings-shell, .arkcode-agents-settings-dialog) .arkcode-agents-model-preference-row strong {
+.arkcode-agents-settings-dialog .arkcode-agents-model-preference-row strong {
     font-size: var(--arkcode-agents-font-dense);
     line-height: var(--arkcode-agents-line-dense);
     font-weight: 700;
@@ -1640,6 +1693,10 @@
     }
 
     .arkcode-agents-parity-tier {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .arkcode-agents-parity-tier-description {
         grid-template-columns: minmax(0, 1fr);
     }
 
@@ -1692,49 +1749,24 @@
     font-size: var(--theia-ui-font-size1);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-header-actions .arkcode-agents-icon-button {
-    width: 28px;
-    height: 28px;
-    color: var(--theia-editor-foreground);
-    border-radius: 2px;
+.arkcode-agents-settings-shell .arkcode-settings-header-actions {
+    gap: 8px;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-header-actions .arkcode-agents-icon-button:hover {
-    background: var(--theia-toolbar-hoverBackground, var(--theia-list-hoverBackground));
-    color: var(--theia-editor-foreground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-header-actions .arkcode-agents-icon-button:focus-visible {
-    outline: 1px solid var(--theia-focusBorder);
-    outline-offset: -1px;
+.arkcode-agents-settings-dialog .arkcode-settings-header-actions .arkcode-settings-header-button {
+    border-color: var(--arkcode-agents-settings-line);
+    color: var(--arkcode-agents-text-strong);
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content {
     color: var(--theia-editor-foreground);
     font-size: var(--theia-ui-font-size1);
+    line-height: 1.4;
 }
 
-.arkcode-agents-settings-shell .arkcode-agents-settings-category-head {
-    margin: 0 0 12px;
-}
+/* ----- section, block and group headings -------------------------------- */
 
-.arkcode-agents-settings-shell .arkcode-agents-settings-category-head h3 {
-    margin: 0 0 4px;
-    color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size2);
-    font-weight: 600;
-}
-
-.arkcode-agents-settings-shell .arkcode-agents-settings-category-head p {
-    margin: 0;
-    color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
-}
-
-/* Flat sections and group headings, matching the Editor Preferences page. */
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-section {
     max-width: none;
     margin: 0 0 28px;
     padding: 0;
@@ -1744,37 +1776,77 @@
     box-shadow: none;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-title {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-section:last-child {
+    margin-bottom: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-section-head {
+    display: flex;
     align-items: flex-start;
-    gap: 12px;
-    margin: 0 0 4px;
-    padding: 0 0 8px;
-    border-bottom: 0;
-    color: var(--theia-editor-foreground);
+    justify-content: space-between;
+    gap: 16px;
+    margin: 0 0 16px;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-title > svg {
-    color: var(--theia-descriptionForeground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-title h3 {
-    margin: 0 0 4px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-section-head h3 {
+    margin: 0 0 2px;
     color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size2);
-    line-height: 1.4;
+    font-size: 14px;
     font-weight: 600;
+    line-height: 1.4;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-title p {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-section-head p {
     margin: 0;
+    max-width: 720px;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
     line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-head-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/*
+ * The heading and its action buttons share one line. The row keeps the 19.6 px line height of the
+ * 14 px heading, so the action button starts at the heading top and overflows the row downward
+ * instead of pushing the description away from the heading.
+ */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-head-row {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
+    height: calc(14px * 1.4);
+    overflow: visible;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-head-row h3 {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-head-row + p {
+    margin-top: 2px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-action {
+    flex: none;
+    align-self: flex-start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block {
     max-width: none;
-    margin: 0 0 28px;
+    margin: 0 0 32px;
     padding: 0;
     border: 0;
     border-radius: 0;
@@ -1782,198 +1854,379 @@
     box-shadow: none;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-head {
-    margin: 0 0 8px;
-    padding: 0;
-    border-bottom: 0;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block:last-child {
+    margin-bottom: 0;
 }
 
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-head {
+    display: flex;
+    align-items: flex-start;
+    margin: 0 0 16px;
+    padding: 0;
+    border: 0;
+}
+
+/* Scope blocks carry the same small secondary label as the groups inside them. */
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-head h3 {
-    margin: 0;
-    color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size2);
-    line-height: 1.4;
+    margin: 0 0 2px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: normal;
-    text-transform: none;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-head p {
-    margin: 4px 0 0;
+    margin: 0;
+    max-width: 720px;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
     line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0 0 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-identity strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-identity code {
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group {
     margin-top: 20px;
 }
 
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-block-body > .arkcode-agents-settings-group:first-child {
+    margin-top: 0;
+}
+
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head {
-    margin-bottom: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: 8px 16px;
+    margin: 0 0 10px;
+    padding: 0 0 8px;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head-copy {
+    flex: 1 1 240px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head strong {
-    color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
     font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head span {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-head-copy > span {
+    max-width: 720px;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
     line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-action {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-inherited {
     margin: 0 0 8px;
-    padding: 6px 10px;
-    border: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-    border-radius: 2px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
     background: transparent;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12.5px;
     line-height: 1.5;
 }
 
-/* Setting rows: one hairline between rows, descriptions in the secondary foreground. */
+/* ----- setting rows ------------------------------------------------------ */
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-form,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-top: 0;
+}
+
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-row {
-    gap: 0 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-row > :only-child {
-    grid-column: 1 / -1;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field {
-    gap: 6px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+    align-items: center;
+    column-gap: 24px;
+    row-gap: 8px;
+    min-width: 0;
+    min-height: 0;
+    justify-items: stretch;
+    margin: 0;
     padding: 12px 0;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-    color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
+    border: 0;
+    border-top: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 0;
+    background: transparent;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field > span {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-copy strong {
     color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
+    font-size: 13px;
     font-weight: 600;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field small {
-    color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field input,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field textarea,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow input,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier input,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select {
-    width: 100%;
-    border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
-    background-color: var(--theia-input-background);
-    color: var(--theia-input-foreground, var(--theia-editor-foreground));
-    font-size: var(--theia-ui-font-size1);
     line-height: 1.4;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field input,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier input,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select {
-    height: 26px;
-    min-height: 26px;
-    padding: 0 6px;
-    line-height: 24px;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select {
-    padding-right: 26px;
-    line-height: 24px;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field textarea {
-    min-height: 84px;
-    padding: 6px 8px;
-    resize: vertical;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-copy span,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-copy p {
+    margin: 0;
+    max-width: 720px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
     line-height: 1.5;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field textarea.arkcode-agents-settings-system-prompt {
-    min-height: 180px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    justify-self: end;
+    width: 100%;
+    min-width: 0;
+    max-width: 320px;
+    margin-left: 0;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field input:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field select:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field textarea:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow input:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier input:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select:focus-visible {
-    border-color: var(--theia-focusBorder);
-    outline: 1px solid var(--theia-focusBorder);
-    outline-offset: -1px;
-    box-shadow: none;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item.arkcode-agents-settings-field-stacked {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    row-gap: 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field-stacked .arkcode-settings-item-control {
+    align-items: stretch;
+    justify-content: flex-start;
+    justify-self: stretch;
+    max-width: none;
+}
+
+/* Modal dialogs rendered inside the page keep the stacked field form of the dialog itself. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-dialog .arkcode-settings-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-dialog .arkcode-settings-item-control {
+    justify-content: flex-start;
+    justify-self: stretch;
+    max-width: none;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle-list {
+    display: flex;
+    flex-direction: column;
     margin-top: 0;
     border-top: 0;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle-row {
-    min-height: 0;
-    padding: 12px 0;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    justify-items: normal;
-    gap: 16px;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-}
+/* ----- buttons ----------------------------------------------------------- */
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle-row strong {
+/*
+ * One button box for every page control: the 30 px control height of the inputs and selects beside
+ * it, 4 px radius, a hairline border and the editor foreground. Popover menu rows, the toggle switch
+ * and dialog buttons keep their own boxes.
+ */
+.arkcode-agents-settings-shell .arkcode-settings-page-content button:where(:not(.arkcode-agents-popover-select-option):not(.arkcode-agents-model-option):not(.arkcode-agents-dialog button):not(.arkcode-agents-settings-toggle)) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: var(--arkcode-settings-control-height, 30px);
+    margin: 0;
+    padding: 0 12px;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 4px;
+    background: var(--theia-input-background, transparent);
     color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
-    font-weight: 600;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle-row span {
+.arkcode-agents-settings-shell .arkcode-settings-page-content button:where(:not(.arkcode-agents-popover-select-option):not(.arkcode-agents-model-option):not(.arkcode-agents-dialog button):not(.arkcode-agents-settings-toggle)):hover:not(:disabled) {
+    background: var(--theia-list-hoverBackground);
+    color: var(--theia-editor-foreground);
+}
+
+/* Primary and secondary buttons share one neutral disabled box: muted text, transparent fill. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content button:where(:not(.arkcode-agents-popover-select-option):not(.arkcode-agents-model-option):not(.arkcode-agents-dialog button):not(.arkcode-agents-settings-toggle)):disabled {
+    border-color: var(--arkcode-settings-hairline);
+    background: transparent;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.5;
+    opacity: 1;
+    cursor: default;
 }
 
+.arkcode-agents-settings-shell .arkcode-settings-page-content button:where(:not(.arkcode-agents-popover-select-option):not(.arkcode-agents-model-option):not(.arkcode-agents-dialog button):not(.arkcode-agents-settings-toggle)):focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.primary,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-primary-button {
+    border-color: transparent;
+    background: var(--theia-button-background);
+    color: var(--theia-button-foreground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.primary:hover:not(:disabled),
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-primary-button:hover:not(:disabled) {
+    background: var(--theia-button-hoverBackground);
+    color: var(--theia-button-foreground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.primary:disabled,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-primary-button:disabled {
+    border-color: var(--arkcode-settings-hairline);
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    opacity: 1;
+    cursor: default;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-secondary {
+    color: var(--theia-editor-foreground);
+    background: var(--theia-input-background, transparent);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-secondary:disabled {
+    border-color: var(--arkcode-settings-hairline);
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+}
+
+/* Icon-only buttons stay square at the same 30 px control height. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-icon-button,
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-parity-star,
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-model-default {
+    flex: none;
+    width: var(--arkcode-settings-control-height, 30px);
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-icon-button:hover:not(:disabled),
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-parity-star:hover:not(:disabled),
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-model-default:hover:not(:disabled) {
+    background: var(--theia-list-hoverBackground);
+    color: var(--theia-editor-foreground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-parity-star.selected,
+.arkcode-agents-settings-shell .arkcode-settings-page-content button.arkcode-agents-model-default.selected {
+    color: var(--theia-editorWarning-foreground, var(--arkcode-agents-text-warning));
+}
+
+/*
+ * The toggle switch and the popover triggers are buttons too; they restate their own box after the
+ * generic button rule.
+ */
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: normal;
+    justify-content: normal;
+    gap: 0;
     width: 32px;
     height: 18px;
+    min-height: 0;
     padding: 2px;
     border: 0;
     border-radius: 9px;
     background: var(--theia-input-background);
-    box-shadow: inset 0 0 0 1px var(--theia-widget-border, var(--theia-editorGroup-border));
+    box-shadow: inset 0 0 0 1px var(--arkcode-settings-hairline);
+    cursor: pointer;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle > span {
+    position: absolute;
     top: 2px;
     left: 2px;
     width: 14px;
     height: 14px;
+    border-radius: 50%;
     background: var(--theia-descriptionForeground);
+    transition: transform 0.15s ease, background 0.15s ease;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle.enabled {
     background: var(--theia-button-background);
+    box-shadow: none;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle.enabled > span {
@@ -1981,265 +2234,1392 @@
     transform: translateX(14px);
 }
 
-/* Controls: inputs, popover selects and buttons follow the Editor control box. */
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field .arkcode-agents-popover-select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow .arkcode-agents-popover-select,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-popover-select {
-    width: 100%;
-    min-width: 0;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-toggle:disabled {
+    opacity: 0.45;
+    cursor: default;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field .arkcode-agents-popover-select-trigger,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow .arkcode-agents-popover-select-trigger,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-popover-select-trigger,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-picker .arkcode-agents-model-trigger {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-popover-select-trigger,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     width: 100%;
+    max-width: none;
     min-width: 0;
-    height: 26px;
-    min-height: 26px;
-    padding: 0 24px 0 6px;
-    border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: var(--arkcode-settings-control-height, 30px);
+    margin: 0;
+    padding: 0 8px 0 10px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-settings-hairline));
+    border-radius: 4px;
+    background-color: var(--theia-input-background);
+    background-image: none;
+    color: var(--theia-input-foreground, var(--theia-editor-foreground));
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-popover-select-trigger > span,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-trigger > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-popover-select-trigger > svg,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-trigger > svg {
+    display: block;
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--theia-descriptionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-popover-select-trigger:focus-visible,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-trigger:focus-visible {
+    border-color: var(--theia-focusBorder);
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: -1px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-popover-select-trigger:disabled,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-trigger:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* ----- inputs, textareas and selects ------------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > input:not([type='checkbox']):not([type='radio']),
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > textarea,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: var(--arkcode-settings-control-height, 30px);
+    margin: 0;
+    padding: 0 8px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-settings-hairline));
+    border-radius: 4px;
     background-color: var(--theia-input-background);
     color: var(--theia-input-foreground, var(--theia-editor-foreground));
-    font-size: var(--theia-ui-font-size1);
-    line-height: 24px;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-field .arkcode-agents-popover-select-trigger:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-popover-select-trigger:focus-visible,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-picker .arkcode-agents-model-trigger:focus-visible {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > select {
+    padding: 0 26px 0 8px;
+    appearance: none;
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
+    line-height: calc(var(--arkcode-settings-control-height, 30px) - 2px);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > textarea {
+    height: auto;
+    min-height: 72px;
+    padding: 6px 8px;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > textarea.arkcode-agents-approval-message {
+    height: auto;
+    min-height: 96px;
+    max-height: 200px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > textarea.arkcode-agents-settings-system-prompt {
+    min-height: 180px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > .arkcode-agents-popover-select,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control > .arkcode-agents-model-picker {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content input[type='checkbox'] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--theia-button-background);
+    cursor: pointer;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content input:not([type='checkbox']):not([type='radio']):focus,
+.arkcode-agents-settings-shell .arkcode-settings-page-content input:not([type='checkbox']):not([type='radio']):focus-visible,
+.arkcode-agents-settings-shell .arkcode-settings-page-content textarea:focus,
+.arkcode-agents-settings-shell .arkcode-settings-page-content textarea:focus-visible,
+.arkcode-agents-settings-shell .arkcode-settings-page-content select:focus,
+.arkcode-agents-settings-shell .arkcode-settings-page-content select:focus-visible,
+.arkcode-agents-settings-shell .arkcode-settings-page-content input[type='checkbox']:focus-visible {
     border-color: var(--theia-focusBorder);
     outline: 1px solid var(--theia-focusBorder);
     outline-offset: -1px;
     box-shadow: none;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-secondary,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions button,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-confirm-field button,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow button,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-default,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-star {
-    min-height: 24px;
-    padding: 0 10px;
-    border: 1px solid var(--theia-button-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
+/* ----- action rows, notices and badges ----------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin: 0;
+    padding: 12px 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions:empty {
+    display: none;
+}
+
+/* The message action row spans the stacked textarea width and keeps its buttons at the content right edge. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-approval-message-actions {
+    width: 100%;
+    max-width: none;
+    align-self: stretch;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions .arkcode-agents-settings-notice,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions .arkcode-agents-settings-muted,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-inline .arkcode-agents-parity-problem {
+    margin-right: auto;
+    margin-left: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-confirm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-loading,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-muted {
+    margin: 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-loading {
+    padding: 12px 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-notice {
+    display: inline-block;
+    margin: 8px 0;
+    padding: 6px 10px;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 4px;
     background: transparent;
     color: var(--theia-editor-foreground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.4;
+    font-size: 12.5px;
+    line-height: 1.5;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-secondary:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions button:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-confirm-field button:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow button:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-default:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-star:hover:not(:disabled) {
-    background: var(--theia-toolbar-hoverBackground, var(--theia-list-hoverBackground));
-    color: var(--theia-editor-foreground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions button.primary,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-confirm-field button.primary {
-    min-height: 24px;
-    padding: 0 10px;
-    border-color: transparent;
-    border-radius: 2px;
-    background: var(--theia-button-background);
-    color: var(--theia-button-foreground);
-    font-size: var(--theia-ui-font-size1);
-    line-height: 1.4;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-actions button.primary:hover:not(:disabled),
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-confirm-field button.primary:hover:not(:disabled) {
-    background: var(--theia-button-hoverBackground);
-    color: var(--theia-button-foreground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button.active,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-default.selected,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-star.selected {
-    border-color: var(--theia-focusBorder);
-    background: var(--theia-list-activeSelectionBackground);
-    color: var(--theia-list-activeSelectionForeground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content :is(button, input, select, textarea):focus-visible {
-    outline: 1px solid var(--theia-focusBorder);
-    outline-offset: -1px;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content button:disabled {
-    opacity: 0.5;
-    cursor: default;
-}
-
-/* Custom rows across the resource sections: flat rows with one hairline divider. */
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-provider-status-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-browser {
-    border-top: 0;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-error {
+    margin: 8px 0 0;
+    padding: 8px 12px;
+    border: 1px solid var(--theia-inputValidation-errorBorder, var(--theia-errorForeground, var(--arkcode-agents-text-danger)));
+    border-radius: 4px;
     background: transparent;
+    color: var(--theia-errorForeground, var(--arkcode-agents-text-danger));
+    font-size: 12.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row.default {
-    background: transparent;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-error strong {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preferences-list,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-list,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-list,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-list,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-list {
-    margin-top: 8px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-error p {
+    margin: 4px 0 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty-note {
+    margin: 12px 0 0;
+    padding: 12px 0;
     border: 0;
     border-radius: 0;
     background: transparent;
-    overflow: visible;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-provider-heading {
-    padding: 8px 0 4px;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-diagnostic {
+    margin: 4px 0;
+    padding: 6px 10px;
+    border: 1px solid color-mix(in srgb, var(--arkcode-agents-text-warning) 45%, var(--arkcode-settings-hairline));
+    border-radius: 4px;
+    background: transparent;
+    color: var(--arkcode-agents-text-warning);
+    font-size: 12.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-diagnostic code {
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static small {
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static code {
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-badge,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 3px;
     background: transparent;
     color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-provider-heading strong {
-    color: var(--theia-editor-foreground);
-    font-weight: 600;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-badge.builtin {
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-accent) 35%, var(--arkcode-settings-hairline));
+    color: var(--arkcode-agents-text-accent);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-title strong,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-main strong,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-title strong,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row strong {
-    color: var(--theia-editor-foreground);
-    font-weight: 600;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-badge.recommended {
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-warning) 45%, var(--arkcode-settings-hairline));
+    color: var(--arkcode-agents-text-warning);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content :is(.arkcode-agents-skill-copy p, .arkcode-agents-parity-row-main, .arkcode-agents-mcp-meta strong, .arkcode-agents-extension-copy p, .arkcode-agents-model-preference-row small) {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-badge.compatible {
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-ready) 45%, var(--arkcode-settings-hairline));
+    color: var(--arkcode-agents-text-ready);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-badge.incompatible {
+    border-color: color-mix(in srgb, var(--arkcode-agents-text-danger) 45%, var(--arkcode-settings-hairline));
+    color: var(--arkcode-agents-text-danger);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-status {
+    color: var(--theia-descriptionForeground);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-status.enabled {
+    color: var(--arkcode-agents-text-ready);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-status.explicit {
+    color: var(--arkcode-agents-text-warning);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-status.failed {
+    color: var(--arkcode-agents-text-danger);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-status.disabled {
     color: var(--theia-descriptionForeground);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content :is(.arkcode-agents-settings-badge, .arkcode-agents-parity-badge) {
-    border-color: var(--theia-widget-border, var(--theia-editorGroup-border));
-    border-radius: 2px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-overview {
+    max-width: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin: 0 0 24px;
+    padding: 0 0 12px;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 0;
     background: transparent;
-    color: var(--theia-descriptionForeground);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-summary,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-muted,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-loading {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-summary {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 12px;
     line-height: 1.5;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-summary strong {
     color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-overview {
-    max-width: none;
-    margin-bottom: 16px;
-    padding: 8px 0;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty {
+    margin: 12px 0 0;
+    padding: 12px 0;
     border: 0;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
+    border-radius: 0;
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty strong {
+    display: block;
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty p {
+    margin: 4px 0 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty code {
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+}
+
+/* ----- shared flat lists across the resource sections -------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content :is(
+    .arkcode-agents-skill-list,
+    .arkcode-agents-extension-list,
+    .arkcode-agents-mcp-list,
+    .arkcode-agents-model-preferences-list,
+    .arkcode-agents-parity-list
+) {
+    margin: 0;
+    overflow: visible;
+    border: 0;
     border-radius: 0;
     background: transparent;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-skill-details,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-advanced,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-subscription-row,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-empty,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-pre {
-    border: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-    border-radius: 2px;
+.arkcode-agents-settings-shell .arkcode-settings-page-content :is(
+    .arkcode-agents-skill-row,
+    .arkcode-agents-extension-row,
+    .arkcode-agents-mcp-row,
+    .arkcode-agents-parity-row,
+    .arkcode-agents-parity-browser
+) {
+    margin: 0;
+    padding: 12px 0;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
     background: transparent;
-    color: var(--theia-editor-foreground);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static strong,
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static small {
-    color: var(--theia-editor-foreground);
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-static small {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-approval-note {
+    margin: 4px 0 0;
     color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+/* ----- Skills ------------------------------------------------------------ */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 4px 10px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content input.arkcode-agents-skill-check {
+    width: 15px;
+    height: 15px;
+    margin: 2px 0 0;
+    accent-color: var(--theia-button-background);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-title {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-title strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-copy p {
+    margin: 0;
+    max-width: 720px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-path {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-view {
+    align-self: start;
+    justify-self: end;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details {
+    grid-column: 1 / -1;
+    margin: 8px 0 0 25px;
+    padding: 8px 0 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details dl {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 24px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details dl > div {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details dt {
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details dd {
+    margin: 0;
+    color: var(--theia-editor-foreground);
+    font-size: 12.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-skill-details dd code {
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+}
+
+/* ----- MCP --------------------------------------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-row {
+    padding: 16px 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-title {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-title strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta {
+    width: 100%;
+    max-width: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 8px 0 4px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+/* Source and the two short scope columns keep fixed tracks, so the Transport track takes the rest. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-row {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr) 140px 140px;
+    align-items: start;
+    gap: 0;
+    min-width: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-head {
+    border-bottom: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-row span {
+    display: block;
+    min-width: 0;
+    padding: 4px 16px 4px 0;
+    color: var(--theia-editor-foreground);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-row span:last-child {
+    padding-right: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-head span {
+    padding: 4px 16px 6px 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-head span:last-child {
+    padding-right: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-row .arkcode-agents-mcp-transport {
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-tools {
+    max-height: 150px;
+    margin: 8px 0 16px;
+    padding: 10px 12px;
+    overflow: auto;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-advanced {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 8px 0;
+    padding: 8px 0 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-advanced > div {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-advanced strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-advanced span {
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-browser {
+    margin-top: 8px;
+    padding-top: 16px;
+    border-top: 0;
+    border-bottom: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-main > strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-main em {
+    margin-right: 6px;
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    font-style: normal;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-main code {
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-title {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-title strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row-actions {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-path {
+    display: block;
+    max-width: 100%;
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+/* ----- models, providers and presets ------------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-provider-status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-provider-status-inline i {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--theia-descriptionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-provider-status-inline.configured i {
+    background: var(--arkcode-agents-text-ready);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-provider-status-inline strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-provider-group {
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-provider-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+    padding: 14px 0 6px;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-provider-heading strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: normal;
+    line-height: 1.4;
+    text-transform: none;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) var(--arkcode-settings-control-height, 30px);
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    background: transparent;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-visibility {
+    width: 15px;
+    height: 15px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row > div {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row strong {
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preference-row small {
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-preferences-empty {
+    padding: 16px 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+    text-align: left;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-search {
-    min-height: 24px;
-    border: 1px solid var(--theia-input-border, var(--theia-widget-border, var(--theia-editorGroup-border)));
-    border-radius: 2px;
+    display: flex;
+    flex: 0 1 200px;
+    align-items: center;
+    gap: 6px;
+    width: 200px;
+    max-width: 100%;
+    min-width: 140px;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: 0;
+    padding: 0 8px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-settings-hairline));
+    border-radius: 4px;
     background: var(--theia-input-background);
     color: var(--theia-input-foreground, var(--theia-editor-foreground));
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-search input {
-    color: var(--theia-input-foreground, var(--theia-editor-foreground));
-    font-size: var(--theia-ui-font-size1);
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-search > svg {
+    flex: none;
+    color: var(--theia-descriptionForeground);
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset {
-    padding: 12px;
-}
-
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-head .arkcode-agents-settings-field {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-search > input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    min-height: 28px;
+    margin: 0;
     padding: 0;
-    border-bottom: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--theia-input-foreground, var(--theia-editor-foreground));
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-model-search > input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-action .arkcode-agents-model-provider-filter {
+    flex: 0 1 200px;
+    width: 200px;
+    min-width: 140px;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-bar {
-    padding: 4px 0;
+    margin: 0;
+    padding: 12px 0;
     color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
 }
 
 .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-bar strong {
+    margin-left: 0;
     color: var(--theia-editor-foreground);
+    font-weight: 600;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-error {
-    border-color: var(--theia-inputValidation-errorBorder, var(--theia-errorForeground));
-    border-radius: 2px;
-    background: var(--theia-inputValidation-errorBackground, transparent);
-    color: var(--theia-errorForeground);
-    font-size: var(--theia-ui-font-size1);
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-bar .arkcode-agents-settings-static {
+    flex: 1 1 auto;
+    align-items: flex-end;
+    text-align: right;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-notice {
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-bar .arkcode-agents-settings-static strong {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 12px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button {
+    width: auto;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button.active {
+    border-color: var(--theia-focusBorder);
+    background: var(--theia-list-activeSelectionBackground);
+    color: var(--theia-list-activeSelectionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button em {
     color: var(--theia-descriptionForeground);
-    font-size: var(--theia-ui-font-size1);
+    font-size: 11px;
+    font-style: normal;
 }
 
-.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-diagnostic {
-    padding: 8px 0;
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-tabs button.active em {
+    color: inherit;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
     margin: 0;
-    border-bottom: 1px solid var(--theia-widget-border, var(--theia-editorGroup-border));
-    color: var(--theia-editorWarning-foreground, var(--theia-editor-foreground));
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
 }
 
-/* Search filtering: hide containers whose rows all filtered out, and keep the summary out of search results. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-head {
+    padding: 12px 0;
+}
 
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preset-actions {
+    justify-content: flex-end;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control.arkcode-agents-parity-preset-actions > input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tiers {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+}
+
+/* One tier row: the controls share the first line, the description spans the full row on the second. */
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier {
+    display: grid;
+    grid-template-columns: 140px 220px 180px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    background: transparent;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier > .arkcode-agents-settings-icon-button {
+    justify-self: end;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-parity-tier-description {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-parity-tier-description > span {
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier.head {
+    padding: 8px 0 4px;
+    border-bottom: 0;
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier > span {
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier input,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select {
+    width: 100%;
+    min-width: 0;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: var(--arkcode-settings-control-height, 30px);
+    margin: 0;
+    padding: 0 8px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-settings-hairline));
+    border-radius: 4px;
+    background-color: var(--theia-input-background);
+    color: var(--theia-input-foreground, var(--theia-editor-foreground));
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier select {
+    padding: 0 26px 0 8px;
+    appearance: none;
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
+    line-height: calc(var(--arkcode-settings-control-height, 30px) - 2px);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-popover-select,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-settings-model-picker {
+    width: 100%;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-problem {
+    margin: 0;
+    color: var(--arkcode-agents-text-warning);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+/* ----- prompt preview and project files ---------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preview,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 12px 0;
+    border: 0;
+    border-bottom: 1px solid var(--arkcode-settings-hairline);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preview {
+    padding: 12px 0 0;
+    border-bottom: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preview > span,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files > span {
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-preview > code,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files > code {
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files ul {
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    list-style: none;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files li code {
+    color: var(--theia-editor-foreground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-files li em {
+    color: var(--arkcode-agents-text-warning);
+    font-size: 11px;
+    font-style: normal;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-pre {
+    max-height: 320px;
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    overflow: auto;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--theia-editor-foreground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+/* ----- extensions -------------------------------------------------------- */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-copy p {
+    margin: 0;
+    max-width: 720px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-details {
+    margin-top: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-details > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-details span {
+    color: var(--theia-descriptionForeground);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-details code {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--theia-descriptionForeground);
+    font-family: var(--theia-code-font-family, monospace);
+    font-size: 11.5px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-extension-install-path {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--theia-descriptionForeground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ----- authorization flow ------------------------------------------------ */
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid var(--arkcode-settings-hairline);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--theia-editor-foreground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow header > strong {
+    min-width: 0;
+    color: var(--theia-editor-foreground);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow p {
+    margin: 0;
+    color: var(--theia-descriptionForeground);
+    overflow-wrap: anywhere;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-link-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 4px 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-link-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-hint {
+    color: var(--theia-descriptionForeground);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 4px 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--theia-descriptionForeground);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow input,
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow select {
+    width: 100%;
+    min-width: 0;
+    height: var(--arkcode-settings-control-height, 30px);
+    min-height: var(--arkcode-settings-control-height, 30px);
+    padding: 0 8px;
+    border: 1px solid var(--theia-input-border, var(--arkcode-settings-hairline));
+    border-radius: 4px;
+    background-color: var(--theia-input-background);
+    color: var(--theia-input-foreground, var(--theia-editor-foreground));
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow select {
+    padding-right: 26px;
+    appearance: none;
+    background-image: var(--arkcode-agents-select-chevron);
+    background-position: var(--arkcode-agents-select-chevron-position);
+    background-size: 12px 12px;
+    background-repeat: no-repeat;
+    line-height: calc(var(--arkcode-settings-control-height, 30px) - 2px);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow .arkcode-agents-popover-select {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-flow .arkcode-agents-auth-select-prompt {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--theia-descriptionForeground);
+}
+
+.arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-auth-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* ----- search filtering -------------------------------------------------- */
+
+/*
+ * Hide containers whose rows all filtered out, and keep the summary rows out of the search results.
+ * Rows keep their data-settings-search-item marker so the shell empty state and these rules agree.
+ */
 .arkcode-agents-settings-shell .arkcode-settings-page-content[data-searching='true'] .arkcode-agents-settings-overview {
     display: none;
 }
@@ -2259,4 +3639,55 @@
     .arkcode-agents-extension-list
 ):not(:has([data-settings-search-item])) {
     display: none;
+}
+
+/* ----- narrow layouts ---------------------------------------------------- */
+
+/*
+ * Where the 720 px description measure reaches the action button column, the heading row returns to
+ * normal flow, so the descending button never covers description text.
+ */
+@media (max-width: 1180px) {
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-section-head-row {
+        flex-wrap: wrap;
+        align-items: center;
+        height: auto;
+    }
+}
+
+@media (max-width: 760px) {
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 8px;
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-settings-item-control {
+        justify-content: flex-start;
+        justify-self: stretch;
+        max-width: none;
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier .arkcode-agents-parity-tier-description {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-tier.head {
+        display: none;
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-mcp-meta-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-parity-row {
+        flex-direction: column;
+    }
+
+    .arkcode-agents-settings-shell .arkcode-settings-page-content .arkcode-agents-settings-group-action {
+        justify-content: flex-start;
+    }
 }
