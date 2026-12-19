@@ -4,7 +4,6 @@ import { ServiceConnectionProvider } from '@theia/core/lib/browser/messaging/ser
 import { WindowService } from '@theia/core/lib/browser/window/window-service';
 import { ElectronMainMenuFactory } from '@theia/core/lib/electron-browser/menu/electron-main-menu-factory';
 import { ElectronMenuContribution } from '@theia/core/lib/electron-browser/menu/electron-menu-contribution';
-import { ElectronWebSocketConnectionSource } from '@theia/core/lib/electron-browser/messaging/electron-ws-connection-source';
 import { ContainerModule } from '@theia/core/shared/inversify';
 import { SshRecovery, sshRecoveryPath } from '../common/ssh-recovery';
 import { AppBarElectronMenuContribution } from './app-bar-electron-menu-contribution';
@@ -19,7 +18,7 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(ArkElectronMainMenuFactory).toSelf().inSingletonScope();
     rebind(ElectronMainMenuFactory).toService(ArkElectronMainMenuFactory);
     rebind(WindowService).to(WorkspaceWindowService).inSingletonScope();
-    rebind(ElectronWebSocketConnectionSource).to(SshConnectionSource).inSingletonScope();
+    bind(SshConnectionSource).toSelf().inSingletonScope();
     bind(SshRecovery).toDynamicValue(ctx =>
         ServiceConnectionProvider.createLocalProxy<SshRecovery>(ctx.container, sshRecoveryPath)
     ).inSingletonScope();

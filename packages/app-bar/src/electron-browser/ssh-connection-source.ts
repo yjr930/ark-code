@@ -2,30 +2,67 @@ import { FrontendApplicationConfigProvider } from '@theia/core/lib/browser/front
 import { Emitter, Event } from '@theia/core/lib/common/event';
 import { ConnectionManagementMessages } from '@theia/core/lib/common/messaging/connection-management';
 import { ElectronWebSocketConnectionSource } from '@theia/core/lib/electron-browser/messaging/electron-ws-connection-source';
-import { injectable } from '@theia/core/shared/inversify';
+import { inject, injectable } from '@theia/core/shared/inversify';
 
 @injectable()
-export class SshConnectionSource extends ElectronWebSocketConnectionSource {
+export class SshConnectionSource {
     private readonly reloadRequired = new Emitter<void>();
     readonly onReloadRequired: Event<void> = this.reloadRequired.event;
 
-    private sshRecoveryEnabled = false;
+    private disposed = false;
     private channelExpired = false;
+    private restoreReconnect?: () => void;
     private cancelReconnect?: () => void;
 
-    enableSshRecovery(): void {
-        this.sshRecoveryEnabled = true;
+    constructor(@inject(ElectronWebSocketConnectionSource) private readonly source: ElectronWebSocketConnectionSource) {}
+
+    get socket(): ElectronWebSocketConnectionSource['socket'] {
+        return this.source.socket;
     }
 
-    protected override negogiateReconnect(): void {
-        if (!this.sshRecoveryEnabled || !FrontendApplicationConfigProvider.get().reloadOnReconnect) {
-            return super.negogiateReconnect();
-        }
+    get onSocketDidOpen(): Event<void> {
+        return this.source.onSocketDidOpen;
+    }
 
+    get onSocketDidClose(): Event<void> {
+        return this.source.onSocketDidClose;
+    }
+
+    enableSshRecovery(): void {
+        if (this.disposed || this.restoreReconnect) {
+            return;
+        }
+        // Preload already owns the socket. Rebinding would open another one. Theia exposes
+        // reconnect negotiation, the buffer and frontend ID only as protected members.
+        // Hook this SSH instance at the method Theia looks up on each reconnect.
+        const source = this.source;
+        const original = source['negogiateReconnect'];
+        const own = Object.hasOwn(source, 'negogiateReconnect');
+        const hook = () => {
+            if (!FrontendApplicationConfigProvider.get().reloadOnReconnect) {
+                return original.call(source);
+            }
+            this.negotiateReconnect();
+        };
+        source['negogiateReconnect'] = hook;
+        this.restoreReconnect = () => {
+            if (source['negogiateReconnect'] !== hook) {
+                return;
+            }
+            if (own) {
+                source['negogiateReconnect'] = original;
+            } else {
+                Reflect.deleteProperty(source, 'negogiateReconnect');
+            }
+        };
+    }
+
+    private negotiateReconnect(): void {
+        const writeBuffer = this.source['writeBuffer'];
         this.cancelReconnect?.();
         // A guarded reload may be deferred. Further writes still belong to the expired channel.
         if (this.channelExpired) {
-            this.writeBuffer.drain();
+            writeBuffer.drain();
             return;
         }
 
@@ -42,22 +79,27 @@ export class SshConnectionSource extends ElectronWebSocketConnectionSource {
             }
             cancel();
             if (hasConnection) {
-                this.writeBuffer.flush(socket);
+                writeBuffer.flush(socket);
             } else {
                 this.channelExpired = true;
-                this.writeBuffer.drain();
+                writeBuffer.drain();
                 this.reloadRequired.fire();
             }
         };
         this.cancelReconnect = cancel;
         socket.on(RECONNECT, reply);
         socket.on('disconnect', cancel);
-        socket.emit(RECONNECT, this.frontendIdProvider.getId());
+        socket.emit(RECONNECT, this.source['frontendIdProvider'].getId());
     }
 
-    override onStop(): void {
+    dispose(): void {
+        if (this.disposed) {
+            return;
+        }
+        this.disposed = true;
         this.cancelReconnect?.();
+        this.restoreReconnect?.();
+        this.restoreReconnect = undefined;
         this.reloadRequired.dispose();
-        super.onStop();
     }
 }

@@ -1,7 +1,6 @@
 import { CommandRegistry, Disposable, DisposableCollection } from '@theia/core';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { getCurrentPort, getLocalPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
-import { ElectronWebSocketConnectionSource } from '@theia/core/lib/electron-browser/messaging/electron-ws-connection-source';
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
 import { RecoveryAction, RecoveryState, SshRecovery } from '../common/ssh-recovery';
 import { SshConnectionSource } from './ssh-connection-source';
@@ -25,7 +24,7 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
     @inject(SshRecovery)
     protected readonly recovery: SshRecovery;
 
-    @inject(ElectronWebSocketConnectionSource)
+    @inject(SshConnectionSource)
     protected readonly source: SshConnectionSource;
 
     @inject(CommandRegistry)
@@ -240,6 +239,7 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         this.state = state;
         if (!previous) {
             this.source.enableSshRecovery();
+            this.listeners.push(Disposable.create(() => this.source.dispose?.()));
             if (state.phase === 'connected' && state.attempt > 0 && this.source.socket.connected) {
                 this.notifyRestored();
             }

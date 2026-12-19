@@ -38,7 +38,9 @@ Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工�
 
 `SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 请求恢复。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
 
-`SshConnectionSource` 在 Theia 确认原连接仍然有效时恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。
+Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作区连接。`SshConnectionSource` 复用这个实例。若前端模块重新绑定该实例，后端会收到相同页面标识的重复连接请求，随后关闭原连接，导致前端启动停滞。`ssh-preload.test.cjs` 按预加载顺序检查连接实例和创建次数。
+
+`SshConnectionSource` 在本机后端确认连接类型为 SSH 后接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。
 
 `WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
 
