@@ -1,0 +1,269 @@
+import { inject, injectable } from '@theia/core/shared/inversify';
+import type { RemoteSSHConnectionProviderOptions } from '@theia/remote/lib/electron-common/remote-ssh-connection-provider';
+import { RemoteConnectionService } from '@theia/remote/lib/electron-node/remote-connection-service';
+import type { RemoteSSHConnection } from '@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider';
+import { once } from 'node:events';
+import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import type { RecoveryAction, RecoveryState } from '../common/ssh-recovery';
+
+type Connect = (
+    options: RemoteSSHConnectionProviderOptions, interactive: boolean, signal: AbortSignal, expectedHost: string
+) => Promise<RemoteSSHConnection>;
+
+const retryDelays = [2000, 4000, 8000, 16000, 30000];
+const attemptTimeout = 60_000;
+const idleLease = 30 * 60_000;
+const attachGrace = 30_000;
+
+function authenticationFailed(error: unknown): boolean {
+    const failure = error as { level?: string; message?: string } | undefined;
+    return failure?.level === 'client-authentication'
+        || (typeof error === 'string' ? error : failure?.message) === 'All configured authentication methods failed';
+}
+
+/** The local endpoint belongs to the session, not to any one SSH connection. */
+@injectable()
+export class SshTunnels {
+    private readonly tunnels = new Map<number, Tunnel>();
+    private stopped = false;
+
+    constructor(@inject(RemoteConnectionService) private readonly connections: RemoteConnectionService) { }
+
+    async open(options: RemoteSSHConnectionProviderOptions, remote: RemoteSSHConnection): Promise<string> {
+        const original = { ...options };
+        const server = createServer();
+        let disconnected = false;
+        const lost = () => { disconnected = true; };
+        const listener = remote.onDidDisconnect(lost);
+        remote.client.once('close', lost);
+        try {
+            // Both Electron and Node connect to localhost. Pin the listener to IPv4 loopback
+            // so Node's DNS preference for ::1 cannot exclude IPv4 clients.
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            if (this.stopped || disconnected) {
+                throw new Error('SSH session closed while opening the local proxy');
+            }
+            const port = (server.address() as AddressInfo).port;
+            const tunnel = new Tunnel(port, server, this.connections, original, remote, () => {
+                if (this.tunnels.get(port) === tunnel) {
+                    this.close(port);
+                }
+            });
+            this.tunnels.set(port, tunnel);
+            return String(port);
+        } catch (error) {
+            server.close();
+            remote.dispose();
+            throw error;
+        } finally {
+            listener.dispose();
+            remote.client.off('close', lost);
+        }
+    }
+
+    recover(port: number, action: RecoveryAction, connect: Connect): RecoveryState | undefined {
+        return this.tunnels.get(port)?.recover(action, connect);
+    }
+
+    close(port: number): boolean {
+        const tunnel = this.tunnels.get(port);
+        if (!tunnel) {
+            return false;
+        }
+        this.tunnels.delete(port);
+        tunnel.close();
+        return true;
+    }
+
+    onStop(): void {
+        this.stopped = true;
+        for (const port of this.tunnels.keys()) {
+            this.close(port);
+        }
+    }
+}
+
+class Tunnel {
+    private readonly sockets = new Map<Socket, number>();
+    private readonly state: RecoveryState;
+    private live?: { remote: RemoteSSHConnection; release(): void };
+    private pending?: { controller: AbortController; timeout: NodeJS.Timeout };
+    private lease?: NodeJS.Timeout;
+    private protectedUntil = 0;
+
+    constructor(
+        private readonly port: number,
+        private readonly server: Server,
+        private readonly connections: RemoteConnectionService,
+        private readonly options: RemoteSSHConnectionProviderOptions,
+        remote: RemoteSSHConnection,
+        private readonly expire: () => void
+    ) {
+        this.state = { phase: 'connected', name: remote.name, attempt: 0 };
+        server.on('connection', socket => this.forward(socket));
+        server.on('error', expire);
+        this.attach(remote);
+    }
+
+    private forward(socket: Socket): void {
+        const remote = this.live?.remote;
+        if (!remote) {
+            socket.destroy();
+            return;
+        }
+        this.sockets.set(socket, 0);
+        socket.on('error', () => socket.destroy());
+        socket.once('close', () => this.sockets.delete(socket));
+        try {
+            remote.forwardOut(socket);
+        } catch {
+            socket.destroy();
+        }
+    }
+
+    private attach(remote: RemoteSSHConnection): void {
+        remote.localPort = this.port;
+        const registration = this.connections.register(remote);
+        const lost = () => {
+            if (this.live?.remote === remote) {
+                // Theia already disposes the client on disconnect. A client close can also arrive independently.
+                this.detach();
+                if (this.state.phase === 'paused') {
+                    this.armLease();
+                } else {
+                    this.wait();
+                }
+            }
+        };
+        const listener = remote.onDidDisconnect(lost);
+        remote.client.once('close', lost);
+        this.live = {
+            remote,
+            release: () => {
+                listener.dispose();
+                remote.client.off('close', lost);
+                registration.dispose();
+            }
+        };
+        clearTimeout(this.lease);
+        this.lease = undefined;
+        this.protectedUntil = Date.now() + attachGrace;
+        // SSH setup can succeed while the workspace socket is still unreachable.
+        this.state.phase = 'connected';
+        delete this.state.retryAt;
+    }
+
+    private detach(): RemoteSSHConnection | undefined {
+        const live = this.live;
+        this.live = undefined;
+        live?.release();
+        for (const socket of this.sockets.keys()) {
+            socket.destroy();
+        }
+        this.sockets.clear();
+        return live?.remote;
+    }
+
+    recover(action: RecoveryAction, connect: Connect): RecoveryState {
+        this.lease?.refresh();
+        const now = Date.now();
+        // A page may report a stale backend while another page still receives replies.
+        // Sample forwarded bytes without adding a data listener before SSH starts piping.
+        for (const [socket, previous] of this.sockets) {
+            if (previous > 0 && socket.bytesWritten > previous) {
+                this.protectedUntil = now + attachGrace;
+            }
+            this.sockets.set(socket, socket.bytesWritten);
+        }
+        const { phase, retryAt } = this.state;
+        const due = phase === 'waiting' && (action === 'online' || (action === 'auto' && retryAt !== undefined && now >= retryAt));
+        const stale = phase === 'connected' && action === 'auto' && now >= this.protectedUntil;
+        if (action === 'restored' && this.live && !this.pending) {
+            this.state.attempt = 0;
+            this.state.phase = 'connected';
+            this.protectedUntil = now + attachGrace;
+        } else if (action === 'pause') {
+            this.cancel();
+            this.state.phase = 'paused';
+            delete this.state.retryAt;
+            // Pausing retries must leave an existing connection available to other pages.
+            if (!this.live) {
+                this.armLease();
+            }
+        } else if (stale && this.state.attempt >= retryDelays.length) {
+            // Keep the last live SSH connection available for a late workspace handshake.
+            this.state.phase = 'failed';
+        } else if (!this.pending && (action === 'retry' || due || stale)) {
+            void this.reconnect(connect, action === 'retry');
+        }
+        return { ...this.state };
+    }
+
+    private async reconnect(connect: Connect, interactive: boolean): Promise<void> {
+        this.state.phase = 'connecting';
+        this.state.attempt = interactive ? 0 : this.state.attempt + 1;
+        delete this.state.retryAt;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => {
+            this.cancel();
+            this.wait();
+        }, attemptTimeout);
+        this.pending = { controller, timeout };
+        let remote: RemoteSSHConnection | undefined;
+        try {
+            this.detach()?.dispose();
+            remote = await connect({ ...this.options }, interactive, controller.signal, this.state.name);
+            if (controller.signal.aborted) {
+                remote.dispose();
+                return;
+            }
+            this.attach(remote);
+        } catch (error) {
+            if (!controller.signal.aborted) {
+                remote?.dispose();
+                this.wait(error);
+            }
+        } finally {
+            clearTimeout(timeout);
+            if (this.pending?.controller === controller) {
+                this.pending = undefined;
+            }
+        }
+    }
+
+    private cancel(): void {
+        const pending = this.pending;
+        this.pending = undefined;
+        if (pending) {
+            clearTimeout(pending.timeout);
+            pending.controller.abort();
+        }
+    }
+
+    private wait(error?: unknown): void {
+        const delay = retryDelays[this.state.attempt];
+        if (authenticationFailed(error)) {
+            this.state.phase = 'authentication';
+        } else if (delay === undefined) {
+            this.state.phase = 'failed';
+        } else {
+            this.state.phase = 'waiting';
+            this.state.retryAt = Date.now() + delay;
+        }
+        this.armLease();
+    }
+
+    private armLease(): void {
+        // Polling drives retries. Only abandoned disconnected sessions expire in the background.
+        this.lease ??= setTimeout(this.expire, idleLease).unref();
+    }
+
+    close(): void {
+        this.state.phase = 'closed';
+        clearTimeout(this.lease);
+        this.cancel();
+        this.server.close();
+        this.detach()?.dispose();
+    }
+}

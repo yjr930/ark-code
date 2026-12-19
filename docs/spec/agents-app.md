@@ -24,7 +24,7 @@ Theia 后端持有一个 `AgentServiceConnection`，见 `src/backend/agent-servi
 - 连接提示保存在 `<ARKCODE_HOME>/ide-service.json`，包含地址、用户名、记住的会话、持久客户端标识。
 - 进程生命周期通过 `ARKCODE_AGENT_CLI` 或仓库的 `bin/arkcode.mjs` 执行启动、停止与重启，执行时设置 `ARKCODE_HOME`。
 - 健康探测访问 `/api/health` 与 `/api/auth/session`，请求头携带客户端标识、版本与所需 `serviceApi`。
-- 连接状态包含 `unknown`、`stopped`、`unreachable`、`unauthorized`、`incompatible` 与 `connected`。探测结果缓存 2 秒，后台降级探测间隔 30 秒。
+- 连接状态包含 `unknown`、`stopped`、`unreachable`、`unauthorized`、`incompatible` 与 `connected`。探测结果缓存 2 秒，后台降级探测间隔 30 秒。用户手动重试时，`AgentServiceConnectionServiceImpl` 会将 `force` 参数传给 `AgentServiceConnection`，以便立即探测服务。Remote-SSH 隧道的恢复由 IDE 的本机后端负责，见 [IDE 外壳](ide-shell.md)。
 
 Theia 后端为每个工作区页面的 RPC 连接创建独立的 `AgentsBackendService`，见 `src/backend/agents-backend-service.ts`。该门面绑定当前工作区，为每个会话维护独立的 WebSocket 流，并把服务数据转换为前端帧。终端相关的 RPC 方法委托给 `LocalTerminalHost` 与 `IdeTerminalSettings`，终端帧通过 `AgentsService` 的 RPC 推送客户端发送到前端。一个门面的帧只发送给自己的 RPC 客户端。
 

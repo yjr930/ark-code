@@ -298,6 +298,22 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 ## 在 IDE 中重新连接 Remote-SSH
 
+连接中断时，远程窗口的底部会显示主机名和连接状态。
+如果系统报告网络离线，IDE 会等待网络恢复。
+短暂断线时，IDE 会先尝试恢复原来的工作区连接。
+SSH 隧道断开时，IDE 会按递增的间隔重连，同一远程连接中的工作区共用重连任务。
+自动重试的次数上限为 5。
+当提示为 `SSH authentication required` 或 `SSH reconnection failed` 时，请手动重连。
+
+| 操作 | 入口和效果 |
+|---|---|
+| 立即重连 | 在断线提示中选择 `Reconnect Now`，或选择 `Ark → Reconnect to Remote`。如果 SSH 要求认证，请按提示输入凭据。 |
+| 暂停 SSH 重连 | 选择 `Pause`。需要恢复时，请选择 `Reconnect Now`。 |
+| 返回本机 | 选择 `Close Remote Connection`。 |
+| 重新加载工作区 | 远程后端已失去原页面的连接记录时，IDE 会请求重新加载前台工作区。请按提示处理未保存的内容。如果取消了重新加载，可以在提示中选择 `Reload Workspace`。后台工作区会在切换到前台后请求重新加载。 |
+
+如果 Editor 和 Terminal 连接正常，只有 Agent 页面提示服务无法连接，请在 Agent 页面选择“重试”，以便立即探测 Agent Service。
+
 从 `Connect to Remote...` 选择之前使用的 SSH 主机。IDE 会恢复上次选中的工作区和工作区栏的顺序。首次选择其他工作区时，IDE 会加载对应的页面。再次选择已经加载的工作区时，IDE 会直接切换页面。
 
 各工作区分别保存上次使用的应用和页面布局。Editor 使用 Theia 保存的文件标签页与分栏。Agent 恢复选中的会话和侧栏宽度。Terminal 恢复侧栏宽度，并在当前的 Theia 后端仍保留原终端时选中对应的标签页。

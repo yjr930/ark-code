@@ -231,9 +231,111 @@ index 188fdd9..bca7962 100644
          report('Connecting to remote system...');
          try {
              const remote = await this.establishSSHConnection(options.host, options.user, options.customConfigFile);
-@@ -338,8 +347,20 @@ class RemoteSSHConnection {
+@@ -107,11 +116,28 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+             progress.cancel();
+         }
+     }
+-    async establishSSHConnection(host, user, customConfigFile) {
++    async establishSSHConnection(host, user, customConfigFile, signal) {
++        signal?.throwIfAborted();
+         const deferred = new promise_util_1.Deferred();
+         const sshClient = new ssh2.Client();
++        const onAbort = () => {
++            deferred.reject(signal.reason);
++            sshClient.destroy();
++        };
++        const detach = () => signal?.removeEventListener('abort', onAbort);
++        signal?.addEventListener('abort', onAbort, { once: true });
++        sshClient.once('close', detach);
++        this.startSSHConnection(host, user, customConfigFile, { sshClient, deferred, signal }).catch(err => {
++            detach();
++            deferred.reject(err);
++        });
++        return deferred.promise;
++    }
++    async startSSHConnection(host, user, customConfigFile, { sshClient, deferred, signal }) {
+         const sshHostConfig = await this.matchSSHConfigHost(host, user, customConfigFile);
++        signal?.throwIfAborted();
+         const identityFiles = await this.identityFileCollector.gatherIdentityFiles(undefined, sshHostConfig?.identityfile);
++        signal?.throwIfAborted();
+         let algorithms = undefined;
+         if (sshHostConfig) {
+             if (!user && sshHostConfig.user) {
+@@ -143,19 +169,24 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
              }
+             catch (err) {
+                 deferred.reject(err);
++                connection.dispose();
+             }
+         }).on('end', () => {
+             this.logger.info(`Ended remote connection to host '${user}@${hostUrl.hostname}'`);
++            deferred.reject(new Error('SSH connection ended during establishment'));
++        }).on('close', () => {
++            deferred.reject(new Error('SSH connection closed during establishment'));
+         }).on('error', err => {
+             deferred.reject(err);
+         }).connect({
+             host: hostUrl.hostname,
+             port: hostUrl.port ? parseInt(hostUrl.port, 10) : undefined,
+             username: user,
+             algorithms: algorithms,
++            keepaliveInterval: 10000,
++            keepaliveCountMax: 3,
+             authHandler: (methodsLeft, successes, callback) => (sshAuthHandler(methodsLeft, successes, callback), undefined)
          });
+-        return deferred.promise;
+     }
+     /**
+      * Sometimes, ssh2.exec will not execute and retrieve any data right after the `ready` event fired.
+@@ -313,10 +344,16 @@ class RemoteSSHConnection {
+         this.name = options.name;
+         this.client = options.client;
+         this.onDidDisconnect(() => this.dispose());
+-        this.client.on('end', () => {
++        const disconnect = () => {
++            this.client.off('end', disconnect);
++            this.client.off('close', disconnect);
+             this.onDidDisconnectEmitter.fire();
+-        });
++        };
++        this.client.once('end', disconnect);
++        this.client.once('close', disconnect);
+         this.sftpClientPromise = this.setupSftpClient();
++        // Observe early failures while preserving the rejection for copy().
++        this.sftpClientPromise.catch(() => {});
+     }
+     async setupSftpClient() {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+@@ -329,17 +366,43 @@ class RemoteSSHConnection {
+         return sftpClient;
+     }
+     forwardOut(socket, port) {
+-        this.client.forwardOut(socket.localAddress, socket.localPort, '127.0.0.1', port ?? this.remotePort, (err, stream) => {
++        socket.on('error', () => socket.destroy());
++        const onForward = (err, stream) => {
+             if (err) {
+                 console.debug('Proxy message rejected', err);
++                socket.destroy();
++                return;
+             }
+-            else {
+-                stream.pipe(socket).pipe(stream);
++            stream.on('error', () => socket.destroy());
++            stream.once('close', () => socket.destroy());
++            if (socket.destroyed) {
++                stream.destroy();
++                return;
+             }
+-        });
++            socket.once('close', () => stream.destroy());
++            stream.pipe(socket).pipe(stream);
++        };
++        try {
++            this.client.forwardOut(socket.localAddress, socket.localPort, '127.0.0.1', port ?? this.remotePort, onForward);
++        }
++        catch (err) {
++            onForward(err);
++        }
      }
 -    async copy(localPath, remotePath) {
 +    async copy(localPath, remotePath, onProgress) {
@@ -253,3 +355,14 @@ index 188fdd9..bca7962 100644
          await sftpClient.put(localPath, remotePath);
      }
      exec(cmd, args, options = {}) {
+@@ -396,6 +459,10 @@ class RemoteSSHConnection {
+         return fullCmd;
+     }
+     dispose() {
++        if (this.disposed) {
++            return;
++        }
++        this.disposed = true;
+         this.client.end();
+         this.client.destroy();
+     }

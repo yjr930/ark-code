@@ -8,6 +8,7 @@ import { RemoteStatusService } from '@theia/remote/lib/electron-common/remote-st
 import { inject, injectable } from '@theia/core/shared/inversify';
 import type { IdeMetrics, IdeMetricsGroup } from '../common/ide-metrics';
 import { AppBarService } from './app-bar-service';
+import { REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
 
 const REMOTE_STATUS_ELEMENT_ID = 'remoteStatus';
 const EDITOR_APP_CLASS = 'arkcode-editor-app-active';
@@ -130,6 +131,7 @@ export class ArkStatusBarContribution implements FrontendApplicationContribution
             text,
             alignment: StatusBarAlignment.LEFT,
             priority: 10000,
+            command: REMOTE_SELECT_COMMAND_ID,
             tooltip
         });
     }

@@ -52,7 +52,8 @@ export interface AgentServiceConnectInput {
  * transition to `connected`.
  */
 export interface AgentServiceConnectionService {
-    getStatus(): Promise<AgentServiceStatus>;
+    /** Pass true for a manual probe that bypasses the fresh status cache. */
+    getStatus(force?: boolean): Promise<AgentServiceStatus>;
 
     connect(input: AgentServiceConnectInput): Promise<AgentServiceStatus>;
 

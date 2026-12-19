@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { bindDirectoryWorkspacePolicy } from '../common/directory-workspace-policy';
 import { ideUpdateServicePath } from '../common/ide-update-api';
 import { IdeUpdateBackendService } from './ide-update-backend-service';
+import { bindSshRecovery } from './ssh-recovery-service';
 
 async function isDirectory(path: string): Promise<boolean> {
     return (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
@@ -81,7 +82,8 @@ class IdeUpdateConnectionHandler extends RpcConnectionHandler<Record<string, nev
     }
 }
 
-export default new ContainerModule((bind: interfaces.Bind, _unbind, _isBound, rebind) => {
+export default new ContainerModule((bind: interfaces.Bind, _unbind, isBound, rebind) => {
+    bindSshRecovery(bind, isBound, rebind);
     bindDirectoryWorkspacePolicy(rebind);
     rebind(WorkspaceCliContribution).to(DirectoryWorkspaceCliContribution).inSingletonScope();
     rebind(FileWorkspaceHandlerContribution).to(DirectoryWorkspaceHandler).inSingletonScope();

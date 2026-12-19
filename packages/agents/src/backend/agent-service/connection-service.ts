@@ -19,8 +19,8 @@ export class AgentServiceConnectionServiceImpl implements AgentServiceConnection
         @inject(AgentServiceConnection) protected readonly connection: AgentServiceConnection
     ) { }
 
-    getStatus(): Promise<AgentServiceStatus> {
-        return this.connection.getStatus();
+    getStatus(force?: boolean): Promise<AgentServiceStatus> {
+        return this.connection.getStatus(force === true);
     }
 
     connect(input: AgentServiceConnectInput): Promise<AgentServiceStatus> {

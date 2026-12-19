@@ -1,0 +1,37 @@
+.arkcode-ssh-recovery {
+  position: fixed;
+  z-index: 3000;
+  bottom: calc(var(--theia-statusBar-height, 22px) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid var(--theia-widget-border);
+  border-radius: 4px;
+  background: var(--theia-editorWidget-background, var(--theia-editor-background));
+  color: var(--theia-foreground);
+  box-shadow: 0 2px 8px var(--theia-widget-shadow);
+  font-size: var(--theia-ui-font-size1);
+}
+
+.theia-preload ~ .arkcode-ssh-recovery {
+  z-index: 50001;
+}
+
+.arkcode-ssh-recovery [role='status'] {
+  overflow-wrap: anywhere;
+}
+
+.arkcode-ssh-recovery .theia-button {
+  margin: 0;
+}
+
+.arkcode-ssh-recovery .theia-button[hidden] {
+  display: none !important;
+}

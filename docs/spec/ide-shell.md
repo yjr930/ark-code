@@ -36,6 +36,10 @@ Electron 侧的模块分布如下。
 
 Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工作区页面的标题与原生窗口的标题分开。`windows-main-application.ts` 与 `windows-taskbar.ts` 为安装版的进程、窗口及默认快捷方式指定相同的 AppUserModelID。开发快照使用独立的标识，避免覆盖安装版的菜单。`windows-jump-list.ts` 负责注册任务和最近工作区。
 
+`SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 请求恢复。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
+
+`SshConnectionSource` 在 Theia 确认原连接仍然有效时恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。
+
 `WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
 
 IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
