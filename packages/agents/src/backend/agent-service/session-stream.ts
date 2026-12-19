@@ -37,11 +37,10 @@ class SessionStreamClosedError extends Error {
 export class SessionStream {
 
     protected socket: WebSocket | undefined;
-    protected openWaiter: SnapshotWaiter | undefined;
+    protected opening: { waiter: SnapshotWaiter; pushFirstSnapshot: boolean } | undefined;
     protected readonly waiters: SnapshotWaiter[] = [];
     protected snapshotValue: AgentSnapshot | undefined;
     protected optionsValue: OpenSessionOptions = {};
-    protected opening: { options: OpenSessionOptions; promise: Promise<AgentSnapshot> } | undefined;
     protected workspaceValue: string | undefined;
     protected closing = false;
     protected deleted = false;
@@ -70,10 +69,11 @@ export class SessionStream {
         return this.socket !== undefined && this.socket.readyState === OPEN_STATE;
     }
 
-    /** Opens the stream and resolves with the first snapshot of the requested window. */
-    async open(workspaceId: string, options: OpenSessionOptions = {}): Promise<AgentSnapshot> {
-        if (this.opening && sameOpenOptions(this.opening.options, options)) {
-            return this.opening.promise;
+    /** Explicit RPCs return the first snapshot directly. Automatic opens need a pushed frame. */
+    async open(workspaceId: string, options: OpenSessionOptions = {}, firstSnapshot: 'push' | 'rpc' = 'push'): Promise<AgentSnapshot> {
+        if (this.opening && this.workspaceValue === workspaceId && sameOpenOptions(this.optionsValue, options)) {
+            this.opening.pushFirstSnapshot ||= firstSnapshot === 'push';
+            return this.opening.waiter.promise;
         }
         this.disposeSocket(new Error('The session stream was reopened.'));
         this.workspaceValue = workspaceId;
@@ -84,26 +84,16 @@ export class SessionStream {
 
         const path = sessionStreamPath(workspaceId, this.sessionId, options, false);
 
-        const waiter = this.createWaiter(SNAPSHOT_OPEN_TIMEOUT_MS, false);
-        this.openWaiter = waiter;
         let socket: WebSocket;
         try {
-            const http = this.httpProvider();
-            socket = http.createWebSocket(path, SNAPSHOT_OPEN_TIMEOUT_MS);
+            socket = this.httpProvider().createWebSocket(path, SNAPSHOT_OPEN_TIMEOUT_MS);
         } catch (error) {
-            this.clearWaiter(waiter);
-            this.openWaiter = undefined;
             throw error instanceof Error ? error : new Error(String(error));
         }
         this.socket = socket;
-        this.opening = { options: { ...options }, promise: waiter.promise };
-        void waiter.promise.then(
-            () => this.clearOpening(waiter.promise),
-            error => {
-                this.clearOpening(waiter.promise);
-                this.reportFailure?.(error);
-            }
-        );
+        const waiter = this.createWaiter(SNAPSHOT_OPEN_TIMEOUT_MS, false);
+        this.opening = { waiter, pushFirstSnapshot: firstSnapshot === 'push' };
+        void waiter.promise.catch(error => this.reportFailure?.(error));
         socket.on('message', (raw: WebSocket.RawData) => {
             if (this.socket === socket) {
                 this.handleMessage(raw.toString());
@@ -134,7 +124,6 @@ export class SessionStream {
     /** Closes the socket; the recorded options stay available for a reconnect. */
     close(): void {
         this.closing = true;
-        this.opening = undefined;
         this.disposeSocket(new Error('The session stream was closed.'));
     }
 
@@ -155,6 +144,7 @@ export class SessionStream {
             }
             await this.open(this.workspaceValue, this.optionsValue);
         }
+        const socket = this.socket;
         const waiter = this.createWaiter(SNAPSHOT_COMMAND_TIMEOUT_MS);
         try {
             if (!this.send(command)) {
@@ -167,7 +157,7 @@ export class SessionStream {
         try {
             return await waiter.promise;
         } catch (error) {
-            if (error instanceof SnapshotTimeoutError && this.snapshotValue) {
+            if (error instanceof SnapshotTimeoutError && this.socket === socket && this.snapshotValue) {
                 console.warn(`[agent-service] session ${this.sessionId} did not answer ${command.type}; using the cached snapshot.`);
                 return this.snapshotValue;
             }
@@ -189,8 +179,11 @@ export class SessionStream {
                 }
                 const snapshot = toAgentSnapshot(frame.session);
                 this.snapshotValue = snapshot;
-                this.emit({ type: 'snapshot', sessionId: this.sessionId, snapshot });
+                const push = !this.opening || this.opening.pushFirstSnapshot || this.waiters.length > 0;
                 this.resolveSnapshot(snapshot);
+                if (push) {
+                    this.emit({ type: 'snapshot', sessionId: this.sessionId, snapshot });
+                }
                 return;
             }
             case 'agent-event':
@@ -245,8 +238,14 @@ export class SessionStream {
         });
         let waiter: SnapshotWaiter;
         const timer = setTimeout(() => {
-            this.waiters.splice(this.waiters.indexOf(waiter), 1);
-            reject(new SnapshotTimeoutError(`The agent service did not send a snapshot for session ${this.sessionId} within ${Math.round(timeoutMs / 1000)} seconds.`));
+            const error = new SnapshotTimeoutError(`The agent service did not send a snapshot for session ${this.sessionId} within ${Math.round(timeoutMs / 1000)} seconds.`);
+            if (this.opening?.waiter === waiter) {
+                // Retire this socket before a late snapshot can reach the client or a retry.
+                this.disposeSocket(error);
+                return;
+            }
+            this.clearWaiter(waiter);
+            reject(error);
         }, timeoutMs);
         timer.unref?.();
         waiter = { promise, resolve, reject, timer };
@@ -265,8 +264,8 @@ export class SessionStream {
     }
 
     protected resolveSnapshot(snapshot: AgentSnapshot): void {
-        const open = this.openWaiter;
-        this.openWaiter = undefined;
+        const open = this.opening?.waiter;
+        this.opening = undefined;
         if (open) {
             clearTimeout(open.timer);
             open.resolve(snapshot);
@@ -278,8 +277,8 @@ export class SessionStream {
     }
 
     protected rejectPending(error: Error): void {
-        const open = this.openWaiter;
-        this.openWaiter = undefined;
+        const open = this.opening?.waiter;
+        this.opening = undefined;
         if (open) {
             clearTimeout(open.timer);
             open.reject(error);
@@ -287,12 +286,6 @@ export class SessionStream {
         for (const waiter of [...this.waiters]) {
             this.clearWaiter(waiter);
             waiter.reject(error);
-        }
-    }
-
-    protected clearOpening(promise: Promise<AgentSnapshot>): void {
-        if (this.opening?.promise === promise) {
-            this.opening = undefined;
         }
     }
 

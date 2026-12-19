@@ -1,14 +1,57 @@
-import { environment, Event, Path } from '@theia/core';
+import { environment, Event, generateUuid, Path } from '@theia/core';
 import { StopReason } from '@theia/core/lib/common/frontend-application-state';
 import { timeoutReject, waitForEvent } from '@theia/core/lib/common/promise-util';
 import URI from '@theia/core/lib/common/uri';
 import { DEFAULT_WINDOW_HASH } from '@theia/core/lib/common/window';
-import { injectable, interfaces } from '@theia/core/shared/inversify';
+import { inject, injectable, interfaces, optional } from '@theia/core/shared/inversify';
 import { FileStat } from '@theia/filesystem/lib/common/files';
+import { RemoteStatusService } from '@theia/remote/lib/electron-common/remote-status-service';
+import { WorkspaceStorageService } from '@theia/workspace/lib/browser/workspace-storage-service';
 import { WorkspaceInput, WorkspaceOpenHandlerContribution, WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { UntitledWorkspaceService } from '@theia/workspace/lib/common';
 import { bindDirectoryWorkspacePolicy } from '../common/directory-workspace-policy';
 import type { WorkspacePages } from '../common/workspace-pages';
+
+interface RemoteSession {
+    directories: string[];
+    active?: string;
+}
+
+function directoryUri(uri: URI): URI {
+    const normalized = uri.withoutQuery().withoutFragment().normalizePath();
+    return normalized.path.base || normalized.parent.path.isRoot ? normalized : normalized.parent;
+}
+
+function remoteDirectory(value: unknown): string | undefined {
+    if (typeof value !== 'string' || !value.startsWith('file://')) {
+        return undefined;
+    }
+    try {
+        const uri = directoryUri(new URI(value));
+        const path = uri.authority ? `//${uri.authority}${uri.path}` : uri.path.toString();
+        if (uri.path.isAbsolute && uri.toString() === value && !path.includes('\0')
+            && !/[\\/@?#]/.test(uri.authority) && URI.fromFilePath(path).toString() === value) {
+            return value;
+        }
+    } catch {
+        // Discard malformed entries independently so other directories remain available.
+    }
+}
+
+function remoteSession(value: unknown): RemoteSession {
+    if (!value || typeof value !== 'object' || !('directories' in value) || !Array.isArray(value.directories)) {
+        return { directories: [] };
+    }
+    const directories = new Set<string>();
+    for (const entry of value.directories) {
+        const directory = remoteDirectory(entry);
+        if (directory) {
+            directories.add(directory);
+        }
+    }
+    const active = 'active' in value && typeof value.active === 'string' && directories.has(value.active) ? value.active : undefined;
+    return { directories: [...directories], active };
+}
 
 function rejectWorkspaceEdit(): Promise<never> {
     return Promise.reject(new Error('An Ark Code workspace is a directory. Open another directory to switch workspaces.'));
@@ -23,6 +66,76 @@ class DisabledUntitledWorkspaceService extends UntitledWorkspaceService {
 
 @injectable()
 export class DirectoryWorkspaceService extends WorkspaceService {
+    @inject(RemoteStatusService) @optional()
+    protected readonly remoteStatusService?: RemoteStatusService;
+
+    private remote?: { scope: string; storageKey?: string; session: RemoteSession };
+
+    public get remoteScope(): string | undefined {
+        return this.remote?.scope;
+    }
+
+    public get remoteDirectories(): string[] | undefined {
+        return this.remote?.session.directories.slice();
+    }
+
+    public saveRemoteSession(directories: string[], active?: string): void {
+        if (!this.remote) {
+            return;
+        }
+        const session = remoteSession({ directories, active: active ?? this.remote.session.active });
+        this.remote.session = session;
+        if (this.remote.storageKey) {
+            try {
+                window.localStorage.setItem(this.remote.storageKey, JSON.stringify(session));
+            } catch (error) {
+                void this.logger.warn('Could not save the remote workspace session.', error);
+            }
+        }
+    }
+
+    private async resolveRemoteScope(port: number): Promise<string | undefined> {
+        if (!this.remoteStatusService || !Number.isInteger(port) || port < 1 || port > 65535) {
+            return undefined;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            // The forwarded port identifies the live connection only. A reconnect can allocate a different port.
+            const [status, homeUri] = await Promise.race([
+                Promise.all([this.remoteStatusService.getStatus(port), this.envVariableServer.getHomeDirUri()]),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Remote workspace identity timed out.')), 5000);
+                })
+            ]);
+            const home = remoteDirectory(homeUri);
+            if (status.alive === true && typeof status.type === 'string' && status.type.trim()
+                && typeof status.name === 'string' && status.name.trim() && home) {
+                return `remote:${JSON.stringify([status.type, status.name, home])}`;
+            }
+        } catch (error) {
+            void this.logger.warn('Could not identify the remote workspace session.', error);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private async initRemoteSession(params: URLSearchParams, empty: boolean): Promise<void> {
+        const scope = await this.resolveRemoteScope(Number(params.get('port')));
+        if (!scope) {
+            this.remote = { scope: `remote:ephemeral:${generateUuid()}`, session: { directories: [] } };
+            return;
+        }
+        const storageKey = `arkcode.workspaceSession:${scope}`;
+        this.remote = { scope, storageKey, session: { directories: [] } };
+        if (!empty) {
+            try {
+                this.remote.session = remoteSession(JSON.parse(window.localStorage.getItem(storageKey) ?? 'null'));
+            } catch (error) {
+                void this.logger.warn('Could not read the remote workspace session.', error);
+            }
+        }
+    }
+
     // Resolve exactly the requested directory. Theia otherwise retries an unrelated local recent on failure.
     protected override async doInit(): Promise<void> {
         let directory: FileStat | undefined;
@@ -56,9 +169,18 @@ export class DirectoryWorkspaceService extends WorkspaceService {
 
     protected override async doGetDefaultWorkspaceUri(): Promise<string | undefined> {
         const hash = window.location.hash.slice(1);
-        if (!hash) {
-            // The workspace server stores local history even when the filesystem is remote.
-            return this.isRemoteSession() ? undefined : this.server.getMostRecentlyUsedWorkspace();
+        if (this.isRemoteSession()) {
+            const params = new URLSearchParams(window.location.search);
+            // SSH login may supply !empty. Only an explicit last-page close also carries the reload marker.
+            const empty = hash === DEFAULT_WINDOW_HASH && params.get('arkcodeReload') === '1';
+            if (!this.remote) {
+                await this.initRemoteSession(params, empty);
+            }
+            if (!hash || hash === DEFAULT_WINDOW_HASH) {
+                return empty ? undefined : this.remote?.session.active;
+            }
+        } else if (!hash) {
+            return this.server.getMostRecentlyUsedWorkspace();
         }
         if (hash === DEFAULT_WINDOW_HASH) {
             return undefined;
@@ -97,9 +219,7 @@ export class DirectoryWorkspaceService extends WorkspaceService {
     }
 
     private async resolveDirectory(uri: URI): Promise<FileStat | undefined> {
-        const normalized = uri.withoutQuery().withoutFragment().normalizePath();
-        // Directory URIs also key workspace storage. Treat a trailing slash consistently.
-        const resource = normalized.path.base || normalized.parent.path.isRoot ? normalized : normalized.parent;
+        const resource = directoryUri(uri);
         if (!resource.path.isAbsolute) {
             return undefined;
         }
@@ -147,8 +267,7 @@ export class DirectoryWorkspaceService extends WorkspaceService {
     }
 
     public get workspacePages(): WorkspacePages | undefined {
-        const pages = environment.electron.is() ? window.arkWorkspacePages : undefined;
-        return pages && !this.isRemoteSession() ? pages : undefined;
+        return environment.electron.is() ? window.arkWorkspacePages : undefined;
     }
 
     public markWorkspaceActive(): void {
@@ -180,7 +299,10 @@ export class DirectoryWorkspaceService extends WorkspaceService {
         }
         const pages = this.workspacePages;
         if (pages) {
-            await pages.open(directory.resource.toString());
+            const opened = await pages.open(directory.resource.toString());
+            if (opened === false && this.isRemoteSession()) {
+                throw new Error(`Could not open remote workspace ${directory.resource.toString(true)}. Check the connection and try again.`);
+            }
         } else if (environment.electron.is() || await this.windowService.isSafeToShutDown(StopReason.Reload)) {
             // Electron checks shutdown vetoes before loading the URL.
             this.reloadInPlace(this.getWorkspacePath(directory.resource));
@@ -258,9 +380,19 @@ export class DirectoryWorkspaceService extends WorkspaceService {
     }
 }
 
+@injectable()
+class DirectoryWorkspaceStorageService extends WorkspaceStorageService {
+    protected override getPrefix(workspaceStat: FileStat | undefined): string {
+        const prefix = super.getPrefix(workspaceStat);
+        const scope = (this.workspaceService as DirectoryWorkspaceService).remoteScope;
+        return scope ? `${scope}:${prefix}` : prefix;
+    }
+}
+
 export function bindDirectoryWorkspace(bind: interfaces.Bind, rebind: interfaces.Rebind): void {
     bind(DirectoryWorkspaceService).toSelf().inSingletonScope();
     rebind(WorkspaceService).toService(DirectoryWorkspaceService);
+    rebind(WorkspaceStorageService).to(DirectoryWorkspaceStorageService).inSingletonScope();
     bindDirectoryWorkspacePolicy(rebind);
     rebind(UntitledWorkspaceService).to(DisabledUntitledWorkspaceService).inSingletonScope();
 }

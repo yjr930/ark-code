@@ -9,7 +9,7 @@ import type { ThemeService } from '@theia/core/lib/browser/theming';
 import { URI } from '@theia/core/lib/common';
 import { Path } from '@theia/core/lib/common/path';
 import type { WorkspaceService } from '@theia/workspace/lib/browser';
-import type { AgentsService as AgentsServiceContract } from '../common/agents-api';
+import type { AgentsService as AgentsServiceContract, AgentsState } from '../common/agents-api';
 import { setPendingReferenceHighlight } from '../ui/conversation/reference-highlight';
 import type { AgentsFileLink, AgentsFileRevealTarget, AgentsSessionOpenOptions, AgentsUiPlatform } from '../ui/platform';
 
@@ -32,8 +32,11 @@ export function rendererWorkspacePath(resource: URI): string {
 }
 
 /** Theia initializes one directory per renderer. Only this directory can bind the shared host proxy. */
-export async function selectRendererWorkspace(service: AgentsService, workspaceService: WorkspaceService): Promise<void> {
+export async function selectRendererWorkspace(
+    service: AgentsService, workspaceService: WorkspaceService, signal?: AbortSignal
+): Promise<AgentsState> {
     await workspaceService.ready;
+    signal?.throwIfAborted();
     const directory = workspaceService.workspace;
     if (!directory?.isDirectory) {
         throw new Error('Open a workspace directory to use Agent and Terminal.');
@@ -42,6 +45,7 @@ export async function selectRendererWorkspace(service: AgentsService, workspaceS
     if (!state.runtime.workspace) {
         throw new Error('The agent service could not bind the workspace directory.');
     }
+    return state;
 }
 
 /** Storage key prefix of the agents interface; drafts and folded sections live under it. */
@@ -60,7 +64,7 @@ export function toFileUri(path: string): URI {
 
 function storageKey(key: string): string | undefined {
     const fullKey = key.startsWith(AGENTS_STORAGE_PREFIX) ? key : AGENTS_STORAGE_PREFIX + key;
-    // TerminalPage writes an empty selection before it knows the path. Keep only terminal.active:<path>.
+    // Keep the terminal selection scoped to the bound path.
     return fullKey === `${AGENTS_STORAGE_PREFIX}terminal.active` ? undefined : fullKey;
 }
 

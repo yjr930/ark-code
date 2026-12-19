@@ -3,12 +3,17 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 require('@theia/core/shared/reflect-metadata');
 const URI = require('@theia/core/lib/common/uri').default;
+const { DEFAULT_WINDOW_HASH } = require('@theia/core/lib/common/window');
 const { StopReason } = require('@theia/core/lib/common/frontend-application-state');
 const { CHANNEL_APP_STATE_CHANGED, CHANNEL_REQUEST_CLOSE, CHANNEL_ABOUT_TO_CLOSE } = require('@theia/core/lib/electron-common/electron-api');
 const { WORKSPACE_CHANNEL, WORKSPACE_UPDATE } = require('../lib/common/workspace-pages');
 
 const frontend = 'C:/Program Files/Ark Code/index.html';
 const base = 'file:///C:/Program%20Files/Ark%20Code/index.html?port=4000';
+const remote = `${base.replace('4000', '5000')}&localPort=4000&connection=ssh`;
+const X = URI.fromFilePath('/srv/x').toString();
+const Y = URI.fromFilePath('/srv/y').toString();
+const Z = URI.fromFilePath('/srv/z').toString();
 const A = URI.fromFilePath('/d:/Work/A').toString();
 const pathB = '/d:/Work/项目 100%';
 const B = URI.fromFilePath(pathB).toString();
@@ -68,6 +73,8 @@ function stub(id, exports) {
 stub('@theia/electron/shared/electron', { ipcMain, WebContentsView });
 stub('@theia/electron/shared/native-keymap', {});
 stub('@theia/core/lib/node', require('@theia/core/lib/common/file-uri'));
+const sessionStore = { readWindowSession() {}, writeWindowSession() {} };
+stub('../lib/electron-main/workspace-session-store', sessionStore);
 const { WorkspaceElectronWindow, activeWorkspaceContents } = require('../lib/electron-main/workspace-electron-window');
 
 function fixture(t, join = true) {
@@ -109,6 +116,164 @@ async function pair(t, frame = fixture(t)) {
     assert.equal(await opening, true);
     return { ...frame, b };
 }
+
+function remoteFrame(t, remoteDirectories) {
+    const frame = fixture(t, false);
+    frame.a.url = `${remote}#/srv/x`;
+    frame.a.request({ type: 'join', directory: X, remoteDirectories });
+    frame.a.ready();
+    return frame;
+}
+
+async function finishStart(views, directory, order) {
+    await drain();
+    const page = [...views].at(-1).webContents;
+    assert.deepEqual(page.request({ type: 'join', directory, remoteDirectories: [Z] }), order);
+    page.ready();
+    await drain();
+    page.paint(true);
+    return page;
+}
+
+test('remote join seeds canonical keys once and reuses resident pages without local session access', async t => {
+    const read = t.mock.method(sessionStore, 'readWindowSession');
+    const write = t.mock.method(sessionStore, 'writeWindowSession');
+    const { host, a, views, active } = remoteFrame(t, [Y, Y, null, 42, 'relative', 'ssh://host/x', `${X}?q`, `${X}/../y`]);
+    const stat = t.mock.method(host, 'isDirectory', () => false);
+    await drain();
+    assert.deepEqual(a.update, { directories: [Y, X], active: true });
+    assert.deepEqual(a.request({ type: 'join', directory: X, remoteDirectories: [Z] }), [Y, X]);
+    assert.equal(await host.openWorkspaceDirectory('/srv/x'), false);
+    assert.equal(views.size, 0);
+
+    const opening = a.request({ type: 'open', directory: Y });
+    const y = await finishStart(views, Y, [Y, X]);
+    assert.equal(await opening, true);
+    assert.deepEqual(y.loads, [`${remote}&arkcodeReload=1#/srv/y`]);
+    assert.equal(await y.request({ type: 'open', directory: X }), true);
+    assert.equal(active(), a);
+    assert.equal(await a.request({ type: 'open', directory: Y }), true);
+    assert.equal(active(), y);
+    assert.equal(views.size, 1);
+    assert.deepEqual(a.loads, []);
+    assert.equal(y.loads.length, 1);
+
+    const add = y.request({ type: 'open', directory: Z });
+    const z = await finishStart(views, Z, [Y, X, Z]);
+    assert.equal(await add, true);
+    assert.equal(active(), z);
+    assert.deepEqual(a.update.directories, [Y, X, Z]);
+    assert.equal(read.mock.callCount(), 0);
+    assert.equal(write.mock.callCount(), 0);
+    assert.equal(stat.mock.callCount(), 0);
+});
+
+test('remote order includes dormant entries and closing the last workspace leaves an empty remote page', async t => {
+    const { a, views, active } = remoteFrame(t, [X, Y, Z]);
+    assert.equal(a.request({ type: 'move', directory: Z, before: Y }), true);
+    assert.deepEqual(a.update.directories, [X, Z, Y]);
+    assert.equal(await a.request({ type: 'close', directory: Y }), true);
+    assert.deepEqual(a.update.directories, [X, Z]);
+    assert.equal(await a.request({ type: 'close', directory: X, next: Y }), false);
+    assert.equal(views.size, 0);
+
+    const failed = a.request({ type: 'close', directory: X, next: Z });
+    await drain();
+    [...views][0].webContents.emit('did-fail-load', {}, -2, 'failed', '', true);
+    assert.equal(await failed, false);
+    assert.equal(active(), a);
+    assert.deepEqual(a.update.directories, [X, Z]);
+    const closing = a.request({ type: 'close', directory: X, next: Z });
+    const z = await finishStart(views, Z, [Z]);
+    assert.equal(await closing, true);
+    assert.equal(active(), z);
+    assert.equal(z.url, `${remote}&arkcodeReload=1#/srv/z`);
+    assert.deepEqual(z.update.directories, [Z]);
+    assert.ok(a.notified);
+    const last = z.request({ type: 'close', directory: Z });
+    const empty = await finishStart(views, undefined, []);
+    assert.equal(await last, true);
+    assert.equal(active(), empty);
+    assert.equal(empty.url, `${remote}&arkcodeReload=1#${DEFAULT_WINDOW_HASH}`);
+    assert.deepEqual(empty.update, { directories: [], active: true });
+    assert.ok(z.isDestroyed());
+    assert.deepEqual(empty.request({ type: 'join', remoteDirectories: [X] }), []);
+});
+
+test('reload cancels remote startup, keeps same-backend order and isolates changes of localPort or port', async t => {
+    const { host, a, views } = remoteFrame(t, [Y, X]);
+    const opening = a.request({ type: 'open', directory: Y });
+    const pending = [...views][0].webContents;
+    host.reload(`${remote}&arkcodeReload=1#/srv/x`);
+    assert.equal(await opening, false);
+    await drain();
+    assert.ok(pending.isDestroyed());
+    assert.equal(views.size, 0);
+    assert.deepEqual(a.loads, [`${remote}&arkcodeReload=1#/srv/x`]);
+    assert.deepEqual(a.request({ type: 'join', directory: X, remoteDirectories: [Z] }), [Y, X]);
+    a.ready();
+
+    const other = remote.replace('localPort=4000', 'localPort=4001');
+    const retry = a.request({ type: 'open', directory: Y });
+    const child = [...views][0].webContents;
+    child.url = `${other}#/srv/y`;
+    assert.equal(child.request({ type: 'join', directory: Y }), false);
+    assert.equal(await retry, false);
+    host.reload(`${other}#/srv/x`);
+    await drain();
+    assert.equal(a.url, other);
+    assert.deepEqual(a.request({ type: 'join', directory: Z, remoteDirectories: [Z] }), [Z]);
+    a.ready();
+
+    const explicit = `${other.replace('5000', '5001')}#/srv/y`;
+    host.reload(explicit);
+    await drain();
+    assert.equal(a.url, explicit);
+    assert.deepEqual(a.request({ type: 'join', directory: Y }), [Y]);
+});
+
+test('backend changes honor sibling vetoes, retire previous pages and restore local state in a child view', async t => {
+    const { host, a, b, active, views } = await pair(t);
+    const checks = [];
+    let allow = false;
+    a.approve = reason => { checks.push([A, reason]); return allow; };
+    b.approve = reason => { checks.push([B, reason]); return true; };
+    const connect = `${remote}${new URL(b.url).hash}`;
+    host.reload(connect);
+    await drain();
+    assert.deepEqual(checks, [[A, StopReason.Reload]]);
+    assert.equal(active(), b);
+    assert.deepEqual(b.update.directories, [A, B]);
+    assert.ok(!a.notified);
+    assert.equal(b.loads.length, 1);
+
+    allow = true;
+    checks.length = 0;
+    host.reload(connect);
+    await drain();
+    assert.deepEqual(checks, [[A, StopReason.Reload], [B, StopReason.Reload]]);
+    assert.equal(a.handlers.size, 0);
+    assert.ok(a.notified);
+    assert.equal(b.url, remote);
+    assert.deepEqual(b.request({ type: 'join', directory: X, remoteDirectories: [X, Y, Z] }), [X, Y, Z]);
+    b.ready();
+    const opening = b.request({ type: 'open', directory: Y });
+    const y = await finishStart(views, Y, [X, Y, Z]);
+    assert.equal(await opening, true);
+    assert.equal(await y.request({ type: 'open', directory: X }), true);
+
+    const read = t.mock.method(sessionStore, 'readWindowSession', () => ({ directories: [A], active: A }));
+    const write = t.mock.method(sessionStore, 'writeWindowSession');
+    host.reload(`${base}#/d:/Work/A`);
+    await drain();
+    assert.ok(y.notified && y.isDestroyed());
+    assert.equal(active(), b);
+    assert.equal(b.url, `${base}#/d:/Work/A`);
+    assert.deepEqual(b.request({ type: 'join', directory: A, remoteDirectories: [X] }), [A]);
+    await drain();
+    assert.equal(read.mock.callCount(), 1);
+    assert.deepEqual(write.mock.calls.at(-1).arguments, [{ directories: [A], active: A }]);
+});
 
 test('Windows keeps the Ark Code taskbar label across page titles and workspace switches', async t => {
     const windows = process.platform === 'win32';

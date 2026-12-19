@@ -52,8 +52,8 @@ export function preload(): void {
     const { contextBridge, ipcRenderer }: typeof import('electron') = require('electron');
     const invoke = (request: WorkspaceRequest): Promise<unknown> => ipcRenderer.invoke(WORKSPACE_CHANNEL, request);
     const api: WorkspacePages = {
-        async join(directory) {
-            const directories = await invoke({ type: 'join', directory });
+        async join(directory, remoteDirectories) {
+            const directories = await invoke({ type: 'join', directory, remoteDirectories });
             if (!isDirectories(directories)) {
                 throw new TypeError('Invalid workspace directory list');
             }

@@ -186,6 +186,7 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     }
 
     private async joinPages(pages: WorkspacePages, list: HTMLElement): Promise<void> {
+        const remote = this.workspaces.remoteScope !== undefined;
         let foreground = true;
         let updated = false;
         this.stopUpdates = pages.onUpdate(({ directories, active, refreshIcons }: WorkspaceUpdate) => {
@@ -195,9 +196,15 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
             if (returning) {
                 this.workspaces.markWorkspaceActive();
             }
-            this.reconcile(list, directories, returning || refreshIcons);
+            this.reconcile(list, directories, refreshIcons || (returning && !remote));
+            // A starting renderer joins with a provisional order. Only the foreground broadcast commits it.
+            if (remote && active) {
+                this.workspaces.saveRemoteSession(directories, this.active);
+            }
         });
-        const directories = await pages.join(this.active);
+        const directories = remote
+            ? await pages.join(this.active, this.workspaces.remoteDirectories)
+            : await pages.join(this.active);
         // A broadcast can arrive before the join reply. Keep the newer window state.
         if (!updated) {
             this.reconcile(list, directories);
@@ -230,7 +237,8 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
 
     private appStorageKey(directory: string): string {
         // The remembered app survives restarts and is shared across windows, so it does not depend on the port.
-        return `arkcode.workspaceApp:${directory}`;
+        const scope = this.workspaces.remoteScope;
+        return scope === undefined ? `arkcode.workspaceApp:${directory}` : `arkcode.workspaceApp:remote:${scope}:${directory}`;
     }
 
     private restoreApp(directory: string): void {
@@ -750,10 +758,23 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
         if (key && key === this.active) {
             return;
         }
-        const pending = key && this.workspaces.workspacePages ? this.buttons.get(key) ?? this.addButton : undefined;
+        const pages = this.workspaces.workspacePages;
+        const button = key && pages ? this.buttons.get(key) : undefined;
+        const pending = key && pages ? button ?? this.addButton : undefined;
+        const remoteSwitch = button && this.workspaces.remoteScope !== undefined;
+        if (remoteSwitch && pending?.getAttribute('aria-busy') === 'true') {
+            return;
+        }
         pending?.setAttribute('aria-busy', 'true');
         try {
-            await this.workspaces.openWorkspace(uri, { preserveWindow: true });
+            if (remoteSwitch && key && pages) {
+                // Main can activate a resident page without another remote directory stat.
+                if (!await pages.open(key)) {
+                    throw new Error(`Could not open workspace: ${key}`);
+                }
+            } else {
+                await this.workspaces.openWorkspace(uri, { preserveWindow: true });
+            }
         } finally {
             pending?.removeAttribute('aria-busy');
         }

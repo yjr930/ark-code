@@ -81,9 +81,9 @@ const MAIN_AREA_MIN_WIDTH = 200;
 const LEFT_PANEL_WIDTH_PERSIST_DELAY = 250;
 
 /** Reads the stored width of the Editor left panel, falling back to the default width. */
-function readEditorLeftPanelWidth(): number {
+function readEditorLeftPanelWidth(key: string): number {
     try {
-        const saved = Number(localStorage.getItem(EDITOR_LEFT_PANEL_WIDTH_KEY));
+        const saved = Number(localStorage.getItem(key));
         if (Number.isFinite(saved) && saved >= MIN_LEFT_PANEL_WIDTH && saved <= MAX_LEFT_PANEL_WIDTH) {
             return Math.round(saved);
         }
@@ -142,8 +142,11 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
     protected removingViewParts = false;
     /** Guards the default left views against a second call while an earlier one is still docking. */
     protected ensuringDefaultLeftViews = false;
+    /** The workspace identity is available only after layout initialization. */
+    protected editorLeftPanelWidthKey: string | undefined;
     /** Width of the Editor left panel, kept while another app hides the side areas. */
-    protected editorLeftPanelWidth = readEditorLeftPanelWidth();
+    protected editorLeftPanelWidth = DEFAULT_LEFT_PANEL_WIDTH;
+    protected editorLeftPanelRestorePending = false;
     /** Pending timer that writes the resized left panel width to local storage. */
     protected editorLeftPanelWidthTimer: number | undefined;
     /** Context key that is true while the Editor (shell app) is active. */
@@ -155,7 +158,6 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
 
     @postConstruct()
     protected override init(): void {
-        this.editorLeftPanelWidth = readEditorLeftPanelWidth();
         this.appBar = this.appBarFactory();
         this.workspaceRail.id = 'arkcode-workspace-rail';
         this.titleRow = new Panel();
@@ -428,7 +430,7 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
         if (showOriginalShell) {
             // The split that holds the side areas was hidden, so the width of the left panel is restored after it is
             // shown and laid out again.
-            window.requestAnimationFrame(() => this.restoreLeftPanelWidth());
+            this.scheduleLeftPanelWidthRestore();
         }
         if (showOriginalShell || !this.isAttached) {
             return;
@@ -641,10 +643,15 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
     }
 
     /** Re-applies the Editor layout after the layout restore re-expands the saved panels. */
-    refreshEditorLayout(): void {
+    refreshEditorLayout(remoteScope: string | undefined, workspace: string | undefined): void {
+        this.editorLeftPanelWidthKey = remoteScope === undefined
+            ? EDITOR_LEFT_PANEL_WIDTH_KEY
+            : `${EDITOR_LEFT_PANEL_WIDTH_KEY}:${remoteScope}:${workspace ?? ''}`;
+        this.editorLeftPanelWidth = readEditorLeftPanelWidth(this.editorLeftPanelWidthKey);
         this.applyEditorLayout();
         this.syncEditorTabBarChrome();
-        void this.ensureDefaultLeftViews().finally(() => window.requestAnimationFrame(() => this.restoreLeftPanelWidth()));
+        this.scheduleLeftPanelWidthRestore();
+        void this.ensureDefaultLeftViews();
     }
 
     /**
@@ -726,32 +733,40 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
                 .catch(() => undefined);
             return;
         }
-        this.restoreLeftPanelWidth();
+        this.scheduleLeftPanelWidthRestore();
     }
 
-    /**
-     * Gives the expanded left panel the width it had before it was collapsed.
-     *
-     * The side panel restores that width with a split move that the side panel handler drops once the dock panel of the
-     * collapsed panel was hidden, for example while another app covered the side areas. The width is only applied when
-     * the panel is narrower than the width the side panel handler remembers.
-     */
-    protected restoreLeftPanelWidth(): void {
-        const handler = this.leftPanelHandler;
-        let width = this.editorLeftPanelWidth || handler.state.lastPanelSize || DEFAULT_LEFT_PANEL_WIDTH;
-        if (!handler.tabBar.currentTitle || handler.container.isHidden) {
+    /** Coalesce layout and visibility changes and ignore intermediate measurements until the split move ends. */
+    protected scheduleLeftPanelWidthRestore(): void {
+        if (!this.editorLeftPanelWidthKey || this.editorLeftPanelRestorePending || this.panelForSideAreas.isHidden) {
             return;
         }
+        this.editorLeftPanelRestorePending = true;
+        window.requestAnimationFrame(() => {
+            void this.restoreLeftPanelWidth().finally(() => {
+                this.editorLeftPanelRestorePending = false;
+            });
+        });
+    }
+
+    protected async restoreLeftPanelWidth(): Promise<void> {
+        const handler = this.leftPanelHandler;
+        await handler.state.pendingUpdate;
+        if (!handler.tabBar.currentTitle || handler.container.isHidden || this.panelForSideAreas.isHidden) {
+            return;
+        }
+        let width = this.editorLeftPanelWidth;
         const parent = handler.container.node.parentElement;
         if (parent && parent.clientWidth > 0) {
             width = Math.max(MIN_LEFT_PANEL_WIDTH, Math.min(width, parent.clientWidth - MAIN_AREA_MIN_WIDTH));
         }
         handler.state.lastPanelSize = width;
-        if (handler.container.node.clientWidth >= width) {
+        if (handler.container.node.clientWidth === width) {
             return;
         }
-        // The move runs without the dock panel as reference, because that panel is hidden while the panel is collapsed.
-        void this.splitPositionHandler.setSidePanelSize(handler.container, width, { side: 'left', duration: 0 });
+        // Switching apps may hide the split before Theia runs the queued move.
+        await this.splitPositionHandler.setSidePanelSize(handler.container, width, { side: 'left', duration: 0 })
+            .catch(() => undefined);
     }
 
     /**
@@ -799,6 +814,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
     protected watchEditorLeftPanelWidth(): void {
         const container = this.leftPanelHandler.container;
         const observer = new ResizeObserver(() => {
+            if (!this.editorLeftPanelWidthKey || this.editorLeftPanelRestorePending) {
+                return;
+            }
             const width = container.node.clientWidth;
             const shellApp = !!this.panelForSideAreas && !this.panelForSideAreas.isHidden && this.appHostWidget.isHidden;
             if (!shellApp || !this.leftPanelHandler.tabBar.currentTitle || width < MIN_LEFT_PANEL_WIDTH) {
@@ -832,13 +850,13 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
 
     /** Stores the clamped width of the Editor left panel in local storage. */
     protected persistEditorLeftPanelWidth(width: number): void {
-        if (!Number.isFinite(width) || width < MIN_LEFT_PANEL_WIDTH) {
+        if (!this.editorLeftPanelWidthKey || !Number.isFinite(width) || width < MIN_LEFT_PANEL_WIDTH) {
             return;
         }
         const clamped = Math.round(Math.min(MAX_LEFT_PANEL_WIDTH, Math.max(MIN_LEFT_PANEL_WIDTH, width)));
         this.editorLeftPanelWidth = clamped;
         try {
-            localStorage.setItem(EDITOR_LEFT_PANEL_WIDTH_KEY, String(clamped));
+            localStorage.setItem(this.editorLeftPanelWidthKey, String(clamped));
         } catch (error) {
             console.warn('Could not save the Editor left panel width.', error);
         }

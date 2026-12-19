@@ -2,6 +2,7 @@ import * as React from 'react';
 import type {
     AgentsFrame,
     AgentsService,
+    AgentsState,
     OpenSessionOptions,
     PromptAcceptance,
     PromptInput,
@@ -97,6 +98,9 @@ function readViewedRecord(value: unknown): ViewedSessionRecord | undefined {
 
 /** Streaming frames are collected for this long before the view is rebuilt once. */
 const STREAM_FLUSH_INTERVAL_MS = 60;
+
+/** Covers both the remote RPC round trip and the backend's wait for the first snapshot. */
+const REMOTE_OPEN_SESSION_TIMEOUT_MS = 30_000;
 
 /** Sessions one prefetch pass keeps warm; running and unread Sessions rank before recently modified ones. */
 const PREFETCH_SESSION_LIMIT = 6;
@@ -247,6 +251,16 @@ function describeError(reason: unknown): string {
     return 'The agents service rejected the request';
 }
 
+function waitForRemoteSession(opening: Promise<AgentSnapshot>): Promise<AgentSnapshot> {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(
+            'Loading the remote conversation timed out after 30 seconds. Select the session again to retry.'
+        )), REMOTE_OPEN_SESSION_TIMEOUT_MS);
+    });
+    return Promise.race([opening, timeout]).finally(() => clearTimeout(timer));
+}
+
 function emptySessionView(sessionId: string): AgentsSessionView {
     return { sessionId, questions: [], loading: true };
 }
@@ -282,6 +296,7 @@ async function runLimited<T>(items: readonly T[], limit: number, task: (item: T)
 export class AgentsClientStore {
     readonly service: AgentsService;
     private readonly storage?: AgentsUiPlatform['storage'];
+    private readonly remote: boolean;
     private state: AgentsClientState = { sessions: [], groups: [], sessionsLoaded: false, statuses: {}, notices: [] };
     private readonly views = new Map<string, AgentsSessionView>();
     private readonly idleViews = new Map<string, AgentsSessionView>();
@@ -294,7 +309,7 @@ export class AgentsClientStore {
     private noticeId = 0;
     private operationId = 0;
     private refreshScheduled = false;
-    private readonly openRequests = new Map<string, number>();
+    private readonly openRequests = new Map<string, symbol>();
     /** Open requests in flight per Session, so a switch away leaves a Session whose stream is still opening. */
     private readonly openingSessions = new Map<string, number>();
     /** Session commands in flight per Session, so a Session with a pending operation keeps its stream. */
@@ -322,9 +337,10 @@ export class AgentsClientStore {
     /** Probe every caller shares while it runs; the settings section and the composer read it once. */
     private mcpServersRequest?: Promise<McpServersResponse>;
 
-    constructor(service: AgentsService, storage?: AgentsUiPlatform['storage']) {
+    constructor(service: AgentsService, storage?: AgentsUiPlatform['storage'], options: { remote?: boolean } = {}) {
         this.service = service;
         this.storage = storage;
+        this.remote = options.remote ?? false;
     }
 
     subscribe = (listener: AgentsClientListener): (() => void) => {
@@ -365,6 +381,7 @@ export class AgentsClientStore {
         this.listeners.clear();
         this.views.clear();
         this.idleViews.clear();
+        this.openRequests.clear();
         this.openingSessions.clear();
         this.pendingOperations.clear();
     }
@@ -617,6 +634,9 @@ export class AgentsClientStore {
             ? previousSubagents
             : snapshot.subagents;
         const nextSnapshot = subagents === snapshot.subagents ? snapshot : { ...snapshot, subagents };
+        // The remote stream can push a fresh snapshot before the RPC replies. A late reply or
+        // timeout must leave that snapshot and its subsequent streaming updates intact.
+        if (this.remote) this.openRequests.delete(sessionId);
         this.views.set(sessionId, {
             sessionId,
             snapshot: nextSnapshot,
@@ -652,10 +672,7 @@ export class AgentsClientStore {
         void writeCachedSession(workspaceId, sessionId, snapshot, session?.modified);
     }
 
-    /**
-     * Binds the snapshot cache to the workspace of the store. A workspace change drops the entries of
-     * the previous binding, because that workspace no longer has a Session the store can show.
-     */
+    /** Rebinds the in-memory cache while IndexedDB retains snapshots across workspaces. */
     private ensureSessionCache(): Promise<void> {
         const workspaceId = this.state.workspace?.id;
         if (!workspaceId) return Promise.resolve();
@@ -712,6 +729,8 @@ export class AgentsClientStore {
      * first snapshot and writes no view.
      */
     private scheduleSnapshotPrefetch(): void {
+        // Reserve remote bandwidth for the selected Session, which still reads and writes its cache.
+        if (this.remote) return;
         // The pass runs in the background; a cache failure must not surface as a Session error.
         void this.runSnapshotPrefetch().catch(() => undefined);
     }
@@ -1045,10 +1064,10 @@ export class AgentsClientStore {
         return sessions;
     }
 
-    async loadInitialState(): Promise<void> {
+    async loadInitialState(initialState?: AgentsState): Promise<void> {
         await this.ensureDraftSessions();
         await this.ensureViewedSessions();
-        const state = await this.service.getState();
+        const state = initialState ?? await this.service.getState();
         const workspace = state.runtime.workspace ?? undefined;
         // Server definitions come from the workspace configuration, so another workspace reads them again.
         const workspaceChanged = workspace?.id !== this.state.workspace?.id;
@@ -1322,7 +1341,7 @@ export class AgentsClientStore {
     }
 
     async openSession(sessionId: string, options?: OpenSessionOptions): Promise<AgentSnapshot> {
-        const request = (this.openRequests.get(sessionId) || 0) + 1;
+        const request = Symbol(sessionId);
         this.openRequests.set(sessionId, request);
         this.openingSessions.set(sessionId, (this.openingSessions.get(sessionId) ?? 0) + 1);
         // Activation already restored the snapshot of the new active Session; restoring here covers
@@ -1339,7 +1358,8 @@ export class AgentsClientStore {
             error: undefined
         }));
         try {
-            const snapshot = await this.service.openSession(sessionId, options);
+            const opening = this.service.openSession(sessionId, options);
+            const snapshot = await (this.remote ? waitForRemoteSession(opening) : opening);
             if (this.openRequests.get(sessionId) === request) {
                 // The service snapshot replaces the cached copy as a whole, so no cached message stays
                 // next to a fresh one and the cached idle state never outlives the request.

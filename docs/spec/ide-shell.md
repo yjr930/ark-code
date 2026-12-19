@@ -36,7 +36,9 @@ Electron 侧的模块分布如下。
 
 Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工作区页面的标题与原生窗口的标题分开。`windows-main-application.ts` 与 `windows-taskbar.ts` 为安装版的进程、窗口及默认快捷方式指定相同的 AppUserModelID。开发快照使用独立的标识，避免覆盖安装版的菜单。`windows-jump-list.ts` 负责注册任务和最近工作区。
 
-`WorkspaceElectronWindow` 与 `WorkspaceSessionStore` 管理工作区页面与窗口状态。IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
+`WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
+
+IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
 `ark-about-dialog.ts` 实现 About Ark Code 对话框，`ark-about-tab.ts` 定义 `ArkAboutTabContribution`，其他包通过该接口贡献标签页，对话框按 `order` 排序并惰性挂载标签页的 React 内容。`packages/agents` 通过 `agent-service-about-tab.tsx` 贡献 `Agent Service` 标签页，详细内容见 [About Ark Code 对话框](#about-ark-code-对话框)。
 
@@ -67,7 +69,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 - `EditorApp` 声明应用入口，工作台左侧只保留 Explorer、Search 与 Source Control 三个视图，不显示右侧与底部面板。
 - Explorer 由 `explorer/` 下的组件定制，包含内联重命名、批量删除确认与移除 git 装饰。相关绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。内联编辑输入框自行处理键盘事件，因此在重命名或新建过程中输入字符不会触发树自带的搜索过滤与键盘操作。
 - Search 视图由 `search/ark-search-in-workspace-result-tree-widget.ts` 中的 `ArkSearchInWorkspaceResultTreeWidget` 扩展，在 Theia 内容检索结果之外，通过 `FileSearchService` 匹配工作区内文件路径中的文件名与目录名，并把路径命中显示为可打开的合成结果行。该组件尊重大小写、包含与排除 glob、忽略文件设置与搜索取消，路径结果不计入替换操作，点击路径结果会打开文件顶部；相关结果树绑定在 `editor-app-frontend-module.ts` 中替换 Theia 的默认实现。Search 视图的默认排除项在根目录 `package.json` 的 `theia.frontend.config.preferences` 中以 `search.exclude` 声明，其中保留 `**/node_modules` 并加入 `.arkcode`。
-- 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏标题行还显示设置齿轮按钮，账户菜单不显示在这一行，左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
+- 左侧栏顶部固定显示 Explorer、Search 与 Source Control 三个视图按钮，顺序由 `ApplicationShellWithAppBar` 按 `EDITOR_DEFAULT_LEFT_VIEWS` 整理。这组标签关闭了拖动、溢出隐藏与溢出重排，点击当前标签不会触发布局折叠，因此重复点击或切换按钮不会改变按钮位置与左侧栏宽度。左侧栏标题行还显示设置齿轮按钮，账户菜单不显示在这一行，本机的左侧栏宽度通过 `arkcode.editorLeftPanelWidth` 保存到 `localStorage`，Remote-SSH 窗口按远程工作区保存左侧栏宽度，视图切换时按当前记录的宽度保持面板宽度。Source Control 视图的 Repositories 区域始终显示并保持展开，布局恢复的隐藏与折叠状态不会隐藏该区域。
 - Editor 应用激活时，`ctrlcmd+b` 绑定到 `core.toggle.left.panel` 命令，用于折叠与展开左侧边栏，在 macOS 上对应 Cmd+B，在 Windows 与 Linux 上对应 Ctrl+B。快捷键通过上下文键 `arkcodeEditorAppActive` 限定在 Editor 应用内生效。折叠时左侧边栏宽度收为 0 并完全隐藏，主区域占据释放的空间，展开时恢复之前的宽度。
 - Editor 主内容区域标签栏的最左侧固定显示一个用于折叠与展开左侧边栏的小图标按钮，按钮图标与提示随左侧边栏状态变化。没有打开文件标签时，主内容区域保留同样样式的常驻标签栏行并显示该按钮。
 - 标签栏由 `ArkTabBarRenderer` 与 `ArkTabBarToolbarRegistry` 定制。`TabIconActionContribution` 与 `TabBarToolbarItemFilter` 是对外扩展点，`markdown-editor` 通过这些扩展点向 Markdown 标签加入切换与工具栏项。

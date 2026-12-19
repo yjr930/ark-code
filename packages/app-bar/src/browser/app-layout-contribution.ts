@@ -6,6 +6,7 @@ import { inject, injectable } from '@theia/core/shared/inversify';
 import { ApplicationShellWithAppBar } from './application-shell-with-app-bar';
 import { AppBarService } from './app-bar-service';
 import { AppBarWidget } from './app-bar-widget';
+import { DirectoryWorkspaceService } from './directory-workspace-service';
 import { TitleBarMenuBarFactory } from './title-bar-menu-bar-factory';
 
 /**
@@ -29,6 +30,9 @@ export class AppLayoutContribution implements FrontendApplicationContribution {
     @inject(AppBarService)
     protected readonly appBarService: AppBarService;
 
+    @inject(DirectoryWorkspaceService)
+    protected readonly workspaces: DirectoryWorkspaceService;
+
     @inject(MenuModelRegistry)
     protected readonly menuModel: MenuModelRegistry;
 
@@ -40,12 +44,13 @@ export class AppLayoutContribution implements FrontendApplicationContribution {
         this.appBar.initializeApps();
     }
 
-    onDidInitializeLayout(_app: FrontendApplication): void {
+    async onDidInitializeLayout(_app: FrontendApplication): Promise<void> {
+        await this.workspaces.ready;
         // The bands are read while the menus are created, so the first bar is built after the view visibility is set.
         window.setTimeout(() => {
             this.installMenuBar();
             // The saved layout re-expands the panels, so the Editor layout is applied again.
-            this.shell.refreshEditorLayout();
+            this.shell.refreshEditorLayout(this.workspaces.remoteScope, this.workspaces.workspace?.resource.toString());
         }, 0);
         this.toDispose.push(this.appBarService.onDidChangeCurrentApp(() => this.scheduleRebuild()));
         this.toDispose.push(this.menuModel.onDidChange(() => this.scheduleRebuild()));

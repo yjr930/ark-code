@@ -53,14 +53,18 @@ function mockGlobal(t, name, value) {
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
 }
 
-function mockSessionStorage(t) {
+function mockStorage(t, name) {
     const data = new Map();
-    mockGlobal(t, 'sessionStorage', {
+    mockGlobal(t, name, {
         getItem: key => data.get(key) ?? null,
         setItem: (key, value) => data.set(key, value),
         removeItem: key => data.delete(key)
     });
     return data;
+}
+
+function mockSessionStorage(t) {
+    return mockStorage(t, 'sessionStorage');
 }
 
 test('window membership survives reload, deduplicates directory URIs and stays local to the window', t => {
@@ -79,8 +83,12 @@ test('window membership survives reload, deduplicates directory URIs and stays l
 
 function mockRailDOM(t) {
     mockGlobal(t, 'HTMLButtonElement', class {
-        style = {};
+        style = {
+            setProperty(name, value) { this[name] = value; },
+            removeProperty(name) { delete this[name]; }
+        };
         attributes = new Map();
+        getAttribute(key) { return this.attributes.get(key) ?? null; }
         setAttribute(key, value) { this.attributes.set(key, value); }
         removeAttribute(key) { this.attributes.delete(key); }
         remove() {
@@ -92,7 +100,7 @@ function mockRailDOM(t) {
     });
     const list = {
         children: [], insertions: 0,
-        setAttribute() {}, addEventListener() {},
+        setAttribute() {}, addEventListener() {}, removeEventListener() {},
         append(button) { this.children.push(button); button.parent = this; },
         insertBefore(button, before) {
             button.remove();
@@ -110,8 +118,9 @@ function mockRailDOM(t) {
     mockGlobal(t, 'requestAnimationFrame', () => {});
 }
 
-test('each directory restores its own registered app until removed from this window', async t => {
-    const data = mockSessionStorage(t);
+test('each directory remembers its registered app across close and port changes', async t => {
+    mockSessionStorage(t);
+    const data = mockStorage(t, 'localStorage');
     mockRailDOM(t);
     const editor = { id: 'editor' };
     const agents = { id: 'agents' };
@@ -131,13 +140,14 @@ test('each directory restores its own registered app until removed from this win
         return rail.appBarService.currentApp;
     }
 
-    assert.equal(await reload(alpha), editor);
-    rail.appBarService.setCurrentApp(agents);
-    assert.equal(data.get(`${rail.storageKey}:app:${alpha}`), agents.id);
-    assert.equal(await reload(beta), editor);
+    assert.equal(await reload(alpha), agents);
+    rail.appBarService.setCurrentApp(editor);
+    assert.equal(data.get(`arkcode.workspaceApp:${alpha}`), editor.id);
+    assert.equal(await reload(beta), agents);
     rail.appBarService.setCurrentApp(terminal);
-    assert.equal(await reload(new URI(`${alpha}/`)), agents);
+    assert.equal(await reload(new URI(`${alpha}/`)), editor);
     assert.equal(await reload(beta), terminal);
+    assert.equal(await reload(beta, [editor, agents]), agents);
     assert.equal(await reload(alpha, [editor, terminal]), editor);
     rail.appBarService.setCurrentApp(terminal);
     const close = closeCommand(rail);
@@ -148,7 +158,7 @@ test('each directory restores its own registered app until removed from this win
     assert.deepEqual([...rail.restoreDirectories()], [alpha.toString()]);
     assert.equal(close.isVisible(beta.toString()), false);
     assert.equal(close.isEnabled(beta.toString()), false);
-    assert.equal(await reload(beta), editor);
+    assert.equal(await reload(beta), terminal);
 
     assert.equal(await reload(undefined, [editor, agents, terminal], agents), agents);
     const saved = [...data];
@@ -156,7 +166,7 @@ test('each directory restores its own registered app until removed from this win
     assert.deepEqual([...data], saved);
     port++;
     t.after(() => { port--; });
-    assert.equal(await reload(alpha), editor);
+    assert.equal(await reload(alpha), terminal);
 });
 
 function closeCommand(rail) {
@@ -176,6 +186,7 @@ function iconCommand(rail, id, label) {
 
 function activeFixture(t, directories, active) {
     const data = mockSessionStorage(t);
+    mockStorage(t, 'localStorage');
     mockGlobal(t, 'HTMLButtonElement', class {
         remove() { this.removed = true; }
     });
@@ -184,6 +195,8 @@ function activeFixture(t, directories, active) {
     rail.saveDirectories();
     rail.active = active.toString();
     data.set(`${rail.storageKey}:icon:${active}`, JSON.stringify({ logo: 'B', color: '#112233' }));
+    rail.workspaces = {};
+    rail.apps = { getContributions: () => [] };
     rail.appBarService = new AppBarService();
     rail.restoreApp(rail.active);
     rail.appBarService.setCurrentApp({ id: 'terminal' });
@@ -196,21 +209,29 @@ function activeFixture(t, directories, active) {
 
 const gamma = new URI('file:///work/gamma');
 
-async function residentFixture(t, resource, directories) {
+async function residentFixture(t, resource, directories, { remoteScope, remoteDirectories, initialUpdate } = {}) {
     const data = mockSessionStorage(t);
+    mockStorage(t, 'localStorage');
     mockRailDOM(t);
     const rail = new WorkspaceRailContribution();
-    const state = { visits: 0, notifications: 0, reads: [], logo: 'Q' };
+    const state = { visits: 0, notifications: 0, reads: [], logo: 'Q', saves: [] };
     data.set(rail.storageKey, JSON.stringify([gamma.toString()]));
     const pages = {
-        async join(key) { state.joined = key; return directories.map(String); },
+        async join(...args) {
+            state.joined = args;
+            if (initialUpdate) state.update(initialUpdate);
+            return directories.map(String);
+        },
         onUpdate(handler) { state.update = handler; return () => { state.update = undefined; }; },
         async icons() { state.notifications++; return true; }
     };
     rail.workspaces = {
         workspacePages: pages, ready: Promise.resolve(), workspace: resource && { resource, isDirectory: true },
+        remoteScope, remoteDirectories,
+        saveRemoteSession(...args) { state.saves.push(args); },
         markWorkspaceActive() { state.visits++; }
     };
+    rail.apps = { getContributions: () => [] };
     rail.shell = { getWorkspaceRail: () => ({ node: { replaceChildren(list) { state.list = list; } } }) };
     rail.appBarService = new AppBarService();
     rail.messages = { error: assert.fail };
@@ -224,7 +245,7 @@ async function residentFixture(t, resource, directories) {
 
 test('resident pages join by canonical URI and reuse buttons in window order before Add', async t => {
     const { rail, state } = await residentFixture(t, new URI(`${alpha}/`), [alpha, beta]);
-    assert.equal(state.joined, alpha.toString());
+    assert.deepEqual(state.joined, [alpha.toString()]);
     const { list } = state;
     const [first, second, add] = list.children;
     assert.equal(first.attributes.get('aria-pressed'), 'true');
@@ -241,14 +262,107 @@ test('resident pages join by canonical URI and reuse buttons in window order bef
     assert.equal(list.children[3], add);
     assert.deepEqual([...rail.buttons.keys()], [beta, alpha, gamma].map(String));
     assert.deepEqual(state.reads, [alpha, beta, gamma].map(String));
+    assert.deepEqual(state.saves, []);
     rail.onStop();
     assert.equal(state.update, undefined);
 });
 
+test('remote join seeds dormant entries but only the foreground update commits the order and active page', async t => {
+    const [a, b, c] = [alpha, beta, gamma].map(String);
+    const { rail, state } = await residentFixture(t, beta, [beta, gamma], {
+        remoteScope: 'ssh:one', remoteDirectories: [a, b, c]
+    });
+    assert.deepEqual(state.joined, [b, [a, b, c]]);
+    assert.deepEqual(state.saves, []);
+    state.update({ active: false, directories: [a, b, c] });
+    assert.deepEqual(state.saves, []);
+    state.update({ active: true, directories: [c, b, a] });
+    state.update({ active: true, directories: [c, b] });
+    assert.deepEqual(state.saves, [[[c, b, a], b], [[c, b], b]]);
+    assert.deepEqual([...rail.buttons.keys()], [c, b]);
+});
+
+test('failed remote restore keeps dormant directories even when a foreground update precedes the join reply', async t => {
+    const directories = [alpha, beta].map(String);
+    const { rail, state } = await residentFixture(t, undefined, [], {
+        remoteScope: 'ssh:one', remoteDirectories: directories, initialUpdate: { active: true, directories }
+    });
+    assert.deepEqual(state.joined, [undefined, directories]);
+    assert.deepEqual([...rail.buttons.keys()], directories);
+    assert.deepEqual(state.saves, [[directories, undefined]]);
+});
+
+test('only the committed empty remote page clears the session on final close', async t => {
+    const { state } = await residentFixture(t, undefined, [], {
+        remoteScope: 'ssh:one', remoteDirectories: [alpha.toString()]
+    });
+    assert.deepEqual(state.saves, []);
+    state.update({ active: true, directories: [] });
+    assert.deepEqual(state.saves, [[[], undefined]]);
+});
+
+test('remote app selection stays separate for identical directory paths on different hosts and locally', async t => {
+    const { rail } = await residentFixture(t, alpha, [alpha], { remoteScope: 'ssh:one' });
+    const key = alpha.toString();
+    const editor = { id: 'editor' };
+    const terminal = { id: 'terminal' };
+    rail.apps = { getContributions: () => [editor, terminal] };
+    rail.appBarService.setCurrentApp(terminal);
+    rail.workspaces.remoteScope = 'ssh:two';
+    rail.restoreApp(key);
+    assert.equal(rail.appBarService.currentApp, editor);
+    rail.workspaces.remoteScope = undefined;
+    assert.equal(rail.appStorageKey(key), `arkcode.workspaceApp:${key}`);
+    assert.equal(localStorage.getItem(rail.appStorageKey(key)), null);
+    rail.workspaces.remoteScope = 'ssh:one';
+    rail.restoreApp(key);
+    assert.equal(rail.appBarService.currentApp, terminal);
+});
+
+test('remote switches bypass directory validation and stay busy until success or visible failure', async t => {
+    const { rail, pages, state } = await residentFixture(t, alpha, [alpha, beta], { remoteScope: 'ssh:one' });
+    const [, target] = state.list.children;
+    const errors = [];
+    rail.messages = { error: message => errors.push(message) };
+    const opens = [];
+    let finish;
+    pages.open = key => {
+        opens.push(key);
+        return new Promise(resolve => { finish = resolve; });
+    };
+    const opening = target.onclick();
+    await target.onclick();
+    assert.deepEqual(opens, [beta.toString()]);
+    assert.equal(target.getAttribute('aria-busy'), 'true');
+    finish(false);
+    await opening;
+    assert.equal(target.getAttribute('aria-busy'), null);
+    assert.deepEqual(errors, [`Could not open workspace: ${beta}`]);
+    const retry = target.onclick();
+    finish(true);
+    await retry;
+    assert.equal(target.getAttribute('aria-busy'), null);
+    assert.equal(errors.length, 1);
+    const validated = [];
+    rail.workspaces.openWorkspace = async uri => validated.push(uri);
+    await rail.open(gamma);
+    assert.deepEqual(validated, [gamma]);
+});
+
+test('remote reactivation reuses icons and honors explicit refresh', async t => {
+    const { state } = await residentFixture(t, alpha, [alpha, beta], { remoteScope: 'ssh:one' });
+    const directories = [alpha, beta].map(String);
+    state.update({ directories, active: false });
+    state.update({ directories, active: true });
+    assert.equal(state.visits, 1);
+    assert.deepEqual(state.reads, directories);
+    state.update({ directories, active: true, refreshIcons: true });
+    assert.deepEqual(state.reads, [...directories, ...directories]);
+});
+
 test('an empty page joins without a directory and shows pending feedback on Add during a cold open', async t => {
     const { rail, state } = await residentFixture(t, undefined, []);
-    assert.ok(Object.hasOwn(state, 'joined'));
-    assert.equal(state.joined, undefined);
+    assert.deepEqual(state.joined, [undefined]);
     assert.equal(state.list.children.length, 1);
     const [add] = state.list.children;
     let finish;
@@ -316,7 +430,7 @@ test('resident close honors vetoes and evicts metadata only when main publishes 
     assert.deepEqual([...data], saved);
     assert.deepEqual([...rail.buttons.keys()], [a, b, c]);
     rail.appBarService.setCurrentApp({ id: 'terminal' });
-    assert.equal(data.get(rail.appStorageKey(b)), 'terminal');
+    assert.equal(localStorage.getItem(rail.appStorageKey(b)), 'terminal');
     allow = true;
     await close.execute(c);
     assert.equal(rail.buttons.has(c), true);
@@ -327,7 +441,7 @@ test('resident close honors vetoes and evicts metadata only when main publishes 
     assert.deepEqual(calls.at(-1), [b, a]);
     state.update({ directories: [a], active: false });
     rail.appBarService.setCurrentApp({ id: 'editor' });
-    assert.equal(data.has(rail.appStorageKey(b)), false);
+    assert.equal(localStorage.getItem(rail.appStorageKey(b)), 'terminal');
     assert.equal(data.has(rail.iconStorageKey(b)), false);
     assert.deepEqual([...rail.buttons.keys()], [a]);
     assert.equal(state.list.children.length, 2);
@@ -352,7 +466,7 @@ for (const [scenario, directories, target] of [
         const remaining = directories.filter(uri => uri !== beta).map(uri => uri.toString());
         assert.deepEqual([...new WorkspaceRailContribution().restoreDirectories()], remaining);
         rail.appBarService.setCurrentApp({ id: 'editor' });
-        assert.equal(data.has(rail.appStorageKey(beta.toString())), false);
+        assert.equal(localStorage.getItem(rail.appStorageKey(beta.toString())), 'terminal');
         assert.equal(data.has(`${rail.storageKey}:icon:${beta}`), false);
     });
 }
@@ -372,17 +486,12 @@ test('cancelling or failing an active close preserves the rail and its app liste
     }
     assert.deepEqual(errors, ['Switch failed']);
     rail.appBarService.setCurrentApp({ id: 'editor' });
-    assert.equal(data.get(rail.appStorageKey(rail.active)), 'editor');
+    assert.equal(localStorage.getItem(rail.appStorageKey(rail.active)), 'editor');
 });
 
 function iconRailFixture(t) {
     const data = mockSessionStorage(t);
-    mockGlobal(t, 'HTMLButtonElement', class {
-        style = {};
-        setAttribute() {}
-        remove() {}
-    });
-    mockGlobal(t, 'document', { createElement: () => new HTMLButtonElement() });
+    mockRailDOM(t);
     function load(uri) {
         const rail = new WorkspaceRailContribution();
         rail.messages = { error: assert.fail };
@@ -407,11 +516,11 @@ test('icons render immediately from the window cache and refresh from disk per p
     assert.deepEqual(JSON.parse(data.get(key)), original);
     const reload = load(alpha);
     assert.equal(reload.button.textContent, original.logo);
-    assert.deepEqual(reload.button.style, { backgroundColor: original.color, color: '#fff' });
+    assert.equal(reload.button.style['--ark-workspace-color'], original.color);
     const external = { logo: '新', color: '#FFFFFF' };
     await reload.finish(external);
     assert.equal(reload.button.textContent, external.logo);
-    assert.deepEqual(reload.button.style, { backgroundColor: external.color, color: '#000' });
+    assert.equal(reload.button.style['--ark-workspace-color'], external.color);
     assert.deepEqual(JSON.parse(data.get(key)), external);
     assert.equal(load(beta).button.textContent, 'B');
     port++;
@@ -431,7 +540,7 @@ test('malformed cached icons leave the directory initial visible until disk refr
         data.set(key, saved);
         const { button, finish } = load(alpha);
         assert.equal(button.textContent, 'A');
-        assert.deepEqual(button.style, {});
+        assert.equal(button.style['--ark-workspace-color'], undefined);
         await finish({ logo: 'Z', color: '#123456' });
         assert.equal(button.textContent, 'Z');
     }

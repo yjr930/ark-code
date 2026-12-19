@@ -286,6 +286,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     const storage = props.storage;
     const [tabs, setTabs] = React.useState<TerminalInfo[]>([]);
     const [activeId, setActiveId] = React.useState('');
+    const [selectionReady, setSelectionReady] = React.useState(false);
     const [states, setStates] = React.useState<Record<string, TerminalClientState>>({});
     const [messages, setMessages] = React.useState<Record<string, ClientMessage>>({});
     const [notice, setNotice] = React.useState<Notice | null>(null);
@@ -407,6 +408,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             if (activeIdRef.current === id) {
                 const index = current.findIndex(tab => tab.id === id);
                 setActiveId(next[Math.min(index, next.length - 1)]?.id ?? '');
+                setSelectionReady(true);
             }
             return next;
         });
@@ -423,7 +425,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         });
     }, []);
 
-    const createTab = React.useCallback(async (): Promise<void> => {
+    const createTab = React.useCallback(async (persistSelection = true): Promise<void> => {
         setCreating(true);
         setNotice(null);
         try {
@@ -435,6 +437,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             pendingFocusRef.current = info.id;
             setTabs(current => current.some(tab => tab.id === info.id) ? current : [...current, info]);
             setActiveId(info.id);
+            setSelectionReady(persistSelection);
         } catch (reason) {
             showNotice(`Cannot create terminal: ${describeError(reason)}`, true);
         } finally {
@@ -445,7 +448,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         }
     }, [props.service, showNotice]);
 
-    const syncTabs = React.useCallback(async (restoreId: string): Promise<void> => {
+    const syncTabs = React.useCallback(async (restoreId: string | undefined): Promise<void> => {
         try {
             const list = await props.service.listTerminals();
             if (!mounted.current) {
@@ -453,7 +456,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
             }
             if (list.length === 0 && !autoCreatedWorkspaces.has(workspaceKey.current)) {
                 autoCreatedWorkspaces.add(workspaceKey.current);
-                await createTab();
+                await createTab(restoreId !== undefined);
                 return;
             }
             setTabs(list);
@@ -467,6 +470,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
                 }
                 return list[0]?.id ?? '';
             });
+            setSelectionReady(restoreId !== undefined && list.length > 0);
         } catch (reason) {
             showNotice(`Cannot load terminals: ${describeError(reason)}`, true);
         } finally {
@@ -482,8 +486,14 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
         const path = props.workspacePath;
         workspaceKey.current = path;
         setWorkspacePath(path);
+        setSelectionReady(false);
         void (async () => {
-            const restore = storage ? await readValue(storage, path ? `${ACTIVE_TAB_KEY}:${path}` : ACTIVE_TAB_KEY, '') : '';
+            let restore: string | undefined;
+            try {
+                restore = await storage?.get<string>(path ? `${ACTIVE_TAB_KEY}:${path}` : ACTIVE_TAB_KEY) ?? '';
+            } catch {
+                // Show a fallback tab without overwriting a selection we could not read.
+            }
             if (!cancelled) {
                 await syncTabs(restore);
             }
@@ -500,14 +510,10 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
     }), [props.subscribeFrame]);
 
     React.useEffect(() => {
-        if (!storage || !activeId) {
-            if (storage && !activeId) {
-                void writeValue(storage, storageKey, '');
-            }
-            return;
+        if (storage && selectionReady) {
+            void writeValue(storage, storageKey, activeId);
         }
-        void writeValue(storage, storageKey, activeId);
-    }, [activeId, storage, storageKey]);
+    }, [activeId, selectionReady, storage, storageKey]);
 
     // The find bar belongs to the active terminal, so switching tabs closes it.
     React.useEffect(() => {
@@ -653,6 +659,7 @@ export function TerminalPage(props: TerminalPageProps): React.ReactElement {
 
     const selectTab = React.useCallback((id: string): void => {
         setActiveId(id);
+        setSelectionReady(true);
         setNotice(null);
     }, []);
 

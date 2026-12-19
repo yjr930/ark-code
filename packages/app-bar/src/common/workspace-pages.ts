@@ -2,7 +2,7 @@ export const WORKSPACE_CHANNEL = 'arkcode:workspace-pages';
 export const WORKSPACE_UPDATE = 'arkcode:workspace-update';
 
 export type WorkspaceRequest =
-    | { type: 'join'; directory?: string }
+    | { type: 'join'; directory?: string; remoteDirectories?: string[] }
     | { type: 'open'; directory: string }
     | { type: 'close'; directory: string; next?: string }
     | { type: 'move'; directory: string; before?: string }
@@ -15,7 +15,7 @@ export interface WorkspaceUpdate {
 }
 
 export interface WorkspacePages {
-    join(directory?: string): Promise<string[]>;
+    join(directory?: string, remoteDirectories?: string[]): Promise<string[]>;
     open(directory: string): Promise<boolean>;
     close(directory: string, next?: string): Promise<boolean>;
     move(directory: string, before?: string): Promise<boolean>;

@@ -22,6 +22,7 @@ stub('@theia/core/lib/browser/window/window-title-service', { WindowTitleService
 stub('@theia/filesystem/lib/browser/file-service', { FileService: class {} });
 stub('@theia/core/lib/node', { FileUri });
 const { WorkspaceService } = require('@theia/workspace/lib/browser/workspace-service');
+const { WorkspaceStorageService } = require('@theia/workspace/lib/browser/workspace-storage-service');
 const { DefaultWorkspaceServer, FileWorkspaceHandlerContribution, WorkspaceCliContribution } =
     require('@theia/workspace/lib/node/default-workspace-server');
 const { bindDirectoryWorkspace, DirectoryWorkspaceService } = require('../lib/browser/directory-workspace-service');
@@ -67,13 +68,21 @@ for (const [side, create] of [['frontend', frontend], ['backend', backend]]) {
     });
 }
 
-function workspace(t, hash = '') {
+function setupWindow(t, hash = '') {
     const location = new URL('file:///index.html?port=4000&name=a%26b%3Dc%20d&arkcodeReload=1');
     location.hash = hash;
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { location } });
     t.after(() => previous ? Object.defineProperty(globalThis, 'window', previous) : delete globalThis.window);
     t.mock.method(environment.electron, 'is', () => true);
+}
+
+function workspace(t, hash) {
+    setupWindow(t, hash);
+    return createWorkspace(t);
+}
+
+function createWorkspace(t) {
     const service = frontend(WorkspaceService);
     const provider = { stat(uri) {
         if ([directory, neighbor].some(dir => uri.path.toString() === dir.path.toString())) return { type: FileType.Directory };
@@ -93,6 +102,7 @@ function workspace(t, hash = '') {
     service.server = {
         getMostRecentlyUsedWorkspace: () => directory.toString(),
         getRecentWorkspaces: () => [directory.toString()],
+        removeRecentWorkspace() {},
         setMostRecentlyUsedWorkspace() {}
     };
     service.windowTitleService = { update() {} };
@@ -220,13 +230,204 @@ test('a resident page open failure propagates without reloading the source', asy
     assert.equal(service.windowService.reload.mock.callCount(), 0);
 });
 
-test('remote Electron sessions keep the in-place reload path', async t => {
-    const service = await activeWorkspace(t, true);
-    window.arkWorkspacePages = { open: assert.fail };
-    window.location.searchParams.set('localPort', '4001');
-    assert.equal(service.workspacePages, undefined);
+function remoteFixture(t) {
+    setupWindow(t);
+    const entries = new Map();
+    window.localStorage = {
+        getItem: key => entries.get(key) ?? null,
+        setItem: (key, value) => entries.set(key, value)
+    };
+    const localMRU = t.mock.fn(() => directory.toString());
+    t.after(() => assert.equal(localMRU.mock.callCount(), 0));
+    function create({ hash = '', port = 4000, reload, type = 'ssh', name = 'host', home = 'file:///home/user' } = {}) {
+        window.location.search = `?localPort=4001&port=${port}`;
+        if (reload !== undefined) window.location.searchParams.set('arkcodeReload', reload);
+        window.location.hash = hash;
+        const service = createWorkspace(t);
+        service.server.getMostRecentlyUsedWorkspace = localMRU;
+        service.server.setMostRecentlyUsedWorkspace = localMRU;
+        service.remoteStatusService = { getStatus: t.mock.fn(async () => ({ alive: true, type, name })) };
+        service.envVariableServer = { getHomeDirUri: t.mock.fn(async () => home) };
+        return service;
+    }
+    async function start(options) {
+        const service = create(options);
+        await service.doInit();
+        return service;
+    }
+    return { entries, create, start };
+}
+
+const order = [neighbor.toString(), directory.toString()];
+const explicit = encodeURI(directory.path.toString());
+
+test('remote Electron opens a validated directory through the resident page bridge', async t => {
+    const { start } = remoteFixture(t);
+    const service = await start({ hash: explicit });
+    const open = t.mock.fn(async () => true);
+    window.arkWorkspacePages = { open };
+    assert.equal(service.workspacePages, window.arkWorkspacePages);
     await service.openWorkspace(neighbor);
-    assert.equal(service.windowService.reload.mock.callCount(), 1);
+    assert.deepEqual(open.mock.calls.map(call => call.arguments), [[neighbor.toString()]]);
+    assert.equal(service.windowService.reload.mock.callCount(), 0);
+    service.markWorkspaceActive();
+});
+
+test('a false remote page open reports the target and retry guidance to the picker', async t => {
+    const { start } = remoteFixture(t);
+    const service = await start({ hash: explicit });
+    window.arkWorkspacePages = { open: async () => false };
+    await assert.rejects(service.openWorkspace(neighbor, { preserveWindow: true }), error => {
+        assert.match(error.message, /could not open remote workspace/i);
+        assert.ok(error.message.includes(neighbor.toString(true)));
+        assert.match(error.message, /try again/i);
+        return true;
+    });
+    assert.equal(service.windowService.reload.mock.callCount(), 0);
+});
+
+test('SSH restores the ordered list and active directory across forwarded ports and login fragments', async t => {
+    const { start } = remoteFixture(t);
+    const first = await start();
+    assert.ok(first.remoteScope);
+    assert.deepEqual(first.remoteDirectories, []);
+    first.saveRemoteSession(order, directory.toString());
+    for (const hash of ['', DEFAULT_WINDOW_HASH]) {
+        const restored = await start({ hash, port: 5902 });
+        assert.deepEqual(restored.remoteStatusService.getStatus.mock.calls[0].arguments, [5902]);
+        assert.equal(restored.remoteScope, first.remoteScope);
+        assert.deepEqual(restored.remoteDirectories, order);
+        assert.equal(restored.workspace.resource.toString(), directory.toString());
+    }
+});
+
+test('explicit remote targets take precedence; an explicit last close suppresses login restoration', async t => {
+    const { start } = remoteFixture(t);
+    const first = await start();
+    first.saveRemoteSession(order, neighbor.toString());
+    const target = await start({ hash: explicit, reload: '1' });
+    assert.equal(target.workspace.resource.toString(), directory.toString());
+    assert.deepEqual(target.remoteDirectories, order);
+    const missing = await start({ hash: '/missing' });
+    assert.equal(missing.workspace, undefined);
+    assert.deepEqual(missing.remoteDirectories, order);
+    const closed = await start({ hash: DEFAULT_WINDOW_HASH, reload: '1' });
+    assert.equal(closed.workspace, undefined);
+    assert.deepEqual(closed.remoteDirectories, []);
+    closed.saveRemoteSession([]);
+    const next = await start();
+    assert.equal(next.workspace, undefined);
+    assert.deepEqual(next.remoteDirectories, []);
+});
+
+test('a failed remote stat preserves the directory order and the active target for retry', async t => {
+    const { start, create } = remoteFixture(t);
+    (await start()).saveRemoteSession(order, directory.toString());
+    const failed = create();
+    failed.fileService.activateProvider = () => ({ stat() { throw new Error('Unavailable'); } });
+    await failed.doInit();
+    assert.equal(failed.workspace, undefined);
+    assert.deepEqual(failed.remoteDirectories, order);
+    failed.saveRemoteSession(failed.remoteDirectories);
+    assert.equal((await start()).workspace.resource.toString(), directory.toString());
+});
+
+test('remote session validation rejects malformed state, noncanonical directories and unlisted active targets', async t => {
+    const { entries, start } = remoteFixture(t);
+    const first = await start();
+    const invalid = ['ssh://host/project', 'relative', 'file:relative', 'file:///a/../b', 'file:///a/',
+        'file:///a?x', 'file:///b#x', 'file:///a%00', 'file://user@host/share', null, 42];
+    first.saveRemoteSession([...invalid, ...order, ...order], 'file:///elsewhere');
+    const [key, saved] = entries.entries().next().value;
+    assert.deepEqual(JSON.parse(saved), { directories: order });
+    for (const raw of ['{bad', 'null', '{"directories":"file:///a"}', JSON.stringify({ directories: invalid })]) {
+        entries.set(key, raw);
+        const service = await start();
+        assert.deepEqual(service.remoteDirectories, []);
+        assert.equal(service.workspace, undefined);
+    }
+    entries.set(key, JSON.stringify({ directories: [...invalid, order[0], order[0]], active: order[1] }));
+    const valid = await start();
+    assert.deepEqual(valid.remoteDirectories, [order[0]]);
+    assert.equal(valid.workspace, undefined);
+});
+
+test('blocked local storage leaves explicit remote navigation and in-memory order available', async t => {
+    const { start } = remoteFixture(t);
+    Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage is blocked'); } });
+    const service = await start({ hash: explicit });
+    assert.equal(service.workspace.resource.toString(), directory.toString());
+    service.saveRemoteSession(order, order[1]);
+    assert.deepEqual(service.remoteDirectories, order);
+});
+
+test('remote identity lookup runs in parallel and isolates timed out or unavailable connections', async t => {
+    const { entries, create, start } = remoteFixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = create();
+    const home = Promise.withResolvers();
+    pending.envVariableServer.getHomeDirUri = t.mock.fn(() => home.promise);
+    const startup = pending.doInit();
+    assert.equal(pending.remoteStatusService.getStatus.mock.callCount(), 1);
+    assert.equal(pending.envVariableServer.getHomeDirUri.mock.callCount(), 1);
+    t.mock.timers.tick(5000);
+    await startup;
+    const scope = pending.remoteScope;
+    assert.ok(scope);
+    home.resolve('file:///home/user');
+    pending.saveRemoteSession(order, order[0]);
+    assert.deepEqual(pending.remoteDirectories, order);
+    const unavailable = create({ hash: explicit });
+    unavailable.remoteStatusService = undefined;
+    await unavailable.doInit();
+    assert.equal(unavailable.workspace.resource.toString(), directory.toString());
+    const disconnected = create();
+    disconnected.remoteStatusService.getStatus = async () => ({ alive: false });
+    await disconnected.doInit();
+    const malformed = await start({ home: 'relative' });
+    const healthy = await start();
+    const scopes = [scope, unavailable.remoteScope, disconnected.remoteScope, malformed.remoteScope, healthy.remoteScope];
+    assert.ok(scopes.every(Boolean));
+    assert.equal(new Set(scopes).size, scopes.length);
+    assert.equal(pending.remoteScope, scope);
+    assert.equal(entries.size, 0);
+});
+
+test('Theia storage preserves local keys and isolates remote sessions by type, name, home and directory', async t => {
+    const { start } = remoteFixture(t);
+    const writes = new Map();
+    function storage(service) {
+        const storage = frontend(WorkspaceStorageService);
+        storage.workspaceService = service;
+        storage.storageService = { setData: (key, value) => writes.set(key, value), getData: key => writes.get(key) };
+        storage.init();
+        return storage;
+    }
+    window.location.search = '?port=4001';
+    const local = createWorkspace(t);
+    await local.doInit();
+    assert.equal(local.remoteScope, undefined);
+    assert.equal(local.remoteDirectories, undefined);
+    const localStorage = storage(local);
+    assert.equal(localStorage.getPrefix(undefined), '_global_');
+    await localStorage.setData('layout', 'local');
+    assert.equal(writes.get(`${directory}:layout`), 'local');
+
+    const first = await start({ hash: explicit });
+    first.saveRemoteSession(order, order[1]);
+    const remoteStorage = storage(first);
+    await remoteStorage.setData('layout', 'remote');
+    assert.equal(writes.get(`${first.remoteScope}:${directory}:layout`), 'remote');
+    assert.equal(await storage(await start({ port: 5000 })).getData('layout'), 'remote');
+    for (const change of [{ type: 'container' }, { name: 'other' }, { home: 'file:///home/other' }]) {
+        const other = await start({ ...change, hash: explicit });
+        assert.notEqual(other.remoteScope, first.remoteScope);
+        assert.deepEqual(other.remoteDirectories, []);
+        assert.equal(await storage(other).getData('layout'), undefined);
+    }
+    const another = await start({ hash: encodeURI(neighbor.path.toString()) });
+    assert.equal(await storage(another).getData('layout'), undefined);
+    assert.equal(await localStorage.getData('layout'), 'local');
 });
 
 test('activating a resident directory updates the most recent workspace', async t => {

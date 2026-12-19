@@ -314,7 +314,7 @@ export class AgentsBackendService implements AgentsService {
 
     async openSession(id: string, options?: OpenSessionOptions): Promise<AgentSnapshot> {
         const workspaceId = this.boundWorkspaceId();
-        return this.sessionStream(id).open(workspaceId, options ?? {});
+        return this.sessionStream(id).open(workspaceId, options ?? {}, 'rpc');
     }
 
     /**

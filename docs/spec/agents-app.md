@@ -26,9 +26,9 @@ Theia 后端持有一个 `AgentServiceConnection`，见 `src/backend/agent-servi
 - 健康探测访问 `/api/health` 与 `/api/auth/session`，请求头携带客户端标识、版本与所需 `serviceApi`。
 - 连接状态包含 `unknown`、`stopped`、`unreachable`、`unauthorized`、`incompatible` 与 `connected`。探测结果缓存 2 秒，后台降级探测间隔 30 秒。
 
-每打开一个窗口，Theia 后端创建一个 `AgentsBackendService`，见 `src/backend/agents-backend-service.ts`。该门面绑定当前工作区，为每个会话维护独立的 WebSocket 流，并把服务数据转换为前端帧。终端相关的 RPC 方法委托给 `LocalTerminalHost` 与 `IdeTerminalSettings`，终端帧通过 `AgentsService` 的 RPC 推送客户端发送到前端。一个门面的帧只发送给自己的 RPC 客户端。
+Theia 后端为每个工作区页面的 RPC 连接创建独立的 `AgentsBackendService`，见 `src/backend/agents-backend-service.ts`。该门面绑定当前工作区，为每个会话维护独立的 WebSocket 流，并把服务数据转换为前端帧。终端相关的 RPC 方法委托给 `LocalTerminalHost` 与 `IdeTerminalSettings`，终端帧通过 `AgentsService` 的 RPC 推送客户端发送到前端。一个门面的帧只发送给自己的 RPC 客户端。
 
-设计理由。服务进程与 IDE 分离后可以独立更新与重启，IDE 通过连接与后端门面获取会话数据。窗口门面隔离工作区与会话流，切换工作区时关闭旧流，避免多个窗口互相收到对方的数据。终端宿主位于 Theia 后端，IDE 终端在 agent-service 未连接时仍然可以使用。
+设计理由。服务进程与 IDE 分离后可以独立更新与重启，IDE 通过连接与后端门面获取会话数据。工作区页面各自维护会话流，页面的 RPC 连接关闭时，后端会释放对应的会话流。终端宿主位于 Theia 后端，IDE 终端在 agent-service 未连接时仍然可以使用。
 
 前端通过 `AgentsServiceContribution` 展示服务状态并提供启动、连接与停止命令，通过 `AgentServiceFrontendStatus` 获取最新状态。状态栏条目位于 `agents-service-contribution.ts` 与 `agents-status-bar-contribution.ts`。
 
@@ -82,9 +82,11 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 会话数据由 `AgentsBackendService` 通过 WebSocket 驱动，见 `src/backend/agent-service/session-stream.ts`。连接参数支持快照、起始偏移、历史消息定位与仅快照模式。
 
-前端通过 `AgentsClient` 保存会话快照与界面状态，`session-cache.ts` 使用 IndexedDB 缓存快照与会话列表，`agent-events.ts` 把服务事件应用到本地状态。工作区状态变化通过 `/api/events` 的 SSE 通知，后端收到通知后拉取会话状态并推送给前端。
+`AgentsShellSession` 让状态栏和 Agent 页面共用工作区的初始化请求。`AgentsClientStore` 直接采用选择工作区时返回的状态。Remote-SSH 窗口优先加载选中的会话，跳过其他会话的快照预取。显式打开会话时，`SessionStream` 通过 RPC 的返回值传送首次快照，自动重连时则通过会话帧推送快照。
 
-会话视图按打开过的会话常驻在 `AgentsClient` 中，切换会话时直接读内存，不重新请求。为降低常驻内存，会话离开活动位置时有两种处理。第一种是关闭该会话的后端 WebSocket 流，让 agent-service 可以回收会话运行时，视图与快照继续保留。第二种是把估算大小达到阈值的非活动快照存成序列化字符串，切回时同步解析恢复。带进行中操作的会话不关闭流也不压缩。`session-cache.ts` 对超过单条字节上限的快照跳过序列化与写入。会话视图的折叠状态与 Markdown 渲染结果按消息对象缓存。
+前端通过 `AgentsClientStore` 保存会话快照与界面状态，`session-cache.ts` 在 IndexedDB 中按工作区和会话保存快照。各工作区共用缓存容量，切换页面时前端按当前工作区读取快照。`agent-events.ts` 把服务事件应用到本地状态。工作区状态变化通过 `/api/events` 的 SSE 通知，后端收到通知后拉取会话状态并推送给前端。
+
+会话视图按打开过的会话常驻在 `AgentsClient` 中，切换会话时先显示可用的缓存，再用服务返回的快照刷新内容。为降低常驻内存，会话离开活动位置时有两种处理。第一种是关闭该会话的后端 WebSocket 流，让 agent-service 可以回收会话运行时，视图与快照继续保留。第二种是把估算大小达到阈值的非活动快照存成序列化字符串，切回时同步解析恢复。带进行中操作的会话不关闭流也不压缩。`session-cache.ts` 对超过单条字节上限的快照跳过序列化与写入。会话视图的折叠状态与 Markdown 渲染结果按消息对象缓存。
 
 设计理由。渲染进程的内存主要来自多个会话的完整快照对象图，把非活动快照存成字符串能显著降低同等内容的占用，同步解析的时间远小于重新请求快照的等待，因此切换体验与视图全部常驻一致。关闭后台会话流解决的是 agent-service 侧的会话运行时占用。
 

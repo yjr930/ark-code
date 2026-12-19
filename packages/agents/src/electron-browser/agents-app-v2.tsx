@@ -221,19 +221,103 @@ function lastPendingMemoryProposalId(messages: readonly AgentMessage[] | undefin
  */
 interface AgentsShellSession {
     readonly store: AgentsClientStore;
-    /** App switches keep the renderer's directory bound until the service disconnects. */
-    workspaceBound?: boolean;
+    readonly remote: boolean;
+    /** Returns false when the connection changed before initialization finished. */
+    syncWorkspace(source: 'warmup' | 'shell'): Promise<boolean>;
     dispose(): void;
 }
 
-function createShellSession(service: AgentsService, connection: AgentsConnection, storageService: StorageService): AgentsShellSession {
-    const store = new AgentsClientStore(service, agentsStorageAdapter(storageService));
+interface WorkspaceBinding {
+    readonly url: string;
+    readonly controller: AbortController;
+    initialized: boolean;
+    hasMounted: boolean;
+    inFlight?: Promise<boolean>;
+}
+
+const REMOTE_WORKSPACE_TIMEOUT_MS = 30_000;
+
+function createShellSession(
+    service: AgentsService, connection: AgentsConnection, storageService: StorageService,
+    workspaceService: WorkspaceService, serviceStatus: AgentServiceFrontendStatus
+): AgentsShellSession {
+    const remote = new URLSearchParams(window.location.search).has('localPort');
+    const store = new AgentsClientStore(service, agentsStorageAdapter(storageService), { remote });
+    let binding: WorkspaceBinding | undefined;
+    let disposed = false;
+
+    const loadWorkspace = async (current: WorkspaceBinding): Promise<boolean> => {
+        const { signal } = current.controller;
+        try {
+            const initialState = current.initialized
+                ? await service.getState()
+                : await selectRendererWorkspace(service, workspaceService, signal);
+            if (signal.aborted) return false;
+            if (remote && !initialState.runtime.workspace?.id) {
+                throw new Error('The agent service could not bind the remote workspace directory.');
+            }
+            await store.loadInitialState(initialState);
+            if (signal.aborted) return false;
+            current.initialized = true;
+            return true;
+        } catch (error) {
+            if (signal.aborted) return false;
+            throw error;
+        }
+    };
+
+    // The RPC can outlive its renderer binding. Stop waiting on disconnect, and invalidate only
+    // this attempt on failure so a late response cannot initialize the store after a retry.
+    const loadRemoteWorkspace = (current: WorkspaceBinding): Promise<boolean> => {
+        const { signal } = current.controller;
+        let timer: ReturnType<typeof setTimeout>;
+        let cancel: () => void;
+        const interrupted = new Promise<boolean>((resolve, reject) => {
+            cancel = () => resolve(false);
+            signal.addEventListener('abort', cancel);
+            timer = setTimeout(() => reject(new Error(
+                'Loading the remote workspace timed out after 30 seconds.'
+            )), REMOTE_WORKSPACE_TIMEOUT_MS);
+        });
+        return Promise.race([loadWorkspace(current), interrupted]).catch(reason => {
+            if (binding !== current || signal.aborted) return false;
+            binding = undefined;
+            current.controller.abort();
+            throw reason;
+        }).finally(() => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', cancel);
+        });
+    };
+
     // The subscription stays attached while another app owns the shell, so the store keeps the open
     // session and its transcript current and a later mount renders them without another request.
     const stopListening = connection.listen(frame => store.onFrame(frame));
     return {
         store,
+        remote,
+        syncWorkspace(source) {
+            const { phase, url } = serviceStatus.current;
+            if (phase !== 'connected' || binding?.url !== url) {
+                binding?.controller.abort();
+                binding = undefined;
+            }
+            if (disposed || phase !== 'connected') return Promise.resolve(false);
+            binding ??= { url, controller: new AbortController(), initialized: false, hasMounted: false };
+            const current = binding;
+
+            // The first mount can consume a completed warmup. Later mounts refresh the session list.
+            const refresh = source === 'shell' && current.hasMounted;
+            if (source === 'shell') current.hasMounted = true;
+            if (current.inFlight) return current.inFlight;
+            if (current.initialized && !refresh) return Promise.resolve(true);
+            const loading = remote ? loadRemoteWorkspace(current) : loadWorkspace(current);
+            current.inFlight = loading.finally(() => { current.inFlight = undefined; });
+            return current.inFlight;
+        },
         dispose: () => {
+            disposed = true;
+            binding?.controller.abort();
             stopListening();
             store.dispose();
         }
@@ -398,7 +482,9 @@ export class AgentsAppV2 implements AppContribution {
 
     protected getShellSession(): AgentsShellSession {
         if (!this.shellSession) {
-            this.shellSession = createShellSession(this.service, this.connection, this.storageService);
+            this.shellSession = createShellSession(
+                this.service, this.connection, this.storageService, this.workspaceService, this.serviceStatus
+            );
             window.addEventListener('pagehide', this.releaseShellSession);
         }
         return this.shellSession;
@@ -411,24 +497,11 @@ export class AgentsAppV2 implements AppContribution {
      */
     onStart(): void {
         const session = this.getShellSession();
-        const sync = async (): Promise<void> => {
-            if (this.serviceStatus.current.phase !== 'connected') {
-                return;
-            }
-            try {
-                if (!session.workspaceBound) {
-                    await selectRendererWorkspace(this.service, this.workspaceService);
-                    session.workspaceBound = true;
-                }
-                await session.store.loadInitialState();
-            } catch {
-                // The React shell reports workspace and connection errors when it mounts.
-            }
+        const sync = (): void => {
+            void session.syncWorkspace('warmup').catch(() => undefined);
         };
-        this.toDispose.push(this.serviceStatus.onDidChange(() => {
-            void sync();
-        }));
-        void sync();
+        this.toDispose.push(this.serviceStatus.onDidChange(sync));
+        sync();
     }
 
     onStop(): void {
@@ -475,7 +548,6 @@ export class AgentsAppV2 implements AppContribution {
             clipboardService={this.clipboardService}
             themeService={this.themeService}
             showEditor={this.showEditor}
-            workspaceService={this.workspaceService}
             serviceStatus={this.serviceStatus}
             commandService={this.commandService}
             navigationHistory={this.navigationHistory}
@@ -494,7 +566,6 @@ interface AgentsShellProps {
     storageService: StorageService;
     clipboardService: ClipboardService;
     themeService: ThemeService;
-    workspaceService: WorkspaceService;
     serviceStatus: AgentServiceFrontendStatus;
     commandService: CommandService;
     showEditor: () => void;
@@ -505,9 +576,18 @@ interface AgentsShellProps {
     initialShellState: AgentsShellNavigationState;
 }
 
+const SIDEBAR_WIDTH_KEY = 'arkcode.agents.sidebarWidth';
+
+function restoredSidebarWidth(value: unknown): number {
+    const width = Number(value);
+    return Number.isFinite(width) && width >= 220 ? Math.min(460, width) : 280;
+}
+
 function AgentsShell(props: AgentsShellProps): React.ReactElement {
-    const store = props.session.store;
+    const { store, remote } = props.session;
     const clientState = useAgentsClientState(store);
+    const workspaceId = clientState.workspace?.id;
+    const [syncAttempt, retryWorkspace] = React.useReducer((attempt: number) => attempt + 1, 0);
     const activeSessionId = clientState.activeSessionId;
     const [shellError, setShellError] = React.useState<string>();
     const [busy, setBusy] = React.useState(false);
@@ -530,10 +610,10 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     const navigationMutationRef = React.useRef(0);
     const syncReadyRef = React.useRef<Promise<void> | undefined>(undefined);
     const [groupOpen, setGroupOpen] = React.useState(false);
-    const [sidebarWidth, setSidebarWidth] = React.useState(() => {
-        const stored = Number(window.localStorage.getItem('arkcode.agents.sidebarWidth'));
-        return Number.isFinite(stored) && stored >= 220 ? Math.min(460, stored) : 280;
-    });
+    const [sidebar, setSidebar] = React.useState<{ width: number; workspaceId?: string }>(() => ({
+        width: remote ? 280 : restoredSidebarWidth(window.localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    }));
+    const sidebarWidth = sidebar.width;
     const [sidebarResizing, setSidebarResizing] = React.useState(false);
     const [theme, setTheme] = React.useState<'light' | 'dark'>(() => currentTheme(props.themeService));
     const [serviceStatus, setServiceStatus] = React.useState<AgentServiceStatus>(() => props.serviceStatus.current);
@@ -771,7 +851,6 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     // A renderer keeps one directory across app switches and rebinds it after a reconnect.
     React.useEffect(() => {
         if (!serviceConnected) {
-            props.session.workspaceBound = false;
             syncReadyRef.current = undefined;
             return;
         }
@@ -779,19 +858,14 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         store.dismissConnectionError();
         let cancelled = false;
         const sync = async (): Promise<void> => {
-            if (!props.session.workspaceBound) {
-                await selectRendererWorkspace(props.service, props.workspaceService);
-                if (cancelled) return;
-                props.session.workspaceBound = true;
-            }
-            await store.loadInitialState();
-            if (!cancelled) await restoreSelection();
+            const ready = await props.session.syncWorkspace('shell');
+            if (ready && !cancelled) await restoreSelection();
         };
         syncReadyRef.current = sync().catch(reason => {
             if (!cancelled) setShellError(describeError(reason));
         });
         return () => { cancelled = true; };
-    }, [serviceConnected, props.service, props.session, props.workspaceService, restoreSelection, store]);
+    }, [serviceConnected, serviceStatus.url, props.session, restoreSelection, store, syncAttempt]);
 
     // Every shell state change updates the current Agents history entry and the retained shell state.
     React.useEffect(() => {
@@ -866,9 +940,20 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
         return () => disposable.dispose();
     }, [props.themeService]);
 
+    // DirectoryWorkspaceStorageService scopes the key by remote and directory. Mark the
+    // width ready for resizing only after the read for this workspace has settled.
     React.useEffect(() => {
-        window.localStorage.setItem('arkcode.agents.sidebarWidth', String(sidebarWidth));
-    }, [sidebarWidth]);
+        if (!remote || !workspaceId) return;
+        let cancelled = false;
+        void props.storageService.getData<number>(SIDEBAR_WIDTH_KEY).catch(() => undefined).then(value => {
+            if (!cancelled) setSidebar({ workspaceId, width: restoredSidebarWidth(value) });
+        });
+        return () => { cancelled = true; };
+    }, [remote, workspaceId, props.storageService]);
+
+    React.useEffect(() => {
+        if (!remote) window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    }, [remote, sidebarWidth]);
 
     const createSession = React.useCallback(() => {
         setShellError(undefined);
@@ -885,25 +970,30 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     }, [store, updateShellState, pushAgentHistory]);
 
     const beginSidebarResize = React.useCallback((event: React.PointerEvent<HTMLDivElement>): void => {
+        if (remote && (!workspaceId || sidebar.workspaceId !== workspaceId)) return;
         event.preventDefault();
         const startX = event.clientX;
         const startWidth = sidebarWidth;
+        let width = startWidth;
         setSidebarResizing(true);
         const move = (moveEvent: PointerEvent): void => {
-            setSidebarWidth(Math.min(460, Math.max(220, startWidth + moveEvent.clientX - startX)));
+            width = Math.min(460, Math.max(220, startWidth + moveEvent.clientX - startX));
+            setSidebar({ workspaceId, width });
         };
         const stop = (): void => {
+            if (remote && width !== startWidth && store.getState().workspace?.id === workspaceId) {
+                void props.storageService.setData(SIDEBAR_WIDTH_KEY, width).catch(() => undefined);
+            }
             setSidebarResizing(false);
             window.removeEventListener('pointermove', move);
             window.removeEventListener('pointerup', stop);
         };
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', stop);
-    }, [sidebarWidth]);
+    }, [remote, workspaceId, sidebar.workspaceId, sidebarWidth, store, props.storageService]);
 
     const activeSession = activeSessionId ? clientState.sessions.find(session => session.id === activeSessionId) : undefined;
     const pendingMemoryCount = clientState.memory?.proposals.filter(proposal => proposal.status === 'pending').length ?? 0;
-    const workspaceId = clientState.workspace?.id;
     const searchActive = shellState.sessionSearchOpen && shellState.sessionSearchQuery.trim().length > 0;
     const resultsVisible = searchActive && shellState.sessionSearchView === 'results';
 
@@ -950,6 +1040,14 @@ function AgentsShell(props: AgentsShellProps): React.ReactElement {
     }
 
     if (!workspaceId) {
+        if (remote && shellError) {
+            return <div className="arkcode-agents-shell-offline">
+                <div className="arkcode-agents-shell-offline-panel" role="alert">
+                    <p className="arkcode-agents-shell-offline-error">{shellError}</p>
+                    <button type="button" className="arkcode-agents-shell-offline-action" onClick={() => retryWorkspace()}>Retry</button>
+                </div>
+            </div>;
+        }
         return <div role={banner ? 'alert' : 'status'}>{banner ?? 'Loading workspace…'}</div>;
     }
 
