@@ -6,6 +6,7 @@ import { SideTabBar } from '@theia/core/lib/browser/shell/tab-bars';
 import { ViewContainerPart } from '@theia/core/lib/browser/view-container';
 import { TheiaDockPanel } from '@theia/core/lib/browser/shell/theia-dock-panel';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
+import { MenuModelRegistry } from '@theia/core/lib/common/menu';
 import { Message } from '@theia/core/shared/@lumino/messaging';
 import { BoxPanel, Panel, TabBar, Widget } from '@theia/core/shared/@lumino/widgets';
 import { inject, injectable, interfaces, postConstruct } from '@theia/core/shared/inversify';
@@ -39,6 +40,12 @@ const SCM_VIEW_CONTAINER_ID = 'scm-view-container';
 /** Widget id of the repositories bar of the Source Control view. */
 const SCM_REPOSITORIES_WIDGET_ID = 'scm-repositories-widget';
 
+/** View container id of the Explorer view. */
+const EXPLORER_VIEW_CONTAINER_ID = 'explorer-view-container';
+
+/** Widget ids of the Explorer parts that stay present and visible. */
+const EXPLORER_FIXED_PART_WIDGET_IDS: ReadonlySet<string> = new Set(['files', 'theia-open-editors-widget']);
+
 /** Shape of the protected members of `SideTabBar` that the shell overrides. */
 interface LeftActivityBarOverrides {
     tabsMovable: boolean;
@@ -53,6 +60,17 @@ type FixedVisibleViewContainerPart = ViewContainerPart & { fixedVisible?: boolea
 
 /** A Source Control `ViewContainer` whose `restoreState` method the shell wraps. */
 type FixedVisibleScmContainer = ViewContainer & { restoreStateWrapped?: boolean };
+
+/** Protected members of the Explorer `ViewContainer` that the shell accesses. */
+interface ExplorerContainerInternals {
+    explorerVisibilityWrapped?: boolean;
+    updateTitle(): void;
+    updateToolbarItems(allParts: ViewContainerPart[]): void;
+    refreshMenu(part: ViewContainerPart): void;
+    toggleVisibilityCommandId(part: ViewContainerPart): string;
+    readonly globalHideCommandId: string;
+    restoreState(state: ViewContainer.State): void;
+}
 
 /** Class name that `SidePanelHandler` gives to the activity bar container. */
 const ACTIVITY_BAR_CONTAINER_CLASS = 'theia-app-sidebar-container';
@@ -127,6 +145,9 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
 
     @inject(WidgetManager)
     protected readonly widgetManager: WidgetManager;
+
+    @inject(MenuModelRegistry)
+    protected readonly menuRegistry: MenuModelRegistry;
 
     protected appBar: AppBarWidget;
     protected readonly workspaceRail = new Widget();
@@ -558,22 +579,26 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
             }
             const disposable = addWidget(toAdd, options, originalContainerId, originalContainerTitle);
             this.ensureScmRepositoriesVisible(widget);
+            this.ensureExplorerPartsVisible(widget);
             return disposable;
         };
         const toDispose = widget.onDidChangeTrackableWidgets(() => {
             this.removeViewParts(widget);
             this.ensureScmRepositoriesVisible(widget);
+            this.ensureExplorerPartsVisible(widget);
         });
         widget.disposed.connect(() => {
             toDispose.dispose();
             this.watchedViewContainers.delete(widget);
         });
         this.ensureScmRepositoriesVisible(widget);
+        this.ensureExplorerPartsVisible(widget);
         // The parts of a restored container receive their sizes in an asynchronous split move, so the cleanup runs
         // after that move instead of interrupting it.
         window.setTimeout(() => {
             this.removeViewParts(widget);
             this.ensureScmRepositoriesVisible(widget);
+            this.ensureExplorerPartsVisible(widget);
         }, 0);
     }
 
@@ -617,6 +642,52 @@ export class ApplicationShellWithAppBar extends ApplicationShell implements Keyb
         }
         if (part.collapsed) {
             part.collapsed = false;
+        }
+    }
+
+    /**
+     * Keeps the Open Editors and Folders parts of the Explorer present and visible.
+     *
+     * The Explorer parts stay in place, so the container toolbar no longer gets the Views submenu and the part header
+     * context menu no longer gets visibility toggle actions or the global Hide action. The `updateToolbarItems`,
+     * `refreshMenu` and `restoreState` methods are wrapped once, and the existing Views toolbar item is dropped by
+     * resetting the title. The `setHidden` method of the fixed parts shows the part on every call. Collapsed state is
+     * left to the user.
+     */
+    protected ensureExplorerPartsVisible(container: ViewContainer): void {
+        if (container.id !== EXPLORER_VIEW_CONTAINER_ID) {
+            return;
+        }
+        const explorer = container as unknown as ExplorerContainerInternals;
+        if (!explorer.explorerVisibilityWrapped) {
+            explorer.explorerVisibilityWrapped = true;
+            const restoreState = container.restoreState.bind(container);
+            explorer.restoreState = (state: ViewContainer.State) => {
+                restoreState(state);
+                this.ensureExplorerPartsVisible(container);
+            };
+            explorer.updateToolbarItems = () => undefined;
+            explorer.refreshMenu = (part: ViewContainerPart) => {
+                this.menuRegistry.unregisterMenuAction(explorer.toggleVisibilityCommandId(part));
+            };
+            this.menuRegistry.unregisterMenuAction(explorer.globalHideCommandId);
+            // The title reset disposes the existing Views toolbar item registration and registers no replacement.
+            explorer.updateTitle();
+        }
+        for (const part of container.getParts()) {
+            this.menuRegistry.unregisterMenuAction(explorer.toggleVisibilityCommandId(part));
+            if (!EXPLORER_FIXED_PART_WIDGET_IDS.has(part.wrapped.id)) {
+                continue;
+            }
+            const fixedPart = part as FixedVisibleViewContainerPart;
+            if (!fixedPart.fixedVisible) {
+                fixedPart.fixedVisible = true;
+                const setHidden = part.setHidden.bind(part);
+                part.setHidden = () => setHidden(false);
+            }
+            if (part.isHidden) {
+                part.setHidden(false);
+            }
         }
     }
 

@@ -49,6 +49,10 @@ export class ExplorerInlineEditService {
         return this.currentState;
     }
 
+    get navigatorWidget(): ArkFileNavigatorWidget | undefined {
+        return this.widget;
+    }
+
     attachWidget(widget: ArkFileNavigatorWidget): void {
         this.widget = widget;
     }

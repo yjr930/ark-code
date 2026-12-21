@@ -51,6 +51,7 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
     const editorRef = React.useRef<EditorView>();
     const readOnlyCompartmentRef = React.useRef<Compartment>();
     const syncingRef = React.useRef(false);
+    const compositionPendingRef = React.useRef(false);
     const stateCacheRef = React.useRef(props.stateCache);
     const onChangeRef = React.useRef(props.onChange);
     const onCloseRef = React.useRef(props.onClose);
@@ -81,7 +82,21 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
                     currentCache.selection = update.state.selection;
                 }
                 if (update.docChanged && !syncingRef.current) {
-                    onChangeRef.current(update.state.doc.toString());
+                    if (update.view.composing || update.view.compositionStarted) {
+                        compositionPendingRef.current = true;
+                    } else {
+                        onChangeRef.current(update.state.doc.toString());
+                    }
+                }
+            }),
+            EditorView.domEventHandlers({
+                compositionend: (_event, view) => {
+                    window.setTimeout(() => {
+                        if (!view.composing && compositionPendingRef.current) {
+                            compositionPendingRef.current = false;
+                            onChangeRef.current(view.state.doc.toString());
+                        }
+                    }, 0);
                 }
             }),
             keymap.of([
@@ -171,6 +186,9 @@ export function MarkdownBlockEditor(props: MarkdownBlockEditorProps): React.Reac
     React.useEffect(() => {
         const view = editorRef.current;
         if (!view) {
+            return;
+        }
+        if (view.composing || view.compositionStarted) {
             return;
         }
         const currentSource = view.state.doc.toString();

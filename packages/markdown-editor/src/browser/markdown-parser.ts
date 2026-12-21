@@ -22,6 +22,8 @@ export interface ActiveMarkdownEdit {
     source: string;
     /** Start offset of the parsed element that hosts the editor, stable while typing inside the range. */
     anchorFrom: number;
+    /** Stable id of the top-level parsed block that contains the editor. */
+    hostBlockId?: string;
     /** Name shown in the editor toolbar. */
     label: string;
 }
@@ -54,6 +56,11 @@ export function parseMarkdownBlocks(source: string, activeEdit?: ActiveMarkdownE
         const activeIndex = containingIndex >= 0 ? containingIndex : followingIndex;
         if (activeIndex >= 0 && activeEdit.id !== 'markdown-block:empty') {
             blocks[activeIndex] = { ...blocks[activeIndex], id: activeEdit.id };
+        }
+    } else if (activeEdit && activeEdit.kind !== 'block' && activeEdit.hostBlockId) {
+        const containingIndex = blocks.findIndex(block => block.from <= activeEdit.anchorFrom && block.to >= activeEdit.anchorFrom);
+        if (containingIndex >= 0) {
+            blocks[containingIndex] = { ...blocks[containingIndex], id: activeEdit.hostBlockId };
         }
     }
 

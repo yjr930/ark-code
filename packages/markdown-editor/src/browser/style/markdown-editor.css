@@ -546,26 +546,32 @@
 
 .arkcode-markdown-block-edit {
     position: absolute;
-    top: 8px;
-    left: 5px;
+    top: 4px;
+    left: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: 0;
     border-radius: 5px;
     opacity: 0;
+    pointer-events: none;
     color: var(--theia-descriptionForeground);
     background: transparent;
     cursor: pointer;
+}
+
+.arkcode-markdown-block-edit .codicon {
+    font-size: 14px;
 }
 
 .arkcode-markdown-block:hover > .arkcode-markdown-block-edit,
 .arkcode-markdown-block.active > .arkcode-markdown-block-edit,
 .arkcode-markdown-block-edit:focus-visible {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .arkcode-markdown-block-edit:hover {
@@ -784,8 +790,30 @@
     position: relative;
 }
 
+.arkcode-markdown-list-item::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 100%;
+    width: 22px;
+    pointer-events: auto;
+    user-select: none;
+}
+
 .arkcode-markdown-table-cell {
     position: relative;
+}
+
+.arkcode-markdown-table-cell:first-child::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 100%;
+    width: 16px;
+    pointer-events: auto;
+    user-select: none;
 }
 
 .arkcode-markdown-item-edit,
@@ -800,20 +828,20 @@
     border: 0;
     border-radius: 5px;
     opacity: 0;
+    pointer-events: none;
     color: var(--theia-descriptionForeground);
     background: transparent;
     cursor: pointer;
 }
 
 .arkcode-markdown-item-edit,
-.arkcode-markdown-row-edit {
+.arkcode-markdown-row-edit,
+.arkcode-markdown-cell-edit {
     width: 20px;
     height: 20px;
 }
 
 .arkcode-markdown-cell-edit {
-    width: 18px;
-    height: 18px;
     border: 1px solid var(--theia-editorWidget-border);
     background: var(--theia-editorWidget-background, var(--theia-editor-background));
 }
@@ -831,36 +859,40 @@
 }
 
 .arkcode-markdown-row-edit {
-    top: 4px;
-    left: -32px;
+    top: 8px;
+    left: -34px;
 }
 
 .arkcode-markdown-cell-edit {
-    top: 2px;
-    right: 2px;
+    top: 4px;
+    right: 4px;
 }
 
 .arkcode-markdown-list-item:hover:not(:has(.arkcode-markdown-list-item:hover)) > .arkcode-markdown-item-edit,
 .arkcode-markdown-list-item.arkcode-markdown-entry-active > .arkcode-markdown-item-edit,
 .arkcode-markdown-item-edit:focus-visible {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .arkcode-markdown-table-row:hover .arkcode-markdown-row-edit,
 .arkcode-markdown-table-row.arkcode-markdown-entry-active .arkcode-markdown-row-edit,
 .arkcode-markdown-row-edit:focus-visible {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .arkcode-markdown-table-cell:hover > .arkcode-markdown-cell-edit,
 .arkcode-markdown-table-cell.arkcode-markdown-entry-active > .arkcode-markdown-cell-edit,
 .arkcode-markdown-cell-edit:focus-visible {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .arkcode-markdown-block:not(.active):has(.arkcode-markdown-list-item:hover) > .arkcode-markdown-block-edit,
 .arkcode-markdown-block:not(.active):has(.arkcode-markdown-table-row:hover) > .arkcode-markdown-block-edit {
     opacity: 0;
+    pointer-events: none;
 }
 
 .arkcode-markdown-list-item.arkcode-markdown-entry-active {

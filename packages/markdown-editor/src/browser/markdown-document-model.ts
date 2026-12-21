@@ -103,6 +103,8 @@ export class MarkdownDocumentModel implements Saveable, Disposable {
             return;
         }
         const label = kind === 'list-item' ? 'List item source' : kind === 'table-row' ? 'Table row source' : 'Table cell source';
+        const hostBlock = this.blocksValue.find(block => block.from <= range.from && block.to >= range.to)
+            ?? this.blocksValue.find(block => block.from <= range.anchorFrom && block.to >= range.anchorFrom);
         this.activeEditValue = {
             id: `markdown-${kind}:${range.anchorFrom}:${range.from}`,
             kind,
@@ -110,6 +112,7 @@ export class MarkdownDocumentModel implements Saveable, Disposable {
             to: range.to,
             source: this.sourceValue.slice(range.from, range.to),
             anchorFrom: range.anchorFrom,
+            hostBlockId: hostBlock?.id,
             label
         };
         this.onDidChangeEmitter.fire();

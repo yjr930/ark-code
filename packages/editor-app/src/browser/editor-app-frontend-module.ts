@@ -88,6 +88,7 @@ export default new ContainerModule((
     bind(ArkExplorerCommandContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(ArkExplorerCommandContribution);
     bind(MenuContribution).toService(ArkExplorerCommandContribution);
+    bind(FrontendApplicationContribution).toService(ArkExplorerCommandContribution);
     rebind(FileNavigatorWidget).toDynamicValue(ctx =>
         createArkFileNavigatorWidget(ctx.container, ctx.container.get(ExplorerInlineEditService))
     );
