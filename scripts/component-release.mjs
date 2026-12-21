@@ -125,8 +125,9 @@ function tarExecutable() {
 /**
  * Archives the contents of sourceDir at the archive root.
  * Windows uses the system tar.exe to write a zip archive and other platforms use tar -czf. Links are
- * dereferenced by default; pass { dereference: false } to store symbolic links as links. The explicit
- * top-level member layout matches what build-release.mjs writes.
+ * dereferenced by default; pass { dereference: false } to store symbolic links as links. macOS passes
+ * --no-mac-metadata so archives omit AppleDouble sidecar members. The explicit top-level member layout
+ * matches what build-release.mjs writes.
  */
 export async function archiveDirectory(sourceDir, targetFile, options = {}) {
     const source = resolve(sourceDir);
@@ -141,9 +142,10 @@ export async function archiveDirectory(sourceDir, targetFile, options = {}) {
     await mkdir(dirname(target), { recursive: true });
     const tar = tarExecutable();
     const dereference = options.dereference !== false;
+    const macMetadata = process.platform === 'darwin' ? ['--no-mac-metadata'] : [];
     const args = process.platform === 'win32'
         ? ['-a', ...(dereference ? ['-h'] : []), '-cf', target, '-C', source, ...members]
-        : [...(dereference ? ['-h'] : []), '-czf', target, '-C', source, ...members];
+        : [...macMetadata, ...(dereference ? ['-h'] : []), '-czf', target, '-C', source, ...members];
     const result = spawnSync(tar, args, {
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,

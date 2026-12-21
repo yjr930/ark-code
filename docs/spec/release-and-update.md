@@ -43,6 +43,10 @@ IDE 快照在创建后由 `bin/arkcode.mjs release ide` 打包并写入更新源
 
 组件的安装目录名为 `agent-service` 与 `ide`，组件名为 `agent-service` 与 `ide`。服务归档包含服务载荷与 Web UI 的 `dist/agents-web/`，归档名称、平台后缀与打包内容由 `scripts/component-release.mjs` 决定。旧版分体发行的 `agent-web` 更新源条目在读取索引时忽略，并在下一次写入索引时移除，`feed/agent-web` 目录保持原样。
 
+macOS 的 bsdtar 默认在归档中为每个成员附带 `._*` AppleDouble 文件并记录 `com.apple.provenance` 扩展属性，IDE 归档中约 8 万个成员因此多出约 9 万个伴随条目，解压时逐项恢复这些元数据会让 staging 阶段多花一倍以上的时间。`scripts/component-release.mjs` 与 `scripts/build-release.mjs` 的归档函数在 macOS 上传入 `--no-mac-metadata` 跳过伴随文件，`bin/platform.mjs` 的 `extractArchive` 在 macOS 上传入同一参数，缩短已经发布的旧归档的解压时间。
+
+Windows 的组件归档为 ZIP 格式。`bin/platform.mjs` 的 `extractArchive` 在系统自带 `tar.exe` 存在时使用 `tar.exe -xf` 解压，`tar.exe` 缺失或执行失败时清理目标目录并回退到 PowerShell 的 `Expand-Archive`。读取归档根目录的 `RELEASE.json` 使用 `System.IO.Compression.ZipFile` 的 `GetEntry` 方法。`Expand-Archive` 逐条目处理约 8 万个文件时需要数分钟，`tar.exe` 的 ZIP 解压由 libarchive 完成，耗时明显更短。
+
 更新源按以下顺序获取：`ARKCODE_RELEASE_FEED`、安装目录下的 `<prefix>/feed`、GitHub Releases。GitHub Releases 的标签前缀为 `service-<版本>` 与 `ide-<版本>`。相关解析位于 `bin/platform.mjs` 与 `bin/arkcode.mjs`。
 
 ## 安装目录

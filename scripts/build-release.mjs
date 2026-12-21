@@ -152,7 +152,8 @@ function tarExecutable() {
 async function createArchive({ staging, archive, members, zip }) {
   mkdirSync(dirname(archive), { recursive: true });
   const tar = tarExecutable();
-  const args = zip ? ["-a", "-h", "-cf", archive, "-C", staging, ...members] : ["-czf", archive, "-C", staging, ...members];
+  const macMetadata = process.platform === "darwin" && !zip ? ["--no-mac-metadata"] : [];
+  const args = zip ? ["-a", "-h", "-cf", archive, "-C", staging, ...members] : [...macMetadata, "-czf", archive, "-C", staging, ...members];
   try {
     await exec(tar, args, { timeout: 30 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
   } catch (error) {

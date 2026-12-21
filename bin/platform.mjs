@@ -2050,13 +2050,23 @@ async function assertNoEscapingSymlinks(root) {
     await walk(base);
 }
 
+function windowsSystemTar() {
+    if (process.platform !== 'win32') return null;
+    const candidate = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    return existsSync(candidate) ? candidate : null;
+}
+
 /** Uses the Windows system tar for .tar.gz paths; the Git tar treats D: as a remote host. */
 function tarExecutable() {
-    if (process.platform === 'win32') {
-        const candidate = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-        if (existsSync(candidate)) return candidate;
-    }
-    return 'tar';
+    return windowsSystemTar() ?? 'tar';
+}
+
+/**
+ * bsdtar on macOS reads AppleDouble sidecar entries and restores extended attributes for every
+ * member by default. Skipping that metadata keeps payload files intact and halves extraction time.
+ */
+function tarMacMetadataArguments() {
+    return process.platform === 'darwin' ? ['--no-mac-metadata'] : [];
 }
 
 /** Zip extraction of large IDE archives can take several minutes on Windows and POSIX. */
@@ -2070,11 +2080,25 @@ export async function extractArchive(archivePath, destination) {
         if (process.platform !== 'win32') {
             runCommand('unzip', ['-q', archivePath, '-d', destination], { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
         } else {
-            const script = `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${powershellLiteral(archivePath)} -DestinationPath ${powershellLiteral(destination)} -Force`;
-            runCommand('powershell.exe', powershellScript(script), { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
+            const systemTar = windowsSystemTar();
+            let extracted = false;
+            if (systemTar) {
+                try {
+                    runCommand(systemTar, ['-xf', archivePath, '-C', destination], { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
+                    extracted = true;
+                } catch {
+                    extracted = false;
+                }
+            }
+            if (!extracted) {
+                await rm(destination, { recursive: true, force: true });
+                await mkdir(destination, { recursive: true });
+                const script = `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${powershellLiteral(archivePath)} -DestinationPath ${powershellLiteral(destination)} -Force`;
+                runCommand('powershell.exe', powershellScript(script), { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
+            }
         }
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
-        runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination]);
+        runCommand(tarExecutable(), [...tarMacMetadataArguments(), '-xzf', archivePath, '-C', destination], { timeout: ARCHIVE_EXTRACT_TIMEOUT_MS });
     } else {
         throw new Error(`Unsupported archive type: ${archivePath}. Expected .zip, .tar.gz or .tgz.`);
     }
@@ -2095,7 +2119,7 @@ export async function readManifestFromArchive(archivePath, destination) {
                 'Add-Type -AssemblyName System.IO.Compression.FileSystem',
                 `$archive = [System.IO.Compression.ZipFile]::OpenRead(${powershellLiteral(archivePath)})`,
                 'try {',
-                "  $entry = $archive.Entries | Where-Object { $_.FullName -eq 'RELEASE.json' -or $_.FullName -eq './RELEASE.json' } | Select-Object -First 1",
+                "  $entry = $archive.GetEntry('RELEASE.json'); if (-not $entry) { $entry = $archive.GetEntry('./RELEASE.json') }",
                 "  if (-not $entry) { throw 'RELEASE.json is missing from the archive root' }",
                 `  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, ${powershellLiteral(join(destination, 'RELEASE.json'))}, $true)`,
                 '} finally {',
@@ -2107,14 +2131,14 @@ export async function readManifestFromArchive(archivePath, destination) {
     } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
         let extracted = false;
         try {
-            runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, 'RELEASE.json']);
+            runCommand(tarExecutable(), [...tarMacMetadataArguments(), '-xzf', archivePath, '-C', destination, 'RELEASE.json']);
             extracted = true;
         } catch {
             extracted = false;
         }
         if (!extracted) {
             try {
-                runCommand(tarExecutable(), ['-xzf', archivePath, '-C', destination, './RELEASE.json']);
+                runCommand(tarExecutable(), [...tarMacMetadataArguments(), '-xzf', archivePath, '-C', destination, './RELEASE.json']);
                 extracted = true;
             } catch {
                 extracted = false;
