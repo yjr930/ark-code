@@ -214,9 +214,29 @@ export class IdeUpdateBackendService implements IdeUpdateService {
             return { restarting: false, reason: `The Ark Code CLI is missing at ${cli}.` };
         }
         try {
-            const child = spawn(process.execPath, [cli, '__switch', '--job', jobId], {
+            // The IDE backend runs inside the old IDE tree, and its exit handler terminates every
+            // descendant before the switch completes. An intermediate launcher spawns the restart
+            // helper detached and exits immediately, which reparents the helper outside that tree.
+            const launcher = [
+                "const { spawn } = require('node:child_process');",
+                "const child = spawn(process.execPath, [process.env.ARKCODE_SWITCH_CLI, '__switch', '--job', process.env.ARKCODE_SWITCH_JOB], {",
+                '    cwd: process.env.ARKCODE_SWITCH_CWD,',
+                '    env: process.env,',
+                '    detached: true,',
+                "    stdio: 'ignore',",
+                '    windowsHide: true',
+                '});',
+                "child.on('error', () => undefined);",
+                'child.unref();'
+            ].join('\n');
+            const child = spawn(process.execPath, ['-e', launcher], {
                 cwd: inspection.prefix,
-                env: this.cliEnvironment(inspection.prefix),
+                env: {
+                    ...this.cliEnvironment(inspection.prefix),
+                    ARKCODE_SWITCH_CLI: cli,
+                    ARKCODE_SWITCH_JOB: jobId,
+                    ARKCODE_SWITCH_CWD: inspection.prefix
+                },
                 detached: true,
                 stdio: 'ignore',
                 windowsHide: true
