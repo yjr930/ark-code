@@ -4,6 +4,17 @@ import { ConnectionManagementMessages } from '@theia/core/lib/common/messaging/c
 import { ElectronWebSocketConnectionSource } from '@theia/core/lib/electron-browser/messaging/electron-ws-connection-source';
 import { inject, injectable } from '@theia/core/shared/inversify';
 
+const HEARTBEAT_TIMEOUT_MS = 45_000;
+
+interface ListenerTarget {
+    on?(event: string, listener: () => void): unknown;
+    off?(event: string, listener: () => void): unknown;
+}
+
+interface ManagerTarget extends ListenerTarget {
+    engine?: ListenerTarget;
+}
+
 @injectable()
 export class SshConnectionSource {
     private readonly reloadRequired = new Emitter<void>();
@@ -13,6 +24,9 @@ export class SshConnectionSource {
     private channelExpired = false;
     private restoreReconnect?: () => void;
     private cancelReconnect?: () => void;
+    private lastHeartbeat = 0;
+    private heartbeatManager?: ManagerTarget;
+    private heartbeatEngine?: ListenerTarget;
 
     constructor(@inject(ElectronWebSocketConnectionSource) private readonly source: ElectronWebSocketConnectionSource) {}
 
@@ -45,6 +59,7 @@ export class SshConnectionSource {
             this.negotiateReconnect();
         };
         source['negogiateReconnect'] = hook;
+        this.bindHeartbeats();
         this.restoreReconnect = () => {
             if (source['negogiateReconnect'] !== hook) {
                 return;
@@ -57,10 +72,128 @@ export class SshConnectionSource {
         };
     }
 
+    private readonly recordHeartbeat = (): void => {
+        this.lastHeartbeat = Date.now();
+    };
+
+    private readonly onManagerOpen = (): void => {
+        this.recordHeartbeat();
+        this.attachEngine();
+    };
+
+    private bindHeartbeats(): void {
+        let socket: { connected?: boolean; io?: ManagerTarget } | undefined;
+        let manager: ManagerTarget | undefined;
+        try {
+            socket = this.socket as unknown as { connected?: boolean; io?: ManagerTarget };
+            manager = socket?.io;
+        } catch {
+            return;
+        }
+        if (!socket) {
+            return;
+        }
+        if (manager && manager !== this.heartbeatManager) {
+            this.detachManager();
+            try {
+                manager.on?.('open', this.onManagerOpen);
+                this.heartbeatManager = manager;
+            } catch {
+                this.heartbeatManager = undefined;
+            }
+        }
+        if (socket.connected) {
+            this.attachEngine(manager);
+            this.recordHeartbeat();
+        }
+    }
+
+    private attachEngine(manager?: ManagerTarget): void {
+        let engine: ListenerTarget | undefined;
+        try {
+            engine = manager?.engine ?? (this.socket as unknown as { io?: ManagerTarget }).io?.engine;
+        } catch {
+            engine = undefined;
+        }
+        this.detachEngine();
+        if (!engine) {
+            return;
+        }
+        try {
+            engine.on?.('heartbeat', this.recordHeartbeat);
+            engine.on?.('open', this.recordHeartbeat);
+            this.heartbeatEngine = engine;
+        } catch {
+            try {
+                engine.off?.('heartbeat', this.recordHeartbeat);
+                engine.off?.('open', this.recordHeartbeat);
+            } catch {
+                // Ignore a disposed engine.
+            }
+        }
+        this.recordHeartbeat();
+    }
+
+    private detachEngine(): void {
+        const engine = this.heartbeatEngine;
+        this.heartbeatEngine = undefined;
+        if (!engine) {
+            return;
+        }
+        try {
+            engine.off?.('heartbeat', this.recordHeartbeat);
+            engine.off?.('open', this.recordHeartbeat);
+        } catch {
+            // The engine may already be closed.
+        }
+    }
+
+    private detachManager(): void {
+        const manager = this.heartbeatManager;
+        this.heartbeatManager = undefined;
+        if (!manager) {
+            return;
+        }
+        try {
+            manager.off?.('open', this.onManagerOpen);
+        } catch {
+            // The manager may already be closed.
+        }
+    }
+
+    checkLiveness(): boolean {
+        if (this.disposed) {
+            return false;
+        }
+        let socket: { connected?: boolean; disconnect?: () => void; connect?: () => void };
+        try {
+            socket = this.socket;
+        } catch {
+            return false;
+        }
+        if (!socket?.connected || !this.lastHeartbeat) {
+            return false;
+        }
+        if (Date.now() - this.lastHeartbeat <= HEARTBEAT_TIMEOUT_MS) {
+            return false;
+        }
+        try {
+            socket.disconnect?.();
+            socket.connect?.();
+        } catch {
+            // The socket may already be closing.
+        }
+        return true;
+    }
+
     private negotiateReconnect(): void {
         const writeBuffer = this.source['writeBuffer'];
         this.cancelReconnect?.();
+        if (this.disposed) {
+            return;
+        }
         // A guarded reload may be deferred. Further writes still belong to the expired channel.
+        // The expired marker stays set across every later socket open cycle.
         if (this.channelExpired) {
             writeBuffer.drain();
             return;
@@ -71,7 +204,9 @@ export class SshConnectionSource {
         const cancel = () => {
             socket.off(RECONNECT, reply);
             socket.off('disconnect', cancel);
-            this.cancelReconnect = undefined;
+            if (this.cancelReconnect === cancel) {
+                this.cancelReconnect = undefined;
+            }
         };
         const reply = (hasConnection: boolean) => {
             if (this.cancelReconnect !== cancel) {
@@ -89,7 +224,12 @@ export class SshConnectionSource {
         this.cancelReconnect = cancel;
         socket.on(RECONNECT, reply);
         socket.on('disconnect', cancel);
-        socket.emit(RECONNECT, this.source['frontendIdProvider'].getId());
+        try {
+            socket.emit(RECONNECT, this.source['frontendIdProvider'].getId());
+        } catch (error) {
+            cancel();
+            throw error;
+        }
     }
 
     dispose(): void {
@@ -98,8 +238,12 @@ export class SshConnectionSource {
         }
         this.disposed = true;
         this.cancelReconnect?.();
+        this.cancelReconnect = undefined;
         this.restoreReconnect?.();
         this.restoreReconnect = undefined;
+        this.detachEngine();
+        this.detachManager();
+        this.lastHeartbeat = 0;
         this.reloadRequired.dispose();
     }
 }

@@ -16,6 +16,11 @@ function session(t, { ssh = true, reloadOnReconnect = true } = {}) {
 
     // Socket.IO sends emit() to the server. Deliver server events separately.
     const socket = new EventEmitter();
+    const manager = new EventEmitter();
+    const engine = new EventEmitter();
+    socket.io = manager;
+    manager.engine = engine;
+    socket.connected = false;
     const receive = socket.emit.bind(socket);
     socket.emit = t.mock.fn();
     socket.connect = t.mock.fn();
@@ -39,7 +44,7 @@ function session(t, { ssh = true, reloadOnReconnect = true } = {}) {
     if (ssh) {
         adapter.enableSshRecovery();
     }
-    return { adapter, source, original, socket, receive, flush, drain, required, reload };
+    return { adapter, source, original, socket, manager, engine, receive, flush, drain, required, reload };
 }
 
 test('the SSH adapter uses the open Electron socket and installs one instance hook', t => {
@@ -121,6 +126,56 @@ test('disposing cancels the pending SSH reply, restores negotiation and leaves s
     assert.equal(socket.close.mock.callCount(), 1);
 });
 
+test('repeated negotiation cycles replace listeners without leaking', t => {
+    const { socket, receive, flush, required } = session(t);
+    receive('connect');
+    assert.equal(socket.listenerCount('reconnect'), 1);
+    assert.equal(socket.listenerCount('disconnect'), 2);
+    const [staleReply] = socket.listeners('reconnect');
+    receive('connect');
+    assert.equal(socket.listenerCount('reconnect'), 1);
+    assert.equal(socket.listenerCount('disconnect'), 2);
+    staleReply(false);
+    assert.equal(required.mock.callCount(), 0);
+    receive('connect');
+    assert.equal(socket.listenerCount('reconnect'), 1);
+    assert.equal(socket.listenerCount('disconnect'), 2);
+    receive('reconnect', true);
+    assert.equal(socket.listenerCount('reconnect'), 0);
+    assert.equal(socket.listenerCount('disconnect'), 1);
+    assert.equal(flush.mock.callCount(), 1);
+    assert.equal(required.mock.callCount(), 0);
+});
+
+test('repeated socket open cycles keep the expired channel drained and request reload once', t => {
+    const { socket, receive, drain, flush, required } = session(t);
+    receive('connect');
+    receive('reconnect', false);
+    assert.equal(required.mock.callCount(), 1);
+    assert.equal(drain.mock.callCount(), 1);
+    for (const expectedDrains of [2, 3]) {
+        receive('disconnect');
+        receive('connect');
+        assert.equal(drain.mock.callCount(), expectedDrains);
+        assert.equal(flush.mock.callCount(), 0);
+        assert.equal(required.mock.callCount(), 1);
+        assert.equal(socket.listenerCount('reconnect'), 0);
+        assert.equal(socket.listenerCount('disconnect'), 1);
+    }
+});
+
+test('disposing cleans the reconnect and disconnect listeners of every pending attempt', t => {
+    const { adapter, source, original, socket, receive } = session(t);
+    receive('connect');
+    receive('connect');
+    assert.equal(socket.listenerCount('reconnect'), 1);
+    assert.equal(socket.listenerCount('disconnect'), 2);
+    adapter.dispose();
+    assert.equal(socket.listenerCount('reconnect'), 0);
+    assert.equal(socket.listenerCount('disconnect'), 1);
+    assert.equal(source.negogiateReconnect, original);
+});
+
 test('local reconnect keeps Theia’s direct reload behavior', t => {
     const { source, original, receive, required, reload } = session(t, { ssh: false });
     assert.equal(source.negogiateReconnect, original);
@@ -129,6 +184,86 @@ test('local reconnect keeps Theia’s direct reload behavior', t => {
     receive('reconnect', false);
     assert.equal(reload.mock.callCount(), 1);
     assert.equal(required.mock.callCount(), 0);
+});
+
+test('heartbeats from the manager and engine keep the connection live', t => {
+    let now = 1_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const { adapter, socket, manager, engine } = session(t);
+    socket.connected = true;
+    assert.equal(adapter.checkLiveness(), false);
+    manager.emit('open');
+    assert.equal(manager.listenerCount('open'), 1);
+    assert.equal(engine.listenerCount('heartbeat'), 1);
+    assert.equal(engine.listenerCount('open'), 1);
+    now += 40_000;
+    assert.equal(adapter.checkLiveness(), false);
+    engine.emit('heartbeat');
+    now += 40_000;
+    assert.equal(adapter.checkLiveness(), false);
+    now += 10_000;
+    engine.emit('open');
+    now += 40_000;
+    assert.equal(adapter.checkLiveness(), false);
+});
+
+test('checkLiveness forces a reconnect when the last heartbeat is older than 45 seconds', t => {
+    let now = 1_000_000;
+    t.mock.method(Date, 'now', () => now);
+    const { adapter, socket, manager } = session(t);
+    socket.connected = true;
+    manager.emit('open');
+    now += 45_000;
+    assert.equal(adapter.checkLiveness(), false);
+    const order = [];
+    socket.disconnect = t.mock.fn(() => order.push('disconnect'));
+    socket.connect = t.mock.fn(() => order.push('connect'));
+    now += 1;
+    assert.equal(adapter.checkLiveness(), true);
+    assert.deepEqual(order, ['disconnect', 'connect']);
+    socket.connected = false;
+    assert.equal(adapter.checkLiveness(), false);
+});
+
+test('repeated manager open events replace engine listeners without leaking', t => {
+    const { socket, manager, engine } = session(t);
+    socket.connected = true;
+    manager.emit('open');
+    manager.emit('open');
+    assert.equal(engine.listenerCount('heartbeat'), 1);
+    assert.equal(engine.listenerCount('open'), 1);
+    assert.equal(manager.listenerCount('open'), 1);
+    const next = new EventEmitter();
+    manager.engine = next;
+    manager.emit('open');
+    assert.equal(engine.listenerCount('heartbeat'), 0);
+    assert.equal(engine.listenerCount('open'), 0);
+    assert.equal(next.listenerCount('heartbeat'), 1);
+    assert.equal(next.listenerCount('open'), 1);
+});
+
+test('enabling SSH recovery on a connected socket attaches engine listeners', t => {
+    const { adapter, socket, manager, engine } = session(t, { ssh: false });
+    socket.connected = true;
+    manager.emit('open');
+    assert.equal(engine.listenerCount('heartbeat'), 0);
+    adapter.enableSshRecovery();
+    assert.equal(manager.listenerCount('open'), 1);
+    assert.equal(engine.listenerCount('heartbeat'), 1);
+    assert.equal(engine.listenerCount('open'), 1);
+});
+
+test('dispose removes manager and engine heartbeat listeners', t => {
+    const { adapter, socket, manager, engine } = session(t);
+    socket.connected = true;
+    manager.emit('open');
+    assert.equal(manager.listenerCount('open'), 1);
+    assert.equal(engine.listenerCount('heartbeat'), 1);
+    adapter.dispose();
+    assert.equal(manager.listenerCount('open'), 0);
+    assert.equal(engine.listenerCount('heartbeat'), 0);
+    assert.equal(engine.listenerCount('open'), 0);
+    assert.equal(adapter.checkLiveness(), false);
 });
 
 test('SSH delegates to Theia when reloadOnReconnect is disabled', t => {

@@ -8,12 +8,46 @@ import type { RemoteSetupService } from '@theia/remote/lib/electron-node/setup/r
 import { RemoteSSHConnectionProviderImpl, type RemoteSSHConnection } from '@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider';
 import type { SSHKey } from '@theia/remote/lib/electron-node/ssh/ssh-identity-file-collector';
 import { SshRecovery, sshRecoveryPath } from '../common/ssh-recovery';
-import { SshTunnels } from './ssh-tunnels';
+import { SshTunnels, SSH_ATTEMPT_HARD_CAP, SSH_STALL_TIMEOUT } from './ssh-tunnels';
 
 function checkHost(host: string, expectedHost: string): void {
     if (host !== expectedHost) {
-        throw new Error('SSH configuration now resolves to a different host');
+        const error = new Error('SSH configuration now resolves to a different host') as Error & { fatal?: boolean };
+        error.fatal = true;
+        throw error;
     }
+}
+
+function abortReason(signal: AbortSignal): Error {
+    const reason = signal.reason;
+    return reason instanceof Error ? reason : new Error('Remote SSH connection cancelled');
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        void promise.catch(() => {});
+        return Promise.reject(abortReason(signal));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(abortReason(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(value => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+        }, error => {
+            signal.removeEventListener('abort', onAbort);
+            reject(error);
+        });
+    });
+}
+
+interface AttemptOptions {
+    signal?: AbortSignal;
+    expectedHost?: string;
+    activity?: () => void;
 }
 
 async function connectAndSetup(
@@ -21,30 +55,44 @@ async function connectAndSetup(
     remoteSetup: RemoteSetupService,
     options: RemoteSSHConnectionProviderOptions,
     report: (update: string | ProgressUpdate) => void,
-    retry?: { signal: AbortSignal; expectedHost: string }
+    attempt: AttemptOptions = {}
 ): Promise<RemoteSSHConnection> {
-    const signal = retry?.signal;
+    const { signal, expectedHost, activity } = attempt;
+    const notify = (update: string | ProgressUpdate) => {
+        activity?.();
+        report(update);
+    };
     signal?.throwIfAborted();
-    // The local @theia/remote patch adds cancellation to the JS implementation.
-    const connect = provider.establishSSHConnection as (
-        host: string, user: string, customConfigFile?: string, signal?: AbortSignal
-    ) => Promise<RemoteSSHConnection>;
-    const remote = await connect.call(provider, options.host, options.user, options.customConfigFile, signal);
-    const abort = () => remote.dispose();
-    signal?.addEventListener('abort', abort, { once: true });
+    activity?.();
+    const connection = provider.establishSSHConnection(options.host, options.user, options.customConfigFile, signal);
+    let remote: RemoteSSHConnection;
+    try {
+        remote = await raceAbort(connection, signal);
+    } catch (error) {
+        void connection.then(late => {
+            if (signal?.aborted) {
+                late.dispose();
+            }
+        }, () => {});
+        throw error;
+    }
     try {
         signal?.throwIfAborted();
-        if (retry) {
-            checkHost(remote.name, retry.expectedHost);
+        activity?.();
+        if (expectedHost !== undefined) {
+            checkHost(remote.name, expectedHost);
         }
-        await remoteSetup.setup({ connection: remote, report, nodeDownloadTemplate: options.nodeDownloadTemplate });
+        await raceAbort(remoteSetup.setup({
+            connection: remote,
+            report: notify,
+            nodeDownloadTemplate: options.nodeDownloadTemplate,
+            signal
+        }), signal);
         signal?.throwIfAborted();
         return remote;
     } catch (error) {
         remote.dispose();
         throw error;
-    } finally {
-        signal?.removeEventListener('abort', abort);
     }
 }
 
@@ -55,7 +103,35 @@ class TunnelSshProvider extends RemoteSSHConnectionProviderImpl {
     override async establishConnection(options: RemoteSSHConnectionProviderOptions): Promise<string> {
         const { host, user, customConfigFile, nodeDownloadTemplate } = options;
         const target = { host, user, customConfigFile, nodeDownloadTemplate };
-        const progress = await this.messageService.showProgress({ text: 'Remote SSH' });
+        const controller = new AbortController();
+        const timeout = () => new Error('Remote SSH connection timed out');
+        const abort = (error: Error) => {
+            if (!controller.signal.aborted) {
+                controller.abort(error);
+            }
+        };
+        let finished = false;
+        let stallTimer: NodeJS.Timeout | undefined;
+        let hardTimer: NodeJS.Timeout | undefined;
+        const activity = () => {
+            if (finished) {
+                return;
+            }
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => abort(timeout()), SSH_STALL_TIMEOUT);
+            stallTimer.unref();
+        };
+        const progress = await this.messageService.showProgress(
+            { text: 'Remote SSH', options: { cancelable: true } },
+            () => {
+                if (!finished) {
+                    abort(new Error('Remote SSH connection cancelled'));
+                }
+            }
+        );
+        hardTimer = setTimeout(() => abort(timeout()), SSH_ATTEMPT_HARD_CAP);
+        hardTimer.unref();
+        activity();
         let lastReport = 0;
         const report = (update: string | ProgressUpdate) => {
             const work = typeof update === 'string' ? undefined : update.work;
@@ -68,9 +144,24 @@ class TunnelSshProvider extends RemoteSSHConnectionProviderImpl {
         };
         try {
             report('Connecting to remote system...');
-            const remote = await connectAndSetup(this, this.remoteSetup, target, report);
-            return await this.tunnels.open(target, remote);
+            const remote = await connectAndSetup(this, this.remoteSetup, target, report, {
+                signal: controller.signal,
+                activity
+            });
+            if (controller.signal.aborted) {
+                remote.dispose();
+                throw abortReason(controller.signal);
+            }
+            const port = await this.tunnels.open(target, remote);
+            if (controller.signal.aborted) {
+                this.tunnels.close(Number(port));
+                throw abortReason(controller.signal);
+            }
+            return port;
         } finally {
+            finished = true;
+            clearTimeout(stallTimer);
+            clearTimeout(hardTimer);
             progress.cancel();
         }
     }
@@ -80,9 +171,14 @@ class TunnelSshProvider extends RemoteSSHConnectionProviderImpl {
 class RetryProvider extends RemoteSSHConnectionProviderImpl {
     private expectedHost: string;
 
-    reconnect(options: RemoteSSHConnectionProviderOptions, expectedHost: string, signal: AbortSignal): Promise<RemoteSSHConnection> {
+    reconnect(
+        options: RemoteSSHConnectionProviderOptions,
+        expectedHost: string,
+        signal: AbortSignal,
+        activity?: () => void
+    ): Promise<RemoteSSHConnection> {
         this.expectedHost = expectedHost;
-        return connectAndSetup(this, this.remoteSetup, options, () => {}, { signal, expectedHost });
+        return connectAndSetup(this, this.remoteSetup, options, () => {}, { signal, expectedHost, activity });
     }
 
     protected override getAuthHandler(user: string, host: string, identityKeys: SSHKey[]) {
@@ -117,9 +213,9 @@ const recoveryModule = ConnectionContainerModule.create(({ bind, rebind, bindBac
         const tunnels = container.get(SshTunnels);
         return {
             async recover(port, action) {
-                return tunnels.recover(port, action, (options, interactive, signal, expectedHost) => {
+                return tunnels.recover(port, action, (options, interactive, signal, expectedHost, activity) => {
                     const provider = container.get(interactive ? RetryProvider : AutomaticRetryProvider);
-                    return provider.reconnect(options, expectedHost, signal);
+                    return provider.reconnect(options, expectedHost, signal, activity);
                 });
             }
         };

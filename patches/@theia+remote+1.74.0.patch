@@ -1,8 +1,21 @@
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.d.ts b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.d.ts
+index 74512c8..d9e3992 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.d.ts
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.d.ts
+@@ -11,7 +11,7 @@ export declare class RemoteCopyService {
+     protected readonly nativeDependencyService: RemoteNativeDependencyService;
+     protected readonly copyContributions: ContributionProvider<RemoteCopyContribution>;
+     protected initialized: boolean;
+-    copyToRemote(remote: RemoteConnection, remotePlatform: RemotePlatform, destination: string): Promise<void>;
++    copyToRemote(remote: RemoteConnection, remotePlatform: RemotePlatform, destination: string, onProgress?: (update: { message?: string; work?: { done: number; total: number } }) => void, signal?: AbortSignal): Promise<void>;
+     protected getFiles(remotePlatform: RemotePlatform, tempDir: string): Promise<RemoteFile[]>;
+     protected loadCopyContributions(): Promise<RemoteFile[]>;
+     protected loadNativeDependencies(remotePlatform: RemotePlatform, tempDir: string): Promise<RemoteFile[]>;
 diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
-index 349795f..5be87b9 100644
+index 349795f..1a4dd37 100644
 --- a/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
 +++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-copy-service.js
-@@ -27,16 +27,34 @@ const remote_native_dependency_service_1 = require("./remote-native-dependency-s
+@@ -27,16 +27,36 @@ const remote_native_dependency_service_1 = require("./remote-native-dependency-s
  const core_1 = require("@theia/core");
  const remote_copy_contribution_1 = require("./remote-copy-contribution");
  const remote_copy_contribution_2 = require("@theia/core/lib/node/remote/remote-copy-contribution");
@@ -26,7 +39,8 @@ index 349795f..5be87b9 100644
          this.initialized = false;
      }
 -    async copyToRemote(remote, remotePlatform, destination) {
-+    async copyToRemote(remote, remotePlatform, destination, onProgress) {
++    async copyToRemote(remote, remotePlatform, destination, onProgress, signal) {
++        signal?.throwIfAborted();
          const zipName = path.basename(destination);
          const projectPath = this.applicationPackage.projectPath;
          const tempDir = await this.getTempDir();
@@ -35,10 +49,11 @@ index 349795f..5be87b9 100644
 +        if (onProgress) {
 +            onProgress({ message: 'Packing application files...', work: { done: 0, total: files.length } });
 +        }
++        signal?.throwIfAborted();
          // We stream to a file here and then copy it because it is faster
          // Copying files via sftp is 4x times faster compared to readable streams
          const stream = fs.createWriteStream(zipPath);
-@@ -44,6 +62,14 @@ let RemoteCopyService = class RemoteCopyService {
+@@ -44,6 +64,14 @@ let RemoteCopyService = class RemoteCopyService {
              gzip: true
          });
          archive.pipe(stream);
@@ -53,19 +68,51 @@ index 349795f..5be87b9 100644
          for (const file of files) {
              const filePath = path.isAbsolute(file.path)
                  ? file.path
-@@ -54,7 +80,22 @@ let RemoteCopyService = class RemoteCopyService {
+@@ -53,8 +81,53 @@ let RemoteCopyService = class RemoteCopyService {
+                 mode: file.options?.mode
              });
          }
-         await archive.finalize();
+-        await archive.finalize();
 -        await remote.copy(zipPath, destination);
 +        await new Promise((resolve, reject) => {
-+            if (stream.writableFinished) {
-+                resolve();
++            let settled = false;
++            const onAbort = () => {
++                const reason = signal.reason;
++                const error = reason instanceof Error ? reason : new Error('Remote operation aborted');
++                settle(error);
++                stream.destroy();
++                if (typeof archive.abort === 'function') {
++                    Promise.resolve(archive.abort()).catch(() => {});
++                }
++            };
++            const cleanup = () => signal?.removeEventListener('abort', onAbort);
++            const settle = (error, value) => {
++                if (settled) {
++                    return;
++                }
++                settled = true;
++                cleanup();
++                if (error) {
++                    reject(error);
++                }
++                else {
++                    resolve(value);
++                }
++            };
++            if (signal?.aborted) {
++                onAbort();
 +                return;
 +            }
-+            stream.once('finish', resolve);
-+            stream.once('error', reject);
++            signal?.addEventListener('abort', onAbort, { once: true });
++            const waitStream = stream.writableFinished
++                ? Promise.resolve()
++                : new Promise((res, rej) => {
++                    stream.once('finish', res);
++                    stream.once('error', rej);
++                });
++            archive.finalize().then(() => waitStream).then(() => settle(undefined), error => settle(error));
 +        });
++        signal?.throwIfAborted();
 +        await remote.copy(zipPath, destination, update => {
 +            if (onProgress) {
 +                onProgress({
@@ -73,12 +120,26 @@ index 349795f..5be87b9 100644
 +                    work: update
 +                });
 +            }
-+        });
++        }, signal);
          await fs.promises.rm(tempDir, {
              recursive: true,
              force: true
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.d.ts b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.d.ts
+index e411d72..28e4006 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.d.ts
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.d.ts
+@@ -16,7 +16,8 @@ export declare class RemoteNodeSetupService {
+     protected throwPlatformError(platform: RemotePlatform, supportedArch: string): never;
+     protected getNodeFileExtension(platform: RemotePlatform): string;
+     getNodeFileName(platform: RemotePlatform): string;
+-    downloadNode(platform: RemotePlatform, downloadTemplate?: string): Promise<string>;
++    downloadNode(platform: RemotePlatform, downloadTemplate?: string, onProgress?: (update: { done: number; total?: number }) => void, signal?: AbortSignal): Promise<string>;
++    protected downloadFile(url: string, localPath: string, onProgress?: (update: { done: number; total?: number }) => void, signal?: AbortSignal): Promise<void>;
+     generateDownloadScript(platform: RemotePlatform, targetPath: string, downloadTemplate?: string): string;
+     protected getDownloadPath(platform: RemotePlatform, downloadTemplate?: string): string;
+ }
 diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
-index 19ee7b4..bb435f7 100644
+index 19ee7b4..b1f0481 100644
 --- a/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
 +++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-node-setup-service.js
 @@ -24,6 +24,8 @@ const inversify_1 = require("@theia/core/shared/inversify");
@@ -90,12 +151,13 @@ index 19ee7b4..bb435f7 100644
  /**
   * The current node version that Theia recommends.
   *
-@@ -77,20 +79,47 @@ let RemoteNodeSetupService = class RemoteNodeSetupService {
+@@ -77,20 +79,50 @@ let RemoteNodeSetupService = class RemoteNodeSetupService {
      getNodeFileName(platform) {
          return `${this.getNodeDirectoryName(platform)}.${this.getNodeFileExtension(platform)}`;
      }
 -    async downloadNode(platform, downloadTemplate) {
-+    async downloadNode(platform, downloadTemplate, onProgress) {
++    async downloadNode(platform, downloadTemplate, onProgress, signal) {
++        signal?.throwIfAborted();
          this.validatePlatform(platform);
          const fileName = this.getNodeFileName(platform);
          const tmpdir = os.tmpdir();
@@ -107,7 +169,7 @@ index 19ee7b4..bb435f7 100644
 -            });
 -            await fs.writeFile(localPath, downloadResult.buffer);
 +            try {
-+                await this.downloadFile(downloadPath, localPath, onProgress);
++                await this.downloadFile(downloadPath, localPath, onProgress, signal);
 +            }
 +            catch (error) {
 +                await fs.remove(localPath);
@@ -116,13 +178,15 @@ index 19ee7b4..bb435f7 100644
          }
          return localPath;
      }
-+    async downloadFile(url, localPath, onProgress) {
++    async downloadFile(url, localPath, onProgress, signal) {
++        signal?.throwIfAborted();
 +        const options = typeof this.requestService.processOptions === 'function'
 +            ? await this.requestService.processOptions({ url })
 +            : {};
 +        const response = await fetch(url, {
 +            dispatcher: options.dispatcher,
-+            redirect: 'follow'
++            redirect: 'follow',
++            signal
 +        });
 +        if (!response.ok || !response.body) {
 +            throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
@@ -138,18 +202,78 @@ index 19ee7b4..bb435f7 100644
 +                callback(null, chunk);
 +            }
 +        });
-+        await promises_1.pipeline(stream_1.Readable.fromWeb(response.body), counter, fs.createWriteStream(localPath));
++        await promises_1.pipeline(stream_1.Readable.fromWeb(response.body), counter, fs.createWriteStream(localPath), { signal });
 +    }
      generateDownloadScript(platform, targetPath, downloadTemplate) {
          this.validatePlatform(platform);
          const fileName = this.getNodeFileName(platform);
+diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.d.ts b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.d.ts
+index 0ac0659..dce5414 100644
+--- a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.d.ts
++++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.d.ts
+@@ -10,6 +10,7 @@ export interface RemoteSetupOptions {
+     connection: RemoteConnection;
+     report: RemoteStatusReport;
+     nodeDownloadTemplate?: string;
++    signal?: AbortSignal;
+ }
+ export interface RemoteSetupResult {
+     applicationDirectory: string;
+@@ -23,14 +24,14 @@ export declare class RemoteSetupService {
+     protected readonly applicationPackage: ApplicationPackage;
+     protected readonly cliContributions: ContributionProvider<RemoteCliContribution>;
+     setup(options: RemoteSetupOptions): Promise<RemoteSetupResult>;
+-    protected startApplication(connection: RemoteConnection, platform: RemotePlatform, remotePath: string, nodeDir: string): Promise<number>;
+-    protected detectRemotePlatform(connection: RemoteConnection): Promise<RemotePlatform>;
+-    protected getRemoteHomeDirectory(connection: RemoteConnection, platform: RemotePlatform): Promise<string>;
++    protected startApplication(connection: RemoteConnection, platform: RemotePlatform, remotePath: string, nodeDir: string, signal?: AbortSignal): Promise<number>;
++    protected detectRemotePlatform(connection: RemoteConnection, signal?: AbortSignal): Promise<RemotePlatform>;
++    protected getRemoteHomeDirectory(connection: RemoteConnection, platform: RemotePlatform, signal?: AbortSignal): Promise<string>;
+     protected getRemoteAppName(): string;
+     protected cleanupDirectoryName(name: string): string;
+-    protected mkdirRemote(connection: RemoteConnection, platform: RemotePlatform, remotePath: string): Promise<void>;
+-    protected dirExistsRemote(connection: RemoteConnection, remotePath: string): Promise<boolean>;
+-    protected unzipRemote(connection: RemoteConnection, platform: RemotePlatform, remoteFile: string, remoteDirectory: string): Promise<void>;
+-    protected executeScriptRemote(connection: RemoteConnection, platform: RemotePlatform, script: string): Promise<RemoteExecResult>;
++    protected mkdirRemote(connection: RemoteConnection, platform: RemotePlatform, remotePath: string, signal?: AbortSignal): Promise<void>;
++    protected dirExistsRemote(connection: RemoteConnection, remotePath: string, signal?: AbortSignal): Promise<boolean>;
++    protected unzipRemote(connection: RemoteConnection, platform: RemotePlatform, remoteFile: string, remoteDirectory: string, signal?: AbortSignal): Promise<void>;
++    protected executeScriptRemote(connection: RemoteConnection, platform: RemotePlatform, script: string, signal?: AbortSignal): Promise<RemoteExecResult>;
+ }
+-//# sourceMappingURL=remote-setup-service.d.ts.map
+\ No newline at end of file
++//# sourceMappingURL=remote-setup-service.d.ts.map
 diff --git a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
-index 67ec772..5d8369c 100644
+index 67ec772..58aa431 100644
 --- a/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
 +++ b/node_modules/@theia/remote/lib/electron-node/setup/remote-setup-service.js
-@@ -41,11 +41,16 @@ let RemoteSetupService = class RemoteSetupService {
+@@ -27,46 +27,90 @@ const remote_node_setup_service_1 = require("./remote-node-setup-service");
+ const remote_setup_script_service_1 = require("./remote-setup-script-service");
+ let RemoteSetupService = class RemoteSetupService {
+     async setup(options) {
+-        const { connection, report, nodeDownloadTemplate } = options;
++        const { connection, report, nodeDownloadTemplate, signal } = options;
++        signal?.throwIfAborted();
+         report('Identifying remote system...');
+         // 1. Identify remote platform
+-        const platform = await this.detectRemotePlatform(connection);
++        const platform = await this.detectRemotePlatform(connection, signal);
++        signal?.throwIfAborted();
+         // 2. Setup home directory
+-        const remoteHome = await this.getRemoteHomeDirectory(connection, platform);
++        const remoteHome = await this.getRemoteHomeDirectory(connection, platform, signal);
+         const applicationDirectory = this.scriptService.joinPath(platform, remoteHome, `.${this.getRemoteAppName()}`);
+-        await this.mkdirRemote(connection, platform, applicationDirectory);
++        signal?.throwIfAborted();
++        await this.mkdirRemote(connection, platform, applicationDirectory, signal);
++        signal?.throwIfAborted();
+         // 3. Download+copy node for that platform
+         const nodeFileName = this.nodeSetupService.getNodeFileName(platform);
+         const nodeDirName = this.nodeSetupService.getNodeDirectoryName(platform);
          const remoteNodeDirectory = this.scriptService.joinPath(platform, applicationDirectory, nodeDirName);
-         const nodeDirExists = await this.dirExistsRemote(connection, remoteNodeDirectory);
+-        const nodeDirExists = await this.dirExistsRemote(connection, remoteNodeDirectory);
++        const nodeDirExists = await this.dirExistsRemote(connection, remoteNodeDirectory, signal);
++        signal?.throwIfAborted();
          if (!nodeDirExists) {
 -            report('Downloading and installing Node.js on remote...');
 +            report('Downloading Node.js...');
@@ -157,31 +281,48 @@ index 67ec772..5d8369c 100644
 -            const nodeArchive = await this.nodeSetupService.downloadNode(platform, nodeDownloadTemplate);
 +            const nodeArchive = await this.nodeSetupService.downloadNode(platform, nodeDownloadTemplate, update => {
 +                report(this.toProgressUpdate('Downloading Node.js', update));
-+            });
++            }, signal);
++            signal?.throwIfAborted();
              const remoteNodeZip = this.scriptService.joinPath(platform, applicationDirectory, nodeFileName);
 -            await connection.copy(nodeArchive, remoteNodeZip);
+-            await this.unzipRemote(connection, platform, remoteNodeZip, applicationDirectory);
 +            report('Uploading Node.js...');
 +            await connection.copy(nodeArchive, remoteNodeZip, update => {
 +                report(this.toProgressUpdate('Uploading Node.js', update));
-+            });
-             await this.unzipRemote(connection, platform, remoteNodeZip, applicationDirectory);
++            }, signal);
++            signal?.throwIfAborted();
++            await this.unzipRemote(connection, platform, remoteNodeZip, applicationDirectory, signal);
++            signal?.throwIfAborted();
          }
          // 4. Copy backend to remote system
-@@ -54,7 +59,9 @@ let RemoteSetupService = class RemoteSetupService {
+         const libDir = this.scriptService.joinPath(platform, applicationDirectory, 'lib');
+-        const libDirExists = await this.dirExistsRemote(connection, libDir);
++        const libDirExists = await this.dirExistsRemote(connection, libDir, signal);
++        signal?.throwIfAborted();
          if (!libDirExists) {
              report('Installing application on remote...');
              const applicationZipFile = this.scriptService.joinPath(platform, applicationDirectory, `${this.getRemoteAppName()}.tar`);
 -            await this.copyService.copyToRemote(connection, platform, applicationZipFile);
+-            await this.unzipRemote(connection, platform, applicationZipFile, applicationDirectory);
 +            await this.copyService.copyToRemote(connection, platform, applicationZipFile, update => {
 +                report(update);
-+            });
-             await this.unzipRemote(connection, platform, applicationZipFile, applicationDirectory);
++            }, signal);
++            signal?.throwIfAborted();
++            await this.unzipRemote(connection, platform, applicationZipFile, applicationDirectory, signal);
++            signal?.throwIfAborted();
          }
          // 5. start remote backend
-@@ -66,6 +73,30 @@ let RemoteSetupService = class RemoteSetupService {
+         report('Starting application on remote...');
+-        const port = await this.startApplication(connection, platform, applicationDirectory, remoteNodeDirectory);
++        const port = await this.startApplication(connection, platform, applicationDirectory, remoteNodeDirectory, signal);
++        signal?.throwIfAborted();
+         connection.remotePort = port;
+         return {
+             applicationDirectory: libDir,
              nodeDirectory: remoteNodeDirectory
          };
      }
+-    async startApplication(connection, platform, remotePath, nodeDir) {
 +    toProgressUpdate(label, update) {
 +        const size = update.total
 +            ? `${this.formatBytes(update.done)} / ${this.formatBytes(update.total)}`
@@ -206,14 +347,184 @@ index 67ec772..5d8369c 100644
 +        }
 +        return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 +    }
-     async startApplication(connection, platform, remotePath, nodeDir) {
++    async startApplication(connection, platform, remotePath, nodeDir, signal) {
++        signal?.throwIfAborted();
          const nodeExecutable = this.scriptService.joinPath(platform, nodeDir, ...(platform.os === core_1.OS.Type.Windows ? ['node.exe'] : ['bin', 'node']));
          const mainJsFile = this.scriptService.joinPath(platform, remotePath, 'lib', 'backend', 'main.js');
+         const localAddressRegex = /listening on http:\/\/0.0.0.0:(\d+)/;
+@@ -85,9 +129,10 @@ let RemoteSetupService = class RemoteSetupService {
+                 args.push(...await cli.enhanceArgs(remoteContext));
+             }
+         }
++        signal?.throwIfAborted();
+         // Change to the remote application path and start a node process with the copied main.js file
+         // This way, our current working directory is set as expected
+-        const result = await connection.execPartial(`${prefix}cd "${remotePath}";${nodeExecutable}`, stdout => localAddressRegex.test(stdout), [mainJsFile, ...args]);
++        const result = await connection.execPartial(`${prefix}cd "${remotePath}";${nodeExecutable}`, stdout => localAddressRegex.test(stdout), [mainJsFile, ...args], { signal });
+         const match = localAddressRegex.exec(result.stdout);
+         if (!match) {
+             throw new Error('Could not start remote system: ' + result.stderr);
+@@ -96,8 +141,9 @@ let RemoteSetupService = class RemoteSetupService {
+             return Number(match[1]);
+         }
+     }
+-    async detectRemotePlatform(connection) {
+-        const osResult = await connection.exec('uname -s');
++    async detectRemotePlatform(connection, signal) {
++        signal?.throwIfAborted();
++        const osResult = await connection.exec('uname -s', undefined, { signal });
+         let os;
+         if (osResult.stderr) {
+             // Only Windows systems return an error stream here
+@@ -118,8 +164,9 @@ let RemoteSetupService = class RemoteSetupService {
+             throw new Error('Failed to identify remote system: ' + osResult.stdout + '\n' + osResult.stderr);
+         }
+         let arch;
++        signal?.throwIfAborted();
+         if (os === core_1.OS.Type.Windows) {
+-            const processorArchitecture = await connection.exec('cmd /c echo %PROCESSOR_ARCHITECTURE%');
++            const processorArchitecture = await connection.exec('cmd /c echo %PROCESSOR_ARCHITECTURE%', undefined, { signal });
+             if (processorArchitecture.stdout.includes('64')) {
+                 arch = 'x64';
+             }
+@@ -128,7 +175,8 @@ let RemoteSetupService = class RemoteSetupService {
+             }
+         }
+         else {
+-            const archResult = (await connection.exec('uname -m')).stdout;
++            signal?.throwIfAborted();
++            const archResult = (await connection.exec('uname -m', undefined, { signal })).stdout;
+             if (archResult.includes('x86_64')) {
+                 arch = 'x64';
+             }
+@@ -150,8 +198,9 @@ let RemoteSetupService = class RemoteSetupService {
+             arch
+         };
+     }
+-    async getRemoteHomeDirectory(connection, platform) {
+-        const result = await connection.exec(this.scriptService.home(platform));
++    async getRemoteHomeDirectory(connection, platform, signal) {
++        signal?.throwIfAborted();
++        const result = await connection.exec(this.scriptService.home(platform), undefined, { signal });
+         return result.stdout.trim();
+     }
+     getRemoteAppName() {
+@@ -162,24 +211,28 @@ let RemoteSetupService = class RemoteSetupService {
+     cleanupDirectoryName(name) {
+         return name.replace(/[@<>:"\\|?*]/g, '').replace(/\//g, '-');
+     }
+-    async mkdirRemote(connection, platform, remotePath) {
+-        const result = await connection.exec(this.scriptService.mkdir(platform, remotePath));
++    async mkdirRemote(connection, platform, remotePath, signal) {
++        signal?.throwIfAborted();
++        const result = await connection.exec(this.scriptService.mkdir(platform, remotePath), undefined, { signal });
+         if (result.stderr) {
+             throw new Error('Failed to create directory: ' + result.stderr);
+         }
+     }
+-    async dirExistsRemote(connection, remotePath) {
+-        const cdResult = await connection.exec(`cd "${remotePath}"`);
++    async dirExistsRemote(connection, remotePath, signal) {
++        signal?.throwIfAborted();
++        const cdResult = await connection.exec(`cd "${remotePath}"`, undefined, { signal });
+         return !Boolean(cdResult.stderr);
+     }
+-    async unzipRemote(connection, platform, remoteFile, remoteDirectory) {
+-        const result = await connection.exec(this.scriptService.unzip(platform, remoteFile, remoteDirectory));
++    async unzipRemote(connection, platform, remoteFile, remoteDirectory, signal) {
++        signal?.throwIfAborted();
++        const result = await connection.exec(this.scriptService.unzip(platform, remoteFile, remoteDirectory), undefined, { signal });
+         if (result.stderr) {
+             throw new Error('Failed to unzip: ' + result.stderr);
+         }
+     }
+-    async executeScriptRemote(connection, platform, script) {
+-        return connection.exec(this.scriptService.exec(platform), [script]);
++    async executeScriptRemote(connection, platform, script, signal) {
++        signal?.throwIfAborted();
++        return connection.exec(this.scriptService.exec(platform), [script], { signal });
+     }
+ };
+ exports.RemoteSetupService = RemoteSetupService;
+diff --git a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.d.ts b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.d.ts
+index 3fb13f8..4ce8243 100644
+--- a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.d.ts
++++ b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.d.ts
+@@ -23,7 +23,7 @@ export declare class RemoteSSHConnectionProviderImpl implements RemoteSSHConnect
+     getSSHConfig(customConfigFile?: string): Promise<SSHConfig>;
+     doGetSSHConfig(customConfigFile?: string): Promise<SshConfig>;
+     establishConnection(options: RemoteSSHConnectionProviderOptions): Promise<string>;
+-    establishSSHConnection(host: string, user: string, customConfigFile?: string): Promise<RemoteSSHConnection>;
++    establishSSHConnection(host: string, user: string, customConfigFile?: string, signal?: AbortSignal): Promise<RemoteSSHConnection>;
+     /**
+      * Sometimes, ssh2.exec will not execute and retrieve any data right after the `ready` event fired.
+      * In this method, we just perform `echo hello` in a loop to ensure that the connection is really ready.
+@@ -51,9 +51,9 @@ export declare class RemoteSSHConnection implements RemoteConnection {
+     constructor(options: RemoteSSHConnectionOptions);
+     protected setupSftpClient(): Promise<SftpClient>;
+     forwardOut(socket: net.Socket, port?: number): void;
+-    copy(localPath: string, remotePath: string): Promise<void>;
+-    exec(cmd: string, args?: string[], options?: RemoteExecOptions): Promise<RemoteExecResult>;
+-    execPartial(cmd: string, tester: RemoteExecTester, args?: string[], options?: RemoteExecOptions): Promise<RemoteExecResult>;
++    copy(localPath: string, remotePath: string, onProgress?: (update: { done: number; total: number }) => void, signal?: AbortSignal): Promise<void>;
++    exec(cmd: string, args?: string[], options?: RemoteExecOptions & { signal?: AbortSignal }): Promise<RemoteExecResult>;
++    execPartial(cmd: string, tester: RemoteExecTester, args?: string[], options?: RemoteExecOptions & { signal?: AbortSignal }): Promise<RemoteExecResult>;
+     protected buildCmd(cmd: string, args?: string[]): string;
+     dispose(): void;
+ }
 diff --git a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
-index 188fdd9..bca7962 100644
+index 188fdd9..24b5ce8 100644
 --- a/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
 +++ b/node_modules/@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider.js
-@@ -82,7 +82,16 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+@@ -29,6 +29,47 @@ const promise_util_1 = require("@theia/core/lib/common/promise-util");
+ const ssh_identity_file_collector_1 = require("./ssh-identity-file-collector");
+ const remote_setup_service_1 = require("../setup/remote-setup-service");
+ const uuid_1 = require("@theia/core/lib/common/uuid");
++function abortError(signal) {
++    const reason = signal?.reason;
++    return reason instanceof Error ? reason : new Error('Remote operation aborted');
++}
++function abortable(signal, operation) {
++    return new Promise((resolve, reject) => {
++        if (signal?.aborted) {
++            reject(abortError(signal));
++            return;
++        }
++        let settled = false;
++        const cleanup = () => signal?.removeEventListener('abort', onAbort);
++        const settle = (error, value) => {
++            if (settled) {
++                return;
++            }
++            settled = true;
++            cleanup();
++            if (error) {
++                reject(error);
++            }
++            else {
++                resolve(value);
++            }
++        };
++        const onAbort = () => settle(abortError(signal));
++        signal?.addEventListener('abort', onAbort, { once: true });
++        let result;
++        try {
++            result = operation();
++        }
++        catch (error) {
++            settle(error);
++            return;
++        }
++        Promise.resolve(result).then(value => settle(undefined, value), error => settle(error));
++    });
++}
++function isClientDestroyed(client) {
++    return Boolean(client?.destroyed || client?._sock?.destroyed || client?._sock?.writableEnded);
++}
+ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+     constructor() {
+         this.passwordRetryCount = 3;
+@@ -82,7 +123,16 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
          const progress = await this.messageService.showProgress({
              text: 'Remote SSH'
          });
@@ -231,7 +542,7 @@ index 188fdd9..bca7962 100644
          report('Connecting to remote system...');
          try {
              const remote = await this.establishSSHConnection(options.host, options.user, options.customConfigFile);
-@@ -107,11 +116,28 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+@@ -107,11 +157,28 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
              progress.cancel();
          }
      }
@@ -261,7 +572,7 @@ index 188fdd9..bca7962 100644
          let algorithms = undefined;
          if (sshHostConfig) {
              if (!user && sshHostConfig.user) {
-@@ -143,19 +169,24 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
+@@ -143,9 +210,13 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
              }
              catch (err) {
                  deferred.reject(err);
@@ -275,7 +586,7 @@ index 188fdd9..bca7962 100644
          }).on('error', err => {
              deferred.reject(err);
          }).connect({
-             host: hostUrl.hostname,
+@@ -153,9 +224,10 @@ let RemoteSSHConnectionProviderImpl = class RemoteSSHConnectionProviderImpl {
              port: hostUrl.port ? parseInt(hostUrl.port, 10) : undefined,
              username: user,
              algorithms: algorithms,
@@ -287,7 +598,7 @@ index 188fdd9..bca7962 100644
      }
      /**
       * Sometimes, ssh2.exec will not execute and retrieve any data right after the `ready` event fired.
-@@ -313,10 +344,16 @@ class RemoteSSHConnection {
+@@ -313,10 +385,16 @@ class RemoteSSHConnection {
          this.name = options.name;
          this.client = options.client;
          this.onDidDisconnect(() => this.dispose());
@@ -306,7 +617,7 @@ index 188fdd9..bca7962 100644
      }
      async setupSftpClient() {
          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-@@ -329,17 +366,43 @@ class RemoteSSHConnection {
+@@ -329,65 +407,202 @@ class RemoteSSHConnection {
          return sftpClient;
      }
      forwardOut(socket, port) {
@@ -338,24 +649,217 @@ index 188fdd9..bca7962 100644
 +        }
      }
 -    async copy(localPath, remotePath) {
-+    async copy(localPath, remotePath, onProgress) {
-         const sftpClient = await this.sftpClientPromise;
+-        const sftpClient = await this.sftpClientPromise;
+-        await sftpClient.put(localPath, remotePath);
++    async copy(localPath, remotePath, onProgress, signal) {
++        if (signal?.aborted) {
++            throw abortError(signal);
++        }
++        const sftpClient = await abortable(signal, () => this.sftpClientPromise);
 +        if (onProgress) {
-+            await sftpClient.fastPut(localPath, remotePath, {
++            await abortable(signal, () => sftpClient.fastPut(localPath, remotePath, {
 +                concurrency: 64,
 +                chunkSize: 32768,
 +                step: (transferred, _chunk, total) => onProgress({ done: transferred, total })
-+            });
-+            const remoteStat = await sftpClient.stat(remotePath);
++            }));
++            const remoteStat = await abortable(signal, () => sftpClient.stat(remotePath));
 +            const localStat = await fs.stat(localPath);
 +            if (remoteStat.size === localStat.size) {
 +                return;
 +            }
 +        }
-         await sftpClient.put(localPath, remotePath);
++        await abortable(signal, () => sftpClient.put(localPath, remotePath));
      }
      exec(cmd, args, options = {}) {
-@@ -396,6 +459,10 @@ class RemoteSSHConnection {
++        const { signal, ...execOptions } = options;
+         const deferred = new promise_util_1.Deferred();
+-        cmd = this.buildCmd(cmd, args);
+-        this.client.exec(cmd, options, (err, stream) => {
+-            if (err) {
+-                return deferred.reject(err);
++        if (signal?.aborted) {
++            deferred.reject(abortError(signal));
++            return deferred.promise;
++        }
++        if (this.disposed || isClientDestroyed(this.client)) {
++            deferred.reject(new Error('SSH connection closed'));
++            return deferred.promise;
++        }
++        let stream;
++        let settled = false;
++        const cleanup = () => {
++            signal?.removeEventListener('abort', onAbort);
++            this.client.off('end', onClientEnd);
++            this.client.off('close', onClientEnd);
++            this.client.off('error', onClientError);
++        };
++        const settle = (error, result) => {
++            if (settled) {
++                return;
++            }
++            settled = true;
++            cleanup();
++            if (error) {
++                deferred.reject(error);
++            }
++            else {
++                deferred.resolve(result);
++            }
++        };
++        const onAbort = () => {
++            const error = abortError(signal);
++            settle(error);
++            if (stream) {
++                stream.destroy();
+             }
+-            let stdout = '';
+-            let stderr = '';
+-            stream.on('close', () => {
+-                deferred.resolve({ stdout, stderr });
+-            }).on('data', (data) => {
+-                stdout += data.toString();
+-            }).stderr.on('data', (data) => {
+-                stderr += data.toString();
++        };
++        const onClientEnd = () => settle(new Error('SSH connection closed'));
++        const onClientError = error => settle(error);
++        signal?.addEventListener('abort', onAbort, { once: true });
++        this.client.once('end', onClientEnd);
++        this.client.once('close', onClientEnd);
++        this.client.once('error', onClientError);
++        cmd = this.buildCmd(cmd, args);
++        try {
++            this.client.exec(cmd, execOptions, (err, execStream) => {
++                if (settled) {
++                    execStream?.destroy();
++                    return;
++                }
++                if (err) {
++                    return settle(err);
++                }
++                stream = execStream;
++                let stdout = '';
++                let stderr = '';
++                stream.on('close', () => settle(undefined, { stdout, stderr }));
++                stream.on('error', error => settle(error));
++                stream.on('data', data => {
++                    stdout += data.toString();
++                });
++                stream.stderr.on('data', data => {
++                    stderr += data.toString();
++                });
+             });
+-        });
++        }
++        catch (error) {
++            settle(error);
++        }
+         return deferred.promise;
+     }
+     execPartial(cmd, tester, args, options = {}) {
++        const { signal, ...execOptions } = options;
+         const deferred = new promise_util_1.Deferred();
+-        cmd = this.buildCmd(cmd, args);
+-        this.client.exec(cmd, {
+-            ...options,
+-            // Ensure that the process on the remote ends when the connection is closed
+-            pty: true
+-        }, (err, stream) => {
+-            if (err) {
+-                return deferred.reject(err);
++        if (signal?.aborted) {
++            deferred.reject(abortError(signal));
++            return deferred.promise;
++        }
++        if (this.disposed || isClientDestroyed(this.client)) {
++            deferred.reject(new Error('SSH connection closed'));
++            return deferred.promise;
++        }
++        let stream;
++        let settled = false;
++        const cleanup = () => {
++            signal?.removeEventListener('abort', onAbort);
++            this.client.off('end', onClientEnd);
++            this.client.off('close', onClientEnd);
++            this.client.off('error', onClientError);
++        };
++        const settle = (error, result) => {
++            if (settled) {
++                return;
++            }
++            settled = true;
++            cleanup();
++            if (error) {
++                deferred.reject(error);
++            }
++            else {
++                deferred.resolve(result);
++            }
++        };
++        const onAbort = () => {
++            const error = abortError(signal);
++            settle(error);
++            if (stream) {
++                stream.destroy();
+             }
+-            // in pty mode we only have an stdout stream
+-            // return stdout as stderr as well
+-            let stdout = '';
+-            stream.on('close', () => {
+-                if (deferred.state === 'unresolved') {
+-                    deferred.resolve({ stdout, stderr: stdout });
++        };
++        const onClientEnd = () => settle(new Error('SSH connection closed'));
++        const onClientError = error => settle(error);
++        signal?.addEventListener('abort', onAbort, { once: true });
++        this.client.once('end', onClientEnd);
++        this.client.once('close', onClientEnd);
++        this.client.once('error', onClientError);
++        cmd = this.buildCmd(cmd, args);
++        try {
++            this.client.exec(cmd, {
++                ...execOptions,
++                // Ensure that the process on the remote ends when the connection is closed
++                pty: true
++            }, (err, execStream) => {
++                if (settled) {
++                    execStream?.destroy();
++                    return;
++                }
++                if (err) {
++                    return settle(err);
+                 }
+-            }).on('data', (data) => {
+-                if (deferred.state === 'unresolved') {
++                stream = execStream;
++                // in pty mode we only have an stdout stream
++                // return stdout as stderr as well
++                let stdout = '';
++                stream.on('close', () => {
++                    settle(undefined, { stdout, stderr: stdout });
++                });
++                stream.on('error', error => settle(error));
++                stream.on('data', data => {
++                    if (settled) {
++                        return;
++                    }
+                     stdout += data.toString();
+                     if (tester(stdout, stdout)) {
+-                        deferred.resolve({ stdout, stderr: stdout });
++                        settle(undefined, { stdout, stderr: stdout });
+                     }
+-                }
++                });
+             });
+-        });
++        }
++        catch (error) {
++            settle(error);
++        }
+         return deferred.promise;
+     }
+     buildCmd(cmd, args) {
+@@ -396,6 +611,10 @@ class RemoteSSHConnection {
          return fullCmd;
      }
      dispose() {

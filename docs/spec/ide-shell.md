@@ -38,9 +38,17 @@ Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工�
 
 `SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 请求恢复。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
 
+`SshTunnels` 的重试与超时规则如下。网络类错误按 2 秒、4 秒、8 秒、16 秒与 30 秒的间隔退避重试，之后保持 30 秒间隔持续重试，直到连接恢复或用户关闭连接。认证失败进入 `authentication` 阶段并等待手动重连，主机解析结果变化等不可重试的错误进入 `failed` 阶段。每次连接尝试在 60 秒没有进展时超时，总时长上限为 20 分钟，`remoteSetup.setup` 阶段的进度更新会重置无进展计时，因此慢速上传不会被误判为超时。初次连接的进度提示可以取消，取消后连接尝试中止并释放已建立的 SSH 连接。中止信号会传递到远端初始化的每一步，包括下载 Node.js、上传归档、执行远端命令与解压，中止后对应的 HTTP 请求、文件流与 SSH 通道都会结束，未完成的临时文件会被删除。手动重连会取消进行中的尝试并立即发起新的交互式连接，`status`、`auto` 与 `online` 请求不会在已有尝试进行时启动第二个并行尝试。过期的自动重试不会覆盖较新的状态。
+
 Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作区连接。`SshConnectionSource` 复用这个实例。若前端模块重新绑定该实例，后端会收到相同页面标识的重复连接请求，随后关闭原连接，导致前端启动停滞。`ssh-preload.test.cjs` 按预加载顺序检查连接实例和创建次数。
 
-`SshConnectionSource` 在本机后端确认连接类型为 SSH 后接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。
+`SshConnectionSource` 在本机后端确认连接类型为 SSH 后接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。重新协商会取消上一次尚未完成的协商监听，连接反复中断时不会累积监听器。自动重载在每个断线与重连周期内请求一次，重载被 Electron 推迟后由手动指令重新发起。
+
+本地后端与远端后端都使用 `packages/app-bar/src/node/ark-websocket-endpoint.ts` 中的 `ArkWebsocketEndpoint` 创建 socket.io 服务，并把心跳间隔设为 10 秒、心跳超时设为 20 秒，页面约 30 秒可以发现失效的连接。`SshConnectionSource` 记录连接引擎的心跳时间，连续 45 秒没有心跳时主动重建连接。页面在获得焦点、从隐藏变为可见与恢复联网时复核连接状态，三种触发共享 5 秒的节流间隔。Theia 的连接状态探测在 `patches/@theia+core+1.74.0.patch` 中为 ping 请求增加了 `offlineTimeout` 超时，后端不响应 ping 时状态栏切换到 `Offline`。
+
+远程页面的操作反馈分为等待提示与失败提示两部分。`RemoteRequestMonitor` 包装 `RpcProtocol.prototype.sendRequest`，记录所有挂起的 RPC 请求及其开始时间，并在存在挂起请求时每 500 毫秒通知一次。连接横幅在挂起请求持续 1.5 秒后以 `activity` 阶段显示 `Waiting for the remote workspace…` 以及挂起数量与已等待秒数，请求结束后横幅自动隐藏。挂起时间达到 15 秒时横幅显示可用的 `Reconnect Now` 按钮。未处理的 UI 操作失败由 `RemoteFailureContribution` 监听 `unhandledrejection` 事件并以通知展示。连接丢失或网络异常导致的失败显示 `Remote connection lost. The operation did not complete (<原因>).` 并提供 `Reconnect` 动作，选择该动作会执行 `arkcode.remote.reconnect`；其他失败显示 `Operation failed: <原因>`。取消类错误会被忽略，相同的提示在 10 秒内只显示一次。该监听只在远程窗口内注册。
+
+远程窗口通过命令面板与 Ark 菜单提供四条手动指令，这四条指令只在远程窗口内可见，在任何连接状态下都可以执行。`arkcode.remote.reconnect` 显示为 `Remote: Reconnect to Remote`，立即向本机后端请求一次交互式重连。`arkcode.remote.reload` 显示为 `Remote: Reload Remote Workspace`，直接请求重新加载当前页面，不受重载标志与页面是否位于前台的限制。`arkcode.remote.reset` 显示为 `Remote: Reset Remote Connection`，先请求重连再重新加载页面，页面在新 SSH 连接建立后继续通过原端口恢复通信。`arkcode.remote.disconnect` 显示为 `Remote: Close Remote Connection`，关闭远程连接并返回本机工作区。手动操作通过本机 RPC 发出，5 秒内没有响应时横幅显示 `Local backend not responding`，同时继续轮询后端状态。`restored` 通知返回的状态会直接应用到页面，后端报告的状态不是 `connected` 时页面保持监控。
 
 `WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
 

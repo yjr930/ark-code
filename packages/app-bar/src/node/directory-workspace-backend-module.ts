@@ -10,6 +10,8 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { bindDirectoryWorkspacePolicy } from '../common/directory-workspace-policy';
 import { ideUpdateServicePath } from '../common/ide-update-api';
+import { WebsocketEndpoint } from '@theia/core/lib/node/messaging/websocket-endpoint';
+import { ArkWebsocketEndpoint } from './ark-websocket-endpoint';
 import { IdeUpdateBackendService } from './ide-update-backend-service';
 import { bindSshRecovery } from './ssh-recovery-service';
 
@@ -83,6 +85,11 @@ class IdeUpdateConnectionHandler extends RpcConnectionHandler<Record<string, nev
 }
 
 export default new ContainerModule((bind: interfaces.Bind, _unbind, isBound, rebind) => {
+    try {
+        rebind(WebsocketEndpoint).to(ArkWebsocketEndpoint).inSingletonScope();
+    } catch {
+        // Test containers may load this module without Theia's messaging backend module.
+    }
     bindSshRecovery(bind, isBound, rebind);
     bindDirectoryWorkspacePolicy(rebind);
     rebind(WorkspaceCliContribution).to(DirectoryWorkspaceCliContribution).inSingletonScope();

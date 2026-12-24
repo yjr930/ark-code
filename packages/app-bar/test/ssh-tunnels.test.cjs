@@ -38,9 +38,9 @@ async function session(t) {
     const port = Number(await tunnels.open({ ...target }, original));
     const registered = () => connections.getConnectionFromPort(port);
     const attempts = [];
-    function connect(options, interactive, signal, expectedHost) {
+    function connect(options, interactive, signal, expectedHost, activity) {
         const pending = Promise.withResolvers();
-        attempts.push({ options, interactive, signal, expectedHost, ...pending });
+        attempts.push({ options, interactive, signal, expectedHost, activity, ...pending });
         return pending.promise;
     }
     function client() {
@@ -104,10 +104,10 @@ test('closing a pending retry releases the listener and disposes a late SSH conn
     await assert.rejects(once(client(), 'connect'), { code: 'ECONNREFUSED' });
 });
 
-test('automatic retries respect every deadline and stop after the last network failure', async t => {
+test('automatic retries use capped backoff and stay waiting well beyond five network failures', async t => {
     const { original, recover, attempts } = await session(t);
     original.client.emit('close');
-    for (const [index, delay] of [2000, 4000, 8000, 16000, 30000].entries()) {
+    for (const [index, delay] of [2000, 4000, 8000, 16000, 30000, 30000, 30000].entries()) {
         assert.equal(recover().retryAt, Date.now() + delay);
         t.mock.timers.tick(delay - 1);
         assert.equal(recover('auto').phase, 'waiting');
@@ -118,10 +118,14 @@ test('automatic retries respect every deadline and stop after the last network f
         attempts[index].reject(new Error('network unavailable'));
         await drain();
     }
-    t.mock.timers.tick(60000);
-    assert.equal(recover('auto').phase, 'failed');
-    assert.equal(recover('online').phase, 'failed');
-    assert.equal(attempts.length, 5);
+    assert.equal(recover('auto').phase, 'waiting');
+    assert.equal(recover('auto').retryAt, Date.now() + 30000);
+    t.mock.timers.tick(29999);
+    assert.equal(recover('auto').phase, 'waiting');
+    t.mock.timers.tick(1);
+    assert.equal(recover('auto').attempt, 8);
+    assert.equal(attempts.length, 8);
+    assert.equal(attempts[7].interactive, false);
 });
 
 test('SSH setup alone cannot restart automatic retries while the workspace remains unreachable', async t => {
@@ -239,7 +243,7 @@ test('simultaneous page requests share an attempt and a stale page preserves a h
     const { original, recover, client, registered, attempts } = await session(t);
     original.client.emit('close');
     t.mock.timers.tick(2000);
-    for (const action of ['auto', 'auto', 'online', 'retry']) {
+    for (const action of ['auto', 'status', 'auto', 'online']) {
         assert.equal(recover(action).phase, 'connecting');
     }
     assert.equal(attempts.length, 1);
@@ -260,5 +264,84 @@ test('simultaneous page requests share an attempt and a stale page preserves a h
     assert.equal(recover('status').phase, 'paused');
     assert.equal(recover('auto').phase, 'paused');
     assert.equal(await reply(sibling), 'B');
+    assert.equal(replacement.disposed, false);
+});
+
+test('manual retry cancels an in-flight attempt and starts an interactive attempt immediately', async t => {
+    const { original, recover, registered, attempts } = await session(t);
+    original.client.emit('close');
+    recover('online');
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].interactive, false);
+    assert.equal(recover('retry').phase, 'connecting');
+    assert.equal(attempts[0].signal.aborted, true);
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[1].interactive, true);
+    assert.equal(attempts[1].signal.aborted, false);
+    const stale = new FakeRemote('S');
+    attempts[0].resolve(stale);
+    await drain();
+    assert.equal(stale.disposed, true);
+    assert.equal(registered(), undefined);
+    assert.equal(recover().phase, 'connecting');
+    const replacement = new FakeRemote('B');
+    attempts[1].resolve(replacement);
+    await drain();
+    assert.equal(registered(), replacement);
+    assert.equal(recover().phase, 'connected');
+    assert.equal(recover('retry').phase, 'connecting');
+    assert.equal(replacement.disposed, true);
+    assert.equal(attempts.length, 3);
+    assert.equal(attempts[2].interactive, true);
+});
+
+test('a stalled attempt times out unless activity keeps resetting the stall deadline', async t => {
+    const { original, recover, attempts } = await session(t);
+    original.client.emit('close');
+    recover('online');
+    assert.equal(attempts[0].signal.aborted, false);
+    t.mock.timers.tick(59999);
+    assert.equal(attempts[0].signal.aborted, false);
+    attempts[0].activity();
+    t.mock.timers.tick(59999);
+    assert.equal(attempts[0].signal.aborted, false);
+    assert.equal(recover().phase, 'connecting');
+    attempts[0].activity();
+    t.mock.timers.tick(59999);
+    assert.equal(attempts[0].signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(attempts[0].signal.aborted, true);
+    assert.equal(recover().phase, 'waiting');
+});
+
+test('activity extends the stall timeout but the hard attempt cap still ends the attempt', async t => {
+    const { original, recover, attempts } = await session(t);
+    original.client.emit('close');
+    recover('online');
+    for (let elapsed = 0; elapsed < 1200000; elapsed += 30000) {
+        t.mock.timers.tick(30000);
+        if (attempts[0].signal.aborted) {
+            break;
+        }
+        attempts[0].activity();
+    }
+    assert.equal(attempts[0].signal.aborted, true);
+    assert.equal(recover().phase, 'waiting');
+});
+
+test('a cancelled attempt settling late cannot overwrite newer state or detach its connection', async t => {
+    const { original, recover, registered, attempts } = await session(t);
+    original.client.emit('close');
+    recover('online');
+    recover('retry');
+    const replacement = new FakeRemote('B');
+    attempts[1].resolve(replacement);
+    await drain();
+    assert.equal(recover().phase, 'connected');
+    assert.equal(registered(), replacement);
+    attempts[0].reject(new Error('network unavailable'));
+    await drain();
+    assert.equal(recover().phase, 'connected');
+    assert.equal(registered(), replacement);
     assert.equal(replacement.disposed, false);
 });

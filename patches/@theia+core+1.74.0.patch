@@ -33,6 +33,35 @@ index a06e95b..dce7581 100644
      });
  }
  function parseCssMagnitude(value, defaultValue) {
+diff --git a/node_modules/@theia/core/lib/browser/connection-status-service.js b/node_modules/@theia/core/lib/browser/connection-status-service.js
+index d454873..36db3f2 100644
+--- a/node_modules/@theia/core/lib/browser/connection-status-service.js
++++ b/node_modules/@theia/core/lib/browser/connection-status-service.js
+@@ -114,14 +114,23 @@ let FrontendConnectionStatusService = class FrontendConnectionStatusService exte
+         }, this.options.offlineTimeout);
+     }
+     async performPingRequest() {
++        let timer;
+         try {
+-            await this.pingService.ping();
++            await Promise.race([
++                this.pingService.ping(),
++                new Promise((_, reject) => {
++                    timer = this.setTimeout(() => reject(new Error('Backend did not respond to ping')), this.options.offlineTimeout);
++                })
++            ]);
+             this.updateStatus(true);
+         }
+         catch (e) {
+             this.updateStatus(false);
+             await this.logger.error(e);
+         }
++        finally {
++            this.clearTimeout(timer);
++        }
+     }
+     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     setTimeout(handler, timeout) {
 diff --git a/node_modules/@theia/core/lib/browser/frontend-application.js b/node_modules/@theia/core/lib/browser/frontend-application.js
 index 07f7b0c..8e634f5 100644
 --- a/node_modules/@theia/core/lib/browser/frontend-application.js

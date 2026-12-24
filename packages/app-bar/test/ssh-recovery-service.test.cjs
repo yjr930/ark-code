@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 require('@theia/core/shared/reflect-metadata');
 const { Container } = require('@theia/core/shared/inversify');
 const { ConnectionHandler, ILogger, MessageService, QuickInputService } = require('@theia/core');
@@ -11,14 +12,14 @@ const { DefaultWorkspaceServer, FileWorkspaceHandlerContribution, WorkspaceCliCo
     require('@theia/workspace/lib/node/default-workspace-server');
 const remoteModule = require('@theia/remote/lib/electron-node/remote-backend-module').default;
 const { RemoteSSHConnectionProviderPath } = require('@theia/remote/lib/electron-common/remote-ssh-connection-provider');
-const { RemoteSSHConnectionProviderImpl } = require('@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider');
+const { RemoteSSHConnection, RemoteSSHConnectionProviderImpl } = require('@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider');
 const { RemoteConnectionService } = require('@theia/remote/lib/electron-node/remote-connection-service');
 const { RemoteSetupService } = require('@theia/remote/lib/electron-node/setup/remote-setup-service');
 const appModule = require('../lib/node/directory-workspace-backend-module').default;
 const { SshTunnels } = require('../lib/node/ssh-tunnels');
 const { sshRecoveryPath } = require('../lib/common/ssh-recovery');
 
-function backend() {
+function backend(messageService = {}) {
     const container = new Container();
     for (const token of [BackendRemoteService, PreferenceConfigurations, WorkspaceFileService,
         DefaultWorkspaceServer, FileWorkspaceHandlerContribution, WorkspaceCliContribution]) {
@@ -28,16 +29,21 @@ function backend() {
     container.rebind(RemoteConnectionService).toConstantValue({});
     container.rebind(RemoteSetupService).toConstantValue({ setup: async () => {} });
     container.bind(ILogger).toConstantValue({}).whenTargetNamed('remote:RemoteSSHConnectionProviderImpl');
-    container.bind(MessageService).toConstantValue({});
+    container.bind(MessageService).toConstantValue(messageService);
     return container;
 }
 
-function channel(container, input) {
+function routes(container, input) {
     const child = container.createChild();
     child.bind(QuickInputService).toConstantValue({ input });
     child.load(...container.getAll(ConnectionContainerModule));
     const handlers = child.getAll(ConnectionHandler);
     const target = path => handlers.find(handler => handler.path === path).targetFactory();
+    return { child, target };
+}
+
+function channel(container, input) {
+    const { child, target } = routes(container, input);
     const provider = target(RemoteSSHConnectionProviderPath);
     assert.equal(provider, child.get(RemoteSSHConnectionProviderImpl));
     assert.notEqual(provider.establishConnection, RemoteSSHConnectionProviderImpl.prototype.establishConnection);
@@ -75,4 +81,144 @@ test('SSH RPC routes share tunnels and prompt only on the requesting manual retr
     await assert.rejects(a.recover(1234, 'retry'), /different host/);
     assert.equal(first.mock.callCount(), 0);
     assert.equal(second.mock.callCount(), 1);
+});
+
+test('initial SSH setup can be cancelled and rejects without opening a tunnel', async t => {
+    const progress = { report: t.mock.fn(), cancel: t.mock.fn(), result: Promise.resolve(undefined) };
+    let cancel;
+    const messageService = {
+        showProgress: t.mock.fn(async (message, onDidCancel) => {
+            assert.deepEqual(message, { text: 'Remote SSH', options: { cancelable: true } });
+            cancel = onDidCancel;
+            return progress;
+        })
+    };
+    const container = backend(messageService);
+    const setupStarted = Promise.withResolvers();
+    let setupSignal;
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => {
+            setupSignal = options.signal;
+            setupStarted.resolve();
+            return new Promise(() => {});
+        }
+    });
+    let disposed = 0;
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return { name: 'remote.invalid', dispose() { disposed++; } };
+    });
+    const tunnels = container.get(SshTunnels);
+    const open = t.mock.method(tunnels, 'open');
+    const { target } = routes(container, t.mock.fn());
+    const provider = target(RemoteSSHConnectionProviderPath);
+    const connecting = provider.establishConnection({ host: 'alias', user: 'tester' });
+    await setupStarted.promise;
+    assert.ok(setupSignal instanceof AbortSignal);
+    assert.equal(setupSignal.aborted, false);
+    cancel();
+    await assert.rejects(connecting, /cancelled/);
+    assert.equal(setupSignal.aborted, true);
+    assert.ok(disposed >= 1);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(progress.cancel.mock.callCount(), 1);
+});
+
+test('initial SSH setup resets the stall deadline on progress and times out with a clear error', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const progress = { report: t.mock.fn(), cancel: t.mock.fn(), result: Promise.resolve(undefined) };
+    const messageService = {
+        showProgress: t.mock.fn(async () => progress)
+    };
+    const container = backend(messageService);
+    const setupStarted = Promise.withResolvers();
+    let report;
+    let setupSignal;
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => {
+            report = options.report;
+            setupSignal = options.signal;
+            setupStarted.resolve();
+            return new Promise(() => {});
+        }
+    });
+    let disposed = 0;
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return { name: 'remote.invalid', dispose() { disposed++; } };
+    });
+    const tunnels = container.get(SshTunnels);
+    const open = t.mock.method(tunnels, 'open');
+    const { target } = routes(container, t.mock.fn());
+    const provider = target(RemoteSSHConnectionProviderPath);
+    const connecting = provider.establishConnection({ host: 'alias', user: 'tester' });
+    await setupStarted.promise;
+    t.mock.timers.tick(59999);
+    report('Uploading Node.js...');
+    t.mock.timers.tick(59999);
+    assert.ok(disposed === 0);
+    t.mock.timers.tick(1);
+    await assert.rejects(connecting, /timed out/);
+    assert.ok(setupSignal instanceof AbortSignal);
+    assert.equal(setupSignal.aborted, true);
+    assert.ok(disposed >= 1);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(progress.cancel.mock.callCount(), 1);
+});
+
+test('retry reconnect forwards setup progress into the activity callback', async t => {
+    const container = backend();
+    const activity = t.mock.fn();
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async ({ report }) => {
+            report('Uploading Node.js...');
+        }
+    });
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return { name: 'original.invalid', dispose() {} };
+    });
+    const recovery = channel(container, t.mock.fn());
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, action === 'retry', new AbortController().signal, 'original.invalid', activity)
+    ));
+    await recovery.recover(1234, 'retry');
+    assert.ok(activity.mock.callCount() >= 1);
+});
+
+test('patched execPartial rejects and destroys its stream when the signal aborts', async () => {
+    const client = new EventEmitter();
+    client.end = () => {};
+    client.destroy = () => {};
+    let destroyed = false;
+    let stream;
+    client.exec = (cmd, options, callback) => {
+        assert.equal(options.pty, true);
+        stream = new EventEmitter();
+        stream.stderr = new EventEmitter();
+        stream.destroy = () => {
+            destroyed = true;
+        };
+        callback(null, stream);
+    };
+    const connection = new RemoteSSHConnection({ client, id: 'id', name: 'name', type: 'SSH' });
+    const controller = new AbortController();
+    const pending = connection.execPartial('cmd', () => false, [], { signal: controller.signal });
+    assert.ok(stream);
+    controller.abort(new Error('aborted for test'));
+    await assert.rejects(pending, /aborted for test/);
+    assert.equal(destroyed, true);
+});
+
+test('patched exec rejects when the SSH client closes before the command stream', async () => {
+    const client = new EventEmitter();
+    client.end = () => {};
+    client.destroy = () => {};
+    client.exec = (cmd, options, callback) => {
+        const stream = new EventEmitter();
+        stream.stderr = new EventEmitter();
+        stream.destroy = () => {};
+        callback(null, stream);
+    };
+    const connection = new RemoteSSHConnection({ client, id: 'id', name: 'name', type: 'SSH' });
+    const pending = connection.exec('echo hi', [], {});
+    client.emit('close');
+    await assert.rejects(pending, /SSH connection closed/);
 });

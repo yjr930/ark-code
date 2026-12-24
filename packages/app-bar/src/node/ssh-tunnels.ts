@@ -7,11 +7,18 @@ import { createServer, type AddressInfo, type Server, type Socket } from 'node:n
 import type { RecoveryAction, RecoveryState } from '../common/ssh-recovery';
 
 type Connect = (
-    options: RemoteSSHConnectionProviderOptions, interactive: boolean, signal: AbortSignal, expectedHost: string
+    options: RemoteSSHConnectionProviderOptions,
+    interactive: boolean,
+    signal: AbortSignal,
+    expectedHost: string,
+    activity?: () => void
 ) => Promise<RemoteSSHConnection>;
 
+export const SSH_STALL_TIMEOUT = 60_000;
+export const SSH_ATTEMPT_HARD_CAP = 20 * 60_000;
+
 const retryDelays = [2000, 4000, 8000, 16000, 30000];
-const attemptTimeout = 60_000;
+const maxRetryDelay = 30000;
 const idleLease = 30 * 60_000;
 const attachGrace = 30_000;
 
@@ -19,6 +26,20 @@ function authenticationFailed(error: unknown): boolean {
     const failure = error as { level?: string; message?: string } | undefined;
     return failure?.level === 'client-authentication'
         || (typeof error === 'string' ? error : failure?.message) === 'All configured authentication methods failed';
+}
+
+function fatalFailure(error: unknown): boolean {
+    const failure = error as { fatal?: boolean; message?: string } | undefined;
+    const message = typeof error === 'string' ? error : failure?.message;
+    return failure?.fatal === true
+        || (typeof message === 'string' && message.startsWith('SSH configuration '));
+}
+
+interface PendingAttempt {
+    controller: AbortController;
+    token: number;
+    stall: NodeJS.Timeout;
+    hard: NodeJS.Timeout;
 }
 
 /** The local endpoint belongs to the session, not to any one SSH connection. */
@@ -78,7 +99,7 @@ export class SshTunnels {
 
     onStop(): void {
         this.stopped = true;
-        for (const port of this.tunnels.keys()) {
+        for (const port of [...this.tunnels.keys()]) {
             this.close(port);
         }
     }
@@ -88,9 +109,12 @@ class Tunnel {
     private readonly sockets = new Map<Socket, number>();
     private readonly state: RecoveryState;
     private live?: { remote: RemoteSSHConnection; release(): void };
-    private pending?: { controller: AbortController; timeout: NodeJS.Timeout };
+    private pending?: PendingAttempt;
     private lease?: NodeJS.Timeout;
     private protectedUntil = 0;
+    private generation = 0;
+    private readonly onConnection: (socket: Socket) => void;
+    private readonly onServerError: () => void;
 
     constructor(
         private readonly port: number,
@@ -101,8 +125,10 @@ class Tunnel {
         private readonly expire: () => void
     ) {
         this.state = { phase: 'connected', name: remote.name, attempt: 0 };
-        server.on('connection', socket => this.forward(socket));
-        server.on('error', expire);
+        this.onConnection = socket => this.forward(socket);
+        this.onServerError = () => this.expire();
+        server.on('connection', this.onConnection);
+        server.on('error', this.onServerError);
         this.attach(remote);
     }
 
@@ -179,10 +205,12 @@ class Tunnel {
         const { phase, retryAt } = this.state;
         const due = phase === 'waiting' && (action === 'online' || (action === 'auto' && retryAt !== undefined && now >= retryAt));
         const stale = phase === 'connected' && action === 'auto' && now >= this.protectedUntil;
-        if (action === 'restored' && this.live && !this.pending) {
-            this.state.attempt = 0;
-            this.state.phase = 'connected';
-            this.protectedUntil = now + attachGrace;
+        if (action === 'restored') {
+            if (this.live && !this.pending) {
+                this.state.attempt = 0;
+                this.state.phase = 'connected';
+                this.protectedUntil = now + attachGrace;
+            }
         } else if (action === 'pause') {
             this.cancel();
             this.state.phase = 'paused';
@@ -191,11 +219,17 @@ class Tunnel {
             if (!this.live) {
                 this.armLease();
             }
+        } else if (action === 'retry') {
+            // A manual retry always cancels the current attempt and starts over interactively.
+            this.cancel();
+            void this.reconnect(connect, true);
+        } else if (this.pending) {
+            // Status, automatic and online polls must never start a second parallel attempt.
         } else if (stale && this.state.attempt >= retryDelays.length) {
             // Keep the last live SSH connection available for a late workspace handshake.
             this.state.phase = 'failed';
-        } else if (!this.pending && (action === 'retry' || due || stale)) {
-            void this.reconnect(connect, action === 'retry');
+        } else if (due || stale) {
+            void this.reconnect(connect, false);
         }
         return { ...this.state };
     }
@@ -204,49 +238,77 @@ class Tunnel {
         this.state.phase = 'connecting';
         this.state.attempt = interactive ? 0 : this.state.attempt + 1;
         delete this.state.retryAt;
+        const token = ++this.generation;
         const controller = new AbortController();
-        const timeout = setTimeout(() => {
-            this.cancel();
-            this.wait();
-        }, attemptTimeout);
-        this.pending = { controller, timeout };
+        const pending = { controller, token } as PendingAttempt;
+        const activity = () => {
+            if (this.pending !== pending) {
+                return;
+            }
+            clearTimeout(pending.stall);
+            pending.stall = setTimeout(() => this.timeoutAttempt(pending), SSH_STALL_TIMEOUT);
+            pending.stall.unref();
+        };
+        pending.stall = setTimeout(() => this.timeoutAttempt(pending), SSH_STALL_TIMEOUT);
+        pending.hard = setTimeout(() => this.timeoutAttempt(pending), SSH_ATTEMPT_HARD_CAP);
+        pending.stall.unref();
+        pending.hard.unref();
+        this.pending = pending;
         let remote: RemoteSSHConnection | undefined;
         try {
             this.detach()?.dispose();
-            remote = await connect({ ...this.options }, interactive, controller.signal, this.state.name);
-            if (controller.signal.aborted) {
+            remote = await connect({ ...this.options }, interactive, controller.signal, this.state.name, activity);
+            if (controller.signal.aborted || token !== this.generation) {
                 remote.dispose();
                 return;
             }
             this.attach(remote);
         } catch (error) {
-            if (!controller.signal.aborted) {
-                remote?.dispose();
+            remote?.dispose();
+            if (!controller.signal.aborted && token === this.generation) {
                 this.wait(error);
             }
         } finally {
-            clearTimeout(timeout);
-            if (this.pending?.controller === controller) {
+            clearTimeout(pending.stall);
+            clearTimeout(pending.hard);
+            if (this.pending === pending) {
                 this.pending = undefined;
             }
         }
     }
 
+    private timeoutAttempt(pending: PendingAttempt): void {
+        if (this.pending !== pending || this.state.phase !== 'connecting') {
+            return;
+        }
+        this.pending = undefined;
+        this.generation++;
+        clearTimeout(pending.stall);
+        clearTimeout(pending.hard);
+        const error = new Error('Remote SSH connection timed out');
+        pending.controller.abort(error);
+        this.wait(error);
+    }
+
     private cancel(): void {
         const pending = this.pending;
         this.pending = undefined;
+        this.generation++;
         if (pending) {
-            clearTimeout(pending.timeout);
+            clearTimeout(pending.stall);
+            clearTimeout(pending.hard);
             pending.controller.abort();
         }
     }
 
     private wait(error?: unknown): void {
-        const delay = retryDelays[this.state.attempt];
+        const delay = retryDelays[this.state.attempt] ?? maxRetryDelay;
         if (authenticationFailed(error)) {
             this.state.phase = 'authentication';
-        } else if (delay === undefined) {
+            delete this.state.retryAt;
+        } else if (fatalFailure(error)) {
             this.state.phase = 'failed';
+            delete this.state.retryAt;
         } else {
             this.state.phase = 'waiting';
             this.state.retryAt = Date.now() + delay;
@@ -262,7 +324,10 @@ class Tunnel {
     close(): void {
         this.state.phase = 'closed';
         clearTimeout(this.lease);
+        this.lease = undefined;
         this.cancel();
+        this.server.off('connection', this.onConnection);
+        this.server.off('error', this.onServerError);
         this.server.close();
         this.detach()?.dispose();
     }
