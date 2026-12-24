@@ -10,6 +10,8 @@ import { CommandService } from '@theia/core/lib/common/command';
 import { CorePreferences } from '@theia/core/lib/common/core-preferences';
 import { HoverService } from '@theia/core/lib/browser/hover-service';
 import { ContextKeyService } from '@theia/core/lib/browser/context-key-service';
+import { NavigatableWidget } from '@theia/core/lib/browser/navigatable-types';
+import { FileNavigatorCommands } from '@theia/navigator/lib/browser/file-navigator-commands';
 
 /**
  * A tab bar renderer that wraps a tab icon in a clickable element when the widget has a tab icon action.
@@ -29,6 +31,23 @@ export class ArkTabBarRenderer extends TabBarRenderer {
     ) {
         super(contextMenuRenderer, decoratorService, iconThemeService,
             selectionService, commandService, corePreferences, hoverService, contextKeyService);
+        this.handleDblClickEvent = (event: MouseEvent) => {
+            void this.revealTabInExplorer(event);
+        };
+    }
+
+    protected async revealTabInExplorer(event: MouseEvent): Promise<void> {
+        if (!this.tabBar || !(event.currentTarget instanceof HTMLElement)) {
+            return;
+        }
+        const id = event.currentTarget.id;
+        const title = this.tabBar.titles.find(t => this.createTabId(t) === id);
+        const owner = title?.owner;
+        const uri = NavigatableWidget.getUri(owner);
+        if (!uri || uri.scheme !== 'file') {
+            return;
+        }
+        await this.commandService?.executeCommand(FileNavigatorCommands.REVEAL_IN_NAVIGATOR.id, uri);
     }
 
     override renderIcon(data: SideBarRenderData, isInSidePanel?: boolean): VirtualElement {

@@ -21,6 +21,8 @@ import { TabBarToolbarRegistry } from '@theia/core/lib/browser/shell/tab-bar-too
 import { TabBarRendererFactory } from '@theia/core/lib/browser/shell/tab-bars';
 import { WorkspaceDeleteHandler } from '@theia/workspace/lib/browser/workspace-delete-handler';
 import { ArkExplorerCommandContribution } from './explorer/explorer-command-contribution';
+import { ArkFileNavigatorContribution } from './explorer/ark-file-navigator-contribution';
+import { FileNavigatorContribution } from '@theia/navigator/lib/browser/navigator-contribution';
 import { ArkWorkspaceDeleteHandler } from './explorer/ark-workspace-delete-handler';
 import { FileTreeDecoratorAdapter } from '@theia/filesystem/lib/browser/file-tree';
 import { ArkBadgeService } from './ark-badge-service';
@@ -87,6 +89,7 @@ export default new ContainerModule((
     rebind(WorkspaceDeleteHandler).to(ArkWorkspaceDeleteHandler).inSingletonScope();
     rebind(FileTreeDecoratorAdapter).to(ArkFileTreeDecoratorAdapter).inSingletonScope();
     rebind(BadgeService).to(ArkBadgeService).inSingletonScope();
+    rebind(FileNavigatorContribution).to(ArkFileNavigatorContribution).inSingletonScope();
     bind(ArkExplorerCommandContribution).toSelf().inSingletonScope();
     bind(CommandContribution).toService(ArkExplorerCommandContribution);
     bind(MenuContribution).toService(ArkExplorerCommandContribution);
