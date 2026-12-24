@@ -9,6 +9,7 @@ import { EditorApp } from './editor-app';
 import { EditorNavigationHistoryContribution } from './editor-navigation-history-contribution';
 import { EditorReferenceContribution } from './editor-reference-contribution';
 import { EditorQuickFileSelectService } from './editor-quick-file-select-service';
+import { HomeDirectoryService } from './home-directory';
 import { ImagePreviewCommandContribution } from './image-preview-command-contribution';
 import { ImagePreviewOpenHandler } from './image-preview-open-handler';
 import { ImagePreviewWidgetFactory } from './image-preview-widget-factory';
@@ -60,6 +61,7 @@ export default new ContainerModule((
     bind(CommandContribution).toService(EditorReferenceContribution);
     bind(MenuContribution).toService(EditorReferenceContribution);
 
+    bind(HomeDirectoryService).toSelf().inSingletonScope();
     rebind(QuickFileSelectService).to(EditorQuickFileSelectService).inSingletonScope();
 
     bind(ImagePreviewWidgetFactory).toSelf().inSingletonScope();

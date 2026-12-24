@@ -16,10 +16,11 @@ export function Markdown({ source, className = "", resolveImage, onImageOpen, fi
   const fileLinks = useContext(FileLinksContext);
   const workspaceId = fileLinks?.workspaceId;
   const workspacePath = fileLinks?.workspacePath;
+  const home = fileLinks?.home;
   const resolvedBasePath = fileBasePath ?? fileLinks?.basePath ?? "";
   const article = useRef<HTMLElement>(null);
   const computedHtml = useMemo(() => {
-    const resolveImageSource = resolveImage ?? (workspaceId && workspacePath ? (value: string) => workspaceImageUrl(value, workspaceId, workspacePath) : undefined);
+    const resolveImageSource = resolveImage ?? (workspaceId && workspacePath ? (value: string) => workspaceImageUrl(value, workspaceId, workspacePath, home) : undefined);
     const parsed = new DOMParser().parseFromString(marked.parse(source, { async: false, breaks: markdownLineBreaks }) as string, "text/html");
     for (const element of parsed.querySelectorAll(pageScopedHtmlSelector)) element.replaceWith(parsed.createTextNode(element.textContent || ""));
     for (const link of parsed.querySelectorAll("a")) {
@@ -42,7 +43,7 @@ export function Markdown({ source, className = "", resolveImage, onImageOpen, fi
       link.rel = "noreferrer noopener";
     }
     return document.body.innerHTML;
-  }, [source, resolveImage, workspaceId, workspacePath, markdownLineBreaks]);
+  }, [source, resolveImage, workspaceId, workspacePath, home, markdownLineBreaks]);
   // Rewriting the article clears the user's text selection and deletes the injected file-link anchors.
   // React compares the dangerouslySetInnerHTML prop object by identity and rewrites the article when that
   // identity changes, so reuse the previous string and object while the rendered html has the same content.

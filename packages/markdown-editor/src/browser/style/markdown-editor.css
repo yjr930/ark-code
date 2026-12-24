@@ -340,6 +340,7 @@
 }
 
 .arkcode-markdown-outline-item {
+    flex: 0 0 auto;
     display: block;
     width: 100%;
     box-sizing: border-box;
@@ -368,6 +369,7 @@
 }
 
 .arkcode-markdown-outline-empty {
+    flex: 0 0 auto;
     padding: 10px 12px;
     color: var(--theia-descriptionForeground);
     font-size: 12px;

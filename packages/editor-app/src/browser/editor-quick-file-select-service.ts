@@ -6,15 +6,20 @@ import { FileQuickPickItem, QuickFileSelectOptions, QuickFileSelectService } fro
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { FileStat } from '@theia/filesystem/lib/common/files';
 import { hostPathToFileUri, normalizeRelativeHostPath, parseAbsoluteHostPath } from './absolute-path';
+import { expandHomePath } from './home-path';
+import { HomeDirectoryService } from './home-directory';
 
 /**
- * Extends the file palette with absolute host paths and workspace-relative create entries.
+ * Extends the file palette with absolute host paths, home-directory expansion and workspace-relative create entries.
  * Existing absolute files produce an open item, missing paths produce a create item and existing directories are skipped.
  */
 @injectable()
 export class EditorQuickFileSelectService extends QuickFileSelectService {
     @inject(FileService)
     protected readonly fileService: FileService;
+
+    @inject(HomeDirectoryService)
+    protected readonly homeDirectory: HomeDirectoryService;
 
     async getPicks(
         fileFilter = '',
@@ -23,11 +28,12 @@ export class EditorQuickFileSelectService extends QuickFileSelectService {
     ): Promise<QuickPicks> {
         const { filter } = this.splitFilterAndRange(fileFilter);
         const isWindows = OS.backend.isWindows;
-        if (!parseAbsoluteHostPath(filter, isWindows)) {
+        const expanded = expandHomePath(filter, await this.homeDirectory.path(), isWindows);
+        if (!parseAbsoluteHostPath(expanded, isWindows)) {
             const picks = await super.getPicks(fileFilter, token, options);
             return this.appendWorkspaceCreateItem(picks, filter, token, options, isWindows);
         }
-        const uri = hostPathToFileUri(filter, isWindows);
+        const uri = hostPathToFileUri(expanded, isWindows);
         let stat: FileStat | undefined;
         try {
             if (await this.fileService.exists(uri)) {
@@ -44,9 +50,9 @@ export class EditorQuickFileSelectService extends QuickFileSelectService {
             if (stat.isDirectory) {
                 return [];
             }
-            return [this.createOpenItem(uri, filter, options)];
+            return [this.createOpenItem(uri, expanded, options)];
         }
-        return [this.createCreateItem(uri, filter, options)];
+        return [this.createCreateItem(uri, expanded, options)];
     }
 
     protected async appendWorkspaceCreateItem(

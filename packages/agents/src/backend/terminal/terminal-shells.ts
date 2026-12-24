@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, win32 } from 'node:path';
 import type { TerminalProfile, TerminalSettings, TerminalShell } from '../../common/agents-types';
 
@@ -10,6 +11,20 @@ export const TERMINAL_SHELLS = ['auto', 'bash', 'zsh', 'fish', 'pwsh', 'powershe
 export const defaultTerminalSettings = (): TerminalSettings => ({ shell: 'auto', executable: '', args: [], env: {} });
 
 const invalid = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+
+function expandHomePath(value: string, platform: NodeJS.Platform = process.platform, home: string = homedir()): string {
+    if (!value || !home || value[0] !== '~') return value;
+    const windows = platform === 'win32';
+    const next = value[1];
+    if (value.length > 1 && next !== '/' && !(windows && next === '\\')) return value;
+    const stripped = home.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+    const base = stripped || home;
+    if (value === '~') return base;
+    const separator = windows ? '\\' : '/';
+    const rest = windows ? value.slice(2).replace(/\//g, '\\') : value.slice(2);
+    // A root home has an empty trimmed prefix, so the join yields a single leading separator.
+    return rest ? `${stripped}${separator}${rest}` : `${stripped}${separator}`;
+}
 
 export function validateTerminalSettings(input: unknown): TerminalSettings {
     if (!input || typeof input !== 'object') throw invalid('Terminal settings are required');
@@ -123,7 +138,8 @@ export function resolveTerminalShell(input: TerminalSettings, options: ShellDisc
     if (settings.shell === 'custom') {
         const windows = platform === 'win32';
         const path = windows ? win32 : { isAbsolute };
-        if (!path.isAbsolute(settings.executable)) throw invalid('Custom terminal executable must be an absolute path');
+        const executablePath = expandHomePath(settings.executable, platform);
+        if (!path.isAbsolute(executablePath)) throw invalid('Custom terminal executable must be an absolute path');
         const canExecute = options.executable ?? ((candidate: string) => {
             try {
                 accessSync(candidate, windows ? constants.F_OK : constants.X_OK);
@@ -132,8 +148,8 @@ export function resolveTerminalShell(input: TerminalSettings, options: ShellDisc
                 return false;
             }
         });
-        if (!canExecute(settings.executable) || (windows && !/\.(exe|com)$/i.test(settings.executable))) throw invalid('Custom terminal executable is not executable');
-        selected = { id: 'custom', label: 'Custom executable', executable: settings.executable, args: [], available: true };
+        if (!canExecute(executablePath) || (windows && !/\.(exe|com)$/i.test(executablePath))) throw invalid('Custom terminal executable is not executable');
+        selected = { id: 'custom', label: 'Custom executable', executable: executablePath, args: [], available: true };
     }
     if (!selected.available) throw invalid(`Terminal shell is unavailable: ${settings.shell}`);
     const args = [...selected.args, ...settings.args];

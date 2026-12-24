@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
+import { homedir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import cookie from "@fastify/cookie";
@@ -199,7 +200,7 @@ app.setErrorHandler((error, request, reply) => {
   reply.code(statusCode).send({ error: statusCode === 500 ? "Internal server error" : appError.message });
 });
 
-app.get("/api/health", async () => ({ status: "ok", version: packageVersion, home: arkHome, serviceApi: SERVICE_API, webVersion: componentService.healthWebVersion() }));
+app.get("/api/health", async () => ({ status: "ok", version: packageVersion, home: arkHome, osHome: homedir(), serviceApi: SERVICE_API, webVersion: componentService.healthWebVersion() }));
 app.post<{ Body: { username?: string; password?: string } }>("/api/auth/login", async (request, reply) => {
   const { username = "", password = "" } = request.body || {};
   if (!(await auth.login(username, password, reply))) return reply.code(401).send({ error: "Invalid username or password" });

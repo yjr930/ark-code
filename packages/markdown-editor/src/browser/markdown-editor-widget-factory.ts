@@ -1,3 +1,4 @@
+import { HomeDirectoryService } from '@arkcode/editor-app/lib/browser/home-directory';
 import { ResourceProvider, URI } from '@theia/core/lib/common';
 import { PreferenceService } from '@theia/core/lib/common/preferences/preference-service';
 import { ContextMenuRenderer, LabelProvider, NavigatableWidgetOptions, OpenerService, WidgetFactory } from '@theia/core/lib/browser';
@@ -34,12 +35,15 @@ export class MarkdownEditorWidgetFactory implements WidgetFactory {
     @inject(ContextMenuRenderer)
     protected readonly contextMenuRenderer: ContextMenuRenderer;
 
+    @inject(HomeDirectoryService)
+    protected readonly homeDirectory: HomeDirectoryService;
+
     async createWidget(options: MarkdownEditorWidgetOptions): Promise<MarkdownEditorWidget> {
         const uri = new URI(options.uri);
         const resource = await this.resourceProvider(uri);
         const model = new MarkdownDocumentModel(resource);
         await model.load();
-        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService, this.referenceService, this.contextMenuRenderer);
+        const widget = new MarkdownEditorWidget(uri, model, this.openerService, this.preferenceService, this.referenceService, this.contextMenuRenderer, this.homeDirectory);
         widget.id = options.counter === undefined
             ? `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}`
             : `${MarkdownEditorWidgetFactory.ID}:${uri.toString()}:${options.counter}`;

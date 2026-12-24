@@ -90,7 +90,7 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 设计理由。渲染进程的内存主要来自多个会话的完整快照对象图，把非活动快照存成字符串能显著降低同等内容的占用，同步解析的时间远小于重新请求快照的等待，因此切换体验与视图全部常驻一致。关闭后台会话流解决的是 agent-service 侧的会话运行时占用。
 
-终端数据由 Theia 后端的 `LocalTerminalHost` 处理，实现在 `src/backend/terminal/terminal-service.ts`。每个 Theia 后端进程持有单个 `LocalTerminalHost`，它按工作区目录路径管理 `node-pty` 终端，并保存带偏移的输出分块历史，前端重新连接时按偏移回放输出。`LocalTerminalHost` 提供 `rename` 方法，校验去除首尾空白后的标题并把新标题更新到内存中的终端信息。shell 解析与进程启动复用从 agent-service 适配的文件 `src/backend/terminal/terminal-shells.ts` 与 `src/backend/terminal/node-pty-spawn-helper.ts`。IDE 终端设置由 `src/backend/terminal/terminal-settings.ts` 中的 `IdeTerminalSettings` 保存在 `<ARKCODE_HOME>/ide-terminal.json`。
+终端数据由 Theia 后端的 `LocalTerminalHost` 处理，实现在 `src/backend/terminal/terminal-service.ts`。每个 Theia 后端进程持有单个 `LocalTerminalHost`，它按工作区目录路径管理 `node-pty` 终端，并保存带偏移的输出分块历史，前端重新连接时按偏移回放输出。`LocalTerminalHost` 提供 `rename` 方法，校验去除首尾空白后的标题并把新标题更新到内存中的终端信息。shell 解析与进程启动复用从 agent-service 适配的文件 `src/backend/terminal/terminal-shells.ts` 与 `src/backend/terminal/node-pty-spawn-helper.ts`，自定义 shell 可执行文件路径在解析时展开开头的 `~` 段。IDE 终端设置由 `src/backend/terminal/terminal-settings.ts` 中的 `IdeTerminalSettings` 保存在 `<ARKCODE_HOME>/ide-terminal.json`。
 
 `src/common/agents-api.ts` 中的 `selectTerminalWorkspace(path)` RPC 把当前 Theia 工作区目录绑定到终端宿主，`renameTerminal(id, title)` RPC 由 `AgentsBackendService` 委托给 `LocalTerminalHost` 更新终端标题。前端 `src/electron-browser/terminal-app.tsx` 调用 `selectTerminalWorkspace(path)` 命令并直接渲染 `TerminalPage`，终端页面不依赖 agent-service 的连接状态。`src/ui/terminal/terminal-page.tsx` 通过 `workspacePath` 属性接收工作区路径。终端页面负责渲染、查找、上下文菜单与设置，并支持双击标签标题或按 F2 内联重命名终端标签，上下文菜单提供 Rename Terminal 入口，按 Enter 或失焦提交，按 Escape 取消。`TerminalApp` 启用 `keepAlive`，切换到其他应用时 `TerminalPage` 与 xterm 实例继续保留在隐藏容器中，返回 Terminal 时无需重新加载。
 

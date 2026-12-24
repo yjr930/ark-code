@@ -38,6 +38,8 @@
 | `ARKCODE_BASE_PATH` | 子路径部署时的 Cookie 路径前缀 | `src/auth.ts` |
 | `ARKCODE_SESSION_IDLE_TIMEOUT_MS` | 会话空闲回收时间 | `src/agents.ts` |
 
+`src/home-path.ts` 的 `expandHomePath` 把用户输入开头的 `~` 段展开为服务主机的家目录，覆盖 `~`、`~/` 与 Windows 的 `~\`，其他写法保持原样。该规则用于工作区新增、目录建议、文件链接解析与自定义终端可执行文件路径。健康检查响应中的 `osHome` 报告服务主机的家目录。
+
 应用启动时会执行两类迁移。一类是旧版桌面设置与凭据的迁移，另一类是旧版 agent 目录的迁移。迁移逻辑位于 `src/config.ts`，桌面凭据解密迁移位于 `packages/agents/src/electron-main/agents-migration.ts`。
 
 ## 认证与接口层

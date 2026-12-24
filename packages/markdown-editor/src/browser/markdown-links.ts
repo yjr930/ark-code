@@ -1,6 +1,7 @@
 import { URI } from '@theia/core/lib/common';
 import { isWindows } from '@theia/core/lib/common/os';
 import { hostPathToFileUri, parseAbsoluteHostPath } from '@arkcode/editor-app/lib/browser/absolute-path';
+import { expandHomePath } from '@arkcode/editor-app/lib/browser/home-path';
 
 const WINDOWS_DRIVE = /^[a-zA-Z]:[\\/]/;
 const SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
@@ -22,7 +23,7 @@ function safeDecode(value: string): string {
     }
 }
 
-export function resolveMarkdownLink(documentUri: URI, href: string): MarkdownLinkTarget {
+export function resolveMarkdownLink(documentUri: URI, href: string, homePath?: string): MarkdownLinkTarget {
     const value = href.trim();
     if (!value) {
         return { kind: 'none' };
@@ -49,11 +50,12 @@ export function resolveMarkdownLink(documentUri: URI, href: string): MarkdownLin
         return { kind: 'none' };
     }
     const decodedPath = safeDecode(rawPath);
-    const absolute = parseAbsoluteHostPath(decodedPath, isWindows);
+    const expandedPath = expandHomePath(decodedPath, homePath, isWindows);
+    const absolute = parseAbsoluteHostPath(expandedPath, isWindows);
     if (absolute) {
         return { kind: 'uri', uri: hostPathToFileUri(absolute, isWindows) };
     }
-    const relativePath = isWindows ? decodedPath.replace(/\\/g, '/') : decodedPath;
+    const relativePath = isWindows ? expandedPath.replace(/\\/g, '/') : expandedPath;
     return { kind: 'uri', uri: documentUri.parent.resolve(relativePath).normalizePath() };
 }
 

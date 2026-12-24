@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { expandHomePath } from "./home-path.js";
 import type { WorkspaceService } from "./workspaces.js";
 
 type FileLink = { input: string; path: string; type: "file" | "directory"; absolutePath: string };
@@ -22,10 +23,12 @@ export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId
   if (!Array.isArray(paths) || paths.length > 64 || paths.some((path) => typeof path !== "string" || path.length > 2048 || path.includes("\0"))) invalidInput("paths must contain at most 64 strings of at most 2048 characters");
   // A Session working directory arrives as a host absolute path, so the resolver accepts either form
   // and resolves against the Workspace-relative directory.
-  if (typeof basePath !== "string" || basePath.length > 2048 || basePath.includes("\0") || isNetworkOrUri(basePath) || (!isAbsolute(basePath) && /^[a-z]:/i.test(basePath))) invalidInput(BASE_PATH_MESSAGE);
-  let relativeBasePath = basePath;
-  if (isAbsolute(basePath)) {
-    const computed = relative(workspace.path, resolve(basePath));
+  if (typeof basePath !== "string" || basePath.length > 2048 || basePath.includes("\0")) invalidInput(BASE_PATH_MESSAGE);
+  const expandedBasePath = expandHomePath(basePath);
+  if (isNetworkOrUri(expandedBasePath) || (!isAbsolute(expandedBasePath) && /^[a-z]:/i.test(expandedBasePath))) invalidInput(BASE_PATH_MESSAGE);
+  let relativeBasePath = expandedBasePath;
+  if (isAbsolute(expandedBasePath)) {
+    const computed = relative(workspace.path, resolve(expandedBasePath));
     if (computed && (isAbsolute(computed) || computed === ".." || computed.startsWith(`..${sep}`) || computed.startsWith("../"))) invalidInput(BASE_PATH_MESSAGE);
     relativeBasePath = computed.split(/[\\/]+/).filter(Boolean).join("/");
   }
@@ -61,14 +64,16 @@ export async function resolveFileLinks(workspaces: WorkspaceService, workspaceId
     while (cursor < candidates.length) {
       const index = cursor++;
       const requested = candidates[index]!;
-      if (!requested || isNetworkOrUri(requested)) continue;
+      if (!requested) continue;
+      const expandedRequested = expandHomePath(requested);
+      if (isNetworkOrUri(expandedRequested)) continue;
       try {
-        const driveRelative = process.platform === "win32" && /^[a-z]:/i.test(requested) && !isAbsolute(requested);
-        const requestedPath = isAbsolute(requested) ? requested : driveRelative ? `${resolve(baseDirectory, requested.slice(0, 2))}${sep}${requested.slice(2)}` : `${baseDirectory}${sep}${requested}`;
-        const bareName = !isAbsolute(requested) && !/[\\/]/.test(requested) && !/^[a-z]:/i.test(requested);
+        const driveRelative = process.platform === "win32" && /^[a-z]:/i.test(expandedRequested) && !isAbsolute(expandedRequested);
+        const requestedPath = isAbsolute(expandedRequested) ? expandedRequested : driveRelative ? `${resolve(baseDirectory, expandedRequested.slice(0, 2))}${sep}${expandedRequested.slice(2)}` : `${baseDirectory}${sep}${expandedRequested}`;
+        const bareName = !isAbsolute(expandedRequested) && !/[\\/]/.test(expandedRequested) && !/^[a-z]:/i.test(expandedRequested);
         let link = await checkCandidate(requested, requestedPath);
         // A bare name mentioned in a Session whose working directory is a subdirectory may refer to a Workspace-root file.
-        if (!link && bareName && baseDirectory !== workspaceDirectory) link = await checkCandidate(requested, `${workspaceDirectory}${sep}${requested}`);
+        if (!link && bareName && baseDirectory !== workspaceDirectory) link = await checkCandidate(requested, `${workspaceDirectory}${sep}${expandedRequested}`);
         if (link) results[index] = link;
       } catch {
         // Unavailable targets remain ordinary message text.

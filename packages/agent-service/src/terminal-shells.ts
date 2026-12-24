@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, win32 } from "node:path";
+import { expandHomePath } from "./home-path.js";
 
 export const TERMINAL_SHELLS = ["auto", "bash", "zsh", "fish", "pwsh", "powershell", "git-bash", "wsl", "custom"] as const;
 export type TerminalShell = (typeof TERMINAL_SHELLS)[number];
@@ -103,10 +104,11 @@ export function resolveTerminalShell(input: TerminalSettings, options: ShellDisc
   if (settings.shell === "custom") {
     const windows = platform === "win32";
     const path = windows ? win32 : { isAbsolute };
-    if (!path.isAbsolute(settings.executable)) throw invalid("Custom terminal executable must be an absolute path");
+    const executable = expandHomePath(settings.executable);
+    if (!path.isAbsolute(executable)) throw invalid("Custom terminal executable must be an absolute path");
     const canExecute = options.executable ?? ((candidate: string) => { try { accessSync(candidate, windows ? constants.F_OK : constants.X_OK); return statSync(candidate).isFile(); } catch { return false; } });
-    if (!canExecute(settings.executable) || (windows && !/\.(exe|com)$/i.test(settings.executable))) throw invalid("Custom terminal executable is not executable");
-    selected = { id: "custom", label: "Custom executable", executable: settings.executable, args: [], available: true };
+    if (!canExecute(executable) || (windows && !/\.(exe|com)$/i.test(executable))) throw invalid("Custom terminal executable is not executable");
+    selected = { id: "custom", label: "Custom executable", executable, args: [], available: true };
   }
   if (!selected.available) throw invalid(`Terminal shell is unavailable: ${settings.shell}`);
   const args = [...selected.args, ...settings.args];

@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { WorkspaceDefinition } from "./config.js";
+import { expandHomePath } from "./home-path.js";
 import { ensureWorkspaceIdentity } from "./workspace-identity.js";
 
 function isMissingPath(error: unknown): boolean {
@@ -82,8 +83,9 @@ export class WorkspaceService {
   }
 
   async add(input: { name?: string; path: string }, beforeRelocate?: (previous: WorkspaceDefinition) => Promise<void>): Promise<WorkspaceDefinition> {
-    if (!input.path || !isAbsolute(input.path)) throw Object.assign(new Error("Workspace path must be absolute"), { statusCode: 400 });
-    const workspacePath = await realpath(input.path).catch(() => { throw Object.assign(new Error("Workspace directory does not exist"), { statusCode: 400 }); });
+    const inputPath = expandHomePath(input.path);
+    if (!inputPath || !isAbsolute(inputPath)) throw Object.assign(new Error("Workspace path must be absolute"), { statusCode: 400 });
+    const workspacePath = await realpath(inputPath).catch(() => { throw Object.assign(new Error("Workspace directory does not exist"), { statusCode: 400 }); });
     const workspaceStat = await lstat(workspacePath);
     if (!workspaceStat.isDirectory()) throw Object.assign(new Error("Workspace path must be a directory"), { statusCode: 400 });
     const missing = new Set<WorkspaceDefinition>();
@@ -149,8 +151,9 @@ export class WorkspaceService {
   }
 
   async suggestDirectories(inputPath: string): Promise<{ basePath: string; directories: Array<{ name: string; path: string }> }> {
-    if (!inputPath || !isAbsolute(inputPath)) throw Object.assign(new Error("Directory path must be absolute"), { statusCode: 400 });
-    const requested = resolve(inputPath);
+    const expandedInputPath = expandHomePath(inputPath);
+    if (!expandedInputPath || !isAbsolute(expandedInputPath)) throw Object.assign(new Error("Directory path must be absolute"), { statusCode: 400 });
+    const requested = resolve(expandedInputPath);
     let directory: string;
     let prefix = "";
     try {

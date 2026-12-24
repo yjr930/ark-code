@@ -98,6 +98,7 @@ export default function App() {
   const [serviceGate, setServiceGate] = useState<ServiceGate>({ state: "ok" });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(true);
+  const [serverHome, setServerHome] = useState("");
   const [appearance, setAppearance] = useState<AppearanceSettings>(readAppearance);
   const [workspaceId, setWorkspaceId] = useState("");
   const workspace = workspaces.find((item) => item.id === workspaceId);
@@ -183,6 +184,7 @@ export default function App() {
     let current = true;
     api.health().then((health) => {
       if (!current) return;
+      if (typeof health.osHome === "string") setServerHome(health.osHome);
       const serviceApi = health.serviceApi;
       setServiceGate(typeof serviceApi === "number" && !supportsServiceApi(serviceApi) ? { state: "incompatible", version: health.version, serviceApi } : { state: "ok" });
     }).catch(() => { if (current) setServiceGate({ state: "unknown" }); });
@@ -729,7 +731,7 @@ export default function App() {
   if (auth === "loading") return <div className="app-loading"><Box size={28} /><span>Ark Code</span></div>;
   if (auth === "out") return <Login onLogin={() => { void startSession().catch(() => setAuth("out")); }} />;
 
-  return <MarkdownLineBreaksContext.Provider value={appearance.markdownLineBreaks}><FileLinksContext.Provider value={workspace ? { workspaceId: workspace.id, workspacePath: workspace.path, basePath: fileBasePath } : undefined}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResizing ? "sidebar-resizing" : ""}`} onClickCapture={(event) => {
+  return <MarkdownLineBreaksContext.Provider value={appearance.markdownLineBreaks}><FileLinksContext.Provider value={workspace ? { workspaceId: workspace.id, workspacePath: workspace.path, basePath: fileBasePath, home: serverHome } : undefined}><div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResizing ? "sidebar-resizing" : ""}`} onClickCapture={(event) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
     const fileLink = event.target.closest<HTMLAnchorElement>('a[data-arkcode-file-link="true"]');
     if (fileLink) {

@@ -81,6 +81,7 @@ About Ark Code 对话框的内容宽度最大为 `min(920px, 92vw)`，最大高�
 - 标签栏由 `ArkTabBarRenderer` 与 `ArkTabBarToolbarRegistry` 定制。`TabIconActionContribution` 与 `TabBarToolbarItemFilter` 是对外扩展点，`markdown-editor` 通过这些扩展点向 Markdown 标签加入切换与工具栏项。
 - 图片预览由 `ImagePreviewOpenHandler`、预览组件与后端端点组成。后端 `packages/editor-app/src/node/image-preview-endpoint.ts` 提供 `/arkcode-image` 端点，Markdown 编辑器复用该端点的 URL 生成函数。
 - `QuickInputPasteContribution` 处理快速输入框的粘贴。代码注释说明核心的捕获阶段快捷键会截获粘贴事件，因此这里注册透传的快捷键与粘贴处理器。
+- 文件 palette 由 `EditorQuickFileSelectService` 替换 Theia 的 `QuickFileSelectService`。输入支持绝对主机路径、`~` 前缀的家目录路径与工作区相对路径。`packages/editor-app/src/browser/home-path.ts` 的 `expandHomePath` 把输入开头的 `~` 段展开为家目录，`packages/editor-app/src/browser/home-directory.ts` 的 `HomeDirectoryService` 从后端环境服务读取家目录路径并缓存。已存在的文件给出打开条目，缺失路径给出新建条目，目录不给出条目，工作区相对路径在没有匹配时补充新建条目。
 - 设置页面由 `settings/ark-preferences-widget.tsx` 的 `ArkPreferencesWidget` 实现，`editor-app-frontend-module.ts` 将 Theia 的 `PreferencesWidget` 重绑定为该组件，并把 Theia 的偏好编辑区与偏好树控件替换为轻量占位实现。页面把偏好树模型的复合分类构建为多级分类目录，选择父分类时显示其全部设置，选择子分类时只显示该子分类的设置，相关说明见[设置页面外壳](#设置页面外壳)。
 
 ## 设置页面外壳
@@ -106,6 +107,8 @@ Editor 设置页面由 `packages/editor-app/src/browser/settings/ark-preferences
 块解析使用 `unified` 与 `remark-parse`、`remark-gfm`、`remark-frontmatter`，Mermaid 图表由 `markdown-mermaid.tsx` 渲染，文档内查找与替换由 `markdown-find-contribution.ts` 与 `markdown-find.ts` 实现。偏好项在 `markdown-width.ts` 与 `markdown-line-breaks.ts` 中声明。列表项、表格行与表格单元格编辑时，`MarkdownDocumentModel` 记录宿主块的稳定标识，`parseMarkdownBlocks` 在输入期间保持该标识，使 React 子树与 CodeMirror 实例不会因块标识变化而重新挂载。`MarkdownBlockEditor` 在输入法组合期间暂缓通知模型，并在 `compositionend` 后同步一次源文本，外部源文本同步在组合期间跳过。块、列表项、表格行与表格单元格的编辑按钮统一为 20 像素大小。块级编辑按钮位于内容左侧留白栏，列表项按钮位于列表项左侧，表格行按钮位于首列左侧留白栏，表格单元格按钮位于单元格右上角。隐藏状态的编辑按钮不响应指针事件，列表项与表格首列通过伪元素覆盖左侧留白区域，鼠标从条目内容移向按钮时保持悬停与点击可达性，窄屏布局沿用块级按钮的右侧放置规则。
 
 目录由 `markdown-outline.ts` 解析 Markdown 源文本中的标题层级、源码偏移与纯文本，目录侧边栏由 `markdown-outline-panel.tsx` 渲染。渲染视图工具栏包含 Save 与 Contents 两个图标按钮，两个按钮的文字说明位于 tooltip，Contents 按钮控制目录侧边栏的显示，Reading 文字菜单由 `markdown-view-menu.tsx` 渲染，菜单包含宽度选项 Compact、Wide、Full 与 Keep line breaks 开关。面板顶部按钮切换目录停靠到左侧或右侧，并把选择保存到 `markdown-toc-side.ts` 中声明的偏好 `arkcode.markdown.tocSide`（默认值为 `left`）。点击目录条目后，渲染视图滚动到对应的标题。目录面板与文档之间的分隔条可以拖动以调整目录宽度，宽度保存到 `markdown-toc-width.ts` 中声明的偏好 `arkcode.markdown.tocWidth`（范围为 160 到 480 像素，默认值为 240）。
+
+渲染视图的链接与图片目标由 `markdown-links.ts` 的 `resolveMarkdownLink` 解析，支持文档相对路径、绝对主机路径与 `~` 前缀路径，家目录路径来自 `HomeDirectoryService`。`resolveMarkdownImageSource` 把图片目标转换为图片端点地址。
 
 设计理由。这样可以在保留 Markdown 源文本的同时提供近似阅读器的排版，单块编辑让源码修改与渲染结果保持同步。选型依据见 [调研文档](../research/markdown-editor-selection.md)。
 

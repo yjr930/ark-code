@@ -1,3 +1,4 @@
+import { HomeDirectoryService } from '@arkcode/editor-app/lib/browser/home-directory';
 import { imageEndpointUrl } from '@arkcode/editor-app/lib/browser/image-preview-url';
 import { Disposable, Emitter, Event, URI } from '@theia/core/lib/common';
 import { Message } from '@theia/core/shared/@lumino/messaging';
@@ -46,6 +47,7 @@ type EditorCacheProvider = (editId: string) => MarkdownBlockEditorCache;
 
 interface MarkdownEditorPageProps {
     model: MarkdownDocumentModel;
+    homePath?: string;
     openerService: OpenerService;
     widthMode: MarkdownWidthMode;
     lineBreaks: boolean;
@@ -68,6 +70,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
     protected readonly findRequestEmitter = new Emitter<void>();
     readonly onDidRequestFind: Event<void>;
     protected revealHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+    protected homePath: string | undefined;
 
     constructor(
         readonly uri: URI,
@@ -75,7 +78,8 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         protected readonly openerService: OpenerService,
         protected readonly preferenceService: PreferenceService,
         protected readonly referenceService: MarkdownReferenceService,
-        protected readonly contextMenuRenderer: ContextMenuRenderer
+        protected readonly contextMenuRenderer: ContextMenuRenderer,
+        protected readonly homeDirectory: HomeDirectoryService
     ) {
         super();
         this.addClass('arkcode-markdown-editor');
@@ -90,6 +94,14 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
             }
         }));
         this.update();
+        void this.homeDirectory.path().then(path => {
+            if (path) {
+                this.homePath = path;
+                if (!this.isDisposed) {
+                    this.update();
+                }
+            }
+        });
     }
 
     protected get widthMode(): MarkdownWidthMode {
@@ -154,6 +166,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
         return (
             <MarkdownEditorPage
                 model={this.model}
+                homePath={this.homePath}
                 openerService={this.openerService}
                 widthMode={this.widthMode}
                 lineBreaks={this.lineBreaks}
@@ -285,7 +298,7 @@ export class MarkdownEditorWidget extends ReactWidget implements SaveableSource,
 }
 
 function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement {
-    const { model, openerService, widthMode, lineBreaks, tocSide, tocWidth, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSelectTocSide, onSelectTocWidth, onSave, onDidRequestFind, onFocusEditor, onContextMenu } = props;
+    const { model, homePath, openerService, widthMode, lineBreaks, tocSide, tocWidth, dirty, externalChange, readOnly, onSelectWidth, onToggleLineBreaks, onSelectTocSide, onSelectTocWidth, onSave, onDidRequestFind, onFocusEditor, onContextMenu } = props;
     const [findOpen, setFindOpen] = React.useState(false);
     const [outlineWidth, setOutlineWidth] = React.useState(tocWidth);
     React.useEffect(() => {
@@ -374,7 +387,7 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
                     />
                 )}
                 <main className='arkcode-markdown-document'>
-                    <MarkdownDocumentView model={model} openerService={openerService} lineBreaks={lineBreaks} onContextMenu={onContextMenu} />
+                    <MarkdownDocumentView model={model} homePath={homePath} openerService={openerService} lineBreaks={lineBreaks} onContextMenu={onContextMenu} />
                 </main>
                 {outlineOpen && tocSide === 'right' && (
                     <MarkdownOutlinePanel
@@ -396,7 +409,7 @@ function MarkdownEditorPage(props: MarkdownEditorPageProps): React.ReactElement 
     );
 }
 
-function MarkdownDocumentView({ model, openerService, lineBreaks, onContextMenu }: { model: MarkdownDocumentModel; openerService: OpenerService; lineBreaks: boolean; onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void }): React.ReactElement {
+function MarkdownDocumentView({ model, homePath, openerService, lineBreaks, onContextMenu }: { model: MarkdownDocumentModel; homePath?: string; openerService: OpenerService; lineBreaks: boolean; onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void }): React.ReactElement {
     const activeEdit = model.activeEdit;
     const frontmatterBlock = model.blocks.find(block => block.type === 'yaml');
     const editorCacheRef = React.useRef<MarkdownEditorCacheEntry>();
@@ -407,8 +420,8 @@ function MarkdownDocumentView({ model, openerService, lineBreaks, onContextMenu 
         return editorCacheRef.current.cache;
     }, []);
     const components = React.useMemo(
-        () => createComponents(model, openerService, getEditorCache),
-        [model, openerService, getEditorCache]
+        () => createComponents(model, openerService, getEditorCache, homePath),
+        [model, openerService, getEditorCache, homePath]
     );
 
     if (!model.source && !activeEdit) {
@@ -442,7 +455,7 @@ function MarkdownDocumentView({ model, openerService, lineBreaks, onContextMenu 
     );
 }
 
-function createComponents(model: MarkdownDocumentModel, openerService: OpenerService, getEditorCache: EditorCacheProvider): Components {
+function createComponents(model: MarkdownDocumentModel, openerService: OpenerService, getEditorCache: EditorCacheProvider, homePath?: string): Components {
     const TableRowContext = React.createContext<{ from: number; editButton?: React.ReactNode } | undefined>(undefined);
     const createBlockElement = (tagName: keyof React.JSX.IntrinsicElements) => {
         const Component = ({ node, children, ...props }: ElementProps): React.ReactElement => {
@@ -584,7 +597,7 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         th: createTableCell('th') as Components['th'],
         hr: createBlockElement('hr') as Components['hr'],
         a: ({ node: _node, children, href, ...props }) => {
-            const target = href ? resolveMarkdownLink(model.resource.uri, href) : { kind: 'none' as const };
+            const target = href ? resolveMarkdownLink(model.resource.uri, href, homePath) : { kind: 'none' as const };
             if (target.kind === 'external') {
                 return (
                     <a {...props} href={href} target='_blank' rel='noreferrer'>
@@ -640,7 +653,7 @@ function createComponents(model: MarkdownDocumentModel, openerService: OpenerSer
         },
         img: (({ node: _node, src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & ExtraProps) => {
             if (typeof src === 'string') {
-                return <img {...props} src={resolveMarkdownImageSource(model.resource.uri, src)} alt={alt || 'Image'} loading='lazy' />;
+                return <img {...props} src={resolveMarkdownImageSource(model.resource.uri, src, homePath)} alt={alt || 'Image'} loading='lazy' />;
             }
             return <img {...props} alt={alt || 'Image'} loading='lazy' />;
         }) as Components['img']
@@ -694,8 +707,8 @@ function joinClasses(...values: Array<string | false | undefined>): string {
     return values.filter(Boolean).join(' ');
 }
 
-export function resolveMarkdownImageSource(documentUri: URI, source: string): string {
-    const target = resolveMarkdownLink(documentUri, source);
+export function resolveMarkdownImageSource(documentUri: URI, source: string, homePath?: string): string {
+    const target = resolveMarkdownLink(documentUri, source, homePath);
     if (target.kind === 'uri' && target.uri.scheme === 'file') {
         return imageEndpointUrl(target.uri);
     }

@@ -446,6 +446,7 @@ export interface HealthInfo {
   status: "ok";
   version: string;
   home?: string;
+  osHome?: string;
   serviceApi?: number;
   webVersion?: string | null;
 }

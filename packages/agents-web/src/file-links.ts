@@ -4,7 +4,7 @@ import { FILE_LINK_DELIMITER, FILE_LINK_MAX_PATH, FILE_LINK_TRAILING_PUNCTUATION
 /** The canonical rules module owns these names; re-export them so existing imports keep working. */
 export { FILE_LINK_MAX_PATH, localFileHref, stripFileLineReference } from "../../agents/src/common/file-link-rules";
 
-export const FileLinksContext = createContext<{ workspaceId: string; workspacePath: string; basePath?: string } | undefined>(undefined);
+export const FileLinksContext = createContext<{ workspaceId: string; workspacePath: string; basePath?: string; home?: string } | undefined>(undefined);
 export const FILE_LINK_DELAY_MS = 400;
 export const FILE_LINK_SCAN_CHARS = 2048;
 export type CancelFileLinkWork = () => void;

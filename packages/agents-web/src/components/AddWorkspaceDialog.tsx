@@ -12,7 +12,7 @@ export function AddWorkspaceDialog({ onClose, onAdded }: { onClose: () => void; 
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!path.startsWith("/")) { setDirectories([]); return; }
+    if (!path.startsWith("/") && !path.startsWith("~") && !/^[a-zA-Z]:[\\/]/.test(path)) { setDirectories([]); return; }
     let active = true;
     const timer = window.setTimeout(() => {
       setLoadingPaths(true);
