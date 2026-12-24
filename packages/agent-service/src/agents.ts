@@ -34,6 +34,7 @@ import { answeredOutcome, deriveQuestionGroups, formatOutcomeMessage, normalizeQ
 import { SubagentService, subagentResult, SUBAGENT_ROLE_PROMPT, type DelegationTarget, type SubagentConfiguration } from "./subagents.js";
 import { resolveModelPreset, THINKING_LEVELS, type ModelPresetSettings } from "./model-presets.js";
 import { SessionAutomationService, type AutomationTarget } from "./session-automation.js";
+import { indexSubagentTasks, subagentOrigin } from "./subagent-store.js";
 import { isSubagentActive, type SubagentRun, type SubagentTaskInput } from "./subagent-types.js";
 import { internalSessionLink, validLeafEntryId } from "./internal-links.js";
 import { createResourceLoader as createWorkspaceResourceLoader } from "./resource-loader.js";
@@ -274,7 +275,7 @@ export function shouldEvictIdleSession(state: IdleEvictionState): boolean {
   return state.now - state.lastUsedAt > state.timeoutMs;
 }
 
-/** MCP servers whose client a Session runtime owns; every stdio server owns one child process group. */
+/** MCP server registrations inferred from this Session's tools. Sessions can share connections. */
 function sessionMcpServers(session: AgentSession): string[] {
   const servers = new Set<string>();
   for (const tool of session.extensionRunner.getAllRegisteredTools()) {
@@ -375,13 +376,45 @@ export class AgentService {
 
   async list(workspace: WorkspaceDefinition) {
     const sessionDir = await ensureWorkspaceState(workspace);
-    const [sessions, metadata] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.load(workspace)]);
+    const [sessions, metadata, runs] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.load(workspace)]);
+    const tasks = indexSubagentTasks(runs.values());
+    let listed: Set<string> | undefined;
     for (const handle of this.handles.values()) {
-      const source = this.subagents.store.findTask(workspace, handle.session.sessionId);
-      if (handle.workspace.id !== workspace.id || !source || sessions.some((session) => session.id === handle.session.sessionId)) continue;
-      sessions.push({ id: handle.session.sessionId, cwd: workspace.path, name: handle.session.sessionName, created: new Date(source.run.createdAt), modified: new Date(source.task.updatedAt || source.task.finishedAt || source.task.startedAt || source.run.createdAt), messageCount: this.snapshotMessages(handle).length, firstMessage: source.task.task });
+      if (handle.workspace.id !== workspace.id) continue;
+      const id = handle.session.sessionId;
+      const source = tasks.get(id);
+      if (!source) continue;
+      if (!listed) {
+        listed = new Set<string>();
+        for (const session of sessions) listed.add(session.id);
+      }
+      if (listed.has(id)) continue;
+      listed.add(id);
+      sessions.push({ id, cwd: workspace.path, name: handle.session.sessionName, created: new Date(source.run.createdAt), modified: new Date(source.task.updatedAt || source.task.finishedAt || source.task.startedAt || source.run.createdAt), messageCount: this.snapshotMessages(handle).length, firstMessage: source.task.task });
     }
-    return sessions.map((info) => ({ ...info, subagentOrigin: this.subagents.store.state(workspace, info.id).origin, pinned: metadata[info.id]?.pinned || false, archived: metadata[info.id]?.archived || false, groups: metadata[info.id]?.groups || [] })).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.getTime() - a.modified.getTime());
+    return sessions.map((info) => ({ ...info, subagentOrigin: subagentOrigin(tasks.get(info.id)), pinned: metadata[info.id]?.pinned || false, archived: metadata[info.id]?.archived || false, groups: metadata[info.id]?.groups || [] })).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.getTime() - a.modified.getTime());
+  }
+
+  /** Count resident resources without opening Sessions, building snapshots or updating idle timers. */
+  memoryStats() {
+    const sessions = {
+      loaded: this.handles.size,
+      running: 0,
+      connected: 0,
+      webSockets: 0,
+      opening: this.opening.size,
+      evicting: this.evictions.size,
+      cachedDisplayMessages: 0,
+      mcpSessionRegistrations: 0,
+    };
+    for (const handle of this.handles.values()) {
+      if (handle.runtimeState === "running") sessions.running++;
+      if (handle.clients.size > 0) sessions.connected++;
+      sessions.webSockets += handle.clients.size;
+      sessions.cachedDisplayMessages += handle.displayMessages?.length ?? 0;
+      sessions.mcpSessionRegistrations += sessionMcpServers(handle.session).length;
+    }
+    return { sessions, subagents: { ...this.subagents.store.memoryStats(), pendingCalls: this.subagents.pendingCallCount } };
   }
 
   statuses(workspace: WorkspaceDefinition) {
@@ -1842,7 +1875,7 @@ export class AgentService {
       if (!shouldEvictIdleSession(this.idleEvictionState(handle, now))) continue;
       const sessionId = handle.session.sessionId;
       const idleMs = now - handle.lastUsedAt;
-      const processes = sessionMcpServers(handle.session).length;
+      const mcpSessionRegistrations = sessionMcpServers(handle.session).length;
       const eviction = this.teardownHandle(handle, { closeReason: "Session idle" });
       this.evictions.set(key, eviction);
       void eviction.finally(() => { if (this.evictions.get(key) === eviction) this.evictions.delete(key); }).catch(() => undefined);
@@ -1852,7 +1885,7 @@ export class AgentService {
         continue;
       }
       evicted += 1;
-      console.info(`[session-eviction] ${JSON.stringify({ workspaceId: handle.workspace.id, sessionId, idleMs, processes })}`);
+      console.info(`[session-eviction] ${JSON.stringify({ workspaceId: handle.workspace.id, sessionId, idleMs, mcpSessionRegistrations })}`);
     }
     return evicted;
   }
@@ -2034,9 +2067,12 @@ export class AgentService {
     ));
     // The teardowns above stage notifications of a workspace that no longer exists, so drop them.
     this.clearStatusNotification(workspace.id);
-    // Sessions share MCP connections, so release them after every Session shutdown has settled.
-    await closeWorkspaceMcpConnections(workspace.path);
-    const failure = [...evictions, ...sessions].find((result) => result.status === "rejected");
+    // A failed Session stop can leave delegated tasks writing to the store even after handle removal.
+    const releases = await Promise.allSettled([
+      closeWorkspaceMcpConnections(workspace.path),
+      sessions.some((result) => result.status === "rejected") ? undefined : this.subagents.store.releaseWorkspace(workspace),
+    ]);
+    const failure = [...evictions, ...sessions, ...releases].find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   }
 
@@ -2087,8 +2123,7 @@ export class AgentService {
     try {
       if (options.beforeAbort) await options.beforeAbort(handle);
     } finally {
-      // Releasing the runtime runs even when the caller's cleanup failed, so MCP child processes and
-      // subscriptions do not outlive the handle.
+      // Release the runtime and its MCP subscriptions even when the caller's cleanup failed.
       if (!handle.session.isIdle) await handle.session.abort().catch(() => undefined);
       handle.unsubscribe();
       await handle.bashStop?.catch(() => undefined);

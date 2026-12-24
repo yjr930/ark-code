@@ -7,6 +7,7 @@
 - [spec](spec/README.md)：架构索引与背景知识。代码是最终权威，spec 用于定位代码位置、记录设计理由、模块关联与运行方式。
 - [规范](standard/README.md)：开发、发布、跨平台与上游依赖的规则。
 - [指南](guides/install.md)：面向使用者的操作步骤，包含安装运行、主题与调色板以及历史会话迁移。
+- [内存优化与 Rust 迁移计划](plans/rust-migration.md)：开发阶段、现场采样、试验结果与采用条件。
 - [调研](research/README.md)：与软件本身无关的外部技术、工具与产品调研。
 - [归档](archive/README.md)：历史设计记录与旧调研，保留原文用于追溯。
 

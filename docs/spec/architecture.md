@@ -44,7 +44,15 @@
 | 会话事件流 | `packages/agents/src/backend/agent-service/events.ts`、`packages/agents-web/src/api.ts` | 订阅 `/api/events` 的 SSE，收到工作区状态变化后拉取会话状态 |
 | 会话数据流 | `packages/agents/src/backend/agent-service/session-stream.ts`、`packages/agents-web/src/components/Chat.tsx` | `/ws/agent/{workspaceId}/{sessionId}`，传输快照、增量事件与命令 |
 | 终端数据流（Web UI） | `packages/agent-service/src/terminal.ts`、`packages/agents-web/src/terminal-client.ts` | 通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}`，传输输出、输入、调整大小与退出事件 |
-| 终端数据流（IDE） | `packages/agents/src/backend/terminal/terminal-service.ts` | 在 Theia 后端本地运行 `node-pty` 终端，通过 `AgentsService` RPC 推送终端帧，并保存带偏移的输出分块历史用于重新连接回放 |
+| 终端数据流（IDE） | `packages/agents/src/backend/terminal/terminal-service.ts` | 在 Theia 后端本地运行 `node-pty` 终端，通过 `AgentsService` RPC 推送终端帧，并按绝对偏移回放近期的输出 |
+
+### 终端回放
+
+IDE 和 Web 的终端宿主各自使用同目录的 `terminal-history.ts` 保存有容量上限的回放窗口。两个宿主随各自的组件独立分发，`scripts/terminal-history.test.mjs` 核对实现的一致性，`scripts/terminal-reconnect.test.mjs` 核对宿主与客户端的恢复行为。历史窗口滚动时，宿主保留累计偏移，并在回放起点过期时通知客户端，以便客户端区分历史截断与实时传输中断。
+
+`rust/terminal-history` 是独立的试验库，`scripts/terminal-history-parity.mjs` 对照 Rust 与 TypeScript 的回放结果。产品使用 TypeScript 的实现。开发状态与验证命令见[迁移计划](../plans/rust-migration.md)。
+
+### 接口版本
 
 `serviceApi` 是服务与客户端的接口版本。服务在 `/api/health` 返回该版本，IDE 与 Web 在启动时检查兼容性。版本清单在 `packages/agent-service/src/components.ts`、`packages/agents/src/backend/agent-service/connection.ts` 与 `packages/agents-web/vite.config.ts`。
 

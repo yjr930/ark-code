@@ -4,6 +4,7 @@ import type { IDisposable, IPty } from 'node-pty';
 import * as pty from 'node-pty';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../../common/agent-terminals';
 import { ensureNodePtySpawnHelpers } from './node-pty-spawn-helper';
+import { TerminalHistory } from './terminal-history';
 import { defaultTerminalSettings, resolveTerminalShell, type TerminalSettings } from './terminal-shells';
 
 export type LocalTerminalEvent =
@@ -19,8 +20,7 @@ export interface LocalTerminalSession {
 interface TerminalHandle {
     info: TerminalInfo;
     process: IPty;
-    chunks: Array<{ start: number; data: string }>;
-    offset: number;
+    history: TerminalHistory;
     subscriptions: Map<symbol, (event: LocalTerminalEvent) => void>;
     listeners: IDisposable[];
 }
@@ -77,14 +77,13 @@ export class LocalTerminalHost {
         const number = (this.nextTitle.get(workspace) ?? 0) + 1;
         this.nextTitle.set(workspace, number);
         const info: TerminalInfo = { id: randomUUID(), title: `Terminal ${number}`, createdAt: new Date().toISOString(), status: 'running', shell: shell.executable, cols, rows };
-        const handle: TerminalHandle = { info, process: processPty, chunks: [], offset: 0, subscriptions: new Map(), listeners: [] };
+        const handle: TerminalHandle = { info, process: processPty, history: new TerminalHistory(), subscriptions: new Map(), listeners: [] };
         let workspaceHandles = this.handles.get(workspace);
         if (!workspaceHandles) this.handles.set(workspace, workspaceHandles = new Map());
         workspaceHandles.set(info.id, handle);
         handle.listeners.push(processPty.onData((data) => {
-            handle.chunks.push({ start: handle.offset, data });
-            handle.offset += data.length;
-            this.notify(handle, { type: 'data', data, offset: handle.offset });
+            handle.history.append(data);
+            this.notify(handle, { type: 'data', data, offset: handle.history.offset });
         }));
         handle.listeners.push(processPty.onExit(({ exitCode }) => {
             info.status = 'exited';
@@ -96,21 +95,12 @@ export class LocalTerminalHost {
 
     attach(workspacePath: string, terminalId: string, offset: number, listener: (event: LocalTerminalEvent) => void): LocalTerminalSession {
         const handle = this.get(workspacePath, terminalId);
-        if (!Number.isSafeInteger(offset) || offset < 0 || offset > handle.offset) throw invalidOffset();
-        // Each chunk stores its UTF-16 start, so attach only joins the requested suffix.
-        let low = 0;
-        let high = handle.chunks.length;
-        while (low < high) {
-            const middle = (low + high) >>> 1;
-            const chunk = handle.chunks[middle]!;
-            if (chunk.start + chunk.data.length <= offset) low = middle + 1;
-            else high = middle;
-        }
-        const data = handle.chunks.slice(low).map((chunk, index) => index === 0 ? chunk.data.slice(Math.max(0, offset - chunk.start)) : chunk.data).join('');
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > handle.history.offset) throw invalidOffset();
+        const snapshot = { terminal: { ...handle.info }, ...handle.history.replay(offset) };
         const token = Symbol('terminal-subscription');
         handle.subscriptions.set(token, listener);
         return {
-            snapshot: { terminal: { ...handle.info }, data, offset: handle.offset },
+            snapshot,
             dispose: () => {
                 handle.subscriptions.delete(token);
             }
@@ -190,6 +180,6 @@ export class LocalTerminalHost {
                 /* PTY exit may already be in progress. */
             }
         }
-        handle.chunks = [];
+        handle.history.clear();
     }
 }

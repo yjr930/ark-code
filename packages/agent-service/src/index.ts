@@ -31,6 +31,7 @@ import { startHeartbeat } from "./websocket-heartbeat.js";
 import { resolveFileLinks } from "./file-links.js";
 import { FileSearchIndex } from "./file-search.js";
 import { WorkspaceMemory } from "./workspace-memory.js";
+import { registerMemoryDiagnostics } from "./memory-diagnostics.js";
 import { registerMemoryRoutes } from "./memory-routes.js";
 import { loadProjectInstructionsSettings, projectInstructionsContent } from "./project-instructions.js";
 import { installSseEventNameNormalization } from "./sse-event-names.js";
@@ -211,6 +212,7 @@ app.post("/api/auth/logout", async (request, reply) => {
   return { authenticated: false };
 });
 app.get("/api/auth/session", async () => ({ authenticated: true, username: config.auth.username }));
+registerMemoryDiagnostics(app, { agents, terminals, sseSubscribers });
 
 app.get("/api/workspaces", async () => ({ workspaces: workspaces.list() }));
 app.get<{ Querystring: { path: string } }>("/api/directories", async (request) => workspaces.suggestDirectories(request.query.path || ""));
@@ -769,9 +771,9 @@ app.get<{ Params: { workspaceId: string } }>("/ws/terminal/:workspaceId", { webs
     socket.close();
   });
 });
-app.get<{ Params: { workspaceId: string; terminalId: string }; Querystring: { offset?: string } }>("/ws/terminal/:workspaceId/:terminalId", { websocket: true }, (socket, request) => {
+app.get<{ Params: { workspaceId: string; terminalId: string }; Querystring: { offset?: string; history?: string } }>("/ws/terminal/:workspaceId/:terminalId", { websocket: true }, (socket, request) => {
   startHeartbeat(socket);
-  try { terminals.connect(request.params.workspaceId, request.params.terminalId, socket, request.query.offset ?? "0"); }
+  try { terminals.connect(request.params.workspaceId, request.params.terminalId, socket, request.query.offset ?? "0", request.query.history === "window"); }
   catch (error) {
     socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Terminal connection failed" }));
     socket.close(1008, "Terminal connection rejected");

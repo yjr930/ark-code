@@ -4,6 +4,7 @@ import pty from "node-pty";
 import type { WebSocket } from "ws";
 import type { WorkspaceDefinition } from "./config.js";
 import { ensureNodePtySpawnHelpers } from "./node-pty-spawn-helper.js";
+import { TerminalHistory } from "./terminal-history.js";
 import { defaultTerminalSettings, resolveTerminalShell, type TerminalSettings } from "./terminal-shells.js";
 
 export interface TerminalInfo {
@@ -19,8 +20,7 @@ export interface TerminalInfo {
 interface TerminalHandle {
   info: TerminalInfo;
   process: IPty;
-  chunks: Array<{ start: number; data: string }>;
-  offset: number;
+  history: TerminalHistory;
   subscriptions: Map<WebSocket, () => void>;
   listeners: IDisposable[];
   temporary: boolean;
@@ -59,6 +59,22 @@ export class TerminalService {
     for (const helper of repaired) this.log(`Restored the execute bit on ${helper} so node-pty can start a terminal.`);
   }
 
+  memoryStats(): { loaded: number; running: number; webSockets: number; historyBufferBytes: number } {
+    let loaded = 0;
+    let running = 0;
+    let webSockets = 0;
+    let historyBufferBytes = 0;
+    for (const handles of this.handles.values()) {
+      loaded += handles.size;
+      for (const handle of handles.values()) {
+        if (handle.info.status === "running") running++;
+        webSockets += handle.subscriptions.size;
+        historyBufferBytes += handle.history.allocatedBytes;
+      }
+    }
+    return { loaded, running, webSockets, historyBufferBytes };
+  }
+
   list(workspaceId: string): TerminalInfo[] {
     this.workspaces.get(workspaceId);
     return [...(this.handles.get(workspaceId)?.values() ?? [])].filter((handle) => !handle.temporary).map((handle) => ({ ...handle.info }));
@@ -80,14 +96,13 @@ export class TerminalService {
     const number = (this.nextTitle.get(workspaceId) ?? 0) + 1;
     this.nextTitle.set(workspaceId, number);
     const info: TerminalInfo = { id: randomUUID(), title: `Terminal ${number}`, createdAt: new Date().toISOString(), status: "running", shell: shell.executable, cols, rows };
-    const handle: TerminalHandle = { info, process: processPty, chunks: [], offset: 0, subscriptions: new Map(), listeners: [], temporary: false };
+    const handle: TerminalHandle = { info, process: processPty, history: new TerminalHistory(), subscriptions: new Map(), listeners: [], temporary: false };
     let workspaceHandles = this.handles.get(workspaceId);
     if (!workspaceHandles) this.handles.set(workspaceId, workspaceHandles = new Map());
     workspaceHandles.set(info.id, handle);
     handle.listeners.push(processPty.onData((data) => {
-      handle.chunks.push({ start: handle.offset, data });
-      handle.offset += data.length;
-      for (const socket of handle.subscriptions.keys()) send(socket, { type: "output", data, offset: handle.offset });
+      handle.history.append(data);
+      for (const socket of handle.subscriptions.keys()) send(socket, { type: "output", data, offset: handle.history.offset });
     }));
     handle.listeners.push(processPty.onExit(({ exitCode }) => {
       info.status = "exited";
@@ -105,26 +120,23 @@ export class TerminalService {
     return handle;
   }
 
-  connect(workspaceId: string, terminalId: string, socket: WebSocket, requestedOffset: unknown = 0): () => void {
+  connect(workspaceId: string, terminalId: string, socket: WebSocket, requestedOffset: unknown = 0, supportsWindow = false): () => void {
     const handle = this.get(workspaceId, terminalId);
     const valid = typeof requestedOffset === "number" ? Number.isSafeInteger(requestedOffset) : typeof requestedOffset === "string" && /^\d+$/.test(requestedOffset) && Number.isSafeInteger(Number(requestedOffset));
     const offset = Number(requestedOffset);
-    if (!valid || offset < 0 || offset > handle.offset) {
-      send(socket, { type: "error", code: "INVALID_OFFSET", message: "Terminal offset must be a non-negative integer within the output history", offset: handle.offset });
+    if (!valid || offset < 0 || offset > handle.history.offset) {
+      send(socket, { type: "error", code: "INVALID_OFFSET", message: "Terminal offset must be a non-negative integer within the output history", offset: handle.history.offset });
       socket.close(1008, "Invalid terminal offset");
       return () => undefined;
     }
-    // Each chunk stores its UTF-16 start, so reconnect only joins the requested suffix.
-    let low = 0;
-    let high = handle.chunks.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const chunk = handle.chunks[middle]!;
-      if (chunk.start + chunk.data.length <= offset) low = middle + 1;
-      else high = middle;
+    const replay = handle.history.replay(offset);
+    if (!supportsWindow && replay.historyStart !== undefined) {
+      // Legacy clients retry a gap from the same expired offset.
+      send(socket, { type: "error", code: "HISTORY_EXPIRED", message: "Earlier terminal output has expired. Reload the page to resume from the available history." });
+      socket.close(1008, "Terminal history expired");
+      return () => undefined;
     }
-    const data = handle.chunks.slice(low).map((chunk, index) => index === 0 ? chunk.data.slice(Math.max(0, offset - chunk.start)) : chunk.data).join("");
-    send(socket, { type: "ready", terminal: { ...handle.info }, data, offset: handle.offset });
+    send(socket, { type: "ready", terminal: { ...handle.info }, ...replay });
     if (handle.info.status === "exited") send(socket, { type: "exit", exitCode: handle.info.exitCode });
     const onMessage = (raw: Buffer) => {
       try {
@@ -169,7 +181,7 @@ export class TerminalService {
     if (handle.info.status === "running") {
       try { handle.process.kill(); } catch { /* PTY exit may already be in progress. */ }
     }
-    handle.chunks = [];
+    handle.history.clear();
   }
 
   private async releaseAndWait(workspaceId: string, handle: TerminalHandle): Promise<void> {

@@ -140,7 +140,7 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 
 ## 文档维护
 
-文档体系入口是 [docs/README.md](../README.md)。文档分为 spec、规范、指南、调研与归档，spec 位于 `docs/spec/`，规范位于 `docs/standard/`，指南位于 `docs/guides/`，通用调研位于 `docs/research/`，历史文档位于 `docs/archive/`。
+文档体系入口是 [docs/README.md](../README.md)。文档分为 spec、规范、指南、开发计划、调研与归档，spec 位于 `docs/spec/`，规范位于 `docs/standard/`，指南位于 `docs/guides/`，开发计划位于 `docs/plans/`，通用调研位于 `docs/research/`，历史文档位于 `docs/archive/`。
 
 - 唯一权威原则：同一主题只在一处维护权威说明。规范记录流程与规则，spec 记录架构索引、设计理由与模块关联，指南记录操作步骤，其他文档引用对应条目。
 - 代码是最终权威。spec 与代码冲突时，以代码行为为准，并在本次迭代中修正 spec。

@@ -16,7 +16,7 @@ Web UI 以同源方式访问服务，入口集中在 `src/api.ts`。
 - 所有路由封装在 `api` 对象中，路径通过 `withBasePath` 生成，因此 Web UI 可以部署在子路径下。
 - 事件流通过 `/api/events` 的 `EventSource` 接收会话状态变化，组件更新事件通过 `/api/components/events` 接收。
 - 会话数据通过 `/ws/agent/{workspaceId}/{sessionId}` 传输，Web 连接携带 `stream=2`，断线重连时根据已缓存快照决定使用起始偏移或重新加载。
-- 终端数据通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}` 传输，终端输入、输出、调整大小与退出事件都由 agent-service 处理。
+- 终端数据通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}` 传输，终端输入、输出、调整大小与退出事件都由 agent-service 处理。`src/terminal-client.ts` 在连接时声明支持有容量上限的历史回放。客户端在历史过期时显示提示并继续接收输出，在实时输出中断时按原偏移重连。
 - 启动时读取 `/api/health` 的 `serviceApi`，与构建时注入的接口版本比较，不兼容时显示兼容性提示页面。
 
 跨包复用包括 `packages/agents` 的文件链接规则与 `packages/agent-service` 的共享类型。版本接口常量在 `vite.config.ts` 与 `scripts/write-manifest.mjs` 中各有一份，构建时写入产物元数据。

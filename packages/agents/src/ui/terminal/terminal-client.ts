@@ -960,12 +960,17 @@ export class TerminalClient {
         }
     }
 
-    private receive(data: string, offset: number): void {
+    private receive(data: string, offset: number, historyStart?: number): void {
         const start = offset - data.length;
         if (start > this.offset) {
-            this.updateState({ message: 'Output connection interrupted. Recovering terminal history.' });
-            this.retry();
-            return;
+            if (historyStart !== start || !Number.isSafeInteger(historyStart) || historyStart < 0 || !Number.isSafeInteger(offset)) {
+                this.updateState({ message: 'Output connection interrupted. Recovering terminal history.' });
+                this.retry();
+                return;
+            }
+            this.offset = historyStart;
+            // Queue CAN and SGR reset after pending writes so an unfinished escape cannot hide the notice.
+            this.terminal.write('\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n');
         }
         if (offset <= this.offset) {
             return;
@@ -989,7 +994,7 @@ export class TerminalClient {
                 return;
             }
             this.info = snapshot.terminal;
-            this.receive(snapshot.data, snapshot.offset);
+            this.receive(snapshot.data, snapshot.offset, snapshot.historyStart);
             this.ready = true;
             this.callbacks.onInfo(this.info);
             this.updateState({ connection: this.info.status === 'exited' ? 'exited' : 'connected', message: '' });

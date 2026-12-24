@@ -32,7 +32,7 @@ export interface SubagentRunOptions {
   onDetachedResult?: (workspace: WorkspaceDefinition, parentSessionId: string, run: SubagentRun, toolCallId: string) => void;
 }
 export interface SubagentMessageResult { sessionId: string; status: "queued" | "interrupted" | "rejected"; reason?: string }
-interface CallEntry { early: Promise<SubagentRunOutcome>; continuation: Promise<SubagentRun> }
+interface CallEntry { early: Promise<SubagentRunOutcome>; done: Promise<void> }
 
 async function applyDelegation(session: AgentSession, target: DelegationTarget): Promise<void> {
   if (session.model?.provider !== target.model.provider || session.model?.id !== target.model.id) await session.setModel(target.model);
@@ -93,6 +93,8 @@ export class SubagentService {
     this.slots = new SubagentSlots(limits.global, limits.parent);
   }
 
+  get pendingCallCount(): number { return this.calls.size; }
+
   private key(workspace: WorkspaceDefinition, sessionId: string): string { return `${workspace.path}:${sessionId}`; }
 
   managesSession(workspace: WorkspaceDefinition, sessionId: string): boolean {
@@ -120,12 +122,19 @@ export class SubagentService {
     const existing = this.calls.get(key);
     if (existing) return existing.early;
     let settle!: (continuation: Promise<SubagentRun>) => void;
-    const continuation = new Promise<Promise<SubagentRun>>((resolve) => { settle = resolve; }).then((pending) => pending);
-    // The continuation settles after the tool call returned and must not surface as an unhandled rejection.
-    continuation.catch(() => undefined);
+    let fail!: (error: unknown) => void;
+    const continuation = new Promise<SubagentRun>((resolve, reject) => { settle = resolve; fail = reject; });
     const early = this.execute(workspace, parent, configuration, toolCallId, inputs, signal, onUpdate, options, settle);
-    this.calls.set(key, { early, continuation });
-    early.catch((error: unknown) => { settle(Promise.reject(error)); });
+    // A failure before execute supplies a continuation must settle the placeholder too.
+    // Once it adopts a continuation, reject is a no-op and detached work stays tracked.
+    void early.catch(fail);
+    const entry: CallEntry = {
+      early,
+      done: Promise.allSettled([early, continuation]).then(() => {
+        if (this.calls.get(key) === entry) this.calls.delete(key);
+      }),
+    };
+    this.calls.set(key, entry);
     return early;
   }
 
@@ -424,7 +433,7 @@ export class SubagentService {
   async dispose(): Promise<void> {
     this.closing = true;
     for (const { control } of this.controls.values()) control.controller.abort(new Error("The service is shutting down"));
-    await Promise.allSettled([...this.calls.values()].map(({ early, continuation }) => Promise.allSettled([early, continuation])));
+    await Promise.all([...this.calls.values()].map(({ done }) => done));
   }
 }
 

@@ -686,12 +686,17 @@ export class TerminalClient {
     this.connect();
   }
 
-  private receive(data: string, offset: number) {
+  private receive(data: string, offset: number, historyStart?: number) {
     const start = offset - data.length;
     if (start > this.offset) {
-      this.updateState({ message: "Output connection interrupted. Recovering terminal history…" });
-      this.socket?.close();
-      return;
+      if (historyStart !== start || !Number.isSafeInteger(historyStart) || historyStart < 0 || !Number.isSafeInteger(offset)) {
+        this.updateState({ message: "Output connection interrupted. Recovering terminal history…" });
+        this.socket?.close();
+        return;
+      }
+      this.offset = historyStart;
+      // Queue CAN and SGR reset after pending writes so an unfinished escape cannot hide the notice.
+      this.terminal.write("\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n");
     }
     if (offset <= this.offset) return;
     this.terminal.write(data.slice(Math.max(0, this.offset - start)), () => this.syncMouseReporting());
@@ -704,7 +709,7 @@ export class TerminalClient {
     this.ready = false;
     this.lastSize = "";
     this.updateState({ connection: this.retries ? "reconnecting" : "connecting" });
-    const socket = new WebSocket(websocketUrl(`/ws/terminal/${encodeURIComponent(this.workspaceId)}/${encodeURIComponent(this.info.id)}?offset=${this.offset}`));
+    const socket = new WebSocket(websocketUrl(`/ws/terminal/${encodeURIComponent(this.workspaceId)}/${encodeURIComponent(this.info.id)}?offset=${this.offset}&history=window`));
     this.socket = socket;
     socket.onmessage = (event) => {
       if (this.disposed || socket !== this.socket) return;
@@ -712,7 +717,7 @@ export class TerminalClient {
         const payload = JSON.parse(event.data);
         if (payload.type === "ready") {
           this.info = payload.terminal;
-          this.receive(payload.data, payload.offset);
+          this.receive(payload.data, payload.offset, payload.historyStart);
           if (socket.readyState !== WebSocket.OPEN) return;
           this.ready = true;
           this.retries = 0;

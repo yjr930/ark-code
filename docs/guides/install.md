@@ -320,6 +320,12 @@ SSH 隧道断开时，IDE 会按递增的间隔重连，同一远程连接中的
 
 如果 Agent 页面显示工作区加载超时，请点击 `Retry`。如果 `Loading conversation` 变成超时提示，请在会话列表中重新选择该会话。上述操作会重新读取数据。
 
+## Terminal 的历史回放
+
+IDE 和 Web 的终端宿主会为每个终端保留近期的输出，回放缓冲区的容量上限为 2 MiB（按 UTF-16 存储）。这个上限适用于重新连接时的历史回放。当前页面的滚动记录由终端界面另行管理。
+
+当断线期间的输出超过保留范围时，终端会显示 `[Earlier terminal output is no longer available.]`，随后显示保留的输出并继续接收新内容。服务更新后，如果旧版 Web 页面提示历史过期，请刷新页面并重新打开终端。需要保留完整日志时，请在运行命令时将输出同时保存到文件。
+
 ## 安装目录与管理命令
 
 安装目录的目录结构如下：
@@ -479,6 +485,14 @@ macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，W
 源码检出的 IDE 使用仓库内的开发启动器 `app/scripts/arkcode-dev/arkcode.mjs` 启动，常用命令有 `build --label <label>`、`start <label>`、`preview` 与 `stop <name|pid>`。
 
 ## 故障排查
+
+### 排查内存占用
+
+在支持内存诊断的服务版本上，先登录 Web UI，再在同一浏览器中访问服务地址下的 `api/diagnostics/memory`（例如 `https://127.0.0.1:8444/api/diagnostics/memory`）。如果服务部署在子路径下，请保留该路径。
+
+接口返回 Agent Service 主进程的内存读数（单位为字节）与当前的资源计数。建议在正常使用和关闭工作区后分别采样。观察 `process.heapUsed` 时，同时记录 `process.rss` 与 `process.external`。`process.arrayBuffers` 属于 `process.external` 的一部分。
+
+`sessions.mcpSessionRegistrations` 统计每个 Session 注册的 MCP 工具所对应的服务器数量，再对所有 Session 求和。多个 Session 可以共享同一条连接。需要了解实际子进程占用时，请使用[Linux 采样工具](../plans/rust-migration.md#现场采样)。`terminals` 统计 Web 终端，桌面 IDE 的终端由 Theia 后端管理。
 
 ### `arkcode: command not found`
 

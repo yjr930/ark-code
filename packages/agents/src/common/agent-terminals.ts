@@ -24,4 +24,6 @@ export interface TerminalSnapshot {
     terminal: TerminalInfo;
     data: string;
     offset: number;
+    /** Absolute UTF-16 offset of the first replayed code unit, present only when truncation skipped requested output. */
+    historyStart?: number;
 }

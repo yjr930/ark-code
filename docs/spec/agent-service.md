@@ -53,6 +53,7 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 接口分为以下类别，路由注册集中在 `src/index.ts`。
 
 - 健康与认证，包含健康检查、登录、登出与会话查询。
+- 内存诊断由 `src/memory-diagnostics.ts` 注册，沿用会话 Cookie 的认证方式。接口按需汇总现有的运行时统计，避免采样影响 Session 的空闲回收。进程树的外部测量见[内存优化与 Rust 迁移计划](../plans/rust-migration.md)。
 - 工作区与目录，包含工作区列表、创建、修改、移动与删除。
 - 设置，包含全局设置、模型与 provider、模型预设、系统提示、项目指令、终端（供 Web UI 使用）、技能、MCP、扩展与 provider 插件。
 - 工作区文件，包含列表、搜索、内容、图片、下载与文件链接解析。
@@ -63,7 +64,7 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 
 事件通过 SSE 广播，包含 `/api/events` 与 `/api/components/events` 两个端点，共用同一个广播器。事件类型包含会话状态变化、任务变化与组件变化。
 
-WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。
+WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。`src/terminal.ts` 使用 `src/terminal-history.ts` 限制每个终端保留的历史。`src/index.ts` 向终端宿主传递 Web 客户端的回放能力。旧版客户端请求的历史过期时，宿主提示用户刷新页面并结束连接，避免客户端反复请求已经过期的历史。
 
 ## pi 集成
 
@@ -74,7 +75,7 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 - 资源加载器位于 `src/resource-loader.ts`，向 pi 提供工作区路径、全局 agent 目录、系统提示、技能目录、MCP 配置、provider 插件与扩展。
 - 技能来源包含工作区 `.pi/skills`、仓库各级 `.agents/skills`、全局技能目录、内置技能目录与工作区 `.arkcode/agents/skills`，同名技能保留第一个发现的结果。内置技能随服务归档发布，位于 `skills/` 目录。
 - `src/skills.ts`、`src/mcp.ts` 与 `src/extensions.ts` 提供列表、选择与重新加载能力。
-- `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。
+- `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。调用表在工具返回与后台任务都结束后释放对应条目，后续重试通过运行记录识别既有任务。工作区内的 Session 正常关闭后，服务等待记录写入结束并释放该工作区的历史缓存。`src/agents.ts` 在会话列表请求期间构建临时索引，以便复用子会话的来源信息。
 - `src/workspace-memory.ts` 实现工作区记忆的读取、保存、提案与导出。
 - 旧版会话与委派记录可以直接读取，读取逻辑在 `src/session-reader.ts`、`src/session-list.ts` 与 `src/subagent-store.ts`。
 
