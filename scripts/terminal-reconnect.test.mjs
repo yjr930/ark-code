@@ -29,6 +29,7 @@ class Socket extends EventEmitter {
     static OPEN = 1;
     OPEN = Socket.OPEN;
     readyState = Socket.OPEN;
+    bufferedAmount = 0;
     constructor(url) {
         super();
         const query = new URL(url, 'ws://test.invalid').searchParams;
@@ -36,6 +37,10 @@ class Socket extends EventEmitter {
         this.supportsWindow = query.get('history') === 'window';
     }
     send(data) { this.onmessage({ data }); }
+    terminate() {
+        this.terminated = true;
+        this.close(1006);
+    }
     close(code) {
         this.readyState = 3;
         this.emit('close');
@@ -47,6 +52,7 @@ for (const platform of ['IDE', 'Web']) {
     const web = platform === 'Web';
     const backend = web ? 'agent-service/src' : 'agents/src/backend/terminal';
     const { TerminalHistory } = compile(`${backend}/terminal-history`)();
+    const outboundFlow = web ? compile(`${backend}/outbound-flow`)() : undefined;
     const loadHost = compile(`${backend}/${web ? 'terminal' : 'terminal-service'}`);
     const loadClient = compile(web ? 'agents-web/src/terminal-client' : 'agents/src/ui/terminal/terminal-client');
 
@@ -55,6 +61,7 @@ for (const platform of ['IDE', 'Web']) {
         const pty = { onData(listener) { emit = listener; }, onExit() {} };
         const { TerminalService, LocalTerminalHost } = loadHost({
             'node-pty': { spawn: () => pty },
+            './outbound-flow': outboundFlow,
             './node-pty-spawn-helper': { ensureNodePtySpawnHelpers: () => [] },
             './terminal-shells': { resolveTerminalShell: () => ({ executable: 'mock' }) },
             './terminal-history': { TerminalHistory: class extends TerminalHistory { constructor() { super(8); } } }
@@ -162,6 +169,32 @@ for (const platform of ['IDE', 'Web']) {
     });
 
     if (web) {
+        test('Web: outbound overflow removes the subscription and replays missed output once on retry', async () => {
+            const f = fixture();
+            await f.reconnect();
+            f.emit('ok');
+            assert.equal(f.host.memoryStats().webSockets, 1);
+            const socket = f.client.socket;
+            socket.bufferedAmount = 16 * 1024 * 1024;
+            f.emit('miss');
+            assert.equal(socket.terminated, true);
+            assert.equal(socket.listenerCount('message'), 0);
+            assert.equal(socket.listenerCount('close'), 0);
+            assert.equal(f.host.memoryStats().webSockets, 0);
+            f.emit('next');
+            assert.equal(f.output(), 'ok');
+            assert.equal(f.client.offset, 6);
+
+            await f.finishRetry();
+            assert.deepEqual(f.requests, [4, 6]);
+            assert.equal(f.client.state.connection, 'connected');
+            assert.equal(f.host.memoryStats().webSockets, 1);
+            assert.equal(f.output(), 'okmissnext');
+            f.emit('!');
+            assert.equal(f.output(), 'okmissnext!');
+            assert.equal(f.client.offset, 15);
+        });
+
         test('Web: legacy clients can replay from the oldest retained offset and receive live output', () => {
             const { host, info, emit } = fixture();
             emit('12345678');

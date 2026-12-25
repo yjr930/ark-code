@@ -5,7 +5,7 @@ import { ensureWorkspaceState, type WorkspaceDefinition } from "./config.js";
 import { internalMessageLink, internalSessionLink, parsePiArkLink, pinnedPiArkLink } from "./internal-links.js";
 import { buildSessionDisplayMessages } from "./session-display.js";
 import type { SessionReader } from "./session-reader.js";
-import { SubagentStore } from "./subagent-store.js";
+import { indexSubagentTasks, type RunSummary, SubagentStore } from "./subagent-store.js";
 import { isSubagentActive, type SubagentReference, type SubagentRun, type SubagentTask, type SubagentTaskInput, type SubagentTierSelection, type SubagentUsage } from "./subagent-types.js";
 
 /** Minimum interval between persisted progress updates while tool output streams. */
@@ -138,25 +138,37 @@ export class SubagentService {
     return early;
   }
 
+  /** A newer run in another parent's unloaded family can supersede the hydrated child. */
+  private ownedTask(workspace: WorkspaceDefinition, parentSessionId: string, sessionId: string, latest: RunSummary | undefined) {
+    if (!latest || latest.parentSessionId !== parentSessionId) return undefined;
+    const source = this.store.findTask(workspace, sessionId);
+    return source && source.run.id === latest.id && source.run.parentSessionId === parentSessionId ? source : undefined;
+  }
+
   private async execute(workspace: WorkspaceDefinition, parent: AgentSession, configuration: SubagentConfiguration, toolCallId: string, inputs: SubagentTaskInput[], signal: AbortSignal | undefined, onUpdate: ((run: SubagentRun) => void) | undefined, options: SubagentRunOptions | undefined, settle: (continuation: Promise<SubagentRun>) => void): Promise<SubagentRunOutcome> {
-    const records = await this.store.load(workspace);
+    const records = await this.store.load(workspace, parent.sessionId);
     const existing = [...records.values()].find((run) => run.parentSessionId === parent.sessionId && run.toolCallId === toolCallId);
     if (existing) {
       settle(Promise.resolve(existing));
       return { run: existing, status: "settled" };
     }
+    // Read workspace-wide timestamps before validating and reserving children without an intervening await.
+    const summaries = await this.store.summaries(workspace);
     signal?.throwIfAborted();
+    const latest = inputs.some((input) => input.sessionId !== undefined) ? indexSubagentTasks(summaries.values()) : undefined;
     const targets = new Map<string, NonNullable<ReturnType<SubagentStore["findTask"]>>>();
     for (const input of inputs) {
       if (input.sessionId === undefined) continue;
       if (targets.has(input.sessionId)) throw new Error("Cannot delegate to the same child Session twice in one call");
-      const source = this.store.findTask(workspace, input.sessionId);
-      if (!source || source.run.parentSessionId !== parent.sessionId) throw new Error(`Unknown child Session "${input.sessionId}"; omit sessionId to create a new child Session`);
+      const source = this.ownedTask(workspace, parent.sessionId, input.sessionId, latest?.get(input.sessionId)?.run);
+      if (!source) throw new Error(`Unknown child Session "${input.sessionId}"; omit sessionId to create a new child Session`);
       if (source.task.deleted || source.run.parentDeleted) throw new Error("Cannot delegate to a deleted Session");
       if (this.controls.has(this.key(workspace, input.sessionId)) || isSubagentActive(source.task.state)) throw new Error("The child Session already has an active delegation");
       targets.set(input.sessionId, source);
     }
-    const createdAt = new Date(Math.max(Date.now(), ...[...records.values()].map((record) => Date.parse(record.createdAt) + 1))).toISOString();
+    let timestamp = Date.now();
+    for (const record of summaries.values()) timestamp = Math.max(timestamp, Date.parse(record.createdAt) + 1);
+    const createdAt = new Date(timestamp).toISOString();
     // Reserve the target Sessions before resolving tiers so a concurrent delegation cannot claim the same child.
     const sessionIds = inputs.map((input) => input.sessionId ?? randomUUID());
     const controls = sessionIds.map((sessionId) => {
@@ -265,12 +277,14 @@ export class SubagentService {
 
   /** Sends one message into running child Sessions of this parent, by steering or by interrupting the current round. */
   async message(workspace: WorkspaceDefinition, parentSessionId: string, sessionIds: string[], text: string, mode: "steer" | "interrupt"): Promise<{ results: SubagentMessageResult[] }> {
-    await this.store.load(workspace);
+    await this.store.load(workspace, parentSessionId);
+    const summaries = await this.store.summaries(workspace);
     if (this.closing) return { results: sessionIds.map((sessionId) => ({ sessionId, status: "rejected", reason: "unavailable" })) };
+    const latest = indexSubagentTasks(summaries.values());
     const results: SubagentMessageResult[] = [];
     for (const sessionId of sessionIds) {
-      const source = this.store.findTask(workspace, sessionId);
-      if (!source || source.run.parentSessionId !== parentSessionId) { results.push({ sessionId, status: "rejected", reason: "unknown" }); continue; }
+      const source = this.ownedTask(workspace, parentSessionId, sessionId, latest.get(sessionId)?.run);
+      if (!source) { results.push({ sessionId, status: "rejected", reason: "unknown" }); continue; }
       if (source.task.state === "queued") { results.push({ sessionId, status: "rejected", reason: "queued" }); continue; }
       const control = this.controls.get(this.key(workspace, sessionId))?.control;
       if (source.task.state !== "running" || !control?.session) { results.push({ sessionId, status: "rejected", reason: "finished" }); continue; }
@@ -421,8 +435,9 @@ export class SubagentService {
   }
 
   async deleted(workspace: WorkspaceDefinition, sessionId: string): Promise<void> {
-    const records = await this.store.load(workspace);
-    for (const run of records.values()) {
+    const records = await this.store.load(workspace, sessionId);
+    // A concurrent hydration can reinsert records in file order while save awaits I/O.
+    for (const run of [...records.values()]) {
       let changed = false;
       if (run.parentSessionId === sessionId) { run.parentDeleted = true; changed = true; }
       for (const task of run.tasks) if (task.sessionId === sessionId) { task.deleted = true; changed = true; }

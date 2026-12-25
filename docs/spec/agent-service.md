@@ -11,7 +11,7 @@
 3. 读取配置与 TLS 证书，创建 Fastify 实例与各业务服务。
 4. 注册认证钩子与路由，启动监听并启动日志轮转。
 
-服务使用 HTTPS 与自签名证书，监听地址来自 `config.json`，默认 `127.0.0.1:8444`。请求体上限与 WebSocket 载荷策略在创建实例时设置，其中 WebSocket 载荷不设上限，用于容纳一条消息中的大附件。
+服务使用 HTTPS 与自签名证书，监听地址来自 `config.json`，默认 `127.0.0.1:8444`。服务在创建实例时设置请求体上限与 WebSocket 的入站载荷策略。入站 WebSocket 消息可以携带大附件。出站积压由 `src/outbound-flow.ts` 按连接管理。
 
 关闭流程由 `shutdown` 统一处理，覆盖 `SIGINT`、`SIGTERM`、`SIGBREAK` 与 IPC 消息，停止组件监视、关闭终端与代理、终止连接，并限制关闭等待时间。
 
@@ -37,6 +37,7 @@
 | `ARKCODE_RELEASE_FEED` | 更新源地址 | `src/components.ts` |
 | `ARKCODE_BASE_PATH` | 子路径部署时的 Cookie 路径前缀 | `src/auth.ts` |
 | `ARKCODE_SESSION_IDLE_TIMEOUT_MS` | 会话空闲回收时间 | `src/agents.ts` |
+| `ARKCODE_RUST_SESSION_SOURCE` | 在源码模式下为记忆来源和已关闭 Session 的链接分页选择 Rust 实验路径 | `src/rust-session-source.ts` |
 
 `src/home-path.ts` 的 `expandHomePath` 把用户输入开头的 `~` 段展开为服务主机的家目录，覆盖 `~`、`~/` 与 Windows 的 `~\`，其他写法保持原样。该规则用于工作区新增、目录建议、文件链接解析与自定义终端可执行文件路径。健康检查响应中的 `osHome` 报告服务主机的家目录。
 
@@ -45,6 +46,8 @@
 ## 认证与接口层
 
 认证使用会话 Cookie，`onRequest` 钩子保护 `/api/` 与 `/ws/` 路径，健康检查和登录允许匿名访问。服务也接受来自本机回环地址的管理令牌，授权范围包括安装方式下的组件管理接口，以及不带查询参数的工作区列表和关闭操作。清除工作区记忆需要会话 Cookie。请求头中的客户端标识用于记录连接的客户端，供组件管理与更新判断兼容性。
+
+服务 CLI 的 `remote-agents` 命令通过本机的 OpenSSH 转发现有 Agent Service 的 Web UI。用户可以直接使用远端服务，完整的编辑器仍通过 Remote-SSH 连接。使用方法见[安装指南](../guides/install.md#轻量远端连接)。
 
 服务 CLI 在 `bin/arkcode.mjs` 中通过 HTTPS 读取运行中的工作区列表并按 ID 关闭工作区。服务在 `src/components.ts` 中生成管理令牌，安装方式使用 `<prefix>/run/control.token`，源码方式使用 `<ARKCODE_HOME>/run/control.token`。
 CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先保存注册信息的变更，再等待会话、终端、文件索引和 MCP 资源的释放，避免重新注册的工作区复用正在关闭的资源。
@@ -62,7 +65,9 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 - 工作区记忆，由 `src/memory-routes.ts` 单独注册。
 - 组件管理，包含组件状态、候选版本、更新与回滚任务、重启交接与取消。
 
-事件通过 SSE 广播，包含 `/api/events` 与 `/api/components/events` 两个端点，共用同一个广播器。事件类型包含会话状态变化、任务变化与组件变化。
+事件通过 SSE 广播，端点（`/api/events` 与 `/api/components/events`）共用 `src/outbound-flow.ts` 的广播器。事件类型包含会话状态变化、任务变化与组件变化。
+
+`src/outbound-flow.ts` 根据传输层的待发字节数限制慢连接的积压。WebSocket 发送首份大型快照期间，服务为随后的增量消息保留发送空间。积压越过容量限制时，服务结束对应连接，让客户端在重连后重新同步，避免跳过增量消息后继续使用过期的状态。
 
 WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。`src/terminal.ts` 使用 `src/terminal-history.ts` 限制每个终端保留的历史。`src/index.ts` 向终端宿主传递 Web 客户端的回放能力。旧版客户端请求的历史过期时，宿主提示用户刷新页面并结束连接，避免客户端反复请求已经过期的历史。
 
@@ -75,8 +80,11 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 - 资源加载器位于 `src/resource-loader.ts`，向 pi 提供工作区路径、全局 agent 目录、系统提示、技能目录、MCP 配置、provider 插件与扩展。
 - 技能来源包含工作区 `.pi/skills`、仓库各级 `.agents/skills`、全局技能目录、内置技能目录与工作区 `.arkcode/agents/skills`，同名技能保留第一个发现的结果。内置技能随服务归档发布，位于 `skills/` 目录。
 - `src/skills.ts`、`src/mcp.ts` 与 `src/extensions.ts` 提供列表、选择与重新加载能力。
-- `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。调用表在工具返回与后台任务都结束后释放对应条目，后续重试通过运行记录识别既有任务。工作区内的 Session 正常关闭后，服务等待记录写入结束并释放该工作区的历史缓存。`src/agents.ts` 在会话列表请求期间构建临时索引，以便复用子会话的来源信息。
+- `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。调用表在工具返回与后台任务都结束后释放对应条目，后续重试通过运行记录识别既有任务。工作区内的 Session 正常关闭后，服务等待记录写入结束并释放该工作区的历史缓存。`src/agents.ts` 通过 `SubagentStore` 的摘要索引识别会话列表和空闲压缩扫描中的子会话，避免长期保留无关的任务正文。服务在打开 Session 或处理委派记录时按需读取相关父会话的详情。子会话的状态包含同一父会话的其他委派，因此读取范围按父会话划分。
 - `src/workspace-memory.ts` 实现工作区记忆的读取、保存、提案与导出。
+- `src/session-reader.ts` 在解析 `read_link` 与记忆来源时优先读取活动 Session 的管理器。对于已关闭的大型 Session，`src/session-file-index.ts` 按文件位置索引分支和消息，按需读取目标正文。索引按文件中的条目顺序定位消息标识，分页使用分支上的显示顺序。`src/agents.ts` 在关闭工作区或结束服务时清理索引。
+- `src/rust-session-source.ts` 为源码模式提供可选的查询进程。`SessionReader.memorySourceStatus()` 与链接分页共用 `rust/session-pages/examples/source_status.rs` 中的进程与文件索引。`source_status/projection.rs` 为普通消息提供条目的字节位置与分支关系。`src/session-file-index.ts` 检查文件身份和位置范围，并按需读取正文与图片。TypeScript 继续负责消息的显示顺序与输出限制。进程忙碌、读取失败或版本需要兼容处理时，服务复用已定位的路径并执行 TypeScript 的查询。实验步骤见[迁移计划](../plans/rust-migration.md#源码模式的端到端对照)。
+- `src/agents.ts` 分开管理会话运行时与可重建的显示缓存。最后的客户端断开时，服务清理消息显示结果和派生的问题分组。空闲扫描还会清理已连接且无待处理工作的会话的显示缓存，保留客户端的增量发送位置。下次发送快照时，服务从会话管理器重建显示内容。
 - 旧版会话与委派记录可以直接读取，读取逻辑在 `src/session-reader.ts`、`src/session-list.ts` 与 `src/subagent-store.ts`。
 
 会话检索由 `src/session-search.ts` 实现，对应 `GET /api/workspaces/:workspaceId/session-search` 路由。检索复用会话列表摘要与 `buildSessionDisplayMessages` 的消息投影，按关键词与 AI 消息、User 消息、Tool calls、Sub-agent 四个过滤项扫描会话文件，返回按会话分组的结果与消息定位标识。子代理会话默认跳过，开启 Sub-agent 过滤后纳入检索，其命中的消息统一归入 Sub-agent 类别。会话检索同时匹配会话的显式名称，名称命中的结果使用 `session` 类别与空消息标识，即使消息正文没有命中仍返回该会话分组。普通会话的 Tool calls 过滤项默认关闭，开启后覆盖非 Sub-agent 工具调用的名称与参数、工具返回内容以及 Compact 或 Branch summary 行，`subagent` 工具的调用与返回不计入 Tool calls；普通会话的 AI 消息过滤项覆盖助手文本消息。查询参数 `ai`、`user`、`tool` 与 `subagent` 分别对应四个过滤项。检索实现设置候选会话数量、单文件大小、总读取字节、并发数、每会话匹配数、总匹配数与时间预算上限，触达上限时在响应中返回截断标记。

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IDisposable, IPty } from "node-pty";
 import pty from "node-pty";
 import type { WebSocket } from "ws";
+import { canSendSocket, closeSocket, sendJson as send } from "./outbound-flow.js";
 import type { WorkspaceDefinition } from "./config.js";
 import { ensureNodePtySpawnHelpers } from "./node-pty-spawn-helper.js";
 import { TerminalHistory } from "./terminal-history.js";
@@ -39,11 +40,6 @@ function dimension(value: unknown, fallback: number, minimum: number): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || (value as number) < minimum) throw fail(`Terminal dimension must be an integer of at least ${minimum}`);
   return value as number;
-}
-function send(socket: WebSocket, message: unknown): void {
-  if (socket.readyState === socket.OPEN) {
-    try { socket.send(JSON.stringify(message)); } catch { /* The socket close event releases the subscriber. */ }
-  }
 }
 
 export class TerminalService {
@@ -126,18 +122,19 @@ export class TerminalService {
     const offset = Number(requestedOffset);
     if (!valid || offset < 0 || offset > handle.history.offset) {
       send(socket, { type: "error", code: "INVALID_OFFSET", message: "Terminal offset must be a non-negative integer within the output history", offset: handle.history.offset });
-      socket.close(1008, "Invalid terminal offset");
+      closeSocket(socket, 1008, "Invalid terminal offset");
       return () => undefined;
     }
+    if (!canSendSocket(socket)) return () => undefined;
     const replay = handle.history.replay(offset);
     if (!supportsWindow && replay.historyStart !== undefined) {
       // Legacy clients retry a gap from the same expired offset.
       send(socket, { type: "error", code: "HISTORY_EXPIRED", message: "Earlier terminal output has expired. Reload the page to resume from the available history." });
-      socket.close(1008, "Terminal history expired");
+      closeSocket(socket, 1008, "Terminal history expired");
       return () => undefined;
     }
-    send(socket, { type: "ready", terminal: { ...handle.info }, ...replay });
-    if (handle.info.status === "exited") send(socket, { type: "exit", exitCode: handle.info.exitCode });
+    if (!send(socket, { type: "ready", terminal: { ...handle.info }, ...replay })) return () => undefined;
+    if (handle.info.status === "exited" && !send(socket, { type: "exit", exitCode: handle.info.exitCode })) return () => undefined;
     const onMessage = (raw: Buffer) => {
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; data?: unknown; cols?: unknown; rows?: unknown };
@@ -176,7 +173,7 @@ export class TerminalService {
     for (const [socket, disconnect] of [...handle.subscriptions]) {
       send(socket, { type: "closed" });
       disconnect();
-      socket.close();
+      closeSocket(socket);
     }
     if (handle.info.status === "running") {
       try { handle.process.kill(); } catch { /* PTY exit may already be in progress. */ }
@@ -239,7 +236,8 @@ export class TerminalService {
       disconnect();
       if (this.handles.get(workspaceId)?.has(terminal.id)) this.release(workspaceId, terminal.id, handle);
     };
-    socket.on("close", close);
+    if (handle.subscriptions.has(socket)) socket.on("close", close);
+    else close();
     return close;
   }
 }

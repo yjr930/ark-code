@@ -296,6 +296,20 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 隧道建立后，在本机打开 `https://127.0.0.1:8444`。把 8444 直接暴露到公网需要额外的公网访问配置（反向代理、证书与访问控制）。
 
+## 轻量远端连接
+
+需要远端的 Agent 和 Web Terminal 时，可以直接访问服务器上已运行的 Agent Service。此方式使用浏览器作为界面，连接本身无需启动远端的 Theia Backend。需要完整编辑器或插件时，使用 IDE 的 Remote-SSH。已有的 Remote-SSH 窗口继续独立运行。
+
+请在本机选择可信的 SSH 配置别名，确认主机密钥已记录，并确认 OpenSSH 能以非交互方式登录。建议选用专用别名，因为 OpenSSH 也会应用别名中已有的转发配置。以下示例使用 `my-server`。
+
+```sh
+arkcode remote-agents my-server
+```
+
+在源码工作区的 `app/` 目录中可运行 `node bin/arkcode.mjs remote-agents my-server`。SSH 建立连接后，在浏览器中访问 `https://127.0.0.1:18444/`，并使用远端服务的账号登录。CLI 在前台运行。按下 `Ctrl+C` 可关闭本次转发。
+
+默认情况下，本机的 `127.0.0.1:18444` 转发到服务器的 `127.0.0.1:8444`。如果本机端口已占用，使用 `--local-port` 指定空闲端口。使用 `--remote-port` 指定远端服务的 HTTPS 端口。请依据 SSH 进程的退出状态和浏览器的实际连接结果确认服务是否可达。
+
 ## 在 IDE 中重新连接 Remote-SSH
 
 连接中断时，远程窗口的底部会显示主机名和连接状态。
@@ -323,6 +337,8 @@ SSH 隧道断开时，IDE 会按递增的间隔重连，同一远程连接中的
 ## Terminal 的历史回放
 
 IDE 和 Web 的终端宿主会为每个终端保留近期的输出，回放缓冲区的容量上限为 2 MiB（按 UTF-16 存储）。这个上限适用于重新连接时的历史回放。当前页面的滚动记录由终端界面另行管理。
+
+如果 Web 终端的客户端持续落后于输出速度，支持出站积压限制的服务会结束该连接。Web 页面会尝试按上次接收的位置重新连接。持续出现重连提示时，建议将大量输出重定向到文件，并在终端中查看所需的部分。
 
 当断线期间的输出超过保留范围时，终端会显示 `[Earlier terminal output is no longer available.]`，随后显示保留的输出并继续接收新内容。服务更新后，如果旧版 Web 页面提示历史过期，请刷新页面并重新打开终端。需要保留完整日志时，请在运行命令时将输出同时保存到文件。
 
@@ -458,6 +474,8 @@ arkcode-ide version
 arkcode-ide help
 ```
 
+`arkcode-ide version` 显示组件注册表中的 IDE 版本。如果安装目录内仅安装了 Agent Service，命令会输出 `unknown`。请使用 `arkcode status --json` 查看服务版本。
+
 `arkcode-ide launch [workspace]` 读取 `<prefix>/components.json` 中 `ide` 组件的当前版本目录并启动其中的 Electron。macOS 上存在 `<home>/Applications/Ark Code.app` 时，启动器改为启动该应用 bundle 的可执行文件，并通过 `ARKCODE_WORKSPACE` 传入工作区。省略 `workspace` 参数时，启动器从 Theia 配置目录（默认 `<ARKCODE_HOME>/theia`，可用 `THEIA_CONFIG_DIR` 覆盖）的 `recentworkspace.json` 选择第一个仍然存在的最近工作区。`launch` 忽略以 `-` 开头的参数，因此 macOS 传入的 `-psn_*` 参数不会影响启动。启动器只支持带子命令的调用形式，`arkcode-ide` 后直接跟工作区路径的写法不支持。
 
 启动器把运行中的 IDE 记录在 `<prefix>/run/ide.json`，字段包括 `pid`、`version`、`releasePath`、`workspace` 与 `startedAt`。记录中的进程仍然存活时，`launch` 不启动第二个进程，它在 macOS 上用 `open -a` 激活已运行 IDE 的 Electron 应用 bundle，并输出 `action: already-running` 与已有记录。
@@ -491,6 +509,10 @@ macOS 上已安装 IDE 的启动入口是 `<home>/Applications/Ark Code.app`，W
 在支持内存诊断的服务版本上，先登录 Web UI，再在同一浏览器中访问服务地址下的 `api/diagnostics/memory`（例如 `https://127.0.0.1:8444/api/diagnostics/memory`）。如果服务部署在子路径下，请保留该路径。
 
 接口返回 Agent Service 主进程的内存读数（单位为字节）与当前的资源计数。建议在正常使用和关闭工作区后分别采样。观察 `process.heapUsed` 时，同时记录 `process.rss` 与 `process.external`。`process.arrayBuffers` 属于 `process.external` 的一部分。
+
+`sessions.cachedDisplayMessages` 统计服务保留的显示消息数量。支持显示缓存回收的版本会在最后的客户端断开时清理缓存。空闲扫描也会清理当前没有待处理工作的会话的显示缓存。此时 `sessions.loaded` 与 `sessions.connected` 可以保持原值。下次请求会话快照时，服务会重建显示结果。
+
+在支持按需加载委派历史的版本中，`subagents.runs` 表示服务当前保留的完整委派记录数量。查看会话列表时，服务可以根据摘要展示来源。打开子会话后，服务还会读取其父会话的其他委派记录。`subagents.serializedRuns` 统计用于跳过重复写入的缓存条目。
 
 `sessions.mcpSessionRegistrations` 统计每个 Session 注册的 MCP 工具所对应的服务器数量，再对所有 Session 求和。多个 Session 可以共享同一条连接。需要了解实际子进程占用时，请使用[Linux 采样工具](../plans/rust-migration.md#现场采样)。`terminals` 统计 Web 终端，桌面 IDE 的终端由 Theia 后端管理。
 
@@ -552,6 +574,21 @@ node bin/arkcode.mjs source stop
 首次初始化前，请设置临时的环境变量（`ARKCODE_USERNAME`、`ARKCODE_PASSWORD`）。`setup` 会写入配置和证书，请在初始化后清除凭据环境变量。后续启动时直接执行 `source start`。
 源码版默认使用 `~/.arkcode-source` 和端口 `8445`。如需更换目录，请在上述命令中保持相同的 `ARKCODE_SOURCE_HOME` 值，并选择与安装版分开的目录。端口已占用时，请为源码版选择空闲端口。
 在 `source status --json` 的输出中确认 `installed: false`、`healthy: true` 和源码版的 `home`。使用 `arkcode status --json` 单独检查安装版。
+
+#### 源码版的 Rust 查询实验
+
+源码版默认使用 TypeScript 处理记忆来源查询与链接分页。如需验证 Rust 路径，请在可信的源码工作区内使用 Cargo 的默认输出目录，并从 `app/` 中执行以下命令。
+
+```sh
+npm run build:agent-service
+cargo build --locked --release --manifest-path rust/session-pages/Cargo.toml --example source_status
+node scripts/session-source-integrated.mjs
+node scripts/session-index-integrated.mjs
+```
+
+对照脚本在合成的会话上检查来源查询、链接分页、索引复用与进程退出情况。普通消息可以使用 Rust 的字节位置索引。含其他类型条目的文件由 TypeScript 处理分页。脚本中的环境变量只对本次实验生效。
+
+如需在已完成初始化的源码版中试用，请在启动源码版之前将 `ARKCODE_RUST_SESSION_SOURCE` 设为 `1`，然后执行 `node bin/arkcode.mjs source start`。`source` 命令会设置源码模式标记。服务在符合条件的首次查询时启动本地程序，安装版继续使用 TypeScript。恢复默认路径时，将该变量设为 `0` 并在下次启动源码版时使用该设置。适用范围与性能数据见[迁移计划](../plans/rust-migration.md#源码模式的端到端对照)。
 
 ### 迁移旧安装的依赖链接
 

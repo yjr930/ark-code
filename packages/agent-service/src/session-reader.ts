@@ -1,15 +1,29 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { WorkspaceDefinition } from "./config.js";
 import { internalMessageLink, internalSessionLink, internalWorkspaceLink, parsePiArkLink, pinnedPiArkLink, validLeafEntryId } from "./internal-links.js";
+import { createRustSourceLookup, type SourceLookup } from "./rust-session-source.js";
 import { buildSessionDisplayMessages, resolveDisplayMessageIndex, sessionMessageId } from "./session-display.js";
+import { type SessionFileIndex, SessionFileIndexCache, visibleMessages, withSessionFileIndex } from "./session-file-index.js";
 import type { MemoryMessageSource } from "./workspace-memory.js";
 import type { WorkspaceService } from "./workspaces.js";
 
 export const MAX_LINK_RESULT_BYTES = 48 * 1024;
 export interface ReadPiArkLinkInput { link: string; context?: number; start?: number; limit?: number; offset?: number; leafEntryId?: string }
-type DisplayMessage = ReturnType<typeof buildSessionDisplayMessages>[number];
+const INDEX_MIN_BYTES = 256 * 1024;
+type SessionSource = SessionManager | SessionFileIndex;
+interface MessageRef { entryId: string; messageId: string }
+type DisplayMessage = ReturnType<typeof visibleMessages>[number] & MessageRef;
+interface DisplayView {
+  id: string;
+  name?: string;
+  leafId: string | null;
+  messages: readonly MessageRef[];
+  load(position: number): Promise<{ message: DisplayMessage; entry?: SessionEntry }>;
+}
+interface LinkRead { result: ReadPiArkLinkResult; images: ImageContent[] }
 interface ReadMessage {
   messageId: string;
   entryId: string;
@@ -91,10 +105,61 @@ function readMessage(message: DisplayMessage, workspaceId: string, sessionId: st
   };
 }
 
+function displayView(source: SessionSource, sessionId: string, leafEntryId?: string): DisplayView {
+  if (leafEntryId && !("getEntry" in source ? source.getEntry(leafEntryId) : source.get(leafEntryId))) {
+    throw failure("BRANCH_NOT_FOUND", "The branch entry does not exist in the linked Session");
+  }
+  if ("getEntry" in source) {
+    const messages = buildSessionDisplayMessages(source, undefined, leafEntryId);
+    return {
+      id: source.getSessionId(), name: source.getSessionName(), leafId: source.getLeafId(), messages,
+      async load(position) {
+        const message = messages[position];
+        return { message, entry: source.getEntry(message.entryId) };
+      },
+    };
+  }
+
+  // IDs use file ordinals, while pagination and legacy numeric links use branch positions.
+  const messages: (MessageRef & { withinEntry: number })[] = [];
+  for (const entry of source.branch(leafEntryId)) {
+    for (let withinEntry = 0; withinEntry < entry.visible; withinEntry++) {
+      messages.push({ entryId: entry.id, messageId: sessionMessageId(sessionId, entry.ordinal), withinEntry });
+    }
+  }
+  return {
+    id: sessionId, name: source.name, leafId: source.leafId, messages,
+    async load(position) {
+      const { entryId, messageId, withinEntry } = messages[position];
+      const entry = await source.read(source.get(entryId)!);
+      return { message: { ...visibleMessages(entry)[withinEntry], entryId, messageId }, entry };
+    },
+  };
+}
+
 export class SessionReader {
-  constructor(private readonly workspaces: Pick<WorkspaceService, "get">, private readonly getOpenManager: (workspace: WorkspaceDefinition, sessionId: string) => SessionManager | undefined = () => undefined) {}
+  private readonly fileIndex = new SessionFileIndexCache();
+
+  constructor(
+    private readonly workspaces: Pick<WorkspaceService, "get">,
+    private readonly getOpenManager: (workspace: WorkspaceDefinition, sessionId: string) => SessionManager | undefined = () => undefined,
+    private readonly lookup: SourceLookup | undefined = createRustSourceLookup(),
+  ) {}
+
+  clearFileIndex(): void {
+    this.fileIndex.clear();
+    try { this.lookup?.close(); } catch { /* Adapter failures must not interrupt workspace disposal. */ }
+  }
 
   async read(input: ReadPiArkLinkInput, signal?: AbortSignal): Promise<ReadPiArkLinkResult> {
+    return (await this.readLink(input, signal)).result;
+  }
+
+  async images(input: Pick<ReadPiArkLinkInput, "link" | "leafEntryId">, signal?: AbortSignal) {
+    return (await this.readLink(input, signal, true)).images;
+  }
+
+  private async readLink(input: ReadPiArkLinkInput, signal?: AbortSignal, includeImages = false): Promise<LinkRead> {
     signal?.throwIfAborted();
     const target = typeof input.link === "string" ? parsePiArkLink(input.link) : undefined;
     if (!target) throw failure("INVALID_LINK", "Expected a Ark Code Workspace, Session, or Message link");
@@ -112,24 +177,31 @@ export class SessionReader {
     try { workspace = this.workspaces.get(target.workspaceId); }
     catch { throw failure("UNKNOWN_WORKSPACE", "The linked Workspace is not registered in this Ark Code instance"); }
     const workspaceInfo = { id: workspace.id, name: workspace.name, link: internalWorkspaceLink(workspace.id) };
-    if (!target.sessionId) return this.readWorkspace(workspace, workspaceInfo, input, signal);
-    const manager = await this.resolveSession(workspace, target.sessionId, signal);
-    signal?.throwIfAborted();
-    if (leafEntryId && !manager.getEntry(leafEntryId)) throw failure("BRANCH_NOT_FOUND", "The branch entry does not exist in the linked Session");
-    const messages = buildSessionDisplayMessages(manager, undefined, leafEntryId);
-    const targetIndex = target.messageId ? resolveDisplayMessageIndex(messages, target.messageId) : -1;
-    if (target.messageId && targetIndex < 0) throw failure("MESSAGE_NOT_FOUND", "The Message target is outside the current active branch display projection");
+    const { sessionId, messageId } = target;
+    if (!sessionId) return { result: await this.readWorkspace(workspace, workspaceInfo, input, signal), images: [] };
+    return this.withSession(workspace, sessionId, signal, (source) => {
+      const view = displayView(source, sessionId, leafEntryId);
+      return this.readMessages(workspaceInfo, view, { ...input, messageId, leafEntryId }, includeImages, signal);
+    });
+  }
+
+  private async readMessages(workspace: ReadPiArkLinkResult["workspace"], view: DisplayView, input: ReadPiArkLinkInput & { messageId?: string }, includeImages: boolean, signal?: AbortSignal): Promise<LinkRead> {
+    const { messageId, leafEntryId } = input;
+    const { messages } = view;
+    const targetIndex = resolveDisplayMessageIndex(messages, messageId);
+    if (messageId && targetIndex < 0) throw failure("MESSAGE_NOT_FOUND", "The Message target is outside the current active branch display projection");
     const context = input.context ?? 0;
     const limit = input.limit ?? 20;
     const start = targetIndex >= 0 ? Math.max(0, targetIndex - context) : (input.start ?? Math.max(1, messages.length - limit + 1)) - 1;
     if (start > 0 && start >= messages.length) throw failure("PAGE_OUT_OF_RANGE", `start exceeds the ${messages.length} display messages`);
     const end = Math.min(messages.length, targetIndex >= 0 ? targetIndex + context + 1 : start + limit);
-    const session = { id: manager.getSessionId(), name: manager.getSessionName(), link: pinnedPiArkLink(internalSessionLink(workspace.id, manager.getSessionId()), leafEntryId), leafEntryId: leafEntryId || manager.getLeafId(), totalDisplayMessages: messages.length };
+    const session = { id: view.id, name: view.name, link: pinnedPiArkLink(internalSessionLink(workspace.id, view.id), leafEntryId), leafEntryId: leafEntryId || view.leafId, totalDisplayMessages: messages.length };
     const resolvedTarget = targetIndex >= 0 ? { messageId: messages[targetIndex].messageId, entryId: messages[targetIndex].entryId, position: targetIndex + 1, link: pinnedPiArkLink(internalMessageLink(workspace.id, session.id, messages[targetIndex].messageId), leafEntryId) } : undefined;
     const selected: ReadMessage[] = [];
+    let images: ImageContent[] = [];
     const compose = (items: ReadMessage[]): ReadPiArkLinkResult => {
       const ordered = [...items].sort((a, b) => a.position - b.position);
-      return { kind: resolvedTarget ? "message" : "session", workspace: workspaceInfo, session, ...(resolvedTarget ? { target: resolvedTarget } : {}), messages: ordered, pagination: pagination(ordered[0]?.position ?? start + 1, ordered.at(-1)?.position ?? start, messages.length), truncated: ordered.length < end - start || ordered.some((item) => item.nextContentOffset !== undefined || item.contentOffset > 0) };
+      return { kind: resolvedTarget ? "message" : "session", workspace, session, ...(resolvedTarget ? { target: resolvedTarget } : {}), messages: ordered, pagination: pagination(ordered[0]?.position ?? start + 1, ordered.at(-1)?.position ?? start, messages.length), truncated: ordered.length < end - start || ordered.some((item) => item.nextContentOffset !== undefined || item.contentOffset > 0) };
     };
     const indexes: number[] = [];
     if (targetIndex >= 0) {
@@ -141,64 +213,118 @@ export class SessionReader {
     } else for (let index = start; index < end; index += 1) indexes.push(index);
     for (const index of indexes) {
       signal?.throwIfAborted();
-      const content = contentText(messages[index]);
+      const { message, entry } = await view.load(index);
+      signal?.throwIfAborted();
+      if (includeImages && index === targetIndex && entry?.type === "message" && "content" in entry.message && Array.isArray(entry.message.content)) {
+        images = entry.message.content.filter((block) => block.type === "image");
+      }
+      const content = contentText(message);
       const offset = index === targetIndex ? input.offset ?? 0 : 0;
       if (offset > content.length) throw failure("CONTENT_OUT_OF_RANGE", `offset exceeds the ${content.length} content characters`);
-      const candidate = (length: number) => readMessage(messages[index], workspace.id, session.id, index, content, offset, length, leafEntryId);
+      const candidate = (length: number) => readMessage(message, workspace.id, session.id, index, content, offset, length, leafEntryId);
       const fits = (length: number) => Buffer.byteLength(serializeLinkResult(compose([...selected, candidate(length)])), "utf8") <= MAX_LINK_RESULT_BYTES;
-      let length = content.length - offset;
+      let length = Math.min(content.length - offset, MAX_LINK_RESULT_BYTES);
       if (!fits(length)) {
         let low = 0;
-        let high = length;
+        // Preserve the original midpoints: JSON can shrink when a slice completes a surrogate pair.
+        // Larger candidates already exceed the byte limit, so skip their serialization.
+        let high = content.length - offset;
         while (low < high) {
           const middle = Math.ceil((low + high) / 2);
-          if (fits(middle)) low = middle;
+          if (middle <= length && fits(middle)) low = middle;
           else high = middle - 1;
         }
         length = low;
         if (!fits(length) || (length === 0 && content.length > offset)) break;
       }
-      selected.push(candidate(length));
+      const item = candidate(length);
+      // Detach the selected slice from a large backing string, including any lone UTF-16 surrogate.
+      if (content.length > MAX_LINK_RESULT_BYTES) item.content = Buffer.from(item.content, "utf16le").toString("utf16le");
+      selected.push(item);
       if (offset + length < content.length) break;
     }
-    return compose(selected);
+    return { result: compose(selected), images };
   }
 
   async memorySourceStatus(workspace: WorkspaceDefinition, source: MemoryMessageSource): Promise<"active" | "historical" | "missing"> {
+    if (source?.kind !== "message" || typeof source.link !== "string" || typeof source.entryId !== "string" || !validLeafEntryId(source.entryId)) return "missing";
+    const { sessionId, entryId } = source;
     const target = parsePiArkLink(source.link);
-    if (target?.workspaceId !== workspace.id || target.sessionId !== source.sessionId || !target.leafEntryId || !target.messageId) return "missing";
-    let manager: SessionManager;
-    try { manager = await this.resolveSession(workspace, source.sessionId); }
-    catch (error) {
+    if (target?.workspaceId !== workspace.id || target.sessionId !== sessionId || !target.leafEntryId || !target.messageId?.startsWith("m")) return "missing";
+    const { leafEntryId, messageId } = target;
+    const { lookup } = this;
+    try {
+      return await this.withSession(workspace, sessionId, undefined, async (session) => {
+        const sdk = "getEntry" in session;
+        let ordinal: number;
+        if (sdk) {
+          if (!session.getEntry(leafEntryId) || session.getEntry(entryId)?.type !== "message") return "missing";
+          ordinal = session.getEntries().findIndex((entry) => entry.id === entryId);
+        } else {
+          const entry = session.get(entryId);
+          if (!entry?.isMessage || !session.get(leafEntryId)) return "missing";
+          ordinal = entry.ordinal;
+        }
+        if (ordinal < 0 || sessionMessageId(sessionId, ordinal) !== messageId) return "missing";
+        const branch = (leaf?: string) => sdk ? session.getBranch(leaf) : session.branch(leaf);
+        if (!branch(leafEntryId).some((entry) => entry.id === entryId)) return "missing";
+        return branch().some((entry) => entry.id === leafEntryId) ? "active" : "historical";
+      }, lookup ? (path) => lookup.query({ path, sessionId, entryId, messageId, leafEntryId }) : undefined);
+    } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === "UNKNOWN_SESSION" || code === "ENOENT") return "missing";
       throw error;
     }
-    if (!manager.getEntry(target.leafEntryId) || manager.getEntry(source.entryId)?.type !== "message") return "missing";
-    const sourceIndex = manager.getEntries().findIndex((entry) => entry.id === source.entryId);
-    if (sourceIndex < 0 || sessionMessageId(source.sessionId, sourceIndex) !== target.messageId || !manager.getBranch(target.leafEntryId).some((entry) => entry.id === source.entryId)) return "missing";
-    return manager.getBranch().some((entry) => entry.id === target.leafEntryId) ? "active" : "historical";
   }
 
-  async images(input: Pick<ReadPiArkLinkInput, "link" | "leafEntryId">, signal?: AbortSignal) {
-    const result = await this.read(input, signal);
-    if (!result.target || !result.session) return [];
-    const workspace = this.workspaces.get(result.workspace.id);
-    const manager = await this.resolveSession(workspace, result.session.id, signal);
-    const entry = manager.getEntry(result.target.entryId);
-    if (entry?.type !== "message" || !("content" in entry.message) || !Array.isArray(entry.message.content)) return [];
-    return entry.message.content.filter((block) => block.type === "image");
-  }
-
-  private async resolveSession(workspace: WorkspaceDefinition, sessionId: string, signal?: AbortSignal): Promise<SessionManager> {
+  private async withSession<T>(
+    workspace: WorkspaceDefinition, sessionId: string, signal: AbortSignal | undefined,
+    read: (source: SessionSource) => Promise<T>, lookup?: (path: string) => Promise<T | undefined>,
+  ): Promise<T> {
+    const readOpen = (manager: SessionManager) => {
+      this.fileIndex.clear();
+      return read(manager);
+    };
     const open = this.getOpenManager(workspace, sessionId);
-    if (open) return open;
+    if (open) return readOpen(open);
     const sessionDirectory = join(workspace.path, ".arkcode", "agents", "sessions");
     const path = SessionManager.findById(workspace.path, sessionId, sessionDirectory);
     if (!path) throw failure("UNKNOWN_SESSION", "The linked Session does not exist in this Workspace");
+    const info = await stat(path);
+    signal?.throwIfAborted();
+    const before = this.getOpenManager(workspace, sessionId);
+    if (before) return readOpen(before);
+    if (info.size >= INDEX_MIN_BYTES) {
+      if (lookup && info.isFile()) {
+        let status: T | undefined;
+        try { status = await lookup(path); } catch { /* Continue with the same file through TypeScript. */ }
+        const after = this.getOpenManager(workspace, sessionId);
+        if (after) return readOpen(after);
+        if (status !== undefined) return status;
+      }
+      // A declined status request goes directly to TypeScript, even if the worker supports pages.
+      const project = lookup ? undefined : this.lookup?.index?.bind(this.lookup);
+      let result: T | undefined;
+      try {
+        result = await withSessionFileIndex(path, sessionId, signal, read, this.fileIndex, project);
+      } catch (error) {
+        signal?.throwIfAborted();
+        // The live branch may include a target that was missing from the persisted projection.
+        const current = this.getOpenManager(workspace, sessionId);
+        if (current) return readOpen(current);
+        throw error;
+      }
+      signal?.throwIfAborted();
+      const current = this.getOpenManager(workspace, sessionId);
+      if (current) return readOpen(current);
+      if (result !== undefined) return result;
+    }
     const entries = parseSessionEntries(await readFile(path, { encoding: "utf8", signal }));
+    signal?.throwIfAborted();
+    const live = this.getOpenManager(workspace, sessionId);
+    if (live) return readOpen(live);
     if (!entries.some((entry) => entry.type === "session" && entry.id === sessionId)) throw failure("UNKNOWN_SESSION", "The linked Session header does not match");
-    return SessionManager.inMemory(workspace.path, undefined, entries);
+    return read(SessionManager.inMemory(workspace.path, undefined, entries));
   }
 
   private async readWorkspace(workspace: WorkspaceDefinition, workspaceInfo: ReadPiArkLinkResult["workspace"], input: ReadPiArkLinkInput, signal?: AbortSignal): Promise<ReadPiArkLinkResult> {

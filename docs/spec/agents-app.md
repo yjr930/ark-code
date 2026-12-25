@@ -80,17 +80,19 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 ## 会话与数据流
 
-会话数据由 `AgentsBackendService` 通过 WebSocket 驱动，见 `src/backend/agent-service/session-stream.ts`。连接参数支持快照、起始偏移、历史消息定位与仅快照模式。
+会话数据由 `AgentsBackendService` 通过 WebSocket 驱动，见 `src/backend/agent-service/session-stream.ts`。连接参数支持快照、起始偏移、历史消息定位与仅快照模式。`SessionStream` 在当前连接上保存最近的快照，供同一连接的命令超时时使用。后端在连接关闭或会话删除时释放快照。重连使用原工作区与打开参数来请求新的快照。
 
 `AgentsShellSession` 让状态栏和 Agent 页面共用工作区的初始化请求。`AgentsClientStore` 直接采用选择工作区时返回的状态。Remote-SSH 窗口优先加载选中的会话，跳过其他会话的快照预取。显式打开会话时，`SessionStream` 通过 RPC 的返回值传送首次快照，自动重连时则通过会话帧推送快照。
 
-前端通过 `AgentsClientStore` 保存会话快照与界面状态，`session-cache.ts` 在 IndexedDB 中按工作区和会话保存快照。各工作区共用缓存容量，切换页面时前端按当前工作区读取快照。`agent-events.ts` 把服务事件应用到本地状态。工作区状态变化通过 `/api/events` 的 SSE 通知，后端收到通知后拉取会话状态并推送给前端。
+前端通过 `AgentsClientStore` 保存会话快照与界面状态，`session-cache.ts` 在 IndexedDB 中按工作区和会话保存快照。各工作区共用缓存容量，切换页面时前端按当前工作区读取快照。`session-cache.ts` 在写入排队前按序列化后的字节数检查容量。同一会话的排队写入共用完成通知，写入时读取最新的快照。`agent-events.ts` 把服务事件应用到本地状态。工作区状态变化通过 `/api/events` 的 SSE 通知。`src/backend/agent-service/shared-status-events.ts` 让使用相同 HTTP 客户端、地址及认证请求头的页面共用连接和重连任务。各页面分别筛选工作区事件并刷新状态。最后的订阅者离开时，后端关闭连接。
 
-会话视图按打开过的会话常驻在 `AgentsClient` 中，切换会话时先显示可用的缓存，再用服务返回的快照刷新内容。为降低常驻内存，会话离开活动位置时有两种处理。第一种是关闭该会话的后端 WebSocket 流，让 agent-service 可以回收会话运行时，视图与快照继续保留。第二种是把估算大小达到阈值的非活动快照存成序列化字符串，切回时同步解析恢复。带进行中操作的会话不关闭流也不压缩。`session-cache.ts` 对超过单条字节上限的快照跳过序列化与写入。会话视图的折叠状态与 Markdown 渲染结果按消息对象缓存。
+`AgentsClientStore` 分开管理界面状态与可重新获取的会话快照。会话离开活动位置后，前端可以关闭空闲会话的 WebSocket 流，让 agent-service 回收会话运行时。可回收的非活动快照按最近使用顺序共享容量。前端把较大的快照存成字符串，超出容量时先释放最久未使用的正文。前端保留需要继续处理的状态（正在执行的任务、待处理的交互、草稿、历史分支与局部消息窗口）。
 
-设计理由。渲染进程的内存主要来自多个会话的完整快照对象图，把非活动快照存成字符串能显著降低同等内容的占用，同步解析的时间远小于重新请求快照的等待，因此切换体验与视图全部常驻一致。关闭后台会话流解决的是 agent-service 侧的会话运行时占用。
+切回会话时，前端优先恢复仍在内存中的快照。正文已释放时，前端可以显示 IndexedDB 的缓存，并向服务请求最新内容。两处缓存均未命中时，页面等待服务返回快照。会话视图的折叠状态与 Markdown 渲染结果按消息对象缓存。
 
 终端数据由 Theia 后端的 `LocalTerminalHost` 处理，实现在 `src/backend/terminal/terminal-service.ts`。每个 Theia 后端进程持有单个 `LocalTerminalHost`，它按工作区目录路径管理 `node-pty` 终端，并使用 `src/backend/terminal/terminal-history.ts` 保存近期的输出。重新连接时，`src/ui/terminal/terminal-client.ts` 按累计偏移恢复输出。请求位置早于保留范围时，客户端先显示提示，再回放现存的输出。`LocalTerminalHost` 提供 `rename` 方法，校验去除首尾空白后的标题并把新标题更新到内存中的终端信息。shell 解析与进程启动复用从 agent-service 适配的文件 `src/backend/terminal/terminal-shells.ts` 与 `src/backend/terminal/node-pty-spawn-helper.ts`，自定义 shell 可执行文件路径在解析时展开开头的 `~` 段。IDE 终端设置由 `src/backend/terminal/terminal-settings.ts` 中的 `IdeTerminalSettings` 保存在 `<ARKCODE_HOME>/ide-terminal.json`。
+
+`AgentsBackendService.attachTerminal()` 直接向 RPC 调用方返回回放快照。后端的订阅表只保留解除订阅的函数，以便在传送结束后释放回放正文。重新订阅时，后端依据函数的身份区分新旧订阅。切换到其他工作区目录后，后端解除原目录的订阅。`LocalTerminalHost` 继续管理原目录的终端和历史。
 
 `src/common/agents-api.ts` 中的 `selectTerminalWorkspace(path)` RPC 把当前 Theia 工作区目录绑定到终端宿主，`renameTerminal(id, title)` RPC 由 `AgentsBackendService` 委托给 `LocalTerminalHost` 更新终端标题。前端 `src/electron-browser/terminal-app.tsx` 调用 `selectTerminalWorkspace(path)` 命令并直接渲染 `TerminalPage`，终端页面不依赖 agent-service 的连接状态。`src/ui/terminal/terminal-page.tsx` 通过 `workspacePath` 属性接收工作区路径。终端页面负责渲染、查找、上下文菜单与设置，并支持双击标签标题或按 F2 内联重命名终端标签，上下文菜单提供 Rename Terminal 入口，按 Enter 或失焦提交，按 Escape 取消。`TerminalApp` 启用 `keepAlive`，切换到其他应用时 `TerminalPage` 与 xterm 实例继续保留在隐藏容器中，返回 Terminal 时无需重新加载。
 

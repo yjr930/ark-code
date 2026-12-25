@@ -52,7 +52,7 @@ export function buildSessionDisplayMessages(manager: SessionManager, getContextW
   })));
 }
 
-export function resolveDisplayMessageIndex(messages: ReturnType<typeof buildSessionDisplayMessages>, target: string | undefined): number {
+export function resolveDisplayMessageIndex(messages: readonly { messageId: string }[], target: string | undefined): number {
   if (!target) return -1;
   const index = messages.findIndex((message) => message.messageId === target);
   if (index >= 0 || !/^[1-9]\d*$/.test(target)) return index;

@@ -1,7 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import type { ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +27,7 @@ import { TerminalService } from "./terminal.js";
 import { discoverTerminalProfiles } from "./terminal-shells.js";
 import { WorkspaceService } from "./workspaces.js";
 import { startHeartbeat } from "./websocket-heartbeat.js";
+import { closeSocket, sendJson, SseSubscribers } from "./outbound-flow.js";
 import { resolveFileLinks } from "./file-links.js";
 import { FileSearchIndex } from "./file-search.js";
 import { WorkspaceMemory } from "./workspace-memory.js";
@@ -159,12 +159,9 @@ await app.register(cookie);
 // maxPayload 0 disables the websocket message size limit, so large base64 attachments fit in one prompt frame.
 await app.register(websocket, { options: { maxPayload: 0 } });
 
-const sseSubscribers = new Set<ServerResponse>();
+const sseSubscribers = new SseSubscribers();
 function broadcast(event: string, data: unknown): void {
-  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const subscriber of sseSubscribers) {
-    if (!subscriber.writableEnded) subscriber.write(frame);
-  }
+  sseSubscribers.broadcast(event, data);
 }
 
 app.addHook("onRequest", async (request, reply) => {
@@ -381,19 +378,7 @@ function attachEventStream(request: FastifyRequest, reply: FastifyReply): void {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
   });
-  response.write(": connected\n\n");
-  sseSubscribers.add(response);
-  const heartbeat = setInterval(() => {
-    if (!response.writableEnded) response.write(": heartbeat\n\n");
-  }, 15000);
-  heartbeat.unref();
-  const cleanup = () => {
-    clearInterval(heartbeat);
-    sseSubscribers.delete(response);
-  };
-  request.raw.once("close", cleanup);
-  response.once("close", cleanup);
-  response.once("error", cleanup);
+  sseSubscribers.attach(request.raw, response);
 }
 
 app.get("/api/components/events", async (request, reply) => attachEventStream(request, reply));
@@ -687,7 +672,7 @@ app.delete<{ Params: { workspaceId: string; sessionId: string } }>("/api/workspa
 
 app.get<{ Params: { workspaceId: string; sessionId: string } }>("/api/workspaces/:workspaceId/sessions/:sessionId/subagents", async (request) => {
   const workspace = workspaces.get(request.params.workspaceId);
-  await agents.subagents.store.load(workspace);
+  await agents.subagents.store.load(workspace, request.params.sessionId);
   return agents.subagents.store.state(workspace, request.params.sessionId);
 });
 app.post<{ Params: { workspaceId: string; sessionId: string } }>("/api/workspaces/:workspaceId/sessions/:sessionId/reload", async (request, reply) => {
@@ -738,15 +723,15 @@ app.get<{ Params: { workspaceId: string; sessionId: string }; Querystring: { mes
       else if (message.type === "set-thinking-level" && message.level) await agents.setThinkingLevel(workspace, request.params.sessionId, message.level);
       else if (message.type === "set-cache-retention" && message.value) await agents.setCacheRetention(workspace, request.params.sessionId, message.value);
       else if (message.type === "set-model-preset" && message.presetId !== undefined) await agents.setModelPreset(workspace, request.params.sessionId, message.presetId);
-      else socket.send(JSON.stringify({ type: "error", message: "Unknown agent command" }));
+      else sendJson(socket, { type: "error", message: "Unknown agent command" });
     } catch (error) {
-      socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Agent command failed" }));
+      sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Agent command failed" });
     }
   };
   socket.on("message", onMessage);
   connection.catch((error) => {
-    socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Agent connection failed" }));
-    socket.close();
+    sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Agent connection failed" });
+    closeSocket(socket);
   });
   socket.on("close", () => {
     socket.off("message", onMessage);
@@ -767,16 +752,16 @@ app.get<{ Params: { workspaceId: string } }>("/ws/terminal/:workspaceId", { webs
     }
   }).catch((error) => {
     socket.off("message", bufferInput);
-    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Terminal connection failed" }));
-    socket.close();
+    sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Terminal connection failed" });
+    closeSocket(socket);
   });
 });
 app.get<{ Params: { workspaceId: string; terminalId: string }; Querystring: { offset?: string; history?: string } }>("/ws/terminal/:workspaceId/:terminalId", { websocket: true }, (socket, request) => {
   startHeartbeat(socket);
   try { terminals.connect(request.params.workspaceId, request.params.terminalId, socket, request.query.offset ?? "0", request.query.history === "window"); }
   catch (error) {
-    socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Terminal connection failed" }));
-    socket.close(1008, "Terminal connection rejected");
+    sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Terminal connection failed" });
+    closeSocket(socket, 1008, "Terminal connection rejected");
   }
 });
 

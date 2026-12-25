@@ -53,11 +53,12 @@
  * The script uses Node built-ins only.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import https from 'node:https';
 import { createConnection } from 'node:net';
-import { homedir } from 'node:os';
+import { constants, homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -142,6 +143,11 @@ const workspaceCommandsHelp = `  workspaces [--json]   List workspace IDs, names
 const workspaceHelp = `${workspaceCommandsHelp}
                         Aliases: arkcode service workspaces, arkcode service detach.`;
 
+const remoteAgentsUsage = 'remote-agents <ssh-config-alias> [--local-port <port>] [--remote-port <port>]';
+const remoteAgentsHelp = `  ${remoteAgentsUsage}
+                        Forward the existing HTTPS Web UI through a trusted SSH alias.
+                        Loopback ports: local 18444, remote 8444. Ctrl+C stops SSH.`;
+
 const helpText = `Ark Code agent service
 
 Usage:
@@ -154,6 +160,7 @@ Commands:
   restart               Stop the service, then start it again.
   service restart       Build the Web UI and the service, then restart the service.
 ${workspaceHelp}
+${remoteAgentsHelp}
   status [--json]       Print service state. --json prints the installed versions and pending
                         release. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
@@ -226,6 +233,7 @@ Commands:
   stop                  Stop the recorded service process tree.
   restart               Stop the service, then start it again.
 ${workspaceHelp}
+${remoteAgentsHelp}
   status [--json]       Print service state. --json prints the installed versions and pending
                         release. Exits nonzero when unhealthy.
   logs [--lines <n>]    Print the log tail. --follow streams appended lines.
@@ -4079,6 +4087,50 @@ async function runPruneCommand(context, argumentsList) {
     return 0;
 }
 
+async function runRemoteAgents([alias = '', ...args]) {
+    if ((alias === '--help' || alias === '-h') && !args.length) {
+        process.stdout.write(`${remoteAgentsHelp}\n`);
+        return 0;
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(alias)) {
+        throw new Error(`Expected a trusted SSH config alias. Usage: arkcode ${remoteAgentsUsage}`);
+    }
+    const ports = new Map();
+    for (let i = 0; i < args.length; i += 2) {
+        const option = args[i];
+        const value = args[i + 1];
+        if (!['--local-port', '--remote-port'].includes(option) || ports.has(option)) {
+            throw new Error(`Usage: arkcode ${remoteAgentsUsage}`);
+        }
+        if (!/^[1-9][0-9]{0,4}$/.test(value) || Number(value) > 65535) {
+            throw new Error(`${option} requires a decimal port from 1 to 65535.`);
+        }
+        ports.set(option, value);
+    }
+    const local = `127.0.0.1:${ports.get('--local-port') ?? 18444}`;
+    const remote = `127.0.0.1:${ports.get('--remote-port') ?? 8444}`;
+    const child = spawn('ssh', [
+        '-N', '-T', '-a', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'UpdateHostKeys=no', '-o', 'ExitOnForwardFailure=yes', '-o', 'ControlMaster=no',
+        '-o', 'ControlPath=none', '-o', 'ForkAfterAuthentication=no', '-o', 'PermitLocalCommand=no',
+        '-L', `${local}:${remote}`, alias
+    ], { shell: false, stdio: ['ignore', 'inherit', 'inherit'] });
+    child.once('spawn', () => {
+        process.stdout.write(`After SSH connects, open https://${local}/ in your browser. Press Ctrl+C to stop SSH.\n`);
+    });
+    const interrupt = () => child.kill('SIGINT');
+    const terminate = () => child.kill('SIGTERM');
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', terminate);
+    try {
+        const [code, signal] = await once(child, 'exit');
+        return code ?? (constants.signals[signal] ? 128 + constants.signals[signal] : 1);
+    } finally {
+        process.off('SIGINT', interrupt);
+        process.off('SIGTERM', terminate);
+    }
+}
+
 async function followLog(initialPosition) {
     let position = initialPosition;
     let identity = null;
@@ -4178,6 +4230,13 @@ switch (command) {
         }
         await runBuild(await loadContext());
         await restartService();
+        break;
+    case 'remote-agents':
+        try {
+            process.exitCode = await runRemoteAgents(forwardedArguments);
+        } catch (error) {
+            fail(`remote-agents failed: ${error.message}`);
+        }
         break;
     case 'workspaces':
     case 'detach':

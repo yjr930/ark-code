@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import { pingSocket, sendJson, terminateSocket } from "./outbound-flow.js";
 
 export const heartbeatIntervalMs = 15_000;
 
@@ -10,19 +11,19 @@ export function startHeartbeat(socket: WebSocket, options: { notice?: boolean; i
   let answered = true;
   const timer = setInterval(() => {
     if (!answered) {
-      socket.terminate();
+      stop();
+      terminateSocket(socket);
       return;
     }
     answered = false;
-    try {
-      socket.ping();
-      if (options.notice) socket.send(JSON.stringify({ type: "ping" }));
-    } catch {
-      socket.terminate();
-    }
+    if (!pingSocket(socket) || (options.notice && !sendJson(socket, { type: "ping" }))) stop();
   }, intervalMs);
   const onPong = () => { answered = true; };
-  const stop = () => { clearInterval(timer); socket.off("pong", onPong); };
+  const stop = () => {
+    clearInterval(timer);
+    socket.off("pong", onPong);
+    socket.off("close", stop);
+  };
   socket.on("pong", onPong);
   socket.once("close", stop);
   return stop;

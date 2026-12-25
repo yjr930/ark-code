@@ -68,6 +68,9 @@ export class AgentServiceEvents {
     /** Stops the stream and cancels a pending reconnect. */
     close(): void {
         this.stopped = true;
+        this.handlers = undefined;
+        this.target = undefined;
+        this.headers = {};
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = undefined;
@@ -101,33 +104,42 @@ export class AgentServiceEvents {
         if (target.protocol === 'https:') {
             options.rejectUnauthorized = !isLoopbackHost(target.hostname);
         }
+        // A delayed error or close from a previous attempt must not end its replacement.
+        const end = (): void => {
+            if (this.request === request) {
+                this.handleStreamEnd();
+            }
+        };
         const onResponse = (response: IncomingMessage): void => {
-            if (response.statusCode !== 200) {
-                // The service answered without a stream, for example with a rejected login. The body
-                // is drained so the socket closes, and the backoff retries after the cookie changed.
-                this.response = undefined;
-                response.on('error', () => undefined);
-                response.on('data', () => undefined);
-                response.on('end', () => this.handleStreamEnd());
-                response.on('close', () => this.handleStreamEnd());
+            response.on('error', end);
+            if (this.request !== request) {
+                response.destroy();
                 return;
             }
             this.response = response;
+            response.on('end', end);
+            response.on('close', end);
+            if (response.statusCode !== 200) {
+                // Drain a rejected request before retrying with backoff.
+                response.resume();
+                return;
+            }
             this.buffer = '';
             this.opened = true;
             this.retryDelay = RECONNECT_INITIAL_DELAY_MS;
             response.setEncoding('utf8');
-            response.on('data', (chunk: string) => this.consume(chunk));
-            response.on('error', () => this.handleStreamEnd());
-            response.on('end', () => this.handleStreamEnd());
-            response.on('close', () => this.handleStreamEnd());
+            response.on('data', (chunk: string) => {
+                if (this.response === response) {
+                    this.consume(chunk);
+                }
+            });
             this.reportState('open');
         };
         const request = target.protocol === 'http:'
             ? httpRequest(target, options, onResponse)
             : httpsRequest(target, options, onResponse);
         this.request = request;
-        request.on('error', () => this.handleStreamEnd());
+        request.on('error', end);
         request.end();
     }
 

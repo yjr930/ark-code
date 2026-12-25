@@ -47,19 +47,23 @@ export interface CachedSessionRecord {
     storedAt: number;
     /** `modified` of the Session list row when the snapshot was cached. */
     sessionModified: string;
-    /** Serialized size of the record, filled when the entry is written. */
+    /** Serialized size of the record excluding this field, measured before admission. */
     bytes: number;
 }
 
-interface PendingWrite {
-    record: CachedSessionRecord;
+interface Completion {
+    promise: Promise<void>;
     done: () => void;
 }
 
+interface PendingWrite extends Completion {
+    opening: boolean;
+}
+
 const records = new Map<string, CachedSessionRecord>();
-const writeQueue: PendingWrite[] = [];
-const queuedWrites = new Map<string, PendingWrite>();
-const writeWaiters: Array<() => void> = [];
+// Keep snapshots in the records map alone. A replacement also updates its pending write.
+const writeQueue = new Map<string, PendingWrite>();
+let flush: Completion | undefined;
 
 let cachedWorkspaceId = '';
 let initialization: Promise<void> | undefined;
@@ -79,15 +83,14 @@ export function openSessionCache(nextWorkspaceId: string): Promise<void> {
         cachedWorkspaceId = '';
         initialization = undefined;
         records.clear();
-        discardWrites(() => false);
-        resolveWriteWaiters();
+        discardRemovedWrites();
         return Promise.resolve();
     }
     if (cachedWorkspaceId === nextWorkspaceId && initialization) return initialization;
     cachedWorkspaceId = nextWorkspaceId;
     restoreGeneration += 1;
     records.clear();
-    discardWrites(record => record.workspaceId === nextWorkspaceId);
+    discardRemovedWrites();
     initialization = restoreWorkspace(nextWorkspaceId, restoreGeneration);
     return initialization;
 }
@@ -112,24 +115,29 @@ export function readCachedSession(workspaceId: string | undefined, sessionId: st
 export function writeCachedSession(workspaceId: string | undefined, sessionId: string, snapshot: AgentSnapshot, sessionModified?: string): Promise<void> {
     if (!workspaceId || !sessionId || !snapshot || snapshot.id !== sessionId) return Promise.resolve();
     if (cachedWorkspaceId && cachedWorkspaceId !== workspaceId) return Promise.resolve();
-    if (estimateSnapshotBytes(snapshot) > SESSION_CACHE_MAX_ENTRY_BYTES) {
-        // An oversized snapshot never enters the cache, so no existing entry of this Session stays behind.
+    // Use payload lengths alone for early rejection. Estimated metadata can overcount short messages.
+    if (estimateMessages(snapshot, 0) >= SESSION_CACHE_MAX_ENTRY_BYTES) {
         dropCachedSession(workspaceId, sessionId);
         return Promise.resolve();
     }
-    const record: CachedSessionRecord = {
+    const candidate = {
         key: sessionCacheKey(workspaceId, sessionId),
         workspaceId,
         sessionId,
         snapshot,
         storedAt: Date.now(),
-        sessionModified: sessionModified || '',
-        bytes: 0
+        sessionModified: sessionModified || ''
     };
-    records.delete(record.key);
-    records.set(record.key, record);
+    // Charge the complete UTF-8 record even while the database is busy or unavailable.
+    const bytes = byteSize(candidate);
+    if (bytes > SESSION_CACHE_MAX_ENTRY_BYTES) {
+        dropCachedSession(workspaceId, sessionId);
+        return Promise.resolve();
+    }
+    records.delete(candidate.key);
+    records.set(candidate.key, { ...candidate, bytes });
     trim();
-    return enqueueWrite(record);
+    return enqueueWrite(candidate.key);
 }
 
 /** Drops the cached snapshot of one Session, for example after the Session was deleted. */
@@ -137,7 +145,7 @@ export function dropCachedSession(workspaceId: string | undefined, sessionId: st
     if (!workspaceId) return;
     const key = sessionCacheKey(workspaceId, sessionId);
     records.delete(key);
-    discardWrites(record => record.key !== key);
+    discardRemovedWrites();
     void deletePersisted([key]);
 }
 
@@ -151,8 +159,7 @@ export function pruneCachedSessions(workspaceId: string | undefined, keep: Reado
         dropped.push(record.key);
     }
     if (dropped.length === 0) return;
-    const droppedKeys = new Set(dropped);
-    discardWrites(record => !droppedKeys.has(record.key));
+    discardRemovedWrites();
     void deletePersisted(dropped);
 }
 
@@ -186,11 +193,10 @@ export function cachedSnapshotForDisplay(snapshot: AgentSnapshot): AgentSnapshot
 }
 
 /** Resolves once the queued cache writes reached IndexedDB. */
-export async function flushSessionCache(): Promise<void> {
-    if (activeWrites === 0 && writeQueue.length === 0) return;
-    await new Promise<void>(resolve => {
-        writeWaiters.push(() => resolve());
-    });
+export function flushSessionCache(): Promise<void> {
+    if (activeWrites === 0 && writeQueue.size === 0) return Promise.resolve();
+    flush ??= completion();
+    return flush.promise;
 }
 
 async function restoreWorkspace(workspaceId: string, generation: number): Promise<void> {
@@ -212,111 +218,74 @@ async function restoreWorkspace(workspaceId: string, generation: number): Promis
 function trim(): void {
     let bytes = 0;
     for (const record of records.values()) bytes += record.bytes;
-    const dropped: string[] = [];
-    for (const record of [...records.values()]) {
+    for (const record of records.values()) {
         if (records.size <= SESSION_CACHE_MAX_ENTRIES && bytes <= SESSION_CACHE_MAX_BYTES) break;
         records.delete(record.key);
         bytes -= record.bytes;
-        dropped.push(record.key);
     }
-    if (dropped.length === 0) return;
-    const droppedKeys = new Set(dropped);
-    discardWrites(record => !droppedKeys.has(record.key));
+    discardRemovedWrites();
 }
 
-function enqueueWrite(record: CachedSessionRecord): Promise<void> {
-    return new Promise<void>(resolve => {
-        const queued = queuedWrites.get(record.key);
-        if (queued) {
-            // A newer snapshot of the same Session replaces the queued record instead of adding a write.
-            const previousDone = queued.done;
-            queued.record = record;
-            queued.done = () => {
-                previousDone();
-                resolve();
-            };
-            return;
-        }
-        const pending: PendingWrite = { record, done: () => resolve() };
-        queuedWrites.set(record.key, pending);
-        writeQueue.push(pending);
-        pumpWrites();
-    });
+function completion(): Completion {
+    let done!: () => void;
+    const promise = new Promise<void>(resolve => { done = resolve; });
+    return { promise, done };
+}
+
+function enqueueWrite(key: string): Promise<void> {
+    const queued = writeQueue.get(key);
+    if (queued) return queued.promise;
+    const pending = { ...completion(), opening: false };
+    writeQueue.set(key, pending);
+    pumpWrites();
+    return pending.promise;
 }
 
 function pumpWrites(): void {
-    while (activeWrites < SESSION_CACHE_WRITE_CONCURRENCY && writeQueue.length > 0) {
-        const pending = writeQueue.shift()!;
-        if (queuedWrites.get(pending.record.key) === pending) queuedWrites.delete(pending.record.key);
+    for (const [key, pending] of writeQueue) {
+        if (activeWrites >= SESSION_CACHE_WRITE_CONCURRENCY) break;
+        if (pending.opening) continue;
+        pending.opening = true;
         activeWrites += 1;
-        void writeRecord(pending.record).finally(() => {
+        void writeRecord(key, pending).finally(() => {
             activeWrites -= 1;
             pending.done();
             pumpWrites();
-            resolveWriteWaiters();
         });
     }
-}
-
-async function writeRecord(record: CachedSessionRecord): Promise<void> {
-    record.bytes = measure(record);
-    // A workspace switch can release the memory entry. Only an explicit drop deletes its saved copy.
-    if (records.get(record.key) !== record) return;
-    if (record.bytes > SESSION_CACHE_MAX_ENTRY_BYTES) {
-        // The snapshot is too large for the budget, so the Session opens from the service snapshot only.
-        records.delete(record.key);
-        await deletePersisted([record.key]);
-        return;
+    if (activeWrites === 0 && writeQueue.size === 0) {
+        flush?.done();
+        flush = undefined;
     }
-    const database = await openDatabase();
-    if (!database || records.get(record.key) !== record) return;
-    await maintainPersisted(database, { write: record });
-    trim();
 }
 
-/** Removes queued writes that the predicate rejects and resolves the callers of those writes. */
-function discardWrites(keep: (record: CachedSessionRecord) => boolean): void {
-    let index = 0;
-    while (index < writeQueue.length) {
-        const pending = writeQueue[index];
-        if (keep(pending.record)) {
-            index += 1;
-            continue;
-        }
-        writeQueue.splice(index, 1);
-        if (queuedWrites.get(pending.record.key) === pending) queuedWrites.delete(pending.record.key);
+async function writeRecord(key: string, pending: PendingWrite): Promise<void> {
+    const database = await openDatabase();
+    // A drop or rebind can invalidate this write and then reuse the same key while open is pending.
+    if (writeQueue.get(key) !== pending) return;
+    writeQueue.delete(key);
+    if (!database) return;
+    const record = records.get(key);
+    if (record) await maintainPersisted(database, { write: record });
+}
+
+function discardRemovedWrites(): void {
+    for (const [key, pending] of writeQueue) {
+        if (records.has(key)) continue;
+        writeQueue.delete(key);
         pending.done();
     }
-    resolveWriteWaiters();
 }
 
-function resolveWriteWaiters(): void {
-    if (activeWrites > 0 || writeQueue.length > 0) return;
-    while (writeWaiters.length > 0) {
-        const resolve = writeWaiters.shift();
-        resolve?.();
-    }
-}
-
-function measure(record: CachedSessionRecord): number {
-    return byteSize({
-        key: record.key,
-        workspaceId: record.workspaceId,
-        sessionId: record.sessionId,
-        storedAt: record.storedAt,
-        sessionModified: record.sessionModified,
-        snapshot: record.snapshot
-    });
-}
-
-/**
- * Cheap lower-bound estimate of the serialized snapshot size. A snapshot above the entry limit is
- * rejected before `JSON.stringify` and `Blob` would allocate the whole transcript just to measure it.
- */
+/** View retention includes an allowance for each message's metadata. */
 export function estimateSnapshotBytes(snapshot: AgentSnapshot): number {
+    return estimateMessages(snapshot, 64);
+}
+
+function estimateMessages(snapshot: AgentSnapshot, messageOverhead: number): number {
     let bytes = 0;
     for (const message of snapshot.messages) {
-        bytes += 64 + estimateMessageBytes(message);
+        bytes += messageOverhead + estimateMessageBytes(message);
         if (bytes > SESSION_CACHE_MAX_ENTRY_BYTES) return bytes;
     }
     return bytes;
@@ -359,16 +328,12 @@ function estimateValueBytes(value: unknown, depth: number): number {
 }
 
 function byteSize(value: unknown): number {
-    let text = '';
     try {
-        text = JSON.stringify(value) ?? '';
+        const text = JSON.stringify(value);
+        return new TextEncoder().encode(text).byteLength;
     } catch {
-        return 0;
-    }
-    try {
-        return new Blob([text]).size;
-    } catch {
-        return text.length * 2;
+        // Unserializable snapshots cannot safely participate in the byte limit.
+        return Infinity;
     }
 }
 
@@ -429,6 +394,7 @@ function maintainPersisted(database: IDBDatabase, operation: { workspaceId: stri
             const transaction = database.transaction(SNAPSHOT_STORE, 'readwrite');
             const store = transaction.objectStore(SNAPSHOT_STORE);
             const index = store.index(RETENTION_INDEX);
+            const restoreId = 'workspaceId' in operation ? operation.workspaceId : undefined;
             if ('write' in operation) store.put(operation.write);
             const request = index.openKeyCursor(null, 'prev');
             const cutoff = Date.now() - SESSION_CACHE_MAX_AGE_MS;
@@ -438,11 +404,16 @@ function maintainPersisted(database: IDBDatabase, operation: { workspaceId: stri
                 const cursor = request.result;
                 if (!cursor) return;
                 const [storedAt, size, workspaceId] = cursor.key as [number, number, string];
+                if (!Number.isFinite(size) || size <= 0 || size > SESSION_CACHE_MAX_ENTRY_BYTES) {
+                    store.delete(cursor.primaryKey);
+                    cursor.continue();
+                    return;
+                }
                 count += 1;
                 bytes += size;
                 if (storedAt < cutoff || count > SESSION_CACHE_MAX_ENTRIES || bytes > SESSION_CACHE_MAX_BYTES) {
                     store.delete(cursor.primaryKey);
-                } else if ('workspaceId' in operation && operation.workspaceId === workspaceId) {
+                } else if (restoreId === workspaceId) {
                     const read = store.get(cursor.primaryKey);
                     read.onsuccess = () => {
                         if (isCachedRecord(read.result)) restored.push(read.result);

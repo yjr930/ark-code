@@ -50,11 +50,11 @@ test("add stores the expanded home path", async () => {
 test("resolveTerminalShell expands a custom executable home path", () => {
   let seen = "";
   const resolved = resolveTerminalShell(
-    { shell: "custom", executable: "~/my-shell", args: [], env: {} },
+    { shell: "custom", executable: "~/my-shell.exe", args: [], env: {} },
     { executable: (candidate) => { seen = candidate; return true; } },
   );
-  assert.equal(seen, join(homedir(), "my-shell"));
-  assert.equal(resolved.executable, join(homedir(), "my-shell"));
+  assert.equal(seen, join(homedir(), "my-shell.exe"));
+  assert.equal(resolved.executable, join(homedir(), "my-shell.exe"));
 });
 
 test("resolveFileLinks expands a home path and keeps the input spelling", async () => {

@@ -42,8 +42,6 @@ export class SessionStream {
     protected snapshotValue: AgentSnapshot | undefined;
     protected optionsValue: OpenSessionOptions = {};
     protected workspaceValue: string | undefined;
-    protected closing = false;
-    protected deleted = false;
 
     constructor(
         readonly sessionId: string,
@@ -78,9 +76,6 @@ export class SessionStream {
         this.disposeSocket(new Error('The session stream was reopened.'));
         this.workspaceValue = workspaceId;
         this.optionsValue = { ...options };
-        this.snapshotValue = undefined;
-        this.closing = false;
-        this.deleted = false;
 
         const path = sessionStreamPath(workspaceId, this.sessionId, options, false);
 
@@ -111,9 +106,7 @@ export class SessionStream {
                 return;
             }
             this.socket = undefined;
-            if (this.closing || this.deleted) {
-                return;
-            }
+            this.snapshotValue = undefined;
             // The facade reports every connection loss that is not caused by a service command,
             // so a closed socket does not add a second notice to the session.
             this.rejectPending(new SessionStreamClosedError('The connection to the Ark Code agent service for this session was closed.'));
@@ -123,7 +116,6 @@ export class SessionStream {
 
     /** Closes the socket; the recorded options stay available for a reconnect. */
     close(): void {
-        this.closing = true;
         this.disposeSocket(new Error('The session stream was closed.'));
     }
 
@@ -157,7 +149,7 @@ export class SessionStream {
         try {
             return await waiter.promise;
         } catch (error) {
-            if (error instanceof SnapshotTimeoutError && this.socket === socket && this.snapshotValue) {
+            if (error instanceof SnapshotTimeoutError && this.socket === socket && this.isOpen && this.snapshotValue) {
                 console.warn(`[agent-service] session ${this.sessionId} did not answer ${command.type}; using the cached snapshot.`);
                 return this.snapshotValue;
             }
@@ -213,7 +205,7 @@ export class SessionStream {
                 this.emit({ type: 'notice', sessionId: this.sessionId, message: frame.message ?? '' });
                 return;
             case 'session-deleted':
-                this.deleted = true;
+                this.disposeSocket(new Error(`Session ${this.sessionId} was deleted.`));
                 this.emit({ type: 'sessionDeleted', sessionId: this.sessionId });
                 return;
             case 'error': {
@@ -292,6 +284,7 @@ export class SessionStream {
     protected disposeSocket(error: Error): void {
         const socket = this.socket;
         this.socket = undefined;
+        this.snapshotValue = undefined;
         this.rejectPending(error);
         if (!socket) {
             return;

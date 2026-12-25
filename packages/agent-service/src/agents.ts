@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { closeWorkspaceMcpConnections, convertToLlm, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, AssistantMessageEvent, ImageContent } from "@earendil-works/pi-ai";
 import type { WebSocket } from "ws";
+import { canSendSocket, closeSocket, sendJson as send } from "./outbound-flow.js";
 import type { WorkspaceDefinition } from "./config.js";
 import { ensureWorkspaceState, loadGlobalPreferences, piArkAgentDir } from "./config.js";
 import { getSessionMetadata, listSessionGroups, removeSessionMetadata, setSessionMetadata } from "./session-metadata.js";
@@ -114,10 +115,6 @@ interface AgentHandle {
   activity?: SessionActivity;
   steeringDeliveries: Array<{ text: string; at: number }>;
   projectInstructions: ProjectInstructionsSettings;
-}
-
-function send(socket: WebSocket, payload: unknown): void {
-  if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
 }
 
 /**
@@ -260,18 +257,19 @@ export interface IdleEvictionState {
   timeoutMs: number;
 }
 
-/**
- * Whether the idle sweep may release this Session runtime. Each condition protects work that teardown
- * would interrupt: clients, an operation or run in progress, the queue, questions and approvals,
- * subagent work, a resource reload, and a Session that cannot be opened again.
- */
-export function shouldEvictIdleSession(state: IdleEvictionState): boolean {
-  if (state.closing || state.resourceReloading || !state.reopenable) return false;
-  if (state.clients > 0 || state.activeOperations > 0 || state.rebuildingQueue) return false;
+/** Work that protects both the runtime and its display projection during the idle sweep. */
+function isSessionInactive(state: IdleEvictionState): boolean {
+  if (state.closing || state.resourceReloading) return false;
+  if (state.activeOperations > 0 || state.rebuildingQueue) return false;
   if (!state.idle || state.bashRunning || state.runtimeRunning) return false;
   if (state.pendingQuestions > 0 || state.pendingApprovals > 0) return false;
   if (state.queueLength > 0 || state.pendingMessages > 0) return false;
-  if (state.subagentActive) return false;
+  return !state.subagentActive;
+}
+
+/** Runtime eviction also requires a disconnected, reopenable Session past its timeout. */
+export function shouldEvictIdleSession(state: IdleEvictionState): boolean {
+  if (state.clients > 0 || !state.reopenable || !isSessionInactive(state)) return false;
   return state.now - state.lastUsedAt > state.timeoutMs;
 }
 
@@ -376,8 +374,8 @@ export class AgentService {
 
   async list(workspace: WorkspaceDefinition) {
     const sessionDir = await ensureWorkspaceState(workspace);
-    const [sessions, metadata, runs] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.load(workspace)]);
-    const tasks = indexSubagentTasks(runs.values());
+    const [sessions, metadata, summaries] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.summaries(workspace)]);
+    const tasks = indexSubagentTasks(summaries.values());
     let listed: Set<string> | undefined;
     for (const handle of this.handles.values()) {
       if (handle.workspace.id !== workspace.id) continue;
@@ -389,8 +387,11 @@ export class AgentService {
         for (const session of sessions) listed.add(session.id);
       }
       if (listed.has(id)) continue;
+      const runs = await this.subagents.store.load(workspace, id);
+      const task = runs.get(source.run.id)?.tasks.find((item) => item.sessionId === id);
+      if (!task) continue;
       listed.add(id);
-      sessions.push({ id, cwd: workspace.path, name: handle.session.sessionName, created: new Date(source.run.createdAt), modified: new Date(source.task.updatedAt || source.task.finishedAt || source.task.startedAt || source.run.createdAt), messageCount: this.snapshotMessages(handle).length, firstMessage: source.task.task });
+      sessions.push({ id, cwd: workspace.path, name: handle.session.sessionName, created: new Date(source.run.createdAt), modified: new Date(source.task.updatedAt || source.task.finishedAt || source.task.startedAt || source.run.createdAt), messageCount: this.snapshotMessages(handle).length, firstMessage: task.task });
     }
     return sessions.map((info) => ({ ...info, subagentOrigin: subagentOrigin(tasks.get(info.id)), pinned: metadata[info.id]?.pinned || false, archived: metadata[info.id]?.archived || false, groups: metadata[info.id]?.groups || [] })).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.getTime() - a.modified.getTime());
   }
@@ -703,7 +704,7 @@ export class AgentService {
   }
 
   async delete(workspace: WorkspaceDefinition, sessionId: string): Promise<void> {
-    await this.subagents.store.load(workspace);
+    await this.subagents.store.load(workspace, sessionId);
     const running = this.handles.get(this.key(workspace, sessionId));
     if (running) this.assertRuntimeAvailable(running);
     running?.session.clearQueue();
@@ -735,21 +736,28 @@ export class AgentService {
   async connect(workspace: WorkspaceDefinition, sessionId: string, socket: WebSocket, options: { targetMessage?: string; start?: number; leafEntryId?: string; snapshotsOnly?: boolean; stream?: string } = {}): Promise<() => void> {
     const handle = await this.getOrOpen(workspace, sessionId);
     if (options.leafEntryId !== undefined && !validLeafEntryId(options.leafEntryId)) throw Object.assign(new Error("Invalid historical branch entry"), { statusCode: 400 });
+    if (!canSendSocket(socket)) return () => undefined;
     const messages = options.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, options.leafEntryId) : this.snapshotMessages(handle);
     const defaultStart = previousDisplayPageStart(messages);
     const targetIndex = resolveDisplayMessageIndex(messages, options.targetMessage);
     const targetStart = targetIndex >= 0 ? previousDisplayPageStart(messages, targetIndex + 1) : defaultStart;
     const requestedStart = Number.isInteger(options.start) ? Math.max(0, Math.min(options.start!, messages.length)) : undefined;
-    handle.clients.set(socket, { leafEntryId: options.leafEntryId, snapshotsOnly: options.snapshotsOnly, stream: options.stream === "2" ? 2 : undefined, start: requestedStart ?? Math.min(defaultStart, targetStart), ...(targetIndex >= 0 ? { targetMessageId: messages[targetIndex].messageId } : {}) });
+    const client: AgentClientState = { leafEntryId: options.leafEntryId, snapshotsOnly: options.snapshotsOnly, stream: options.stream === "2" ? 2 : undefined, start: requestedStart ?? Math.min(defaultStart, targetStart), ...(targetIndex >= 0 ? { targetMessageId: messages[targetIndex].messageId } : {}) };
+    handle.clients.set(socket, client);
     this.sendSnapshot(handle, socket, messages);
     if (handle.streamingMessage && !options.snapshotsOnly && !options.leafEntryId) send(socket, { type: "agent-event", event: { type: "message_start", message: handle.streamingMessage } });
-    return () => handle.clients.delete(socket);
+    return () => {
+      if (handle.clients.get(socket) !== client) return;
+      handle.clients.delete(socket);
+      if (handle.clients.size === 0) this.invalidateDisplay(handle);
+    };
   }
 
   loadEarlier(workspace: WorkspaceDefinition, sessionId: string, socket: WebSocket): void {
     const handle = this.handles.get(this.key(workspace, sessionId));
     const client = handle?.clients.get(socket);
     if (!handle || !client) throw Object.assign(new Error("Agent connection is unavailable"), { statusCode: 409 });
+    if (!canSendSocket(socket)) return;
     const messages = client.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, client.leafEntryId) : this.snapshotMessages(handle);
     client.start = previousDisplayPageStart(messages, client.start);
     this.sendSnapshot(handle, socket, messages);
@@ -1062,7 +1070,7 @@ export class AgentService {
   }
 
   async abort(workspace: WorkspaceDefinition, sessionId: string): Promise<void> {
-    await this.subagents.store.load(workspace);
+    await this.subagents.store.load(workspace, sessionId);
     this.subagents.cancelDetached(workspace, sessionId);
     await Promise.all([this.subagents.stop(workspace, sessionId), this.abortSession(workspace, sessionId)]);
   }
@@ -1210,7 +1218,7 @@ export class AgentService {
       const path = SessionManager.findById(workspace.path, sessionId, sessionDir);
       // A legacy session header may still name the workspace's previous location.
       if (path) return this.instantiateSession(workspace, SessionManager.open(path, sessionDir, workspace.path));
-      await this.subagents.store.load(workspace);
+      await this.subagents.store.load(workspace, sessionId);
       const source = this.subagents.store.findTask(workspace, sessionId);
       if (!source || source.task.deleted) throw Object.assign(new Error("Unknown agent session"), { statusCode: 404 });
       const manager = SessionManager.create(workspace.path, sessionDir, { id: sessionId });
@@ -1299,7 +1307,7 @@ export class AgentService {
   }
 
   private async buildSessionRuntime(workspace: WorkspaceDefinition, manager: SessionManager, configuration?: SubagentConfiguration, previous?: AgentSession) {
-    await this.subagents.store.load(workspace);
+    await this.subagents.store.load(workspace, manager.getSessionId());
     const origin = this.subagents.store.findTask(workspace, manager.getSessionId());
     const preferences = await loadGlobalPreferences();
     const settingsManager = createGlobalSettingsManager(workspace.path);
@@ -1470,8 +1478,7 @@ export class AgentService {
       this.setRuntimeStatus(handle, errorMessage ? "error" : "ready", errorMessage);
       handle.pendingError = undefined;
     }
-    handle.displayMessages = undefined;
-    handle.displayQuestions = undefined;
+    this.invalidateDisplay(handle);
     if (event.type === "message_update") handle.streamingMessage = event.message;
     if (event.type === "message_end" || event.type === "agent_settled") handle.streamingMessage = undefined;
     if (event.type === "message_update") {
@@ -1764,14 +1771,17 @@ export class AgentService {
    */
   private sendSnapshot(handle: AgentHandle, oneClient?: WebSocket, projectedMessages?: ReturnType<typeof buildSessionDisplayMessages>, options: { full?: boolean; trim?: boolean } = {}): void {
     if (handle.clients.size > 0) this.touch(handle);
-    const messages = projectedMessages || this.snapshotMessages(handle);
-    const clientMessages = (state: AgentClientState) => state.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, state.leafEntryId) : messages;
+    const deliver = (socket: WebSocket, state: AgentClientState, full: boolean) => {
+      if (!canSendSocket(socket)) return;
+      const messages = state.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, state.leafEntryId) : projectedMessages ?? this.snapshotMessages(handle);
+      send(socket, this.snapshotPayload(handle, messages, state, full, options.trim === true));
+    };
     if (oneClient) {
       const client = handle.clients.get(oneClient);
-      if (client) send(oneClient, this.snapshotPayload(handle, clientMessages(client), client, options.full !== false, options.trim === true));
+      if (client) deliver(oneClient, client, options.full !== false);
       return;
     }
-    for (const [client, state] of handle.clients) send(client, this.snapshotPayload(handle, clientMessages(state), state, options.full === true || (options.full === false && Boolean(state.leafEntryId)), options.trim === true));
+    for (const [client, state] of handle.clients) deliver(client, state, options.full === true || (options.full === false && Boolean(state.leafEntryId)));
   }
 
   private broadcast(handle: AgentHandle, payload: unknown): void {
@@ -1866,15 +1876,22 @@ export class AgentService {
     this.sweepTask = sweep;
   }
 
-  /** Releases Session runtimes whose last use is older than the idle timeout. */
+  /** Trim inactive projections after one sweep interval. Count only evicted runtimes. */
   private async sweepIdleSessions(): Promise<number> {
     let evicted = 0;
     for (const [key, handle] of [...this.handles]) {
       const now = Date.now();
       if (this.handles.get(key) !== handle || this.opening.has(key) || this.evictions.has(key)) continue;
-      if (!shouldEvictIdleSession(this.idleEvictionState(handle, now))) continue;
+      // An incomplete handle cannot establish that all work has finished.
+      if (!handle.session || !handle.workspace || !handle.clients || !handle.pendingQuestions || !handle.pendingApprovals || !handle.queue) continue;
+      const state = this.idleEvictionState(handle, now);
+      const idleMs = now - state.lastUsedAt;
+      if (!shouldEvictIdleSession(state)) {
+        // The live runtime can rebuild the projection without resetting any client's delivery cursor.
+        if (idleMs >= SESSION_IDLE_SWEEP_MS && (handle.displayMessages || handle.displayQuestions) && isSessionInactive(state)) this.invalidateDisplay(handle);
+        continue;
+      }
       const sessionId = handle.session.sessionId;
-      const idleMs = now - handle.lastUsedAt;
       const mcpSessionRegistrations = sessionMcpServers(handle.session).length;
       const eviction = this.teardownHandle(handle, { closeReason: "Session idle" });
       this.evictions.set(key, eviction);
@@ -1924,7 +1941,8 @@ export class AgentService {
   /** Compacts the inactive Sessions of one Workspace that still await an attempt. */
   private async compactInactiveSessions(workspace: WorkspaceDefinition, settings: { minutes: number; maxMinutes: number }): Promise<number> {
     const sessionDir = await ensureWorkspaceState(workspace);
-    const [sessions, metadata] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.load(workspace)]);
+    const [sessions, metadata, summaries] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.summaries(workspace)]);
+    const tasks = indexSubagentTasks(summaries.values());
     let compacted = 0;
     for (const session of sessions) {
       // A shutdown stops the sweep between Sessions, so no new model request starts.
@@ -1935,7 +1953,7 @@ export class AgentService {
         modifiedAt: session.modified,
         messageCount: session.messageCount,
         archived: metadata[session.id]?.archived === true,
-        subagent: Boolean(this.subagents.store.state(workspace, session.id).origin) || Boolean(this.subagents.store.findTask(workspace, session.id)),
+        subagent: tasks.has(session.id),
         mark: metadata[session.id]?.idleCompactActivityAt,
         failedAt: this.idleCompactionFailures.get(key),
         now,
@@ -2072,6 +2090,7 @@ export class AgentService {
       closeWorkspaceMcpConnections(workspace.path),
       sessions.some((result) => result.status === "rejected") ? undefined : this.subagents.store.releaseWorkspace(workspace),
     ]);
+    this.sessionReader.clearFileIndex();
     const failure = [...evictions, ...sessions, ...releases].find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   }
@@ -2128,8 +2147,9 @@ export class AgentService {
       handle.unsubscribe();
       await handle.bashStop?.catch(() => undefined);
       await this.shutdownSession(handle.session);
-      if (options.closeReason !== undefined) for (const client of handle.clients.keys()) client.close(1000, options.closeReason);
+      if (options.closeReason !== undefined) for (const client of handle.clients.keys()) closeSocket(client, 1000, options.closeReason);
       handle.clients.clear();
+      this.invalidateDisplay(handle);
       // A concurrent open can replace the map entry, so only the handle that is still registered is removed.
       removed = this.handles.get(key) === handle;
       if (removed) {
@@ -2147,6 +2167,7 @@ export class AgentService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.sessionReader.clearFileIndex();
     for (const workspaceId of [...this.statusNotificationTimers.keys()]) this.clearStatusNotification(workspaceId);
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;

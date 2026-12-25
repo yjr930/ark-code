@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isSubagentActive } from '../../common/subagent-types';
 import type {
     AgentsFrame,
     AgentsService,
@@ -119,6 +120,10 @@ export const MAX_IDLE_SESSION_VIEWS = 300;
  * is not active, so an idle Session keeps its transcript in a string instead of the object graph.
  */
 const COMPACT_SNAPSHOT_MIN_BYTES = 512 * 1024;
+
+/** Combined limits for idle view payloads, independent of the persistent display cache. */
+const MAX_IDLE_SNAPSHOTS = 16;
+const MAX_IDLE_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 
 function isImmediateStreamEvent(event: AgentsStreamEvent): boolean {
     switch (event.type) {
@@ -273,6 +278,20 @@ function isCacheableSnapshot(snapshot: AgentSnapshot): boolean {
     return snapshot.messageSliceOffset === undefined && !snapshot.leafEntryId && !snapshot.targetMessageId;
 }
 
+function hasLiveStatus(status?: SessionRuntimeStatus): boolean {
+    return Boolean(status && (status.state === 'running' || status.waitingForAnswer || status.waitingForApproval));
+}
+
+/** A historical window or a snapshot carrying live work or a rollback draft must stay intact. */
+function canReleaseSnapshot(snapshot: AgentSnapshot): boolean {
+    if (!isCacheableSnapshot(snapshot) || snapshot.activity || snapshot.rollback) return false;
+    if (snapshot.waitingForAnswer || snapshot.waitingForApproval || snapshot.queue?.length
+        || snapshot.approvals?.length || snapshot.backgroundQuestions?.length) return false;
+    const subagents = snapshot.subagents;
+    if (subagents?.origin && isSubagentActive(subagents.origin.state)) return false;
+    return !subagents?.runs.some(run => run.tasks.some(task => isSubagentActive(task.state)));
+}
+
 /** Runs the tasks with at most `limit` of them in flight; a later task starts when one finishes. */
 async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
     const pending = [...items];
@@ -300,12 +319,10 @@ export class AgentsClientStore {
     private state: AgentsClientState = { sessions: [], groups: [], sessionsLoaded: false, statuses: {}, notices: [] };
     private readonly views = new Map<string, AgentsSessionView>();
     private readonly idleViews = new Map<string, AgentsSessionView>();
-    /**
-     * Serialized form per snapshot object, so a repeated switch away reuses the string and the
-     * memory saving costs one `JSON.stringify` per distinct snapshot.
-     */
-    private readonly compactTexts = new WeakMap<AgentSnapshot, string>();
+    /** Oldest first. Only the view owns its payload; the index never retains a replaced snapshot. */
+    private readonly idleSnapshotBytes = new Map<string, number>();
     private readonly listeners = new Set<AgentsClientListener>();
+    private disposed = false;
     private noticeId = 0;
     private operationId = 0;
     private refreshScheduled = false;
@@ -367,6 +384,7 @@ export class AgentsClientStore {
     };
 
     dispose(): void {
+        this.disposed = true;
         if (this.flushTimer !== undefined) {
             clearTimeout(this.flushTimer);
             this.flushTimer = undefined;
@@ -381,6 +399,7 @@ export class AgentsClientStore {
         this.listeners.clear();
         this.views.clear();
         this.idleViews.clear();
+        this.idleSnapshotBytes.clear();
         this.openRequests.clear();
         this.openingSessions.clear();
         this.pendingOperations.clear();
@@ -402,6 +421,7 @@ export class AgentsClientStore {
     }
 
     private setView(sessionId: string, change: (current: AgentsSessionView) => AgentsSessionView): void {
+        if (this.disposed) return;
         this.views.set(sessionId, change(this.getSessionView(sessionId)));
         this.idleViews.delete(sessionId);
         this.emit();
@@ -416,45 +436,58 @@ export class AgentsClientStore {
         const view = this.views.get(sessionId);
         if (view && (view.loading || view.cached || view.retry)) return false;
         if (view?.snapshot && (view.snapshot.isStreaming || !view.snapshot.isIdle)) return false;
-        const status = this.state.statuses[sessionId];
-        if (status && (status.state === 'running' || status.waitingForAnswer || status.waitingForApproval)) return false;
-        return true;
+        return !hasLiveStatus(this.state.statuses[sessionId] ?? view?.status);
     }
 
-    /**
-     * Closes the backend stream of one Session while its view and snapshot stay resident: the agent
-     * service can then release the Session runtime from memory, and the retained view still renders
-     * the conversation on the way back while `openSession` reopens the stream and replaces the snapshot.
-     */
+    /** Releases the service runtime independently of the renderer's idle snapshot limits. */
     closeSessionStream(sessionId: string): void {
         if (!this.canDetachSessionStream(sessionId)) return;
         void this.service.closeSession(sessionId).catch(() => undefined);
     }
 
-    /** Serialized form of one snapshot, reused per snapshot object so a switch away does not serialize it again. */
-    private serializeSnapshot(snapshot: AgentSnapshot): string {
-        const cached = this.compactTexts.get(snapshot);
-        if (cached !== undefined) return cached;
-        const text = JSON.stringify(snapshot);
-        this.compactTexts.set(snapshot, text);
-        return text;
+    private canRetainIdleSnapshot(view: AgentsSessionView): boolean {
+        if (!this.canDetachSessionStream(view.sessionId) || this.isDraftSession(view.sessionId)
+            || view.questions.some(group => group.status === 'pending')) return false;
+        // Only snapshots that passed canReleaseSnapshot are ever serialized.
+        return view.snapshot ? canReleaseSnapshot(view.snapshot) : view.compactSnapshot !== undefined;
     }
 
     /**
-     * Replaces the snapshot of an idle Session that left the active slot with its serialized string.
-     * A small snapshot keeps its object, because parsing it back on the next switch would cost more
-     * than the bytes it saves, and a Session with live stream work keeps the object its frames apply to.
+     * Only idle, replaceable snapshots enter this index. Large ones live as a single UTF-16
+     * string until activation. Size checks on other Sessions never parse or serialize their data.
      */
-    private compactSessionView(sessionId: string): void {
+    private retainIdleSnapshot(sessionId: string): void {
+        this.idleSnapshotBytes.delete(sessionId);
         const view = this.views.get(sessionId);
-        if (!view || !view.snapshot || view.compactSnapshot !== undefined) return;
-        if (!this.canDetachSessionStream(sessionId)) return;
-        if (estimateSnapshotBytes(view.snapshot) < COMPACT_SNAPSHOT_MIN_BYTES) return;
-        this.views.set(sessionId, {
-            ...view,
-            snapshot: undefined,
-            compactSnapshot: this.serializeSnapshot(view.snapshot)
-        });
+        if (!view || !this.canRetainIdleSnapshot(view)) return;
+
+        let bytes = (view.compactSnapshot?.length ?? 0) * 2;
+        if (view.snapshot) {
+            bytes = estimateSnapshotBytes(view.snapshot);
+            if (bytes >= COMPACT_SNAPSHOT_MIN_BYTES) {
+                // A single oversized transcript cannot fit, even after evicting every other Session.
+                const compactSnapshot = bytes * 2 > MAX_IDLE_SNAPSHOT_BYTES ? undefined : JSON.stringify(view.snapshot);
+                if (!compactSnapshot || compactSnapshot.length * 2 > MAX_IDLE_SNAPSHOT_BYTES) {
+                    this.views.set(sessionId, { ...view, snapshot: undefined, compactSnapshot: undefined });
+                    return;
+                }
+                bytes = compactSnapshot.length * 2;
+                this.views.set(sessionId, { ...view, snapshot: undefined, compactSnapshot });
+            }
+        }
+
+        this.idleSnapshotBytes.set(sessionId, bytes);
+        let total = 0;
+        for (const size of this.idleSnapshotBytes.values()) total += size;
+        for (const [id, size] of this.idleSnapshotBytes) {
+            if (this.idleSnapshotBytes.size <= MAX_IDLE_SNAPSHOTS && total <= MAX_IDLE_SNAPSHOT_BYTES) break;
+            this.idleSnapshotBytes.delete(id);
+            total -= size;
+            const cold = this.views.get(id);
+            if (!cold || !this.canRetainIdleSnapshot(cold)) continue;
+            // The shell survives. openSession can fill it from the display cache or the service.
+            this.views.set(id, { ...cold, snapshot: undefined, compactSnapshot: undefined });
+        }
     }
 
     /**
@@ -463,13 +496,12 @@ export class AgentsClientStore {
      * result stays in the view, so repeated reads see the same object.
      */
     private hydrateSessionView(sessionId: string): void {
+        this.idleSnapshotBytes.delete(sessionId);
         const view = this.views.get(sessionId);
         if (!view || view.snapshot || view.compactSnapshot === undefined) return;
         const text = view.compactSnapshot;
         try {
             const snapshot = JSON.parse(text) as AgentSnapshot;
-            // The parsed object remembers its string, so the next switch away reuses it instead of serializing again.
-            this.compactTexts.set(snapshot, text);
             this.views.set(sessionId, { ...view, snapshot, compactSnapshot: undefined });
         } catch {
             // A string that does not parse leaves the view waiting for the service snapshot.
@@ -477,39 +509,28 @@ export class AgentsClientStore {
         }
     }
 
-    /**
-     * Runs a change on the snapshot of one Session view. A view outside the active slot holds its
-     * snapshot serialized, so the change parses that string and stores the result serialized again,
-     * which keeps the memory of an idle Session small for the few metadata commands that reach it.
-     */
+    /** Metadata changes can also introduce work or a draft, so recheck eligibility after each change. */
     private changeViewSnapshot(sessionId: string, change: (snapshot: AgentSnapshot) => AgentSnapshot | undefined): void {
         const view = this.views.get(sessionId);
         if (!view) return;
-        if (view.snapshot) {
-            const next = change(view.snapshot);
-            if (!next || next === view.snapshot) return;
-            this.views.set(sessionId, { ...view, snapshot: next, compactSnapshot: undefined });
-            this.emit();
-            return;
+        let current = view.snapshot;
+        if (!current && view.compactSnapshot !== undefined) {
+            try {
+                current = JSON.parse(view.compactSnapshot) as AgentSnapshot;
+            } catch {
+                return;
+            }
         }
-        if (view.compactSnapshot === undefined) return;
-        let current: AgentSnapshot;
-        try {
-            current = JSON.parse(view.compactSnapshot) as AgentSnapshot;
-        } catch {
-            return;
-        }
+        if (!current) return;
         const next = change(current);
         if (!next || next === current) return;
-        this.views.set(sessionId, {
-            ...view,
-            snapshot: undefined,
-            compactSnapshot: JSON.stringify(next)
-        });
+        this.views.set(sessionId, { ...view, snapshot: next, compactSnapshot: undefined });
+        this.retainIdleSnapshot(sessionId);
         this.emit();
     }
 
     private dropSessionView(sessionId: string): void {
+        this.idleSnapshotBytes.delete(sessionId);
         this.pendingEvents.delete(sessionId);
         this.hiddenReasoning.delete(sessionId);
         this.views.delete(sessionId);
@@ -565,6 +586,7 @@ export class AgentsClientStore {
     // ----- frames -------------------------------------------------------
 
     onFrame(frame: AgentsFrame): void {
+        if (this.disposed) return;
         switch (frame.type) {
             case 'snapshot':
                 // A snapshot already contains every buffered event; replaying them would regress the view.
@@ -619,6 +641,7 @@ export class AgentsClientStore {
     }
 
     applySnapshot(sessionId: string, snapshot: AgentSnapshot): void {
+        if (this.disposed) return;
         // A snapshot proves the connection works, so the connection banner cannot survive a reconnect.
         if (this.state.connectionError !== undefined) {
             this.state = { ...this.state, connectionError: undefined };
@@ -650,9 +673,7 @@ export class AgentsClientStore {
         if (!this.state.sessions.some(session => session.id === sessionId) && !this.isDraftSession(sessionId)) this.scheduleSessionRefresh();
         if (this.state.activeSessionId === sessionId) this.markViewed(sessionId);
         this.rememberSessionSnapshot(sessionId, nextSnapshot);
-        // A snapshot that arrives for an idle Session outside the active slot turns compact again, so
-        // only the active Session keeps its transcript as an object graph.
-        if (this.state.activeSessionId !== sessionId) this.compactSessionView(sessionId);
+        this.retainIdleSnapshot(sessionId);
         this.emit();
     }
 
@@ -798,6 +819,7 @@ export class AgentsClientStore {
         if (!pending) {
             pending = [];
             this.pendingEvents.set(sessionId, pending);
+            this.idleSnapshotBytes.delete(sessionId);
         }
         const last = pending[pending.length - 1];
         if (isMessageDeltaEvent(event) && last && isMessageDeltaEvent(last) && last.message && event.message
@@ -829,6 +851,12 @@ export class AgentsClientStore {
 
     /** Applies buffered events to one view and emits a single change notification. */
     private applyEventBatch(sessionId: string, events: readonly AgentsStreamEvent[]): void {
+        // A new turn may begin while the previous idle transcript is compact.
+        if (this.views.get(sessionId)?.compactSnapshot !== undefined
+            && events.some(event => isMessageDeltaEvent(event) || event.type === 'message_end'
+                || event.type === 'agent_start' || event.type === 'tool_execution_start' || event.type === 'auto_retry_start')) {
+            this.hydrateSessionView(sessionId);
+        }
         let view = this.getSessionView(sessionId);
         let changed = false;
         let refreshSessions = false;
@@ -844,10 +872,10 @@ export class AgentsClientStore {
             changed = true;
             if (event.type === 'message_end' && event.message?.role === 'user') refreshSessions = true;
         }
-        if (!changed) return;
-        this.views.set(sessionId, view);
+        if (changed) this.views.set(sessionId, view);
+        this.retainIdleSnapshot(sessionId);
         if (refreshSessions) this.scheduleSessionRefresh();
-        this.emit();
+        if (changed) this.emit();
     }
 
     private applyStreamEvent(view: AgentsSessionView, event: AgentsStreamEvent): AgentsSessionView | undefined {
@@ -876,18 +904,14 @@ export class AgentsClientStore {
     }
 
     private applyQueue(sessionId: string, queue: QueuedMessage[], queueRevision: number): void {
-        const view = this.getSessionView(sessionId);
-        if (!view.snapshot || queueRevision < view.snapshot.queueRevision) return;
-        this.views.set(sessionId, { ...view, snapshot: { ...view.snapshot, queue, queueRevision } });
-        this.emit();
+        this.changeViewSnapshot(sessionId, snapshot => queueRevision < snapshot.queueRevision
+            ? undefined : { ...snapshot, queue, queueRevision });
     }
 
     private applySubagents(sessionId: string, state: AgentSnapshot['subagents']): void {
-        const view = this.getSessionView(sessionId);
-        if (!view.snapshot) return;
-        if (subagentVisibilitySignature(view.snapshot.subagents) === subagentVisibilitySignature(state)) return;
-        this.views.set(sessionId, { ...view, snapshot: { ...view.snapshot, subagents: state } });
-        this.emit();
+        this.changeViewSnapshot(sessionId, snapshot =>
+            subagentVisibilitySignature(snapshot.subagents) === subagentVisibilitySignature(state)
+                ? undefined : { ...snapshot, subagents: state });
     }
 
     private applyModelSpeed(sessionId: string, modelSpeed: AgentSnapshot['modelSpeed']): void {
@@ -910,6 +934,7 @@ export class AgentsClientStore {
     }
 
     private applyQuestions(sessionId: string, questions: QuestionGroupState[]): void {
+        this.hydrateSessionView(sessionId);
         const view = this.getSessionView(sessionId);
         const waitingForAnswer = questions.some(group => group.status === 'pending' && group.mode !== 'background');
         const status = view.status && view.status.waitingForAnswer !== waitingForAnswer ? { ...view.status, waitingForAnswer } : view.status;
@@ -925,6 +950,7 @@ export class AgentsClientStore {
             status,
             ...(view.snapshot ? { snapshot: { ...view.snapshot, questions, waitingForAnswer } } : {})
         });
+        this.retainIdleSnapshot(sessionId);
         this.emit();
     }
 
@@ -954,7 +980,9 @@ export class AgentsClientStore {
         this.state = { ...this.state, statuses };
         for (const [sessionId, view] of this.views) {
             const status = statuses[sessionId];
-            if (status) this.views.set(sessionId, { ...view, status });
+            if (!status || status === view.status) continue;
+            this.views.set(sessionId, { ...view, status });
+            if (hasLiveStatus(status) !== hasLiveStatus(view.status)) this.retainIdleSnapshot(sessionId);
         }
         this.emit();
     }
@@ -990,12 +1018,8 @@ export class AgentsClientStore {
     }
 
     private removeSession(sessionId: string): void {
-        this.pendingEvents.delete(sessionId);
-        this.hiddenReasoning.delete(sessionId);
-        this.views.delete(sessionId);
+        this.dropSessionView(sessionId);
         this.idleViews.delete(sessionId);
-        this.openRequests.delete(sessionId);
-        this.openingSessions.delete(sessionId);
         dropCachedSession(this.state.workspace?.id, sessionId);
         void this.forgetViewedRevision(sessionId);
         const statuses = { ...this.state.statuses };
@@ -1024,13 +1048,12 @@ export class AgentsClientStore {
         // The new id enters the state first, so the release of the previous Session and the restore
         // of the new one both read the current selection.
         this.state = { ...this.state, activeSessionId: sessionId };
-        if (previous && previous !== sessionId) {
-            // The Session that leaves the active slot releases its backend stream and compacts its
-            // snapshot: the agent runtime and the object graph are where the memory goes.
-            this.closeSessionStream(previous);
-            this.compactSessionView(previous);
-        }
+        // Remove the destination from the idle totals before adding the departing Session.
         if (sessionId) this.hydrateSessionView(sessionId);
+        if (previous && previous !== sessionId) {
+            this.closeSessionStream(previous);
+            this.retainIdleSnapshot(previous);
+        }
         this.emit();
         if (sessionId) this.markViewed(sessionId);
         void this.recordActiveSession(sessionId);
@@ -1129,8 +1152,7 @@ export class AgentsClientStore {
         if (!workspaceId) return;
         const draft = this.draftSessions[workspaceId];
         if (!draft || !this.state.sessions.some(session => session.id === draft)) return;
-        delete this.draftSessions[workspaceId];
-        await this.saveDraftSessions();
+        await this.forgetDraftSession(workspaceId);
     }
 
     isDraftSession(sessionId: string): boolean {
@@ -1147,8 +1169,7 @@ export class AgentsClientStore {
         const draft = this.draftSessions[workspaceId];
         if (!draft) return undefined;
         if (this.state.sessions.some(session => session.id === draft)) {
-            delete this.draftSessions[workspaceId];
-            await this.saveDraftSessions();
+            await this.forgetDraftSession(workspaceId);
             return undefined;
         }
         return draft;
@@ -1156,7 +1177,9 @@ export class AgentsClientStore {
 
     async forgetDraftSession(workspaceId = this.state.workspace?.id): Promise<void> {
         if (!workspaceId || !this.draftSessions[workspaceId]) return;
+        const draft = this.draftSessions[workspaceId];
         delete this.draftSessions[workspaceId];
+        this.retainIdleSnapshot(draft);
         await this.saveDraftSessions();
     }
 
@@ -1384,8 +1407,7 @@ export class AgentsClientStore {
             if (remaining > 0) this.openingSessions.set(sessionId, remaining);
             else {
                 this.openingSessions.delete(sessionId);
-                // An open that leaves the Session outside the active slot turns its snapshot compact.
-                this.compactSessionView(sessionId);
+                this.retainIdleSnapshot(sessionId);
             }
         }
     }
@@ -1428,6 +1450,7 @@ export class AgentsClientStore {
         const created = await this.service.createSession();
         if (workspaceId) {
             this.draftSessions[workspaceId] = created.id;
+            this.idleSnapshotBytes.delete(created.id);
             await this.saveDraftSessions();
         }
         await this.loadSessions();
@@ -1565,9 +1588,11 @@ export class AgentsClientStore {
 
     /** Removes the latest message and returns the draft that belonged to it. */
     async rollbackSession(sessionId: string, entryId: string): Promise<RollbackView> {
-        const rollback = await this.run(sessionId, () => this.service.rollbackSession(sessionId, entryId));
-        this.changeViewSnapshot(sessionId, snapshot => ({ ...snapshot, rollback, rollbackEntryId: undefined }));
-        return rollback;
+        return this.run(sessionId, async () => {
+            const rollback = await this.service.rollbackSession(sessionId, entryId);
+            this.changeViewSnapshot(sessionId, snapshot => ({ ...snapshot, rollback, rollbackEntryId: undefined }));
+            return rollback;
+        });
     }
 
     async restoreRollback(sessionId: string): Promise<void> {
@@ -1872,6 +1897,7 @@ export class AgentsClientStore {
     }
 
     private async run<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+        this.idleSnapshotBytes.delete(sessionId);
         this.pendingOperations.set(sessionId, (this.pendingOperations.get(sessionId) ?? 0) + 1);
         try {
             return await task();
@@ -1881,7 +1907,10 @@ export class AgentsClientStore {
         } finally {
             const remaining = (this.pendingOperations.get(sessionId) ?? 1) - 1;
             if (remaining > 0) this.pendingOperations.set(sessionId, remaining);
-            else this.pendingOperations.delete(sessionId);
+            else {
+                this.pendingOperations.delete(sessionId);
+                this.retainIdleSnapshot(sessionId);
+            }
         }
     }
 

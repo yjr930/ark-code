@@ -516,9 +516,14 @@ async function checkService(archive, { allowDirty = false } = {}) {
     console.log(`Service status: healthy pid=${status.pid} url=${status.url}`);
     console.log(`Service health: status=${health.status} version=${health.version} serviceApi=${health.serviceApi}`);
 
+    const registry = await readJson(join(prefix, "components.json"));
+    assert.equal(registry.components?.["agent-service"]?.version, manifest.version, "components.json must record the service archive version");
+    assert.equal(registry.components.ide?.version, null, "A fresh service-only installation must record a null IDE version in components.json");
+    assert.equal(registry.components.ide?.current, null, "A fresh service-only installation must record a null current IDE path in components.json");
     const ide = await runWrapper(commandPath(binDirectory, "arkcode-ide"), ["version"], wrapperOptions);
-    assert.match(ide.stdout, /reserved/i, `arkcode-ide version must report the reserved IDE channel: ${ide.stdout}${ide.stderr}`);
-    console.log(`IDE channel: ${ide.stdout.trim()}`);
+    const ideVersion = ide.stdout.trim();
+    assert.equal(ideVersion, "unknown", `arkcode-ide version must report unknown for a service-only installation: ${ide.stdout}${ide.stderr}`);
+    console.log(`IDE version: ${ideVersion}`);
     console.log(`Release archive check passed: agent-service ${manifest.version} on ${archivePlatform}/${archiveArchitecture}`);
   } catch (error) {
     primaryError = error;

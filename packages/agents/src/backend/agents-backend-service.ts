@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { Disposable } from '@theia/core/lib/common/disposable';
 import type {
     AgentsClient,
@@ -89,14 +90,15 @@ import type {
 import type { QuestionAnswer } from '../common/questions';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../common/agent-terminals';
 import type { AgentServiceConnection, AgentServiceConnectionChange } from './agent-service/connection';
-import { AgentServiceEvents, type AgentServiceEventsState } from './agent-service/events';
+import type { AgentServiceEventsState } from './agent-service/events';
+import { subscribeStatusEvents } from './agent-service/shared-status-events';
 import { AgentServiceHttpError, type AgentServiceHttp } from './agent-service/http';
 import { withConversation } from './agent-service/preferences';
 import { AgentServiceClient } from './agent-service/service-client';
 import { readSessionSnapshot, SessionStream } from './agent-service/session-stream';
 import { openExternalUrl } from './agent-service/external-links';
 import type { ServiceSessionMetadata } from './agent-service/types';
-import { LocalTerminalHost, type LocalTerminalEvent, type LocalTerminalSession } from './terminal/terminal-service';
+import type { LocalTerminalHost, LocalTerminalEvent } from './terminal/terminal-service';
 import { IdeTerminalSettings } from './terminal/terminal-settings';
 
 /**
@@ -123,6 +125,17 @@ interface InstalledCliResult {
     errorMessage?: string;
 }
 
+interface StatusBinding {
+    http: AgentServiceHttp;
+    baseUrl: string;
+    cookie?: string;
+    workspaceId: string;
+    pending?: symbol;
+    headers?: Record<string, string>;
+    unsubscribe?: () => void;
+    polling?: boolean;
+}
+
 const AUTH_POLL_INTERVAL_MS = 1_000;
 /** At most one `warning` frame for a failing statuses poll within this interval. */
 const STATUS_POLL_WARNING_INTERVAL_MS = 30_000;
@@ -138,20 +151,18 @@ export class AgentsBackendService implements AgentsService {
 
     protected workspaceValue: Workspace | undefined;
     protected readonly sessions = new Map<string, SessionStream>();
-    protected readonly terminalSessions = new Map<string, LocalTerminalSession>();
+    /** Keep only the host disposer. The replay snapshot belongs to the attach RPC response. */
+    protected readonly terminalSessions = new Map<string, () => void>();
     protected terminalWorkspacePath: string | undefined;
     protected readonly authFlows = new Map<string, SubscriptionAuthFlow>();
     protected readonly authPollers = new Map<string, NodeJS.Timeout>();
     protected readonly authPolling = new Set<string>();
-    /** Event stream of the service, opened while this window is bound and connected. */
-    protected readonly statusEvents = new AgentServiceEvents();
-    /** Service URL and workspace the open stream belongs to, so a rebind reopens it. */
-    protected statusEventsKey: string | undefined;
+    /** This window owns its listener and polling lifetime, while the service stream is shared. */
+    protected statusBinding: StatusBinding | undefined;
     /** True between `closed` and the next `open`, so the next open resynchronises the statuses. */
     protected statusEventsReconnecting = false;
     protected statusFallbackTimer: NodeJS.Timeout | undefined;
     protected statusDebounceTimer: NodeJS.Timeout | undefined;
-    protected statusPolling = false;
     /** Time of the last `warning` frame of a failing statuses poll, so the shell is not flooded. */
     protected statusWarningAt = 0;
     /** Component change pump of this window; it polls while the maintenance view is open. */
@@ -191,10 +202,7 @@ export class AgentsBackendService implements AgentsService {
             stream.close();
         }
         this.sessions.clear();
-        for (const session of this.terminalSessions.values()) {
-            session.dispose();
-        }
-        this.terminalSessions.clear();
+        this.detachAllTerminals();
     }
 
     // ----- State and workspace selection -------------------------------------------------
@@ -611,7 +619,10 @@ export class AgentsBackendService implements AgentsService {
         if (!isDirectory) {
             throw new Error('Open a workspace directory to use Terminal.');
         }
-        this.terminalWorkspacePath = wanted;
+        if (this.terminalWorkspacePath !== wanted) {
+            this.detachAllTerminals();
+            this.terminalWorkspacePath = wanted;
+        }
     }
 
     protected requireTerminalWorkspacePath(): string {
@@ -635,25 +646,29 @@ export class AgentsBackendService implements AgentsService {
         return this.terminalHost.create(workspacePath, settings.settings, dimensions);
     }
 
-    attachTerminal(id: string, offset?: number): Promise<TerminalSnapshot> {
-        try {
-            const workspacePath = this.requireTerminalWorkspacePath();
-            const previous = this.terminalSessions.get(id);
-            if (previous) {
-                this.terminalSessions.delete(id);
-                previous.dispose();
-            }
-            const session = this.terminalHost.attach(
-                workspacePath,
-                id,
-                offset ?? 0,
-                event => this.handleTerminalEvent(id, event)
-            );
-            this.terminalSessions.set(id, session);
-            return Promise.resolve(session.snapshot);
-        } catch (error) {
-            return Promise.reject(error);
+    private detachTerminal(id: string): void {
+        const dispose = this.terminalSessions.get(id);
+        this.terminalSessions.delete(id);
+        dispose?.();
+    }
+
+    private detachAllTerminals(): void {
+        for (const id of this.terminalSessions.keys()) {
+            this.detachTerminal(id);
         }
+    }
+
+    async attachTerminal(id: string, offset?: number): Promise<TerminalSnapshot> {
+        const workspacePath = this.requireTerminalWorkspacePath();
+        this.detachTerminal(id);
+        const { snapshot, dispose } = this.terminalHost.attach(workspacePath, id, offset ?? 0, event => {
+            // The host can still be dispatching to a copy of the previous listener list.
+            if (this.terminalSessions.get(id) === dispose) {
+                this.handleTerminalEvent(id, event);
+            }
+        });
+        this.terminalSessions.set(id, dispose);
+        return snapshot;
     }
 
     writeTerminal(id: string, data: string): Promise<void> {
@@ -688,18 +703,17 @@ export class AgentsBackendService implements AgentsService {
     }
 
     async closeTerminal(id: string): Promise<void> {
+        const dispose = this.terminalSessions.get(id);
         try {
-            try {
-                this.terminalHost.close(this.requireTerminalWorkspacePath(), id);
-            } catch (error) {
-                if (!isUnknownTerminalError(error)) {
-                    throw error;
-                }
+            this.terminalHost.close(this.requireTerminalWorkspacePath(), id);
+        } catch (error) {
+            if (!isUnknownTerminalError(error)) {
+                throw error;
             }
         } finally {
-            const session = this.terminalSessions.get(id);
-            this.terminalSessions.delete(id);
-            session?.dispose();
+            if (dispose && this.terminalSessions.get(id) === dispose) {
+                this.detachTerminal(id);
+            }
         }
     }
 
@@ -720,6 +734,7 @@ export class AgentsBackendService implements AgentsService {
             this.emit({ type: 'terminal', terminalId: id, event: 'exit', exitCode: event.exitCode });
             return;
         }
+        this.detachTerminal(id);
         this.emit({ type: 'terminal', terminalId: id, event: 'closed' });
     }
 
@@ -1114,8 +1129,13 @@ export class AgentsBackendService implements AgentsService {
             // The fallback stays a slow poll: it runs only while a workspace is bound, and the
             // event stream answers every change in between.
             this.statusFallbackTimer = setInterval(() => {
-                if (!this.workspaceValue || this.connection.currentStatus.phase !== 'connected') {
+                const current = this.connection.http;
+                if (!this.workspaceValue || !current) {
                     return;
+                }
+                const binding = this.statusBinding;
+                if (!binding || !this.isCurrentStatusBinding(binding) || (!binding.pending && !binding.unsubscribe)) {
+                    this.startStatusEvents(current, this.workspaceValue.id);
                 }
                 void this.refreshStatuses();
             }, STATUS_FALLBACK_INTERVAL_MS);
@@ -1129,41 +1149,83 @@ export class AgentsBackendService implements AgentsService {
             clearInterval(this.statusFallbackTimer);
             this.statusFallbackTimer = undefined;
         }
+        this.stopStatusEvents();
+    }
+
+    protected isCurrentStatusBinding(binding: StatusBinding): boolean {
+        return !this.disposed && this.statusBinding === binding && this.workspaceValue?.id === binding.workspaceId
+            && this.connection.http === binding.http && binding.http.baseUrl === binding.baseUrl && binding.http.cookie === binding.cookie;
+    }
+
+    protected startStatusEvents(http: AgentServiceHttp, workspaceId: string): void {
+        if (this.disposed) {
+            return;
+        }
+        if (!this.statusBinding || !this.isCurrentStatusBinding(this.statusBinding)) {
+            this.stopStatusEvents();
+            this.statusBinding = { http, workspaceId, baseUrl: http.baseUrl, cookie: http.cookie };
+        }
+        void this.openStatusEvents(this.statusBinding);
+    }
+
+    protected async openStatusEvents(binding: StatusBinding): Promise<void> {
+        // Even an identical URL and workspace can be rebound while the identity lookup awaits.
+        const attempt = Symbol();
+        binding.pending = attempt;
+        const { http, workspaceId } = binding;
+        try {
+            const headers = await statusEventHeaders(this.connection, binding.cookie);
+            if (binding.pending !== attempt || !this.isCurrentStatusBinding(binding) || isDeepStrictEqual(binding.headers, headers)) {
+                return;
+            }
+            this.detachStatusListener(binding);
+            const unsubscribe = subscribeStatusEvents(http, headers, {
+                onEvent: (name, data) => {
+                    if (this.isCurrentStatusBinding(binding)) {
+                        this.onStatusEvent(workspaceId, name, data);
+                    }
+                },
+                onState: state => {
+                    if (this.isCurrentStatusBinding(binding)) {
+                        this.onStatusEventState(workspaceId, state);
+                    }
+                }
+            });
+            if (!this.isCurrentStatusBinding(binding)) {
+                unsubscribe();
+                return;
+            }
+            binding.headers = headers;
+            binding.unsubscribe = unsubscribe;
+        } catch {
+            if (binding.pending === attempt && this.isCurrentStatusBinding(binding)) {
+                this.detachStatusListener(binding);
+                console.warn('[agent-service] cannot subscribe to status events; the fallback poll will retry.');
+            }
+        } finally {
+            if (binding.pending === attempt) {
+                binding.pending = undefined;
+            }
+        }
+    }
+
+    protected detachStatusListener(binding: StatusBinding): void {
         if (this.statusDebounceTimer) {
             clearTimeout(this.statusDebounceTimer);
             this.statusDebounceTimer = undefined;
         }
-        this.stopStatusEvents();
-    }
-
-    /** Opens the event stream once per service URL and bound workspace. */
-    protected startStatusEvents(http: AgentServiceHttp, workspaceId: string): void {
-        const key = `${http.baseUrl}#${workspaceId}`;
-        if (this.statusEventsKey === key) {
-            return;
-        }
-        this.stopStatusEvents();
-        this.statusEventsKey = key;
         this.statusEventsReconnecting = false;
-        void this.openStatusEvents(http, workspaceId, key);
-    }
-
-    protected async openStatusEvents(http: AgentServiceHttp, workspaceId: string, key: string): Promise<void> {
-        const headers = await statusEventHeaders(this.connection, http);
-        // A dispose or a workspace change during the await has taken the stream over already.
-        if (this.disposed || this.statusEventsKey !== key) {
-            return;
-        }
-        this.statusEvents.open(http.baseUrl, headers, {
-            onEvent: (name, data) => this.onStatusEvent(workspaceId, name, data),
-            onState: state => this.onStatusEventState(workspaceId, state)
-        });
+        binding.unsubscribe?.();
+        binding.unsubscribe = undefined;
+        binding.headers = undefined;
     }
 
     protected stopStatusEvents(): void {
-        this.statusEventsKey = undefined;
-        this.statusEventsReconnecting = false;
-        this.statusEvents.close();
+        const binding = this.statusBinding;
+        this.statusBinding = undefined;
+        if (binding) {
+            this.detachStatusListener(binding);
+        }
     }
 
     protected onStatusEvent(workspaceId: string, name: string, data: string): void {
@@ -1244,21 +1306,20 @@ export class AgentsBackendService implements AgentsService {
      * call it directly. The read and the emitted frame are the same as those of the former poll.
      */
     protected async refreshStatuses(): Promise<void> {
-        if (this.statusPolling || this.disposed) {
+        const binding = this.statusBinding;
+        if (!binding || binding.polling || !this.isCurrentStatusBinding(binding)) {
             return;
         }
-        const workspace = this.workspaceValue;
-        const http = this.connection.http;
-        if (!workspace || !http) {
-            return;
-        }
-        this.statusPolling = true;
+        binding.polling = true;
         try {
-            const sessions = await this.clientFor(http).listStatuses(workspace.id);
-            if (!this.disposed && this.workspaceValue?.id === workspace.id && this.connection.currentStatus.phase === 'connected') {
+            const sessions = await this.clientFor(binding.http).listStatuses(binding.workspaceId);
+            if (this.isCurrentStatusBinding(binding)) {
                 this.emit({ type: 'status', sessions });
             }
         } catch (error) {
+            if (!this.isCurrentStatusBinding(binding)) {
+                return;
+            }
             const message = error instanceof Error ? error.message : String(error);
             console.warn(`[agent-service] session status poll failed: ${message}`);
             // A stalled statuses feed used to stop at the log. A transport failure now degrades the
@@ -1267,7 +1328,7 @@ export class AgentsBackendService implements AgentsService {
             this.connection.reportRequestFailure(error);
             this.reportStatusPollFailure(message);
         } finally {
-            this.statusPolling = false;
+            binding.polling = false;
         }
     }
 
@@ -1567,18 +1628,14 @@ function toServiceAttachment(attachment: PromptAttachment): { name: string; mime
  * keeps the same client list for the event stream as for the health and session requests. The
  * identity accessor is optional, so a connection without it still opens the stream with the cookie.
  */
-async function statusEventHeaders(connection: AgentServiceConnection, http: AgentServiceHttp): Promise<Record<string, string>> {
+async function statusEventHeaders(connection: AgentServiceConnection, cookie: string | undefined): Promise<Record<string, string>> {
     const headers: Record<string, string> = {};
     const probe = (connection as unknown as { probeHeaders?: () => Promise<Record<string, string>> }).probeHeaders;
     if (typeof probe === 'function') {
-        try {
-            Object.assign(headers, await probe.call(connection));
-        } catch (error) {
-            console.warn(`[agent-service] cannot read the client identity of the event stream: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        Object.assign(headers, await probe.call(connection));
     }
-    if (http.cookie) {
-        headers.Cookie = http.cookie;
+    if (cookie) {
+        headers.Cookie = cookie;
     }
     return headers;
 }

@@ -46,16 +46,29 @@ function rebindRunLinks(run: SubagentRun, workspaceId: string): void {
   }
 }
 
-interface TaskSource { run: SubagentRun; task: SubagentTask }
+type TaskSummary = Pick<SubagentTask, "sessionId" | "title" | "state" | "deleted" | "startedAt" | "updatedAt" | "finishedAt">;
+export interface RunSummary extends Pick<SubagentRun, "id" | "createdAt" | "parentSessionId" | "parentLink" | "parentLeafEntryId" | "parentDeleted"> {
+  tasks: TaskSummary[];
+}
+
+function summarize({ id, createdAt, parentSessionId, parentLink, parentLeafEntryId, parentDeleted, tasks }: SubagentRun): RunSummary {
+  return {
+    id, createdAt, parentSessionId, parentLink, parentLeafEntryId, parentDeleted,
+    tasks: tasks.map(({ sessionId, title, state, deleted, startedAt, updatedAt, finishedAt }) =>
+      ({ sessionId, title, state, deleted, startedAt, updatedAt, finishedAt })),
+  };
+}
+
+interface TaskSource<R extends RunSummary = SubagentRun> { run: R; task: R["tasks"][number] }
 
 // Equal timestamps keep the first run in store order and the first matching task within that run.
-function isNewerRun(run: SubagentRun, current: TaskSource | undefined): boolean {
+function isNewerRun(run: RunSummary, current: TaskSource<RunSummary> | undefined): boolean {
   return !current || run.createdAt.localeCompare(current.run.createdAt) > 0;
 }
 
 /** Build once per Session list request. A deleted winner still supplies live handle details. */
-export function indexSubagentTasks(runs: Iterable<SubagentRun>): ReadonlyMap<string, TaskSource> {
-  const latest = new Map<string, TaskSource>();
+export function indexSubagentTasks<R extends RunSummary>(runs: Iterable<R>): ReadonlyMap<string, TaskSource<R>> {
+  const latest = new Map<string, TaskSource<R>>();
   for (const run of runs) {
     for (const task of run.tasks) {
       if (isNewerRun(run, latest.get(task.sessionId))) latest.set(task.sessionId, { run, task });
@@ -64,14 +77,29 @@ export function indexSubagentTasks(runs: Iterable<SubagentRun>): ReadonlyMap<str
   return latest;
 }
 
-export function subagentOrigin(source: TaskSource | undefined): SubagentOrigin | undefined {
+export function subagentOrigin(source: TaskSource<RunSummary> | undefined): SubagentOrigin | undefined {
   if (!source || source.task.deleted) return undefined;
   const { run, task } = source;
   return { runId: run.id, parentSessionId: run.parentSessionId, parentLink: run.parentLink, parentLeafEntryId: run.parentLeafEntryId, parentDeleted: run.parentDeleted, title: task.title, state: task.state };
 }
 
+interface WorkspaceRuns {
+  scan: Promise<string>;
+  summaries: Map<string, RunSummary>;
+  records: Map<string, SubagentRun>;
+  full: boolean;
+  hydration?: Promise<Map<string, SubagentRun>>;
+}
+
+async function readRun(directory: string, name: string, workspaceId: string): Promise<SubagentRun> {
+  const run = JSON.parse(await readFile(join(directory, name), "utf8")) as SubagentRun;
+  if (run.version !== 1 || `${run.id}.json` !== name || !Array.isArray(run.tasks)) throw new Error(`Invalid subagent record: ${name}`);
+  rebindRunLinks(run, workspaceId);
+  return run;
+}
+
 export class SubagentStore {
-  private readonly loaded = new Map<string, Promise<Map<string, SubagentRun>>>();
+  private readonly loaded = new Map<string, WorkspaceRuns>();
   private readonly records = new Map<string, Map<string, SubagentRun>>();
   private readonly writes = new Map<string, Promise<void>>();
   /**
@@ -87,26 +115,99 @@ export class SubagentStore {
     return { workspaces: this.loaded.size, runs, serializedRuns: this.written.size, pendingWrites: this.writes.size };
   }
 
-  async load(workspace: WorkspaceDefinition): Promise<Map<string, SubagentRun>> {
+  private workspace(workspace: WorkspaceDefinition, full: boolean): WorkspaceRuns {
     const { path } = workspace;
     const cached = this.loaded.get(path);
     if (cached) return cached;
-    const loading = this.loadWorkspace(workspace);
-    this.loaded.set(path, loading);
-    loading.catch(() => {
-      if (this.loaded.get(path) === loading) this.clearWorkspace(path);
+    const records = new Map<string, SubagentRun>();
+    const summaries = new Map<string, RunSummary>();
+    const scan = this.scanWorkspace(workspace, records, summaries, full);
+    const entry = { scan, summaries, records, full };
+    this.records.set(path, records);
+    this.loaded.set(path, entry);
+    scan.catch(() => {
+      if (this.loaded.get(path) === entry) this.clearWorkspace(path);
     });
-    return loading;
+    return entry;
+  }
+
+  private refreshSummaries(entry: WorkspaceRuns): ReadonlyMap<string, RunSummary> {
+    // Full-load callers can add, remove or mutate entries on the returned Map directly.
+    if (entry.full) entry.summaries.clear();
+    for (const [id, run] of entry.records) entry.summaries.set(id, summarize(run));
+    return entry.summaries;
+  }
+
+  async summaries(workspace: WorkspaceDefinition): Promise<ReadonlyMap<string, RunSummary>> {
+    const entry = this.workspace(workspace, false);
+    await entry.scan;
+    return this.refreshSummaries(entry);
+  }
+
+  /** Return the shared full records, expanding the Session's families or all history if omitted. */
+  async load(workspace: WorkspaceDefinition, sessionId?: string): Promise<Map<string, SubagentRun>> {
+    const entry = this.workspace(workspace, sessionId === undefined);
+    // Serialize expansions so overlapping families share reads and keep the same live run objects.
+    const previous = entry.hydration;
+    const loading = entry.scan.then(async (directory) => {
+      if (previous) await previous.catch(() => undefined);
+      if (!entry.full) await this.hydrate(workspace, entry, directory, sessionId);
+      return entry.records;
+    });
+    entry.hydration = loading;
+    try { return await loading; }
+    finally { if (entry.hydration === loading) entry.hydration = undefined; }
+  }
+
+  private async hydrate(workspace: WorkspaceDefinition, entry: WorkspaceRuns, directory: string, sessionId?: string): Promise<void> {
+    const summaries = this.refreshSummaries(entry);
+    const parents = new Set<string>();
+    if (sessionId !== undefined) {
+      parents.add(sessionId);
+      for (const run of summaries.values()) {
+        if (run.tasks.some((task) => task.sessionId === sessionId)) parents.add(run.parentSessionId);
+      }
+    }
+
+    const { records } = entry;
+    const additions = new Map<string, SubagentRun>();
+    for (const [id, run] of summaries) {
+      if (records.has(id) || (sessionId !== undefined && !parents.has(run.parentSessionId))) continue;
+      additions.set(id, await readRun(directory, `${id}.json`, workspace.id));
+    }
+
+    // Publish only after all reads succeed. A concurrent save wins over an older disk snapshot.
+    for (const [id, run] of additions) {
+      if (records.has(id)) continue;
+      records.set(id, run);
+      this.rememberWritten(`${workspace.path}\u0000${id}`, comparableContent(run));
+    }
+    if (additions.size) this.restoreOrder(entry);
+    if (sessionId === undefined) entry.full = true;
+  }
+
+  /** Preserve file order for timestamp ties, keeping the same Map and its already ordered prefix. */
+  private restoreOrder({ records, summaries }: WorkspaceRuns): void {
+    const current = records.keys();
+    let reordering = false;
+    for (const id of summaries.keys()) {
+      const run = records.get(id);
+      if (!run || (!reordering && current.next().value === id)) continue;
+      reordering = true;
+      records.delete(id);
+      records.set(id, run);
+    }
   }
 
   /** Call after subagent work stops. A load can still be recovering interrupted tasks on disk. */
   async releaseWorkspace({ path }: WorkspaceDefinition): Promise<void> {
-    const loading = this.loaded.get(path);
-    if (!loading) return;
-    await loading.catch(() => undefined); // The load caller receives the error and load() clears partial records.
+    const entry = this.loaded.get(path);
+    if (!entry) return;
+    await entry.scan.catch(() => undefined);
     const prefix = `${path}\u0000`;
-    while (this.loaded.get(path) === loading) {
-      const pending: Promise<void>[] = [];
+    while (this.loaded.get(path) === entry) {
+      const pending: Promise<unknown>[] = [];
+      if (entry.hydration) pending.push(entry.hydration);
       for (const [key, write] of this.writes) if (key.startsWith(prefix)) pending.push(write);
       if (!pending.length) {
         this.clearWorkspace(path);
@@ -116,18 +217,12 @@ export class SubagentStore {
     }
   }
 
-  private async loadWorkspace(workspace: WorkspaceDefinition): Promise<Map<string, SubagentRun>> {
+  private async scanWorkspace(workspace: WorkspaceDefinition, records: Map<string, SubagentRun>, summaries: Map<string, RunSummary>, full: boolean): Promise<string> {
     const directory = await ensureWorkspaceAgentDirectory(workspace, "subagent-runs");
-    const records = new Map<string, SubagentRun>();
-    this.records.set(workspace.path, records);
     for (const name of await readdir(directory)) {
       if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
-      const path = join(directory, name);
-      const content = await readFile(path, "utf8");
-      const run = JSON.parse(content) as SubagentRun;
-      if (run.version !== 1 || `${run.id}.json` !== name || !Array.isArray(run.tasks)) throw new Error(`Invalid subagent record: ${name}`);
-      rebindRunLinks(run, workspace.id);
-      records.set(run.id, run);
+      const run = await readRun(directory, name, workspace.id);
+      if (records.has(run.id)) continue;
       let changed = false;
       for (const task of run.tasks) if (isSubagentActive(task.state)) {
         task.state = "interrupted";
@@ -137,11 +232,16 @@ export class SubagentStore {
         task.currentTool = undefined;
         changed = true;
       }
-      if (changed) await this.save(workspace, run);
-      // Compare future saves against the rebound run so link migration alone never triggers a write.
-      else this.rememberWritten(`${workspace.path}\u0000${run.id}`, comparableContent(run));
+      const key = `${workspace.path}\u0000${run.id}`;
+      if (changed) await this.write(workspace, run, key);
+      if (records.has(run.id)) continue;
+      if (full) {
+        records.set(run.id, run);
+        // Compare against the rebound run so link migration alone never triggers a write.
+        this.rememberWritten(key, comparableContent(run));
+      } else summaries.set(run.id, summarize(run));
     }
-    return records;
+    return directory;
   }
 
   /**
@@ -153,17 +253,25 @@ export class SubagentStore {
    * rename, so a reader never sees a partial document.
    */
   async save(workspace: WorkspaceDefinition, run: SubagentRun): Promise<void> {
-    this.records.get(workspace.path)!.set(run.id, run);
-    const target = join(workspace.path, ".arkcode", "agents", "subagent-runs", `${run.id}.json`);
+    const entry = this.loaded.get(workspace.path)!;
+    const cold = !entry.full && !entry.records.has(run.id) && entry.summaries.has(run.id);
+    entry.records.set(run.id, run);
+    entry.summaries.set(run.id, summarize(run));
+    if (cold) this.restoreOrder(entry);
     const key = `${workspace.path}\u0000${run.id}`;
     const comparable = comparableContent(run);
     if (this.written.get(key) === comparable) {
       this.rememberWritten(key, comparable);
-      return;
+      return this.writes.get(key);
     }
+    this.rememberWritten(key, comparable);
+    return this.write(workspace, run, key);
+  }
+
+  private async write(workspace: WorkspaceDefinition, run: SubagentRun, key: string): Promise<void> {
+    const target = join(workspace.path, ".arkcode", "agents", "subagent-runs", `${run.id}.json`);
     run.revision += 1;
     const content = JSON.stringify(run, null, 2) + "\n";
-    this.rememberWritten(key, comparable);
     const previous = this.writes.get(key) || Promise.resolve();
     const operation = previous.catch(() => undefined).then(async () => {
       const temporary = `${target}.${process.pid}.tmp`;
@@ -172,6 +280,10 @@ export class SubagentStore {
     });
     this.writes.set(key, operation);
     try { await operation; }
+    catch (error) {
+      if (this.writes.get(key) === operation) this.written.delete(key);
+      throw error;
+    }
     finally { if (this.writes.get(key) === operation) this.writes.delete(key); }
   }
 
