@@ -21,6 +21,7 @@ export declare abstract class AbstractHostedPluginSupport<PM extends AbstractPlu
     protected readonly envServer: EnvVariablesServer;
     protected readonly stopwatch: Stopwatch;
     protected theiaReadyPromise: Promise<unknown>;
+    protected deferPluginStart?: boolean;
     protected readonly managers: Map<string, PM>;
     protected readonly contributions: Map<`${string}.${string}`, PluginContributions>;
     protected readonly activationEvents: Set<string>;
@@ -50,7 +51,7 @@ export declare abstract class AbstractHostedPluginSupport<PM extends AbstractPlu
     protected loadQueue: Promise<void>;
     load: import("lodash").DebouncedFuncLeading<() => Promise<void>>;
     protected runOperation(operation: () => Promise<void>): Promise<void>;
-    protected doLoad(): Promise<void>;
+    protected doLoad(metadataOnly?: boolean): Promise<void>;
     protected beforeSyncPlugins(toDisconnect: DisposableCollection): Promise<void>;
     protected beforeLoadContributions(toDisconnect: DisposableCollection): Promise<void>;
     protected afterLoadContributions(toDisconnect: DisposableCollection): Promise<void>;
@@ -59,7 +60,7 @@ export declare abstract class AbstractHostedPluginSupport<PM extends AbstractPlu
      * - undeployed plugins are unloaded
      * - newly deployed plugins are initialized
      */
-    protected syncPlugins(): Promise<void>;
+    protected syncPlugins(metadataOnly?: boolean): Promise<void>;
     /**
      * Accept a deployed plugin to load in this host, or reject it, or adapt it for loading.
      * The result may be a boolean to accept (`true`) or reject (`false`) the plugin as is,
@@ -70,7 +71,7 @@ export declare abstract class AbstractHostedPluginSupport<PM extends AbstractPlu
      * Always synchronous in order to simplify handling disconnections.
      * @throws never
      */
-    protected loadContributions(toDisconnect: DisposableCollection): Map<PluginHost, PluginContributions[]>;
+    protected loadContributions(toDisconnect: DisposableCollection, metadataOnly?: boolean): Map<PluginHost, PluginContributions[]>;
     protected abstract handleContributions(plugin: DeployedPlugin): Disposable;
     protected startPlugins(contributionsByHost: Map<PluginHost, PluginContributions[]>, toDisconnect: DisposableCollection): Promise<void>;
     protected abstract obtainManager(host: string, hostContributions: PluginContributions[], toDisconnect: DisposableCollection): Promise<PM | undefined>;

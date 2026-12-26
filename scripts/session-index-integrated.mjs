@@ -246,10 +246,12 @@ async function verifyChanges(size) {
     assert.equal(appended.session.leafEntryId, next.id);
     assert.equal(appended.messages.at(-1).content, 'Appended');
 
-    appendFileSync(path, line({ type: 'session_info', id: entry(count + 1), parentId: next.id, timestamp, name: '  Title 名称  ' }));
-    const fallback = (await pair(tail, 'fallback')).result;
-    assert.equal(fallback.session.name, 'Title 名称');
-    assert.deepEqual(fallback.messages, appended.messages);
+    const titleText = line({ type: 'session_info', id: entry(count + 1), parentId: next.id, timestamp, name: '  Title 名称  ' });
+    appendFileSync(path, titleText);
+    expectedRows.push([entry(count + 1), next.id, size + Buffer.byteLength(text), Buffer.byteLength(titleText) - 2, 0, 'session_info']);
+    const titled = (await pair(tail, 'miss')).result;
+    assert.equal(titled.session.name, 'Title 名称');
+    assert.deepEqual(titled.messages, appended.messages);
 }
 
 fixture();
@@ -265,4 +267,4 @@ try {
     unsubscribe('child_process', observe);
     await clearReaders();
 }
-console.log('Index acceptance, page parity, branch, images, source reuse, edits, fallback and worker shutdown passed.');
+console.log('Index acceptance, page parity, branch, images, source reuse, edits, title metadata and worker shutdown passed.');

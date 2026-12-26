@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { rm, unlink } from "node:fs/promises";
+import { lstat, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { closeWorkspaceMcpConnections, convertToLlm, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, AssistantMessageEvent, ImageContent } from "@earendil-works/pi-ai";
@@ -9,8 +8,9 @@ import { canSendSocket, closeSocket, sendJson as send } from "./outbound-flow.js
 import type { WorkspaceDefinition } from "./config.js";
 import { ensureWorkspaceState, loadGlobalPreferences, piArkAgentDir } from "./config.js";
 import { getSessionMetadata, listSessionGroups, removeSessionMetadata, setSessionMetadata } from "./session-metadata.js";
-import { readSessionList, type SessionListInfo } from "./session-list.js";
+import { readSessionList, releaseSessionListCache, type SessionListInfo } from "./session-list.js";
 import { idleCompactionErrorOutcome, IDLE_COMPACTION_SWEEP_MS, isIdleCompactionCandidate, shouldIdleCompactSession, type IdleCompactionState } from "./session-idle-compaction.js";
+import { pressureVictims, sessionHistoryBytes, sessionRuntimeBudget } from "./session-runtime-budget.js";
 import { cacheRetention, parseCacheRetention } from "./cache-retention.js";
 import { createGlobalSettingsManager, type SettingsService } from "./settings.js";
 import { saveAttachments, type IncomingAttachment, type SavedAttachment } from "./attachments.js";
@@ -18,6 +18,7 @@ import { createReadPiArkLinkTool, READ_LINK } from "./agent-tools/read-pi-ark-li
 import { buildSessionDisplayMessages, MAX_SESSION_MESSAGES, resolveDisplayMessageIndex, STEERING_MESSAGE_TYPE } from "./session-display.js";
 import type { SessionActivity, SessionActivityKind, SessionActivityStatus } from "./session-activity.js";
 import { SessionReader } from "./session-reader.js";
+import { DISPLAY_PAGE_SIZE, type HistoricalPreview, isDisplayPageBoundary, readSessionPreview } from "./session-preview.js";
 import type { WorkspaceService } from "./workspaces.js";
 import { COMPACTION_TIMING_TYPE, type CompactionTiming } from "./compaction-stats.js";
 import { ModelSpeedTracker } from "./model-speed.js";
@@ -99,6 +100,10 @@ interface AgentHandle {
   closing?: Promise<boolean>;
   /** When Ark Code last used this Session; the idle sweep compares it with the idle timeout. */
   lastUsedAt: number;
+  /** A long-lived subscription may have received its last event well before disconnect. */
+  disconnectedAt?: number;
+  /** Preserve the usual retrieval window for background output queued for the next turn. */
+  lastBashCompletionAt?: number;
   displayMessages?: ReturnType<typeof buildSessionDisplayMessages>;
   /** Question groups derived from `displayMessages`; cleared together with it. */
   displayQuestions?: ReturnType<typeof deriveQuestionGroups>;
@@ -193,7 +198,6 @@ function isRollbackMarkerData(data: unknown): data is RollbackMarkerData {
   return typeof data === "object" && data !== null && "targetId" in data && typeof data.targetId === "string" && "restoreEntryId" in data && typeof data.restoreEntryId === "string" && "draft" in data && typeof data.draft === "string";
 }
 
-const DISPLAY_PAGE_SIZE = 100;
 /** Minimum spacing between live model speed updates sent while a response streams. */
 const MODEL_SPEED_BROADCAST_MS = 250;
 /**
@@ -217,10 +221,6 @@ function parseMilliseconds(value: string | undefined): number | undefined {
 
 /** Effective idle timeout, read once at load in the `ARKCODE_*` configuration style of this repository. */
 export const SESSION_IDLE_TIMEOUT_MS = parseMilliseconds(process.env[SESSION_IDLE_TIMEOUT_ENV]) ?? DEFAULT_SESSION_IDLE_TIMEOUT_MS;
-
-function isDisplayPageBoundary(message: ReturnType<typeof buildSessionDisplayMessages>[number]): boolean {
-  return message.role === "user" || message.role === "compactionSummary" || message.role === "branchSummary";
-}
 
 function previousDisplayPageStart(messages: ReturnType<typeof buildSessionDisplayMessages>, currentStart = messages.length): number {
   const boundedStart = Math.max(0, Math.min(currentStart, messages.length));
@@ -295,6 +295,7 @@ export class AgentService {
   private readonly sessionAutomation: SessionAutomationService;
   private readonly scheduledSnapshots = new WeakSet<AgentHandle>();
   private readonly fullSnapshots = new WeakSet<AgentHandle>();
+  private readonly runtimeBudget = sessionRuntimeBudget();
   private idleSweep?: ReturnType<typeof setInterval>;
   private sweepTask?: Promise<number>;
   private sweeping = false;
@@ -310,6 +311,7 @@ export class AgentService {
   private disposed = false;
 
   private readonly sessionReader: SessionReader;
+  private readonly sessionListClosures = new WeakMap<WorkspaceDefinition, object>();
 
   constructor(private readonly settings: SettingsService, private readonly workspaces: Pick<WorkspaceService, "get" | "list"> & Partial<Pick<WorkspaceService, "currentRegistration">>, private readonly memory?: WorkspaceMemory, private readonly ensureMemoryStore?: (workspace: WorkspaceDefinition) => Promise<string>, private readonly onStatusesChanged?: (workspaceId: string) => void) {
     this.sessionReader = new SessionReader(workspaces, (workspace, sessionId) => this.handles.get(this.key(workspace, sessionId))?.session.sessionManager);
@@ -372,9 +374,19 @@ export class AgentService {
     return this.sessionReader.memorySourceStatus(workspace, source);
   }
 
-  async list(workspace: WorkspaceDefinition) {
+  private async loadSessionList(workspace: WorkspaceDefinition) {
+    // A close can race directory preparation, including relocation while the old registration is current.
+    const closure = this.sessionListClosures.get(workspace);
     const sessionDir = await ensureWorkspaceState(workspace);
-    const [sessions, metadata, summaries] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.summaries(workspace)]);
+    if (this.disposed || this.sessionListClosures.get(workspace) !== closure) return;
+    if (this.workspaces.currentRegistration && !this.workspaces.currentRegistration(workspace)) return;
+    return Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.summaries(workspace)]);
+  }
+
+  async list(workspace: WorkspaceDefinition) {
+    const list = await this.loadSessionList(workspace);
+    if (!list) return [];
+    const [sessions, metadata, summaries] = list;
     const tasks = indexSubagentTasks(summaries.values());
     let listed: Set<string> | undefined;
     for (const handle of this.handles.values()) {
@@ -472,7 +484,7 @@ export class AgentService {
     if (patch.name !== undefined) {
       const name = patch.name.trim();
       if (!name) throw Object.assign(new Error("Session title is required"), { statusCode: 400 });
-      handle ||= await this.getOrOpen(workspace, sessionId);
+      handle = await this.getOrOpen(workspace, sessionId);
       this.assertRuntimeAvailable(handle);
       handle.session.setSessionName(name);
     }
@@ -490,7 +502,7 @@ export class AgentService {
   /** Runs the naming request for one Session on user request, ignoring the switch and the rename lock. */
   async autoName(workspace: WorkspaceDefinition, sessionId: string): Promise<{ name: string }> {
     const handle = await this.getOrOpen(workspace, sessionId);
-    return this.sessionAutomation.runManual(this.automationTarget(handle));
+    return this.withRuntimeOperation(handle, () => this.sessionAutomation.runManual(this.automationTarget(handle)));
   }
 
   /** Builds the checkpoint input from the current branch and the Session metadata. */
@@ -531,8 +543,10 @@ export class AgentService {
   async setModel(workspace: WorkspaceDefinition, sessionId: string, provider: string, modelId: string): Promise<void> {
     const handle = await this.getOrOpen(workspace, sessionId);
     this.assertInteractive(workspace, sessionId);
-    const model = await this.settings.resolveModel(provider, modelId, workspace.id);
-    await this.withRuntimeOperation(handle, () => handle.session.setModel(model));
+    await this.withRuntimeOperation(handle, async () => {
+      const model = await this.settings.resolveModel(provider, modelId, workspace.id);
+      await handle.session.setModel(model);
+    });
     this.sendSnapshot(handle);
   }
 
@@ -551,8 +565,10 @@ export class AgentService {
     if (!retention) throw Object.assign(new Error("Cache retention must be short or long"), { statusCode: 400 });
     const handle = await this.getOrOpen(workspace, sessionId);
     this.assertInteractive(workspace, sessionId);
-    await setSessionMetadata(workspace, sessionId, { cacheRetention: retention });
-    cacheRetention.setOverride(sessionId, retention);
+    await this.withRuntimeOperation(handle, async () => {
+      await setSessionMetadata(workspace, sessionId, { cacheRetention: retention });
+      cacheRetention.setOverride(sessionId, retention);
+    });
     this.sendSnapshot(handle);
   }
 
@@ -561,11 +577,13 @@ export class AgentService {
     const handle = await this.getOrOpen(workspace, sessionId);
     if (this.subagents.store.state(workspace, sessionId).origin) throw Object.assign(new Error("Model presets are chosen in the parent Session"), { statusCode: 409 });
     if (typeof presetId !== "string") throw Object.assign(new Error("Invalid model preset"), { statusCode: 400 });
-    const presets = await this.settings.getModelPresets(workspace.id);
-    if (presetId && !presets.presets.some((preset) => preset.id === presetId)) throw Object.assign(new Error("Unknown model preset"), { statusCode: 400 });
-    await setSessionMetadata(workspace, sessionId, { modelPreset: presetId || undefined });
-    if (presetId) this.sessionPresets.set(sessionId, presetId);
-    else this.sessionPresets.delete(sessionId);
+    await this.withRuntimeOperation(handle, async () => {
+      const presets = await this.settings.getModelPresets(workspace.id);
+      if (presetId && !presets.presets.some((preset) => preset.id === presetId)) throw Object.assign(new Error("Unknown model preset"), { statusCode: 400 });
+      await setSessionMetadata(workspace, sessionId, { modelPreset: presetId || undefined });
+      if (presetId) this.sessionPresets.set(sessionId, presetId);
+      else this.sessionPresets.delete(sessionId);
+    });
     if (this.canReloadResources(handle)) await this.reloadRuntime(handle);
     this.sendSnapshot(handle);
   }
@@ -733,23 +751,85 @@ export class AgentService {
     return { id: handle.session.sessionId };
   }
 
-  async connect(workspace: WorkspaceDefinition, sessionId: string, socket: WebSocket, options: { targetMessage?: string; start?: number; leafEntryId?: string; snapshotsOnly?: boolean; stream?: string } = {}): Promise<() => void> {
-    const handle = await this.getOrOpen(workspace, sessionId);
+  private canPreview(workspace: WorkspaceDefinition, sessionId: string): boolean {
+    const key = this.key(workspace, sessionId);
+    if (this.disposed || this.handles.has(key) || this.opening.has(key) || this.evictions.has(key)) return false;
+    if (this.workspaces.currentRegistration && !this.workspaces.currentRegistration(workspace)) return false;
+    const state = this.subagents.store.state(workspace, sessionId);
+    return !state.origin && !state.runs.length && !this.subagents.hasDetached(workspace, sessionId);
+  }
+
+  /** A run need not be on the pinned branch or in the hydrated records checked by canPreview.
+   * Skip summary initialization when the workspace has never had a run directory. */
+  private async hasHistoricalRuns(workspace: WorkspaceDefinition, sessionId: string): Promise<boolean> {
+    try {
+      const directory = await lstat(join(workspace.path, ".arkcode", "agents", "subagent-runs"));
+      if (!directory.isDirectory()) return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
+    const summaries = await this.subagents.store.summaries(workspace);
+    for (const run of summaries.values()) {
+      if (run.parentSessionId === sessionId || run.tasks.some(task => task.sessionId === sessionId)) return true;
+    }
+    return false;
+  }
+
+  /** Return false to use the ordinary SDK path for a live, incompatible or unstable Session. */
+  private async trySendPreview(workspace: WorkspaceDefinition, sessionId: string, socket: WebSocket, historical?: HistoricalPreview): Promise<boolean> {
+    if (!this.canPreview(workspace, sessionId)) return false;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    socket.once("close", cancel);
+    try {
+      if (historical && await this.hasHistoricalRuns(workspace, sessionId).catch(() => true)) return false;
+      if (controller.signal.aborted || !canSendSocket(socket)) return true;
+      const session = await readSessionPreview(workspace, sessionId, (provider, model) => this.settings.getModelContextWindow(provider, model), controller.signal, historical).catch(() => undefined);
+      if (controller.signal.aborted || !canSendSocket(socket)) return true;
+      if (!session || !this.canPreview(workspace, sessionId)) return false;
+      send(socket, { type: "snapshot", session });
+      return true;
+    } finally {
+      socket.off("close", cancel);
+    }
+  }
+
+  async connect(workspace: WorkspaceDefinition, sessionId: string, socket: WebSocket, options: { targetMessage?: string; start?: number; leafEntryId?: string; snapshotsOnly?: boolean; oneShot?: boolean; stream?: string } = {}): Promise<() => void> {
     if (options.leafEntryId !== undefined && !validLeafEntryId(options.leafEntryId)) throw Object.assign(new Error("Invalid historical branch entry"), { statusCode: 400 });
+    // Even historical subscriptions receive metadata changes and accept load-earlier. Only the
+    // explicit one-shot route closes after a single frame and never installs a command handler.
+    if (options.oneShot) {
+      if (!options.snapshotsOnly) throw new Error("One-shot connections require snapshotsOnly");
+      if (!canSendSocket(socket)) return () => undefined;
+      const { leafEntryId, start, targetMessage } = options;
+      const historical = leafEntryId ? { leafEntryId, start, targetMessage } : undefined;
+      if (options.stream === undefined && (historical || (start === undefined && targetMessage === undefined))) {
+        if (await this.trySendPreview(workspace, sessionId, socket, historical)) return () => undefined;
+        if (!canSendSocket(socket)) return () => undefined;
+      }
+    }
+    const handle = await this.getOrOpen(workspace, sessionId);
     if (!canSendSocket(socket)) return () => undefined;
-    const messages = options.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, options.leafEntryId) : this.snapshotMessages(handle);
+    const messages = options.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, options.leafEntryId) : this.snapshotMessages(handle, !options.oneShot);
     const defaultStart = previousDisplayPageStart(messages);
     const targetIndex = resolveDisplayMessageIndex(messages, options.targetMessage);
     const targetStart = targetIndex >= 0 ? previousDisplayPageStart(messages, targetIndex + 1) : defaultStart;
     const requestedStart = Number.isInteger(options.start) ? Math.max(0, Math.min(options.start!, messages.length)) : undefined;
     const client: AgentClientState = { leafEntryId: options.leafEntryId, snapshotsOnly: options.snapshotsOnly, stream: options.stream === "2" ? 2 : undefined, start: requestedStart ?? Math.min(defaultStart, targetStart), ...(targetIndex >= 0 ? { targetMessageId: messages[targetIndex].messageId } : {}) };
+    if (options.oneShot) {
+      send(socket, this.snapshotPayload(handle, messages, client, true, false));
+      return () => undefined;
+    }
     handle.clients.set(socket, client);
     this.sendSnapshot(handle, socket, messages);
     if (handle.streamingMessage && !options.snapshotsOnly && !options.leafEntryId) send(socket, { type: "agent-event", event: { type: "message_start", message: handle.streamingMessage } });
     return () => {
       if (handle.clients.get(socket) !== client) return;
       handle.clients.delete(socket);
-      if (handle.clients.size === 0) this.invalidateDisplay(handle);
+      if (handle.clients.size === 0) {
+        handle.disconnectedAt = Date.now();
+        this.invalidateDisplay(handle);
+      }
     };
   }
 
@@ -1126,7 +1206,10 @@ export class AgentService {
     handle.activeOperations += 1;
     this.touch(handle);
     try { return await run(); }
-    finally { handle.activeOperations -= 1; }
+    finally {
+      handle.activeOperations -= 1;
+      this.touch(handle);
+    }
   }
 
   private canReloadResources(handle: AgentHandle): boolean {
@@ -1163,7 +1246,10 @@ export class AgentService {
         await this.teardownHandle(handle, { closeReason: "Session reload failed" });
       }
       throw error;
-    } finally { handle.resourceReload = undefined; }
+    } finally {
+      handle.resourceReload = undefined;
+      this.touch(handle);
+    }
   }
 
   private async replaceSessionRuntime(handle: AgentHandle): Promise<void> {
@@ -1276,6 +1362,7 @@ export class AgentService {
     const handle = this.handles.get(this.key(workspace, session.sessionId));
     if (this.disposed || !handle || handle.session !== session || handle.closing || handle.resourceReload || handle.bashStop) return;
     this.touch(handle);
+    handle.lastBashCompletionAt = handle.lastUsedAt;
     this.noteStatusChange(workspace.id);
     this.scheduleSnapshot(handle);
     const content = `[Bash completed] execution_id=${executionId} status=${status}. Call bash with action=status to retrieve output.`;
@@ -1495,7 +1582,10 @@ export class AgentService {
       for (const [client, state] of handle.clients) if (!state.leafEntryId && !state.snapshotsOnly) send(client, { type: "agent-event", event: forwarded });
     }
     if (event.type === "message_end" || event.type === "agent_settled" || event.type === "compaction_end" || event.type === "session_info_changed") this.scheduleSnapshot(handle, event.type === "compaction_end");
-    if (event.type === "agent_settled" && !event.aborted && !handle.closing) void this.sessionAutomation.onSettled(this.automationTarget(handle));
+    if (event.type === "agent_settled" && !event.aborted && !handle.closing && !handle.resourceReload) {
+      void this.withRuntimeOperation(handle, () => this.sessionAutomation.onSettled(this.automationTarget(handle)))
+        .catch((error) => console.warn("[session-automation] Checkpoint failed", error));
+    }
   }
 
   private setRuntimeStatus(handle: AgentHandle, state: SessionRuntimeState, errorMessage?: string): void {
@@ -1685,12 +1775,14 @@ export class AgentService {
     return latestUserMessageEntry(handle.session.sessionManager.getBranch())?.id;
   }
 
-  private snapshotMessages(handle: AgentHandle) {
-    if (!handle.displayMessages) {
-      handle.displayMessages = buildSessionDisplayMessages(handle.session.sessionManager, (provider, model) => this.settings.getModelContextWindow(provider, model));
+  private snapshotMessages(handle: AgentHandle, retain = true) {
+    if (handle.displayMessages) return handle.displayMessages;
+    const messages = buildSessionDisplayMessages(handle.session.sessionManager, (provider, model) => this.settings.getModelContextWindow(provider, model));
+    if (retain) {
+      handle.displayMessages = messages;
       handle.displayQuestions = undefined;
     }
-    return handle.displayMessages;
+    return messages;
   }
 
   /** Question groups of one display projection; only the cached projection keeps them cached. */
@@ -1773,7 +1865,10 @@ export class AgentService {
     if (handle.clients.size > 0) this.touch(handle);
     const deliver = (socket: WebSocket, state: AgentClientState, full: boolean) => {
       if (!canSendSocket(socket)) return;
-      const messages = state.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, state.leafEntryId) : projectedMessages ?? this.snapshotMessages(handle);
+      // connect and loadEarlier already projected this client's branch. A broadcast projection
+      // belongs to the current conversation and must never replace a historical branch.
+      const projected = oneClient || !state.leafEntryId ? projectedMessages : undefined;
+      const messages = projected ?? (state.leafEntryId ? buildSessionDisplayMessages(handle.session.sessionManager, undefined, state.leafEntryId) : this.snapshotMessages(handle));
       send(socket, this.snapshotPayload(handle, messages, state, full, options.trim === true));
     };
     if (oneClient) {
@@ -1811,30 +1906,36 @@ export class AgentService {
       || subagents.runs.some((run) => run.tasks.some((task) => isSubagentActive(task.state)));
   }
 
-  private idleEvictionState(handle: AgentHandle, now: number): IdleEvictionState {
+  private idleEvictionState(handle: AgentHandle, now: number): IdleEvictionState & { historyBytes: number } {
     const workspace = handle.workspace;
     const sessionId = handle.session.sessionId;
-    const source = this.subagents.store.findTask(workspace, sessionId);
-    const sessionFile = handle.session.sessionFile;
-    return {
+    const state = {
       clients: handle.clients.size,
-      idle: handle.session.isIdle,
+      idle: handle.session.isIdle && !handle.session.isCompacting && this.idleCompactingHandle !== handle,
       bashRunning: this.bashRunning(handle),
       activeOperations: handle.activeOperations,
       pendingQuestions: handle.pendingQuestions.size,
       pendingApprovals: handle.pendingApprovals.size,
       queueLength: handle.queue.length,
       pendingMessages: handle.session.pendingMessageCount,
-      rebuildingQueue: handle.rebuildingQueue,
-      runtimeRunning: handle.runtimeState === "running",
+      rebuildingQueue: handle.rebuildingQueue || Boolean(handle.queueRebuildPromise),
+      runtimeRunning: handle.runtimeState === "running" || handle.activity?.status === "running",
       subagentActive: this.hasActiveSubagentWork(workspace, sessionId),
       closing: Boolean(handle.closing),
       resourceReloading: Boolean(handle.resourceReload),
-      reopenable: (sessionFile !== undefined && existsSync(sessionFile)) || Boolean(source && !source.task.deleted),
-      lastUsedAt: handle.lastUsedAt,
+      reopenable: false,
+      historyBytes: 0,
+      lastUsedAt: Math.max(handle.lastUsedAt, handle.disconnectedAt ?? handle.lastUsedAt),
       now,
       timeoutMs: SESSION_IDLE_TIMEOUT_MS,
     };
+    if (!state.clients && isSessionInactive(state)) {
+      const bytes = sessionHistoryBytes(handle.session.sessionFile);
+      const source = bytes === undefined && this.subagents.store.findTask(workspace, sessionId);
+      state.reopenable = bytes !== undefined || Boolean(source && !source.task.deleted);
+      state.historyBytes = bytes ?? 0;
+    }
+    return state;
   }
 
   /**
@@ -1876,21 +1977,39 @@ export class AgentService {
     this.sweepTask = sweep;
   }
 
-  /** Trim inactive projections after one sweep interval. Count only evicted runtimes. */
+  /** Trim projections independently. Expired runtimes do not displace younger entries from the warm cache. */
   private async sweepIdleSessions(): Promise<number> {
-    let evicted = 0;
-    for (const [key, handle] of [...this.handles]) {
-      const now = Date.now();
-      if (this.handles.get(key) !== handle || this.opening.has(key) || this.evictions.has(key)) continue;
+    const now = Date.now();
+    // Store only IDs and counters in the plan so a slow teardown cannot pin earlier histories.
+    type Candidate = { key: string; runtimeId: string; lastUsedAt: number; historyBytes: number; expired: boolean };
+    const expired: Candidate[] = [];
+    const warm: Candidate[] = [];
+    for (const [key, handle] of this.handles) {
+      if (this.opening.has(key) || this.evictions.has(key)) continue;
       // An incomplete handle cannot establish that all work has finished.
       if (!handle.session || !handle.workspace || !handle.clients || !handle.pendingQuestions || !handle.pendingApprovals || !handle.queue) continue;
       const state = this.idleEvictionState(handle, now);
-      const idleMs = now - state.lastUsedAt;
-      if (!shouldEvictIdleSession(state)) {
-        // The live runtime can rebuild the projection without resetting any client's delivery cursor.
-        if (idleMs >= SESSION_IDLE_SWEEP_MS && (handle.displayMessages || handle.displayQuestions) && isSessionInactive(state)) this.invalidateDisplay(handle);
-        continue;
-      }
+      if (!isSessionInactive(state)) continue;
+      if (now - state.lastUsedAt >= SESSION_IDLE_SWEEP_MS && (handle.displayMessages || handle.displayQuestions)) this.invalidateDisplay(handle);
+      if (state.clients || !state.reopenable) continue;
+      const candidate = { key, runtimeId: handle.runtimeId, lastUsedAt: state.lastUsedAt, historyBytes: state.historyBytes, expired: shouldEvictIdleSession(state) };
+      if (candidate.expired) expired.push(candidate);
+      else if (handle.lastBashCompletionAt === undefined || now - handle.lastBashCompletionAt > state.timeoutMs) warm.push(candidate);
+    }
+
+    let evicted = 0;
+    for (const candidate of [...expired, ...pressureVictims(warm, now, this.runtimeBudget)]) {
+      if (this.disposed) break;
+      const { key } = candidate;
+      const handle = this.handles.get(key);
+      if (!handle || handle.runtimeId !== candidate.runtimeId || this.opening.has(key) || this.evictions.has(key)) continue;
+      // Another operation may have taken ownership while a previous teardown awaited extension shutdown.
+      // Recheck work, file availability and recency immediately before publishing the eviction promise.
+      const state = this.idleEvictionState(handle, Date.now());
+      if (state.lastUsedAt !== candidate.lastUsedAt) continue;
+      if (!candidate.expired) state.timeoutMs = this.runtimeBudget.graceMs;
+      if (!shouldEvictIdleSession(state)) continue;
+      const idleMs = state.now - state.lastUsedAt;
       const sessionId = handle.session.sessionId;
       const mcpSessionRegistrations = sessionMcpServers(handle.session).length;
       const eviction = this.teardownHandle(handle, { closeReason: "Session idle" });
@@ -1902,7 +2021,7 @@ export class AgentService {
         continue;
       }
       evicted += 1;
-      console.info(`[session-eviction] ${JSON.stringify({ workspaceId: handle.workspace.id, sessionId, idleMs, mcpSessionRegistrations })}`);
+      console.info(`[session-eviction] ${JSON.stringify({ workspaceId: handle.workspace.id, sessionId, idleMs, reason: candidate.expired ? "timeout" : "pressure", historyBytes: state.historyBytes, mcpSessionRegistrations })}`);
     }
     return evicted;
   }
@@ -1940,8 +2059,9 @@ export class AgentService {
 
   /** Compacts the inactive Sessions of one Workspace that still await an attempt. */
   private async compactInactiveSessions(workspace: WorkspaceDefinition, settings: { minutes: number; maxMinutes: number }): Promise<number> {
-    const sessionDir = await ensureWorkspaceState(workspace);
-    const [sessions, metadata, summaries] = await Promise.all([readSessionList(workspace.path, sessionDir), getSessionMetadata(workspace), this.subagents.store.summaries(workspace)]);
+    const list = await this.loadSessionList(workspace);
+    if (!list) return 0;
+    const [sessions, metadata, summaries] = list;
     const tasks = indexSubagentTasks(summaries.values());
     let compacted = 0;
     for (const session of sessions) {
@@ -2077,6 +2197,8 @@ export class AgentService {
   }
 
   async closeWorkspace(workspace: WorkspaceDefinition): Promise<void> {
+    this.sessionListClosures.set(workspace, {});
+    releaseSessionListCache(join(workspace.path, ".arkcode", "agents", "sessions"));
     const prefix = `${workspace.id}:`;
     await Promise.allSettled([...this.opening].filter(([key]) => key.startsWith(prefix)).map(([, promise]) => promise));
     const evictions = await Promise.allSettled([...this.evictions].filter(([key]) => key.startsWith(prefix)).map(([, eviction]) => eviction));
@@ -2108,6 +2230,10 @@ export class AgentService {
   }
 
   private async shutdownSession(session: AgentSession, reason: "quit" | "reload" = "quit"): Promise<void> {
+    // The patched MCP extension detaches this listener and gives the last connection a cancellable
+    // idle timer (ARKCODE_MCP_IDLE_MS, default 60 seconds). Only workspace removal can use
+    // closeWorkspaceMcpConnections: it clears live listeners too, including those of a concurrent
+    // open that has yet to register a handle.
     try { await session.extensionRunner.emit({ type: "session_shutdown", reason }); }
     catch { /* Extension cleanup is best effort. */ }
     const bash = this.sessionBash.get(session);

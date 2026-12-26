@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +19,19 @@ type Resolve<T> = (value: T | undefined) => void;
 // null is a valid fallback reply; undefined indicates a protocol error.
 type Parse<T> = (line: string) => T | null | undefined;
 
-export type SourceIndexRow = [string, string | null, number, number, 0 | 1];
+type SourceKind = "metadata" | "session_info" | "branch_summary" | "compaction" | "custom_message";
+export type SourceIndexRow = [string, string | null, number, number, 0 | 1, SourceKind?];
+
+export function validRowKind(row: unknown[]): boolean {
+  if (row.length === 5) return true;
+  if (row.length !== 6) return false;
+  switch (row[5]) {
+    case "metadata": case "session_info": return row[4] === 0;
+    case "compaction": return row[4] === 1;
+    case "custom_message": case "branch_summary": return true;
+    default: return false;
+  }
+}
 
 export interface SourceLookup {
   query(request: SourceRequest): Promise<Status | undefined>;
@@ -36,23 +49,32 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const detached = AsyncLocalStorage.bind((start: () => void) => start());
 
 export function createRustSourceLookup(): SourceLookup | undefined {
-  if (process.env.ARKCODE_SOURCE_MODE !== "1" || process.env.ARKCODE_RUST_SESSION_SOURCE !== "1") return;
-  const base = fileURLToPath(new URL("../../../rust/session-pages/target/release/examples/source_status", import.meta.url));
-  const binary = [`${base}.exe`, base].find(existsSync);
+  if (process.env.ARKCODE_RUST_SESSION_SOURCE !== "1") return;
+  const source = process.env.ARKCODE_SOURCE_MODE === "1";
+  const base = fileURLToPath(new URL(source
+    ? "../../../rust/session-pages/target/release/examples/source_status"
+    : "../native/source_status", import.meta.url));
+  const binary = [`${base}.exe`, base].find(candidate => {
+    try { return source ? existsSync(candidate) : statSync(candidate, { throwIfNoEntry: false })?.isFile(); }
+    catch { return false; }
+  });
   if (!binary) return;
+  const directory = process.env.ARKCODE_RUST_INDEX_DIR;
+  const env: NodeJS.ProcessEnv = {};
+  if (directory && isAbsolute(directory)) env.ARKCODE_RUST_INDEX_DIR = directory;
   return new RustSourceLookup(() => spawn(binary, ["--worker"], {
-    shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"], env: {},
-  }));
+    shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"], env,
+  }), !!env.ARKCODE_RUST_INDEX_DIR);
 }
 
 async function stamp(path: string): Promise<string | undefined> {
   const info = await stat(path, { bigint: true });
-  if (info.isFile()) return [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join(":");
+  if (info.isFile()) return [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs, info.birthtimeNs].join(":");
 }
 
 function parseStatus(line: string): Status | undefined {
   const value = JSON.parse(line);
-  if (value.cache !== "hit" && value.cache !== "miss") return;
+  if (value.cache !== "hit" && value.cache !== "miss" && value.cache !== "append") return;
   if (value.status !== "active" && value.status !== "historical" && value.status !== "missing") return;
   // The worker emits two ASCII fields. Reject extra and repeated keys as well.
   if (Object.keys(value).length === 2 && JSON.stringify(value) === line.replace(/[ \t\r]/g, "")) return value.status;
@@ -79,13 +101,13 @@ function parseIndex(line: string): SourceIndexRow[] | null | undefined {
   const fields = Object.keys(value).length;
   if (fields !== countFields(line)) return;
   if (fields === 1 && value.status === "fallback") return null;
-  if (fields !== 2 || (value.cache !== "hit" && value.cache !== "miss")) return;
+  if (fields !== 2 || (value.cache !== "hit" && value.cache !== "miss" && value.cache !== "append")) return;
   const rows = value.rows;
   if (!Array.isArray(rows) || rows.length > MAX_ROWS) return;
   const ids = new Map<string, number>();
   let end = 0;
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== 5) return;
+    if (!Array.isArray(row) || !validRowKind(row)) return;
     const [id, parent, offset, length, visible] = row;
     if (!validId(id) || ids.has(id) || (parent !== null && !validId(parent))) return;
     if (!Number.isSafeInteger(offset) || offset < end || !Number.isSafeInteger(length) || length < 1 || length > MAX_RECORD) return;
@@ -114,7 +136,7 @@ export class RustSourceLookup implements SourceLookup {
   private pending?: (value: undefined) => void;
   private reply?: { resolve: Resolve<Buffer>; limit: number; used: number; buffer?: Buffer };
 
-  constructor(private readonly spawnWorker: () => Worker) {}
+  constructor(private readonly spawnWorker: () => Worker, private readonly persistent = false) {}
 
   query({ path, sessionId, entryId, messageId, leafEntryId }: SourceRequest): Promise<Status | undefined> {
     return this.request({ path, sessionId, entryId, messageId, leafEntryId }, MAX_STATUS_REPLY, parseStatus);
@@ -145,7 +167,12 @@ export class RustSourceLookup implements SourceLookup {
     const before = await stamp(path);
     if (this.pending !== operation) return;
     if (!before) return this.close();
-    // Rust's Windows stamp omits file identity. Discard the index on a Node-only change too.
+    // Stable Rust on Windows lacks file IDs and change times. Bind persistent snapshots
+    // to Node's complete stamp, and recheck it before accepting any worker reply.
+    if (this.persistent) {
+      line = JSON.stringify({ ...JSON.parse(line), fileStamp: before });
+      if (Buffer.byteLength(line) > MAX_REQUEST) return this.close();
+    }
     if (this.cached?.path === path && this.cached.stamp !== before) this.retire();
     const worker = this.worker ?? this.start();
     const response = new Promise<Buffer | undefined>(resolve => { this.reply = { resolve, limit, used: 0 }; });

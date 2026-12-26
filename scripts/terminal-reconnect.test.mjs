@@ -61,6 +61,8 @@ for (const platform of ['IDE', 'Web']) {
         const pty = { onData(listener) { emit = listener; }, onExit() {} };
         const { TerminalService, LocalTerminalHost } = loadHost({
             'node-pty': { spawn: () => pty },
+            './rust-pty': { spawnIdePty: (_, fallback) => fallback() },
+            './rust-pty-loader': { spawnServicePty: (_, fallback) => fallback() },
             './outbound-flow': outboundFlow,
             './node-pty-spawn-helper': { ensureNodePtySpawnHelpers: () => [] },
             './terminal-shells': { resolveTerminalShell: () => ({ executable: 'mock' }) },

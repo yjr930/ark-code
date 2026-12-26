@@ -70,15 +70,18 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
         this.deferredDidStart = new promise_util_1.Deferred();
         this.loadQueue = Promise.resolve(undefined);
         this.load = debounce(() => this.loadQueue = this.loadQueue.then(async () => {
+            const metadataOnly = this.deferPluginStart === true;
             try {
-                await this.runOperation(() => this.doLoad());
+                await this.runOperation(() => this.doLoad(metadataOnly));
             }
             catch (e) {
                 console.error('Failed to load plugins:', e);
                 // Resolve the startup deferreds so that clients awaiting `willStart` or `didStart`,
                 // e.g. file system provider activations, do not hang forever on a failed load.
                 this.deferredWillStart.resolve();
-                this.deferredDidStart.resolve();
+                if (!metadataOnly) {
+                    this.deferredDidStart.resolve();
+                }
             }
         }), 50, { leading: true });
     }
@@ -106,12 +109,14 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
     runOperation(operation) {
         return operation();
     }
-    async doLoad() {
+    async doLoad(metadataOnly = this.deferPluginStart === true) {
+        // Demand during a metadata sync queues a new load, which starts
+        // the backend before creating any RPCs.
         const toDisconnect = new core_1.DisposableCollection(core_1.Disposable.create(() => { }));
         this._disabledByTrust.clear();
         await this.beforeSyncPlugins(toDisconnect);
         // process empty plugins as well in order to properly remove stale plugin widgets
-        await this.syncPlugins();
+        await this.syncPlugins(metadataOnly);
         // it has to be resolved before awaiting layout is initialized
         // otherwise clients can hang forever in the initialization phase
         this.deferredWillStart.resolve();
@@ -120,18 +125,25 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
             // if disconnected then don't try to load plugin contributions
             return;
         }
-        const contributionsByHost = this.loadContributions(toDisconnect);
+        const contributionsByHost = this.loadContributions(toDisconnect, metadataOnly);
         if (this._disabledByTrust.size > 0) {
             this.onDidChangePluginsEmitter.fire(undefined);
         }
         await this.afterLoadContributions(toDisconnect);
+        if (metadataOnly) {
+            // Leave contributions LOADED. Keep the load queue free for deployment
+            // and reconnect, and didStart pending until dynamic startup.
+            return;
+        }
         await this.theiaReadyPromise;
         if (toDisconnect.disposed) {
             // if disconnected then don't try to init plugin code and dynamic contributions
             return;
         }
         await this.startPlugins(contributionsByHost, toDisconnect);
-        this.deferredDidStart.resolve();
+        if (!toDisconnect.disposed) {
+            this.deferredDidStart.resolve();
+        }
     }
     beforeSyncPlugins(toDisconnect) {
         // Nothing to do in the abstract
@@ -150,7 +162,7 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
      * - undeployed plugins are unloaded
      * - newly deployed plugins are initialized
      */
-    async syncPlugins() {
+    async syncPlugins(metadataOnly = false) {
         let initialized = 0;
         const waitPluginsMeasurement = this.measure('waitForDeployment');
         let syncPluginsMeasurement;
@@ -158,7 +170,7 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
         let didChangeInstallationStatus = false;
         try {
             const newPluginIds = [];
-            const [deployedPluginIds, uninstalledPluginIds, disabledPlugins] = await Promise.all([this.server.getDeployedPluginIds(), this.server.getUninstalledPluginIds(), this.server.getDisabledPluginIds()]);
+            const [deployedPluginIds, uninstalledPluginIds, disabledPlugins] = await Promise.all([this.server.getDeployedPluginIds(metadataOnly), this.server.getUninstalledPluginIds(), this.server.getDisabledPluginIds()]);
             waitPluginsMeasurement.log('Waiting for backend deployment');
             syncPluginsMeasurement = this.measure('syncPlugins');
             for (const versionedId of deployedPluginIds) {
@@ -232,7 +244,7 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
      * Always synchronous in order to simplify handling disconnections.
      * @throws never
      */
-    loadContributions(toDisconnect) {
+    loadContributions(toDisconnect, metadataOnly = false) {
         let loaded = 0;
         const loadPluginsMeasurement = this.measure('loadPlugins');
         const hostContributions = new Map();
@@ -252,7 +264,7 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
                 console.debug(`[${this.clientId}][${pluginId}]: Loaded contributions.`);
                 loaded++;
             }
-            if (contributions.state === PluginContributions.State.LOADED) {
+            if (!metadataOnly && contributions.state === PluginContributions.State.LOADED) {
                 contributions.state = PluginContributions.State.STARTING;
                 const host = plugin.model.entryPoint.frontend ? 'frontend' : plugin.host;
                 const dynamicContributions = hostContributions.get(host) || [];
@@ -295,8 +307,11 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
             if (host === 'frontend' && environment_1.environment.electron.is()) {
                 continue;
             }
+            if (toDisconnect.disposed) {
+                break;
+            }
             const manager = await this.obtainManager(host, hostContributions, toDisconnect);
-            if (!manager) {
+            if (toDisconnect.disposed || !manager) {
                 continue;
             }
             const plugins = hostContributions.map(contributions => contributions.plugin.metadata);
@@ -327,6 +342,9 @@ let AbstractHostedPluginSupport = class AbstractHostedPluginSupport {
             })());
         }
         await Promise.all(thenable);
+        if (toDisconnect.disposed) {
+            return;
+        }
         await this.activateByEvent('onStartupFinished');
         if (toDisconnect.disposed) {
             return;

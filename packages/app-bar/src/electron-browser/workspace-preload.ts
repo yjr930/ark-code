@@ -1,7 +1,8 @@
 import { CLIPBOARD_WRITE_CHANNEL } from '../common/clipboard';
 import type { ClipboardWriteRequest } from '../common/clipboard';
+import { LIGHT_REMOTE_CHANNEL } from '../common/light-remote';
 import { IDE_METRICS_CHANNEL } from '../common/ide-metrics';
-import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspacePages, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
+import { WORKSPACE_CHANNEL, WORKSPACE_DORMANT, WORKSPACE_UPDATE, WorkspacePages, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
 
 function isDirectories(value: unknown): value is string[] {
     return Array.isArray(value) && value.every(directory => typeof directory === 'string');
@@ -49,7 +50,18 @@ export function preload(): void {
         return;
     }
 
-    const { contextBridge, ipcRenderer }: typeof import('electron') = require('electron');
+    const { contextBridge, ipcRenderer, webFrame }: typeof import('electron') = require('electron');
+    if (!url.searchParams.has('localPort')) {
+        contextBridge.exposeInMainWorld('arkLightRemote', {
+            open: async (alias: string) => (await ipcRenderer.invoke(LIGHT_REMOTE_CHANNEL, alias)) === true
+        });
+    }
+    // Main-frame only. Keep this signal private to the bridge, separate from the page API.
+    ipcRenderer.on(WORKSPACE_DORMANT, () => {
+        if (!document.hasFocus()) {
+            webFrame.clearCache();
+        }
+    });
     const invoke = (request: WorkspaceRequest): Promise<unknown> => ipcRenderer.invoke(WORKSPACE_CHANNEL, request);
     const api: WorkspacePages = {
         async join(directory, remoteDirectories) {

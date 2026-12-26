@@ -1,5 +1,6 @@
-//! Local PTY lifecycle probe. Only the fixed fixture runs inside the PTY.
+//! Local PTY host. Real shells require the explicit --shell stdio mode.
 mod protocol;
+mod shell;
 mod terminal;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -141,13 +142,17 @@ fn smoke(stop: bool) -> Result<()> {
 
 fn main() -> Result<ExitCode> {
     match std::env::args().nth(1).as_deref() {
+        Some("--shell") => {
+            ensure!(std::env::args_os().len() == 2, "--shell takes no arguments");
+            shell::run()?;
+        }
         Some("--serve") => protocol::serve()?,
         Some("--multi") => protocol::multi()?,
         Some("--protocol-fixture") => return protocol::fixture(),
         Some("--fixture") => return fixture(),
         Some("--stop") => smoke(true)?,
         Some("--normal") => smoke(false)?,
-        _ => bail!("expected --normal, --stop, --serve or --multi"),
+        _ => bail!("expected --normal, --stop, --serve, --multi or --shell"),
     }
     Ok(ExitCode::SUCCESS)
 }

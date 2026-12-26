@@ -11,6 +11,7 @@ import { cacheSessionSnapshot, cacheSessionUiState, getCachedSessionSnapshot, ge
 import { applyAssistantUpdate, mergeAgentSnapshot, type AssistantUpdate } from "../streaming";
 import type { AgentMessage, AgentSnapshot, ContentBlock, ModelPresetSettings, ModelSpeed, QueuedMessage, QueueState, QuestionAnswer, QuestionGroupState, SessionActivity, SessionInfo, SessionModelOption, SessionRuntimeStatus, SubagentRun, ToolApprovalRequest, Workspace } from "../types";
 import { Markdown } from "./Markdown";
+import { PreviewImage } from "../../../agents/src/ui/conversation/preview-image";
 import { NameDialog } from "./NameDialog";
 import { Select } from "./Select";
 import { ComposerSuggest } from "./ComposerSuggest";
@@ -401,7 +402,7 @@ function ToolFeedItem({ call, callTimestamp, result, summaryMessage, messageId, 
     {renderResultAnchor && resultMessageId && <span id={`message-${resultMessageId}`} data-message-id={resultMessageId} data-message-role="toolResult" data-entry-id={result?.entryId} className="message-inline-anchor" />}
     <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className={`feed-tool-details ${statusClass} ${isCompaction ? "is-compaction" : ""} ${isSubagentTool ? "is-subagent-tool" : ""} ${target ? "permalink-target" : ""}`}><summary onClick={(event) => { if ((event.target as Element).closest(".feed-tool-jump")) event.preventDefault(); }}>{isSubagentTool && !isSummary ? <SubagentToolSummary task={subagent?.task} status={status} open={open} onToggle={() => onDisclosureChange(stateKey, !open)} /> : <>{toolStatusIcon(status)}{isCompaction && summaryMessage ? <CompactOverview message={summaryMessage} /> : <><strong className={labelClass} title={labelClass ? name : undefined}>{name}</strong>{!showsCodemodeTools && <code title={preview}>{preview}</code>}</>}</>}</summary><div className="feed-tool-content"><MessageSourceLinks sources={sources} onCopyLink={onCopyLink}>{hasMessageMetrics(metaMessage) && <FeedTextMetrics message={metaMessage} />}</MessageSourceLinks>{call && <section><strong>Arguments</strong><div className="feed-tool-arguments">{argumentEntries.length > 0 ? argumentEntries.map(([key, value]) => <div key={key}><h5>{key}</h5><pre>{formatToolArgumentValue(value)}</pre></div>) : <p>No arguments</p>}</div></section>}{result && <section><strong>Result</strong><div>{subagent?.result ? <SubagentTaskResult task={subagent.result} onImageOpen={onImageOpen} /> : blocks(result.content).map((block, index) => {
       if (block.type === "text") return block.text ? <Markdown source={block.text} className="message-markdown" onImageOpen={onImageOpen} key={index} /> : null;
-      if (block.type === "image" && block.data && block.mimeType) { const source = `data:${block.mimeType};base64,${block.data}`; return <button type="button" className="message-image-button" onClick={() => onImageOpen(source, "Tool result image")} key={index}><img className="message-image" src={source} alt="Tool result" /></button>; }
+      if (block.type === "image" && block.data && block.mimeType) { const source = `data:${block.mimeType};base64,${block.data}`; return <button type="button" className="message-image-button" onClick={() => onImageOpen(source, "Tool result image")} key={index}><PreviewImage className="message-image" source={source} alt="Tool result" /></button>; }
       return null;
     })}</div></section>}{isCompaction && summaryMessage?.compaction && <section className="compact-generation-details"><strong>Compaction details</strong><dl><div><dt>Trigger</dt><dd>{summaryMessage.compaction.reason || "—"}</dd></div><div><dt>Duration</dt><dd>{compactDuration(summaryMessage.compaction.durationMs)}</dd></div>{summaryMessage.compaction.summarizerInputTokens !== undefined && <div><dt>Summarizer input tokens</dt><dd>{summaryMessage.compaction.summarizerInputTokens}</dd></div>}{summaryMessage.compaction.summarizerOutputTokens !== undefined && <div><dt>Summarizer output tokens</dt><dd>{summaryMessage.compaction.summarizerOutputTokens}</dd></div>}</dl><p>≈ Token estimates from pi SDK</p></section>}{summaryMessage?.summary && <section><strong>Summary</strong><Markdown source={summaryMessage.summary} className="message-markdown" onImageOpen={onImageOpen} /></section>}{!isSummary && <MessageTime timestamp={result?.timestamp ?? callTimestamp} className="feed-tool-time" />}</div></details>
     {proposalId && <ReviewMemoryAction proposalId={proposalId} />}
@@ -440,7 +441,7 @@ function FeedMessage({ message, hiddenCalls, sequenceToggle, idByMessage, result
   const toggleInMessage = Boolean(sequenceToggle && sourceBlocks.includes(sequenceToggle.call));
   const contentBlocks = sourceBlocks.map((block, index) => {
     if (block.type === "text") return block.text && (isUser || block.text.trim()) ? <Markdown source={block.text} className="message-markdown feed-text-block" onImageOpen={onImageOpen} key={index} /> : null;
-    if (block.type === "image" && block.data && block.mimeType) { const source = `data:${block.mimeType};base64,${block.data}`; return <button type="button" className="message-image-button feed-text-block" onClick={() => onImageOpen(source, "Attached image")} key={index}><img className="message-image" src={source} alt="Attached image" /></button>; }
+    if (block.type === "image" && block.data && block.mimeType) { const source = `data:${block.mimeType};base64,${block.data}`; return <button type="button" className="message-image-button feed-text-block" onClick={() => onImageOpen(source, "Attached image")} key={index}><PreviewImage className="message-image" source={source} alt="Attached image" /></button>; }
     if (block.type === "thinking") { const stateKey = `reasoning:${messageIdentity}:${index}`; const open = disclosures[stateKey] ?? false; return !hideReasoning && block.thinking?.trim() ? <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className="thinking feed-text-block" key={index}><summary>Reasoning</summary><Markdown source={block.thinking} className="message-markdown thinking-markdown" onImageOpen={onImageOpen} /></details> : null; }
     if (block.type === "toolCall") {
       if (block.name === "question_background") return null;
@@ -628,10 +629,16 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   });
   const [snapshot, setSnapshot] = useState<AgentSnapshot | null>(cachedSnapshot);
   const [liveNestedTools, setLiveNestedTools] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
-  const [cachedUiState] = useState(() => getCachedSessionUiState(cacheKey));
+  const [cachedUiState, releaseInitialState] = useState(() => getCachedSessionUiState(cacheKey));
+  useEffect(() => {
+    // Older persisted drafts may restore URLs. Only a mounted image owns a preview now.
+    if (!cachedUiState) return;
+    for (const item of cachedUiState.attachments) if (item.preview) URL.revokeObjectURL(item.preview);
+    releaseInitialState(undefined);
+  }, [cachedUiState]);
   const [models, setModels] = useState<SessionModelOption[]>([]);
   const [draft, setDraft] = useState(cachedUiState?.draft || "");
-  const [attachments, setAttachments] = useState<PendingAttachment[]>(cachedUiState?.attachments || []);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>(() => cachedUiState?.attachments.map(({ id, file }) => ({ id, file })) || []);
   const [disclosures, setDisclosures] = useState<Record<string, boolean>>(cachedUiState?.disclosures || {});
   const [questionDrafts, setQuestionDrafts] = useState<QuestionDraftMap>(cachedUiState?.questionDrafts || {});
   const [preparingAttachments, setPreparingAttachments] = useState(false);
@@ -1237,7 +1244,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   function addFiles(files: FileList | File[] | null) {
     if (!files) return;
     const nextFiles = Array.from(files);
-    setAttachments((current) => [...current, ...nextFiles.map((file) => ({ id: crypto.randomUUID(), file, preview: SUPPORTED_IMAGES.has(file.type) ? URL.createObjectURL(file) : undefined }))]);
+    setAttachments((current) => [...current, ...nextFiles.map((file) => ({ id: crypto.randomUUID(), file }))]);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
   function pasteAttachments(event: ReactClipboardEvent<HTMLTextAreaElement>) {
@@ -1247,7 +1254,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     addFiles(images.map((file, index) => file.name ? file : new File([file], `pasted-image-${Date.now()}-${index + 1}.png`, { type: file.type || "image/png" })));
   }
   function removeAttachment(id: string) {
-    setAttachments((current) => { const removed = current.find((item) => item.id === id); if (removed?.preview) URL.revokeObjectURL(removed.preview); return current.filter((item) => item.id !== id); });
+    setAttachments((current) => current.filter((item) => item.id !== id));
   }
   async function prepareFork(entryId: string) {
     setActionBusy(true); setStatus("Preparing fork");
@@ -1301,7 +1308,6 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     try {
       const result = await api.takeQueuedMessage(workspace.id, session.id, item.id, operation.id);
       applyAuthoritativeQueueState(result);
-      for (const attachment of attachments) if (attachment.preview) URL.revokeObjectURL(attachment.preview);
       setAttachments([]);
       setDraft(result.text);
       setQueuedEditCandidate(null);
@@ -1496,7 +1502,6 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       followOutputRef.current = true;
       if (!send({ type: "prompt", text, attachments: encoded })) throw new Error("Connection is not ready");
       if (rollback) rollbackPromptRef.current = { rollbackId: rollback.id, text };
-      for (const attachment of attachments) if (attachment.preview) URL.revokeObjectURL(attachment.preview);
       setSnapshot((current) => current ? { ...current, rollback: undefined } : current); setAttachments([]); setDraft("");
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Cannot read attachments";
@@ -1525,7 +1530,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       {suggest && <ComposerSuggest kind={suggest.trigger.kind} query={suggest.trigger.query} items={suggest.items} selected={suggest.selected} loading={suggest.loading} truncated={suggest.truncated} onHover={(index) => setSuggest((current) => current ? { ...current, selected: index } : current)} onSelect={applySuggestItem} />}
       {snapshot?.rollback && <div className="rollback-restore"><span><Undo2 size={14} />Latest user message rolled back</span><button type="button" className="secondary-button" disabled={actionBusy} onClick={() => void restoreRollback()}><Undo2 size={13} />Restore message</button></div>}
       {(displayedQueue.length + pendingQueuedMessages.length > 0) && <div className="message-queue"><div className="message-queue-title"><div><strong>Queue</strong><span>Steering runs before follow-up</span></div><button type="button" className="queue-merge-button" disabled={queueBusy || queuedFollowUpCount < 2} onClick={() => void mergeQueuedFollowUps()}>Merge follow-ups</button></div>{displayedQueue.map((item) => { const sameMode = displayedQueue.filter((queued) => queued.mode === item.mode); const position = sameMode.findIndex((queued) => queued.id === item.id); return <div className="queued-message" key={item.id}><span className={`queue-mode ${item.mode}`}>{item.mode === "steering" ? "Steering" : "Follow-up"}</span><strong title={item.text}>{item.text.split("\n")[0]}</strong><div><button type="button" title="Edit queued message" aria-label="Edit queued message" disabled={queueBusy} onClick={() => editQueuedMessage(item)}><Pencil size={12} /></button><button type="button" title="Move queued message up" disabled={queueBusy || position === 0} onClick={() => void updateQueue(item.id, { direction: "up" })}><ArrowUp size={13} /></button><button type="button" title="Move queued message down" disabled={queueBusy || position === sameMode.length - 1} onClick={() => void updateQueue(item.id, { direction: "down" })}><ArrowDown size={13} /></button><button type="button" disabled={queueBusy} onClick={() => void updateQueue(item.id, { mode: item.mode === "steering" ? "followUp" : "steering" })}>{item.mode === "steering" ? "Make follow-up" : "Make steering"}</button></div></div>; })}{pendingQueuedMessages.map((item) => <div className={`queued-message pending ${item.status}`} key={item.id}><span className="queue-mode followUp">Follow-up</span><strong title={item.text}>{item.text.split("\n")[0]}</strong><div className="queue-pending-state" title={item.error}><span>{item.status === "scheduling" ? <LoaderCircle className="queue-pending-spinner" size={12} /> : <TriangleAlert size={12} />}{item.status === "scheduling" ? "Scheduling" : "Failed"}</span>{item.status === "failed" && <button type="button" title="Dismiss failed queued message" aria-label="Dismiss failed queued message" onClick={() => setPendingQueuedMessages((current) => current.filter((pending) => pending.id !== item.id))}><X size={12} /></button>}</div></div>)}</div>}
-      {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment) => <div className={`attachment-preview ${attachment.preview ? "image" : "file"}`} key={attachment.id}>{attachment.preview ? <img src={attachment.preview} alt={attachment.file.name} /> : <FileIcon size={18} />}<span><strong>{attachment.file.name}</strong><small>{number(attachment.file.size / 1024)} KB</small></span><button type="button" title={`Remove ${attachment.file.name}`} onClick={() => removeAttachment(attachment.id)}><Trash2 size={13} /></button></div>)}</div>}
+      {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment) => <div className={`attachment-preview ${SUPPORTED_IMAGES.has(attachment.file.type) ? "image" : "file"}`} key={attachment.id}>{SUPPORTED_IMAGES.has(attachment.file.type) ? <PreviewImage source={attachment.file} alt={attachment.file.name} /> : <FileIcon size={18} />}<span><strong>{attachment.file.name}</strong><small>{number(attachment.file.size / 1024)} KB</small></span><button type="button" title={`Remove ${attachment.file.name}`} onClick={() => removeAttachment(attachment.id)}><Trash2 size={13} /></button></div>)}</div>}
       <textarea ref={composerTextareaRef} value={draft} onChange={(event) => { const value = event.target.value; setDraft(value); updateSuggest(value, event.currentTarget.selectionStart); }} onPaste={pasteAttachments} onClick={(event) => updateSuggest(event.currentTarget.value, event.currentTarget.selectionStart)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (suggest) { if (event.key === "ArrowDown") { event.preventDefault(); moveSuggestion(1); return; } if (event.key === "ArrowUp") { event.preventDefault(); moveSuggestion(-1); return; } if (event.key === "Escape") { event.preventDefault(); closeSuggest(); return; } if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) { const item = suggest.items[suggest.selected]; if (item) { event.preventDefault(); applySuggestItem(item); return; } } } if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="Send message here" rows={1} />
       <div className="composer-toolbar"><button type="button" className="attach-button" title="Add attachments or images" onClick={() => fileInputRef.current?.click()}><Paperclip size={16} /></button><input ref={fileInputRef} type="file" multiple hidden onChange={(event) => addFiles(event.target.files)} /><div className="composer-runtime composer-model"><Select ariaLabel="Session model" value={modelValue} placeholder={snapshot?.model ? `${snapshot.model.provider}/${snapshot.model.id}` : "Select…"} options={models.map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name || model.id, description: `${model.providerName || model.provider} · ${model.id}` }))} onChange={(value) => { const model = models.find((item) => `${item.provider}/${item.id}` === value); if (model) { setStatus("Changing model"); send({ type: "set-model", provider: model.provider, model: model.id }); } }} /></div><div className="composer-runtime composer-thinking"><Select ariaLabel="Session thinking level" value={snapshot?.thinkingLevel || ""} options={thinkingLevels.map((level) => ({ value: level, label: level }))} onChange={(level) => { setStatus("Changing thinking level"); send({ type: "set-thinking-level", level }); }} /></div><span className="composer-hint">Enter to send · Shift Enter for a new line</span><button className="send-button" title={active ? "Send follow-up" : "Send"} disabled={commandBusy || preparingAttachments || (!draft.trim() && attachments.length === 0)}><ArrowUp size={18} /></button><button type="button" className="stop-button" title="Stop" disabled={!active} onClick={() => send({ type: "abort" })}><CircleStop size={18} /></button></div>
     </form>}

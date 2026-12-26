@@ -10,7 +10,8 @@ import { TheiaElectronWindow } from '@theia/core/lib/electron-main/theia-electro
 import { injectable } from '@theia/core/shared/inversify';
 import { BrowserWindow, WebContents, WebContentsView } from '@theia/electron/shared/electron';
 import { statSync } from 'node:fs';
-import { WORKSPACE_CHANNEL, WORKSPACE_UPDATE, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
+import { WORKSPACE_CHANNEL, WORKSPACE_DORMANT, WORKSPACE_UPDATE, WorkspaceRequest, WorkspaceUpdate } from '../common/workspace-pages';
+import { WorkspaceDormancy } from './workspace-dormancy';
 import { readWindowSession, writeWindowSession } from './workspace-session-store';
 
 // Windows uses the native window title as the taskbar button label.
@@ -27,6 +28,8 @@ interface Page {
     view?: WebContentsView;
     directory?: string;
     joinedAt?: URL;
+    dormant?: boolean;
+    refreshIcons?: boolean;
     ready: boolean;
     listeners: DisposableCollection;
     lost: Deferred<void>;
@@ -70,10 +73,9 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
     private starting?: StartingPage;
     private operation?: Promise<boolean>;
     private backend?: URL;
-    // Remote entries survive page eviction. Only the first join seeds this order from the renderer.
-    private remoteDirectories?: string[];
-    private restoredSession = false;
-    private sessionRestorePending?: URL;
+    // Rail membership is independent of resident renderers, including after local startup.
+    private directoryOrder?: string[];
+    private readonly dormancy = new WorkspaceDormancy<Page>(page => this.sleep(page));
 
     protected override trackApplicationState(): void {
         this.active = this.register(this.window.webContents);
@@ -181,18 +183,15 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
             page.joinedAt = url;
             this.updateState(page);
             if (!starting) {
-                if (url.searchParams.has('localPort')) {
-                    if (!this.remoteDirectories) {
+                if (!this.directoryOrder) {
+                    if (url.searchParams.has('localPort')) {
                         const seed = Array.isArray(request.remoteDirectories) ? request.remoteDirectories : [];
-                        this.remoteDirectories = [...new Set(seed.filter(entry => directoryPath(entry)))];
+                        this.directoryOrder = [...new Set(seed.filter(entry => directoryPath(entry)))];
+                    } else {
+                        this.directoryOrder = this.restoreDirectories(key);
                     }
-                    this.addRemoteDirectory(key);
-                } else if (!this.restoredSession && key !== undefined && this.pages.size === 1) {
-                    // Returning from a remote backend may leave a child view as the only local page.
-                    this.restoredSession = true;
-                    this.sessionRestorePending = url;
-                    setImmediate(() => void this.restoreAfterJoin(page, url));
                 }
+                this.addDirectory(key);
                 this.publish();
             }
             return this.directories(page);
@@ -219,28 +218,22 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         return [...this.pages].find(page => page !== except && page.joinedAt && page.directory === key && key !== undefined);
     }
 
-    private addRemoteDirectory(key?: string): void {
-        if (key && this.remoteDirectories && !this.remoteDirectories.includes(key)) {
-            this.remoteDirectories.push(key);
+    private addDirectory(key?: string): void {
+        if (key && this.directoryOrder && !this.directoryOrder.includes(key)) {
+            this.directoryOrder.push(key);
         }
     }
 
     private directories(joining?: Page): string[] {
-        if (this.remoteDirectories) {
-            // Give the cold renderer its prospective order. Commit it only after successful startup.
-            const closing = joining && joining === this.starting?.page ? this.starting.closing : undefined;
-            const order = this.remoteDirectories.filter(key => key !== closing);
-            if (joining?.directory && !order.includes(joining.directory)) {
-                order.push(joining.directory);
-            }
-            return order;
+        // Only a successful startup commits the prospective order given to a cold renderer.
+        const closing = joining && joining === this.starting?.page ? this.starting.closing : undefined;
+        const order = (this.directoryOrder ?? []).filter(key => key !== closing);
+        if (joining?.directory && !order.includes(joining.directory)) {
+            order.push(joining.directory);
         }
-        return [...this.pages].flatMap(page => page.directory && page.joinedAt && (page !== this.starting?.page || page === joining)
-            ? [page.directory] : []);
+        return order;
     }
 
-    // Local directories follow the insertion order of this.pages, so reordering the visible pages reorders
-    // the rail. Pages without a visible directory keep their slots and therefore their relative order.
     private moveDirectory(directory: string, before?: string): boolean {
         const directories = this.directories();
         if (!directories.includes(directory)
@@ -252,29 +245,7 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         if (order.every((entry, index) => entry === directories[index])) {
             return true;
         }
-        if (this.remoteDirectories) {
-            this.remoteDirectories = order;
-            this.publish();
-            return true;
-        }
-        const visible = new Set<Page>();
-        const byDirectory = new Map<string, Page>();
-        for (const page of this.pages) {
-            if (page.directory && page.joinedAt && page !== this.starting?.page) {
-                visible.add(page);
-                byDirectory.set(page.directory, page);
-            }
-        }
-        const moved = order.flatMap(entry => {
-            const page = byDirectory.get(entry);
-            return page ? [page] : [];
-        });
-        let index = 0;
-        const reordered = [...this.pages].map(page => visible.has(page) ? moved[index++] : page);
-        this.pages.clear();
-        for (const page of reordered) {
-            this.pages.add(page);
-        }
+        this.directoryOrder = order;
         this.publish();
         return true;
     }
@@ -282,17 +253,21 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
     private publish(refreshIcons?: boolean): void {
         const directories = this.directories();
         for (const page of this.pages) {
-            if (page.joinedAt && page !== this.starting?.page && !page.wc.isDestroyed()) {
+            if (page.dormant) {
+                // The next foreground broadcast carries the latest order and any pending icon change.
+                page.refreshIcons ||= refreshIcons;
+            } else if (page.joinedAt && page !== this.starting?.page && !page.wc.isDestroyed()) {
                 page.wc.send(WORKSPACE_UPDATE, {
-                    directories, active: page === this.active, ...(refreshIcons && { refreshIcons })
+                    directories, active: page === this.active, ...((refreshIcons || page.refreshIcons) && { refreshIcons: true })
                 } satisfies WorkspaceUpdate);
+                page.refreshIcons = false;
             }
         }
         this.persistSession();
     }
 
     private persistSession(): void {
-        if (this.sessionRestorePending || this.backend?.searchParams.has('localPort')) {
+        if (this.backend?.searchParams.has('localPort')) {
             return;
         }
         const directories = this.directories();
@@ -302,95 +277,19 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         writeWindowSession({ directories, active: this.active?.directory });
     }
 
-    private async restoreAfterJoin(page: Page, url: URL): Promise<void> {
-        // The first local join can precede the completion of the navigation that switched backends.
-        await this.operation;
-        if (this.sessionRestorePending !== url) {
-            return;
+    // Keep the launcher's selected directory (including explicit opens). The remaining entries
+    // need only their rail slots until openDirectory or closeDirectory requests a replacement.
+    private restoreDirectories(initial?: string): string[] {
+        const session = initial ? readWindowSession() : undefined;
+        if (!initial || !session?.directories.includes(initial)) {
+            return [];
         }
-        if (this.pages.size === 1 && this.active === page && this.pages.has(page)) {
-            await this.run('reload', () => this.restoreSession(page));
-        }
-        if (this.sessionRestorePending === url) {
-            this.sessionRestorePending = undefined;
-            if (!this.window.isDestroyed()) {
-                this.persistSession();
-            }
-        }
+        return [...new Set(session.directories)].filter(key => key === initial || this.isLocalDirectory(key));
     }
 
-    /**
-     * Restores local background pages when the first joined directory belongs to the stored session.
-     */
-    private async restoreSession(initialPage: Page): Promise<boolean> {
-        const baseUrl = this.frontend(initialPage.wc.getURL());
-        if (!baseUrl || baseUrl.searchParams.has('localPort')) {
-            return false;
-        }
-        const session = readWindowSession();
-        if (!session || !initialPage.directory || !session.directories.includes(initialPage.directory)) {
-            return false;
-        }
-        for (const key of session.directories) {
-            if (key === initialPage.directory || this.find(key)) {
-                continue;
-            }
-            const path = directoryPath(key);
-            if (!path || !this.isDirectory(path)) {
-                continue;
-            }
-            if (this.window.isDestroyed()) {
-                return false;
-            }
-            const page = await this.startPage(baseUrl, path, key);
-            if (!page) {
-                continue;
-            }
-            if (this.window.isDestroyed()) {
-                return false;
-            }
-        }
-        const byDirectory = new Map<string, Page>();
-        for (const page of this.pages) {
-            if (page.directory && page.joinedAt) {
-                byDirectory.set(page.directory, page);
-            }
-        }
-        const placed = new Set<Page>();
-        const ordered: Page[] = [];
-        for (const entry of session.directories) {
-            const page = byDirectory.get(entry);
-            if (page && !placed.has(page)) {
-                placed.add(page);
-                ordered.push(page);
-            }
-        }
-        for (const page of this.pages) {
-            if (!placed.has(page)) {
-                ordered.push(page);
-            }
-        }
-        this.pages.clear();
-        for (const page of ordered) {
-            this.pages.add(page);
-        }
-        if (this.window.isDestroyed()) {
-            return false;
-        }
-        const target = this.pages.has(initialPage) ? initialPage : [...this.pages].find(page => page.joinedAt);
-        if (!target) {
-            return false;
-        }
-        if (target !== this.active) {
-            this.activate(target);
-        }
-        this.publish();
-        return true;
-    }
-
-    private isDirectory(path: string): boolean {
+    private isLocalDirectory(key: string): boolean {
         try {
-            return statSync(path).isDirectory();
+            return !!directoryPath(key) && statSync(FileUri.fsPath(key)).isDirectory();
         } catch {
             return false;
         }
@@ -430,7 +329,7 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
             return false;
         }
         this.activate(page);
-        this.addRemoteDirectory(key);
+        this.addDirectory(key);
         if (!previous.directory && previous !== page) {
             await this.retire(previous);
         }
@@ -506,17 +405,50 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         const [width, height] = this.window.getContentSize();
         this.active.view?.setBounds({ x: 0, y: 0, width, height });
         for (const page of this.pages) {
-            if (page !== this.active) {
+            if (page !== this.active && !page.dormant) {
                 page.view?.setBounds({ x: width, y: 0, width, height });
             }
         }
     }
 
+    // A close veto check can display a dialog. Never run it on a timer or tear down a
+    // renderer whose edits, prompts, streams and terminals are invisible to the main process.
+    private sleep(page: Page): boolean {
+        if (this.operation || this.starting || this.closeIsConfirmed || this.window.isDestroyed()
+            || page === this.active || !this.pages.has(page) || !page.view || !page.ready || !page.joinedAt
+            || !page.directory || page.wc.isDestroyed() || page.wc.isLoadingMainFrame() || page.wc.isFocused()
+            || page.wc.isDevToolsOpened() || page.wc.isCurrentlyAudible()) {
+            return false;
+        }
+        // Preserve Theia's background timer policy: SSH and session transports must keep running.
+        try {
+            page.view.setVisible(false);
+            page.dormant = true;
+            page.wc.send(WORKSPACE_DORMANT);
+        } catch {
+            // The renderer can exit during delivery. The normal crash listener owns recovery.
+        }
+        return !!page.dormant;
+    }
+
+    private wake(page: Page): void {
+        this.dormancy.forget(page);
+        if (page.dormant) {
+            page.view?.setVisible(true);
+            page.dormant = false;
+        }
+    }
+
     private activate(page: Page): void {
+        const previous = this.active;
+        this.wake(page);
         if (page.view) {
             this.window.contentView.addChildView(page.view);
         }
         this.active = page;
+        if (previous !== page && previous.view && this.pages.has(previous)) {
+            this.dormancy.background(previous);
+        }
         foreground.set(this.window, page.wc);
         this.layout();
         if (!useApplicationTitle) {
@@ -531,12 +463,12 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
 
     private async closeDirectory(url: URL, key: string, next?: string): Promise<boolean> {
         const page = this.find(key);
-        const order = this.remoteDirectories;
+        const order = this.directoryOrder;
         if (!page) {
-            if (!order?.includes(key)) {
+            if (!order?.includes(key) || [...this.pages].some(candidate => candidate.directory === key)) {
                 return false;
             }
-            this.remoteDirectories = order.filter(entry => entry !== key);
+            this.directoryOrder = order.filter(entry => entry !== key);
             this.publish();
             return true;
         }
@@ -564,14 +496,18 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
             this.activate(replacement);
         }
         await this.retire(page);
-        if (this.remoteDirectories) {
-            this.remoteDirectories = this.remoteDirectories.filter(entry => entry !== key);
-        }
+        this.directoryOrder = this.directoryOrder?.filter(entry => entry !== key);
         this.publish();
         return true;
     }
 
     private async approve(page: Page, reason: StopReason): Promise<boolean> {
+        // A user-initiated close may need animation frames for the approval UI.
+        if (page.dormant) {
+            this.wake(page);
+            this.layout();
+            this.dormancy.background(page);
+        }
         const approval = Promise.race([TheiaRendererAPI.requestClose(page.wc, reason), page.lost.promise.then(() => false)]);
         if (page === this.active) {
             return approval;
@@ -619,6 +555,7 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
         if (!this.pages.delete(page)) {
             return;
         }
+        this.dormancy.forget(page);
         page.lost.resolve();
         page.listeners.dispose();
         if (page.view) {
@@ -747,9 +684,7 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
                 }
                 await Promise.all(siblings.map(page => this.retire(page)));
                 this.backend = newBackend;
-                this.remoteDirectories = undefined;
-                this.sessionRestorePending = undefined;
-                this.restoredSession = false;
+                this.directoryOrder = undefined;
             }
             await onSafeCallback();
             return true;
@@ -765,6 +700,7 @@ export class WorkspaceElectronWindow extends TheiaElectronWindow {
     }
 
     override dispose(): void {
+        this.dormancy.dispose();
         this.starting?.cancel();
         for (const page of this.pages) {
             this.release(page);

@@ -37,8 +37,8 @@ export declare class HostedPluginServerImpl implements HostedPluginServer {
     protected getServerName(): string;
     dispose(): void;
     setClient(client: HostedPluginClient): void;
-    getDeployedPluginIds(): Promise<PluginIdentifiers.VersionedId[]>;
-    getInstalledPluginIds(): Promise<PluginIdentifiers.VersionedId[]>;
+    getDeployedPluginIds(metadataOnly?: boolean): Promise<PluginIdentifiers.VersionedId[]>;
+    getInstalledPluginIds(metadataOnly?: boolean): Promise<PluginIdentifiers.VersionedId[]>;
     /**
      * Ensures that the plugin was not uninstalled when this session was started
      * and that it matches the first version of the given plugin seen by this session.

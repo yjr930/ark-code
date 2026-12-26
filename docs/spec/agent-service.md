@@ -37,7 +37,12 @@
 | `ARKCODE_RELEASE_FEED` | 更新源地址 | `src/components.ts` |
 | `ARKCODE_BASE_PATH` | 子路径部署时的 Cookie 路径前缀 | `src/auth.ts` |
 | `ARKCODE_SESSION_IDLE_TIMEOUT_MS` | 会话空闲回收时间 | `src/agents.ts` |
-| `ARKCODE_RUST_SESSION_SOURCE` | 在源码模式下为记忆来源和已关闭 Session 的链接分页选择 Rust 实验路径 | `src/rust-session-source.ts` |
+| `ARKCODE_SESSION_WARM_MAX_COUNT`、`ARKCODE_SESSION_WARM_MAX_BYTES`、`ARKCODE_SESSION_WARM_GRACE_MS` | 已断开连接的空闲会话的数量、历史文件总字节数与超出容量时的最短保留时长 | `src/session-runtime-budget.ts` |
+| `ARKCODE_MCP_IDLE_MS` | 最后一个订阅者离开后的空闲时间（默认值为 `60000`） | pi 的 MCP 补丁 |
+| `ARKCODE_RUST_SESSION_SOURCE` | 为记忆来源和已关闭 Session 的链接分页选择 Rust | `src/rust-session-source.ts` |
+| `ARKCODE_RUST_INDEX_DIR` | Rust 的可重建索引的私有目录（绝对路径） | `rust/session-pages/examples/source_status/cache.rs` |
+| `ARKCODE_RUST_SESSION_SEARCH` | 为全文搜索选择 Rust 的候选条目筛选器 | `src/rust-session-search.ts` |
+| `ARKCODE_RUST_PTY` | 为新终端选择 Rust 宿主 | `src/rust-pty-loader.ts` |
 
 `src/home-path.ts` 的 `expandHomePath` 把用户输入开头的 `~` 段展开为服务主机的家目录，覆盖 `~`、`~/` 与 Windows 的 `~\`，其他写法保持原样。该规则用于工作区新增、目录建议、文件链接解析与自定义终端可执行文件路径。健康检查响应中的 `osHome` 报告服务主机的家目录。
 
@@ -83,17 +88,22 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 - `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。调用表在工具返回与后台任务都结束后释放对应条目，后续重试通过运行记录识别既有任务。工作区内的 Session 正常关闭后，服务等待记录写入结束并释放该工作区的历史缓存。`src/agents.ts` 通过 `SubagentStore` 的摘要索引识别会话列表和空闲压缩扫描中的子会话，避免长期保留无关的任务正文。服务在打开 Session 或处理委派记录时按需读取相关父会话的详情。子会话的状态包含同一父会话的其他委派，因此读取范围按父会话划分。
 - `src/workspace-memory.ts` 实现工作区记忆的读取、保存、提案与导出。
 - `src/session-reader.ts` 在解析 `read_link` 与记忆来源时优先读取活动 Session 的管理器。对于已关闭的大型 Session，`src/session-file-index.ts` 按文件位置索引分支和消息，按需读取目标正文。索引按文件中的条目顺序定位消息标识，分页使用分支上的显示顺序。`src/agents.ts` 在关闭工作区或结束服务时清理索引。
-- `src/rust-session-source.ts` 为源码模式提供可选的查询进程。`SessionReader.memorySourceStatus()` 与链接分页共用 `rust/session-pages/examples/source_status.rs` 中的进程与文件索引。`source_status/projection.rs` 为普通消息提供条目的字节位置与分支关系。`src/session-file-index.ts` 检查文件身份和位置范围，并按需读取正文与图片。TypeScript 继续负责消息的显示顺序与输出限制。进程忙碌、读取失败或版本需要兼容处理时，服务复用已定位的路径并执行 TypeScript 的查询。实验步骤见[迁移计划](../plans/rust-migration.md#源码模式的端到端对照)。
+- `src/session-preview.ts` 为 `snapshotsOnly=1&oneShot=1` 提供临时的文件投影。IDE 在预取最近一页时使用这条路径。指定历史分支时，服务也支持按消息或起始位置定位。服务在读取前后检查运行时状态。活动会话或含复杂交互的记录可以改用 SDK。预览的 `stats.scope` 为 `displayPage` 时，统计只覆盖返回的消息。持续订阅和命令使用常规会话流。
+- `src/session-list.ts` 按目录管理扫描任务与最近的列表。工作区关闭时，服务释放目录的内存状态。服务通过注册信息和扫描对象的身份阻止旧任务覆盖重新打开的目录。磁盘上的摘要用于后续恢复。
+- `src/subagent-summary-index.ts` 在 `<ARKCODE_HOME>/subagent-summary-index` 中保存已经结束的任务摘要。服务核对工作区的身份及各记录的文件信息。发生冲突或遇到损坏的缓存时，服务重新读取原始记录。需要恢复中断任务或处理委派时，服务仍读取对应的正文。
+- `src/rust-session-source.ts` 为源码和含有原生组件的安装包提供可选的查询进程。`SessionReader.memorySourceStatus()` 与链接分页共用 `source_status` 的进程及文件索引。Rust 提供字节范围与分支关系。TypeScript 检查文件身份并按需读取原文。启用磁盘缓存后，Rust 在解析追加的内容前先核对原有文件前缀。缓存的正文来源始终是原始 JSONL。
+- `src/session-search.ts` 可以在搜索期间启动 `session_search`。Rust 根据活动分支筛选候选行，TypeScript 按原有规则计算匹配类别与摘要。遇到格式兼容性问题或进程异常时，服务回退到 SDK。构建与开关见[安装指南](../guides/install.md#源码版的-rust-查询实验)。
 - `src/agents.ts` 分开管理会话运行时与可重建的显示缓存。最后的客户端断开时，服务清理消息显示结果和派生的问题分组。空闲扫描还会清理已连接且无待处理工作的会话的显示缓存，保留客户端的增量发送位置。下次发送快照时，服务从会话管理器重建显示内容。
+- `src/session-runtime-budget.ts` 按最近使用时间回收可重新打开的空闲运行时。默认值分别为数量上限 `8`、历史文件总量 `64 MiB` 和容量回收前的最短空闲时长 `120000 ms`。文件大小用于估计历史负载。服务在回收前重新检查连接、进行中的操作、队列、交互和委派任务。常规的空闲超时独立生效，默认值为 `600000 ms`。
 - 旧版会话与委派记录可以直接读取，读取逻辑在 `src/session-reader.ts`、`src/session-list.ts` 与 `src/subagent-store.ts`。
 
 会话检索由 `src/session-search.ts` 实现，对应 `GET /api/workspaces/:workspaceId/session-search` 路由。检索复用会话列表摘要与 `buildSessionDisplayMessages` 的消息投影，按关键词与 AI 消息、User 消息、Tool calls、Sub-agent 四个过滤项扫描会话文件，返回按会话分组的结果与消息定位标识。子代理会话默认跳过，开启 Sub-agent 过滤后纳入检索，其命中的消息统一归入 Sub-agent 类别。会话检索同时匹配会话的显式名称，名称命中的结果使用 `session` 类别与空消息标识，即使消息正文没有命中仍返回该会话分组。普通会话的 Tool calls 过滤项默认关闭，开启后覆盖非 Sub-agent 工具调用的名称与参数、工具返回内容以及 Compact 或 Branch summary 行，`subagent` 工具的调用与返回不计入 Tool calls；普通会话的 AI 消息过滤项覆盖助手文本消息。查询参数 `ai`、`user`、`tool` 与 `subagent` 分别对应四个过滤项。检索实现设置候选会话数量、单文件大小、总读取字节、并发数、每会话匹配数、总匹配数与时间预算上限，触达上限时在响应中返回截断标记。
 
 流式事件的处理见 `src/agents.ts`。服务把模型产生的增量转换为精简事件，避免重复发送完整消息内容导致传输量随回复长度快速增长。会话空闲回收的条件也在该文件中定义。
 
-MCP 客户端连接由 `app/patches/@earendil-works+pi-coding-agent+1.8.0.patch` 改为按 agent-service 进程共享。共享键由服务器名称、会话的工作区目录与传输配置组成，同一组键上的多个会话复用同一个 MCP 子进程与工具集合。会话结束时只解除该会话的订阅，最后一个订阅解除后连接保持一段空闲时间再关闭，服务器被移除或重新配置时立即关闭。关闭工作区时，`src/agents.ts` 在会话退出后调用 `closeWorkspaceMcpConnections`，立即释放该工作区的共享连接，避免空闲的 MCP 子进程继续占用工作区目录。`src/mcp.ts` 负责服务器配置的列表、选择与重新加载。
+pi 的 MCP 补丁按服务进程复用连接。默认的共享条件包括服务器名称、工作目录及传输配置。最后的订阅者离开后，连接进入空闲期。新订阅会取消计时。关闭工作区时，`src/agents.ts` 调用 `closeWorkspaceMcpConnections` 释放本工作区的订阅。其他工作区仍在使用的共享连接继续运行。
 
-设计理由。上游的 MCP 扩展工厂原本为每个会话创建一套连接，并在会话启动时启动 MCP 子进程，会话数增长时子进程数量与内存占用按会话数线性增长。共享连接让整个服务进程保留一套 MCP 子进程，同时不同工作区或不同传输配置的会话保持隔离。
+跨工作区的共享只适用于管理员明确选择的公开工具服务。全局配置需要设置 `shareStatelessTools: true` 和 `protocol: "2026-07-28"`。补丁还会核对 HTTPS 地址、配置字段及工具能力。共享传输使用匿名请求，跳过 OAuth 和工作区目录的传递。包含凭据或工作区覆盖项的连接以及 stdio 连接继续按工作区隔离。使用前应核对服务运营方和域名的可信性。
 
 ## 工作区迁移
 

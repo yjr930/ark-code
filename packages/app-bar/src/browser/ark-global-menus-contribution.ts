@@ -16,7 +16,7 @@ import { IdeUpdateService, IdeUpdateServiceToken } from '../common/ide-update-ap
 import { ARK_OPEN_WORKSPACE_ID, ARK_RECENT_WORKSPACE_ID } from '../common/workbench-mode';
 import { ArkAboutDialog } from './ark-about-dialog';
 import { ArkAboutTabContribution } from './ark-about-tab';
-import { REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
+import { LIGHT_REMOTE_COMMAND, REMOTE_CONNECT_COMMAND, REMOTE_SELECT_COMMAND_ID } from './remote-connect-contribution';
 import { OPEN_SSH_CONFIG_FILE_COMMAND } from './remote-ssh-config-contribution';
 import { TitleBarMenuContribution } from './title-bar-menu-contribution';
 import { TITLE_BAR_GLOBAL_BAND, TitleBarMenuRegistry } from './title-bar-menu-registry';
@@ -80,6 +80,8 @@ const ARK_MENU_ITEMS: readonly ArkMenuItem[] = [
     { group: ARK_MENU_GROUP.workspace, item: { commandId: ARK_OPEN_WORKSPACE_ID, label: 'Open Workspace...', order: '1_open_workspace' } },
     { group: ARK_MENU_GROUP.workspace, item: { commandId: ARK_RECENT_WORKSPACE_ID, label: 'Open Recent Workspace...', order: '2_recent_workspace' } },
     { group: ARK_MENU_GROUP.remote, item: { commandId: REMOTE_SELECT_COMMAND_ID, label: REMOTE_CONNECT_COMMAND.label, order: '0_connect' } },
+    { group: ARK_MENU_GROUP.remote, item: { commandId: LIGHT_REMOTE_COMMAND.id, order: '0_light_agents' } },
+    { group: ARK_MENU_GROUP.remote, item: { commandId: 'remote.ssh.connect', label: 'Open Full Remote Editor...', order: '0_remote_editor' } },
     { group: ARK_MENU_GROUP.remote, item: { commandId: 'arkcode.remote.reconnect', label: 'Reconnect to Remote', order: '1_reconnect' } },
     { group: ARK_MENU_GROUP.remote, item: { commandId: 'arkcode.remote.reload', label: 'Reload Remote Workspace', order: '2_reload' } },
     { group: ARK_MENU_GROUP.remote, item: { commandId: 'arkcode.remote.reset', label: 'Reset Remote Connection', order: '3_reset' } },

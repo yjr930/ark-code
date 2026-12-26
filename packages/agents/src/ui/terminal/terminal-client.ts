@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit';
+import { TerminalReplay, TERMINAL_SCROLLBACK_LINES } from './terminal-replay';
 import { Terminal as XTerminal } from '@xterm/xterm';
 import type { AgentsFrame, AgentsService } from '../../common/agents-api';
 import type { TerminalInfo } from '../../common/agent-terminals';
@@ -76,9 +77,6 @@ const LIGHT_ANSI_COLORS: Record<string, string> = {
     brightWhite: '#a5a5a5'
 };
 
-/** Scrollback lines per pane; hidden panes stay mounted, so a large buffer costs memory. */
-const TERMINAL_SCROLLBACK_LINES = 5000;
-
 /** Maximum pasted text length in UTF-16 code units. */
 const MAX_PASTE_LENGTH = 1048576;
 
@@ -117,7 +115,7 @@ let activeClient: TerminalClient | undefined;
 export function focusedTerminalClient(): TerminalClient | undefined {
     const active = document.activeElement;
     for (const client of liveClients) {
-        if (active && client.terminal.textarea === active) {
+        if (active && client.ownsFocus(active)) {
             return client;
         }
     }
@@ -151,8 +149,21 @@ function isMacLike(event: MouseEvent): boolean {
  * reattach and receive only the missing suffix.
  */
 export class TerminalClient {
-    readonly terminal: XTerminal;
-    private readonly fitAddon = new FitAddon();
+    private renderer?: XTerminal;
+    private fitAddon?: FitAddon;
+    private readonly replay = new TerminalReplay(() => {
+        if (!this.composing && !this.active) this.releaseRenderer();
+    }, () => this.renderer);
+
+    ownsFocus(element: Element): boolean { return this.renderer?.textarea === element; }
+
+    get terminal(): XTerminal {
+        if (!this.renderer) this.mountRenderer();
+        return this.renderer!;
+    }
+
+    private set terminal(value: XTerminal) { this.renderer = value; }
+
     private readonly disposers: Array<() => void> = [];
     private appearance: NormalizedTerminalAppearance;
     private offset = 0;
@@ -178,9 +189,17 @@ export class TerminalClient {
         private readonly callbacks: TerminalClientCallbacks
     ) {
         this.appearance = normalizeAppearance(appearance);
+        queueMicrotask(() => { if (!this.disposed) this.attach(); });
+    }
+
+    private mountRenderer(): void {
+        if (this.disposed) throw new Error('Cannot open a disposed terminal');
+        const { host, info } = this;
+        const { cols, rows } = this.replay.dimensions(info);
+        this.fitAddon = new FitAddon();
         this.terminal = new XTerminal({
-            cols: info.cols,
-            rows: info.rows,
+            cols,
+            rows,
             cursorBlink: true,
             fontFamily: this.appearance.fontFamily,
             fontSize: effectiveFontSize(this.appearance.fontSize, this.appearance.zoom),
@@ -256,7 +275,18 @@ export class TerminalClient {
         );
         liveClients.add(this);
         this.disposers.push(() => liveClients.delete(this));
-        queueMicrotask(() => this.attach());
+        this.replay.resume(this.terminal, () => this.scheduleFit());
+        if (!this.active) this.replay.setActive(false);
+    }
+
+    private releaseRenderer(): void {
+        this.cancelCopyOnSelection();
+        if (this.fitFrame !== undefined) window.cancelAnimationFrame(this.fitFrame);
+        this.fitFrame = undefined;
+        for (const dispose of this.disposers.splice(0)) dispose();
+        this.renderer?.dispose();
+        this.renderer = undefined;
+        this.fitAddon = undefined;
     }
 
     private theme(): Record<string, string> {
@@ -277,7 +307,7 @@ export class TerminalClient {
             return;
         }
         this.themeType = themeType;
-        this.terminal.options.theme = this.theme();
+        if (this.renderer) this.renderer.options.theme = this.theme();
     }
 
     private updateState(update: Partial<TerminalClientState>): void {
@@ -295,10 +325,10 @@ export class TerminalClient {
     }
 
     private updateMouseReporting(): void {
-        if (this.disposed) {
+        if (this.disposed || !this.renderer) {
             return;
         }
-        const mouseReporting = this.terminal.modes.mouseTrackingMode !== 'none';
+        const mouseReporting = this.renderer.modes.mouseTrackingMode !== 'none';
         if (mouseReporting !== this.state.mouseReporting) {
             this.updateState({ mouseReporting });
         }
@@ -590,7 +620,7 @@ export class TerminalClient {
             this.notify(`Pasted text is too long. The maximum is ${MAX_PASTE_LENGTH} characters.`, true);
             return;
         }
-        const bracketedBeforeConfirm = this.terminal.modes.bracketedPasteMode;
+        const bracketedBeforeConfirm = this.replay.bracketedPaste(this.terminal);
         const hasNewline = /\r|\n/.test(text);
         const needsConfirmation = hasNewline && (
             this.appearance.pasteConfirmation === 'always'
@@ -627,7 +657,7 @@ export class TerminalClient {
             this.noticePasteUnavailable();
             return;
         }
-        const chunks = pasteChunks(text, this.terminal.modes.bracketedPasteMode);
+        const chunks = pasteChunks(text, this.replay.bracketedPaste(this.terminal));
         for (const chunk of chunks) {
             if (!this.canInput()) {
                 this.noticePasteUnavailable();
@@ -645,7 +675,7 @@ export class TerminalClient {
 
     clear(): void {
         if (!this.disposed) {
-            this.terminal.clear();
+            this.replay.clearAfterWrites(this.terminal, this.offset);
         }
     }
 
@@ -855,12 +885,14 @@ export class TerminalClient {
     }
 
     setActive(active: boolean): void {
+        if (this.disposed) return;
         this.active = active;
+        this.replay.setActive(active);
         if (active) {
-            if (!this.disposed) {
-                activeClient = this;
-            }
+            activeClient = this;
+            if (!this.renderer) this.mountRenderer();
             this.refreshTheme(this.themeType);
+            if (!this.ready) this.fit();
             this.scheduleFit();
             if (document.activeElement === document.body) {
                 this.terminal.focus();
@@ -869,7 +901,7 @@ export class TerminalClient {
             if (activeClient === this) {
                 activeClient = undefined;
             }
-            this.terminal.blur();
+            this.renderer?.blur();
         }
     }
 
@@ -877,6 +909,7 @@ export class TerminalClient {
         const normalized = normalizeAppearance(appearance);
         const previous = this.appearance;
         this.appearance = normalized;
+        if (!this.renderer) return;
         const fontSize = effectiveFontSize(normalized.fontSize, normalized.zoom);
         if (this.terminal.options.fontFamily !== normalized.fontFamily || this.terminal.options.fontSize !== fontSize) {
             this.terminal.options.fontFamily = normalized.fontFamily;
@@ -896,7 +929,7 @@ export class TerminalClient {
 
     setTitle(title: string): void {
         this.info = { ...this.info, title };
-        this.terminal.textarea?.setAttribute('aria-label', `Terminal input: ${title}`);
+        this.renderer?.textarea?.setAttribute('aria-label', `Terminal input: ${title}`);
     }
 
     /** Hands a pushed frame to the pane when it belongs to this terminal. */
@@ -934,6 +967,7 @@ export class TerminalClient {
         if (this.disposed || !this.active || !this.host.isConnected || this.host.clientWidth < 30 || this.host.clientHeight < 30 || !this.host.getClientRects().length) {
             return;
         }
+        if (!this.fitAddon || this.replay.pending) return;
         const dimensions = this.fitAddon.proposeDimensions();
         if (!dimensions || !Number.isFinite(dimensions.cols) || !Number.isFinite(dimensions.rows) || dimensions.cols < 2 || dimensions.rows < 1) {
             return;
@@ -942,6 +976,7 @@ export class TerminalClient {
         const viewport = buffer.viewportY;
         const atBottom = viewport >= buffer.baseY;
         if (this.terminal.cols !== dimensions.cols || this.terminal.rows !== dimensions.rows) {
+            this.replay.resized();
             this.fitAddon.fit();
             if (atBottom) {
                 this.terminal.scrollToBottom();
@@ -970,12 +1005,17 @@ export class TerminalClient {
             }
             this.offset = historyStart;
             // Queue CAN and SGR reset after pending writes so an unfinished escape cannot hide the notice.
-            this.terminal.write('\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n');
+            const terminal = this.terminal;
+            this.replay?.dispose();
+            terminal.write('\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n');
         }
         if (offset <= this.offset) {
             return;
         }
-        this.terminal.write(data.slice(Math.max(0, this.offset - start)), () => this.updateMouseReporting());
+        const chunk = data.slice(Math.max(0, this.offset - start));
+        if (!this.replay?.defer(chunk, () => this.mountRenderer())) {
+            this.terminal.write(chunk, () => this.updateMouseReporting());
+        }
         this.offset = offset;
     }
 
@@ -1013,14 +1053,8 @@ export class TerminalClient {
         if (activeClient === this) {
             activeClient = undefined;
         }
-        this.cancelCopyOnSelection();
-        if (this.fitFrame !== undefined) {
-            window.cancelAnimationFrame(this.fitFrame);
-        }
-        for (const dispose of this.disposers) {
-            dispose();
-        }
-        this.terminal.dispose();
+        this.replay.dispose();
+        this.releaseRenderer();
     }
 }
 

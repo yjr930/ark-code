@@ -2,6 +2,7 @@ import { readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ensureWorkspaceAgentDirectory, type WorkspaceDefinition } from "./config.js";
 import { internalMessageLink, internalSessionLink, parsePiArkLink, pinnedPiArkLink } from "./internal-links.js";
+import { recordStamp, SubagentSummaryIndex } from "./subagent-summary-index.js";
 import { isSubagentActive, type SubagentOrigin, type SubagentRun, type SubagentSessionState, type SubagentTask } from "./subagent-types.js";
 
 /** How many serialized run documents the store keeps in memory to skip unchanged writes. */
@@ -51,7 +52,7 @@ export interface RunSummary extends Pick<SubagentRun, "id" | "createdAt" | "pare
   tasks: TaskSummary[];
 }
 
-function summarize({ id, createdAt, parentSessionId, parentLink, parentLeafEntryId, parentDeleted, tasks }: SubagentRun): RunSummary {
+function summarize({ id, createdAt, parentSessionId, parentLink, parentLeafEntryId, parentDeleted, tasks }: RunSummary): RunSummary {
   return {
     id, createdAt, parentSessionId, parentLink, parentLeafEntryId, parentDeleted,
     tasks: tasks.map(({ sessionId, title, state, deleted, startedAt, updatedAt, finishedAt }) =>
@@ -108,6 +109,12 @@ export class SubagentStore {
    * payload is the base for skipping an unchanged write.
    */
   private readonly written = new Map<string, string>();
+  private summaryIndexHome?: string;
+
+  /** Service startup opts in with its private Ark home, never a workspace setting. */
+  enableSummaryIndex(arkHome: string): void {
+    this.summaryIndexHome = arkHome;
+  }
 
   memoryStats(): { workspaces: number; runs: number; serializedRuns: number; pendingWrites: number } {
     let runs = 0;
@@ -219,9 +226,29 @@ export class SubagentStore {
 
   private async scanWorkspace(workspace: WorkspaceDefinition, records: Map<string, SubagentRun>, summaries: Map<string, RunSummary>, full: boolean): Promise<string> {
     const directory = await ensureWorkspaceAgentDirectory(workspace, "subagent-runs");
-    for (const name of await readdir(directory)) {
-      if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
-      const run = await readRun(directory, name, workspace.id);
+    const names = (await readdir(directory)).filter((name) => /^[0-9a-f-]{36}\.json$/.test(name));
+    const index = !full && this.summaryIndexHome ? await SubagentSummaryIndex.open(this.summaryIndexHome, workspace, names.length) : undefined;
+    for (const name of names) {
+      const id = name.slice(0, -5);
+      const path = join(directory, name);
+      let stamp = index && await recordStamp(path);
+      if (records.has(id)) continue;
+      if (index && stamp) {
+        const cached = index.lookup(id, stamp);
+        if (cached) {
+          // Restore absent optionals and project only the same fields as a fresh read.
+          const summary = summarize(cached);
+          summaries.set(id, summary);
+          index.remember(stamp, summary);
+          continue;
+        }
+      }
+      let run = await readRun(directory, name, workspace.id);
+      if (stamp && stamp !== await recordStamp(path)) {
+        // A concurrent replacement cannot supply the stamp for an earlier read.
+        stamp = undefined;
+        run = await readRun(directory, name, workspace.id);
+      }
       if (records.has(run.id)) continue;
       let changed = false;
       for (const task of run.tasks) if (isSubagentActive(task.state)) {
@@ -239,8 +266,13 @@ export class SubagentStore {
         records.set(run.id, run);
         // Compare against the rebound run so link migration alone never triggers a write.
         this.rememberWritten(key, comparableContent(run));
-      } else summaries.set(run.id, summarize(run));
+      } else {
+        const summary = summarize(run);
+        summaries.set(run.id, summary);
+        if (!changed && stamp) index?.remember(stamp, summary);
+      }
     }
+    await index?.persist();
     return directory;
   }
 

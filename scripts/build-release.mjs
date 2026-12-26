@@ -29,6 +29,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readBuildSource, verifyBuildSource } from "./release-source.mjs";
+import { checkNativeComponents, stageNativeComponents } from "./native-components.mjs";
 import { packagePaths, publishFiles, withPackageWork } from "./feed-retention.mjs";
 
 const exec = promisify(execFile);
@@ -57,6 +58,7 @@ Options:
 
 Formal release builds require committed source. Run npm run build:agent-service and
 npm run build:agents-web before building an archive.
+Set ARKCODE_BUILD_RUST=1 to build and stage the host's Rust workers and PTY adapter.
 `;
 
 function readJson(path) {
@@ -149,7 +151,9 @@ function tarExecutable() {
   return "tar";
 }
 
-async function createArchive({ staging, archive, members, zip }) {
+export async function createServiceArchive({ staging, archive, zip }) {
+  const members = ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "skills", "RELEASE.json"];
+  if (checkNativeComponents(staging, "agent-service", { required: process.env.ARKCODE_BUILD_RUST === "1" })) members.push("native");
   mkdirSync(dirname(archive), { recursive: true });
   const tar = tarExecutable();
   const macMetadata = process.platform === "darwin" && !zip ? ["--no-mac-metadata"] : [];
@@ -482,6 +486,8 @@ export async function stageServiceDependencies(staging, triple = targetTriple())
     const report = `${repair.stdout}${repair.stderr}`.trim();
     if (report) console.log(report);
   }
+  // The source installer and the archive builder stage dist first. A dependency-only repair has no service payload.
+  if (existsSync(join(staging, "dist/index.js"))) stageNativeComponents(root, staging, "agent-service");
   return moduleCount;
 }
 
@@ -574,12 +580,7 @@ async function buildService(options) {
   }
   const archiveName = `${name}.${triple.platform === "win32" ? "zip" : "tar.gz"}`;
   const archive = join(options.output, archiveName);
-  await createArchive({
-    staging,
-    archive,
-    members: ["bin", "dist", "install.cmd", "install.mjs", "install.ps1", "install.sh", "node_modules", "package.json", "scripts", "skills", "RELEASE.json"],
-    zip: triple.platform === "win32",
-  });
+  await createServiceArchive({ staging, archive, zip: triple.platform === "win32" });
   console.log(`Staged ${moduleCount} dependency trees and wrote ${archiveName}`);
   if (options.smoke) await runSmoke(archive, "service", { allowDirty: options.allowDirty });
   return archive;

@@ -58,6 +58,9 @@ export declare class HostedPluginSupport extends AbstractHostedPluginSupport<Plu
     protected readonly workspaceTrustService: WorkspaceTrustService;
     constructor();
     protected init(): void;
+    get awaitingPluginDemand(): boolean;
+    requestPluginStart(): void;
+    onStop(): void;
     protected createTheiaReadyPromise(): Promise<unknown>;
     protected runOperation(operation: () => Promise<void>): Promise<void>;
     protected afterStart(): void;
@@ -68,8 +71,8 @@ export declare class HostedPluginSupport extends AbstractHostedPluginSupport<Plu
     protected handleContributions(plugin: DeployedPlugin): Disposable;
     protected handlePluginStarted(manager: PluginManagerExt, plugin: DeployedPlugin): void;
     protected obtainManager(host: string, hostContributions: PluginContributions[], toDisconnect: DisposableCollection): Promise<PluginManagerExt | undefined>;
-    protected initRpc(host: PluginHost, pluginId: string): RPCProtocol;
-    protected createServerRpc(pluginHostId: string): RPCProtocol;
+    protected initRpc(host: PluginHost, pluginId: string, toDisconnect?: DisposableCollection): RPCProtocol;
+    protected createServerRpc(pluginHostId: string, toDisconnect?: DisposableCollection): RPCProtocol;
     protected updateStoragePath(): Promise<void>;
     protected getStoragePath(): Promise<string | undefined>;
     protected getHostGlobalStoragePath(): Promise<string>;

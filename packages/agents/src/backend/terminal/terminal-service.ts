@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import type { IDisposable, IPty } from 'node-pty';
+import type { IDisposable } from 'node-pty';
 import * as pty from 'node-pty';
 import type { TerminalDimensions, TerminalInfo, TerminalSnapshot } from '../../common/agent-terminals';
 import { ensureNodePtySpawnHelpers } from './node-pty-spawn-helper';
+import { spawnIdePty, type TerminalProcess } from './rust-pty';
 import { TerminalHistory } from './terminal-history';
 import { defaultTerminalSettings, resolveTerminalShell, type TerminalSettings } from './terminal-shells';
 
@@ -19,7 +20,7 @@ export interface LocalTerminalSession {
 
 interface TerminalHandle {
     info: TerminalInfo;
-    process: IPty;
+    process: TerminalProcess;
     history: TerminalHistory;
     subscriptions: Map<symbol, (event: LocalTerminalEvent) => void>;
     listeners: IDisposable[];
@@ -66,9 +67,11 @@ export class LocalTerminalHost {
         const cols = dimension(dimensions.cols, 100, 2);
         const rows = dimension(dimensions.rows, 30, 1);
         const shell = resolveTerminalShell(settings);
-        let processPty: IPty;
+        let processPty: TerminalProcess;
         try {
-            processPty = pty.spawn(shell.executable, shell.args, { name: 'xterm-256color', cwd: workspace, cols, rows, env: shell.env });
+            const options = { cwd: workspace, cols, rows, env: shell.env };
+            processPty = spawnIdePty({ ...shell, ...options },
+                () => pty.spawn(shell.executable, shell.args, { name: 'xterm-256color', ...options }), this.log);
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
             this.log(`Cannot start the terminal shell ${shell.executable}: ${detail}`);

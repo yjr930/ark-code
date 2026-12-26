@@ -924,8 +924,8 @@ export interface DeployedPlugin {
 }
 export declare const HostedPluginServer: unique symbol;
 export interface HostedPluginServer extends RpcServer<HostedPluginClient> {
-    getDeployedPluginIds(): Promise<PluginIdentifiers.VersionedId[]>;
-    getInstalledPluginIds(): Promise<PluginIdentifiers.VersionedId[]>;
+    getDeployedPluginIds(metadataOnly?: boolean): Promise<PluginIdentifiers.VersionedId[]>;
+    getInstalledPluginIds(metadataOnly?: boolean): Promise<PluginIdentifiers.VersionedId[]>;
     getUninstalledPluginIds(): Promise<readonly PluginIdentifiers.VersionedId[]>;
     getDisabledPluginIds(): Promise<readonly PluginIdentifiers.UnversionedId[]>;
     getDeployedPlugins(ids: PluginIdentifiers.VersionedId[]): Promise<DeployedPlugin[]>;

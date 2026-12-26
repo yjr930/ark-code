@@ -178,6 +178,8 @@ export interface AgentSnapshot {
   rollbackEntryId?: string;
   rollback?: { id: string; targetId: string; restoreEntryId: string; draft: string };
   stats: {
+    /** One-shot previews measure the displayed page. Live snapshots report session totals. */
+    scope?: "displayPage";
     userMessages: number;
     assistantMessages: number;
     toolCalls: number;

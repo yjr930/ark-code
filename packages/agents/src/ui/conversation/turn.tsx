@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import { AgentsIcon } from '../icons';
+import { ConversationWindow, conversationTurns } from './conversation-window';
 import { buildConversationSegments, buildToolCallGroups, contentBlocks, toolSequenceToggleAnchor, type ConversationSegment, type ToolCallGroup } from './conversation-segments';
 import { MessageView, type MessageViewProps } from './message';
 import type { ParsedSessionLink } from './markdown';
@@ -13,6 +14,10 @@ type SharedProps = Omit<MessageViewProps, 'message' | 'messageId' | 'target' | '
 };
 
 export interface TurnViewProps extends SharedProps {
+    sessionId: string;
+    revealHistory: boolean;
+    restorePosition?: number;
+    onWindowChange: (element: HTMLDivElement) => void;
     messages: AgentMessage[];
     active: boolean;
 }
@@ -338,6 +343,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
         return next;
     }, [messages, props.active]);
     const { idByMessage, resultByCall, pairedToolResults } = model;
+    const turns = React.useMemo(() => conversationTurns(model.segments), [model.segments]);
 
     const renderMessage = (message: AgentMessage, key: string, hiddenCalls?: ReadonlySet<ContentBlock>, sequenceToggle?: { call: ContentBlock; node: React.ReactNode }) => {
         if (pairedToolResults.has(message)) return null;
@@ -412,9 +418,18 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
         >{(hiddenCalls, sequenceToggle) => group.messages.map((message, index) => renderMessage(message, `${stateKey}-${index}`, hiddenCalls, sequenceToggle))}</ToolCallSequence>;
     });
 
-    return <>
-        {model.segments.map(segment => {
-            if (segment.type === 'message' && segment.message.role === 'user') return renderMessage(segment.message, segment.key);
+    return <ConversationWindow
+        key={props.sessionId}
+        sessionId={props.sessionId}
+        turns={turns}
+        reveal={props.revealHistory || Boolean(targetMessageId)}
+        restore={props.restorePosition}
+        onChange={props.onWindowChange}
+    >
+        {(segment, index) => {
+            // Segment keys contain transcript offsets; local keys survive an earlier page insertion.
+            const key = `${segment.type}-${index}`;
+            if (segment.type === 'message' && segment.message.role === 'user') return renderMessage(segment.message, key);
             const turnHeader = segment.type !== 'warning' && segment.aiStart
                 ? <div className="arkcode-agents-ai-turn-header">
                     <div className="arkcode-agents-ai-turn-avatar"><AgentsIcon name="sparkles" size={16} /></div>
@@ -422,15 +437,15 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                 </div>
                 : null;
             if (segment.type === 'message') {
-                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={segment.key}>
+                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={key}>
                     {turnHeader}
-                    <div className="arkcode-agents-feed-content">{renderMessage(segment.message, segment.key)}</div>
+                    <div className="arkcode-agents-feed-content">{renderMessage(segment.message, key)}</div>
                 </div>;
             }
             if (segment.type === 'collapsed') {
                 const firstMessage = segment.messages[0];
                 const stateKey = `run:${firstMessage?.entryId || firstMessage?.messageId || segment.key}`;
-                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={segment.key}>
+                return <div className={`arkcode-agents-feed-segment ${segment.aiStart ? 'start' : ''}`} key={key}>
                     {turnHeader}
                     <div className="arkcode-agents-feed-content">
                         <RunCollapse
@@ -447,7 +462,7 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                     </div>
                 </div>;
             }
-            return <div className="arkcode-agents-feed-segment" key={segment.key}>
+            return <div className="arkcode-agents-feed-segment" key={key}>
                 <div className="arkcode-agents-feed-content">
                     <div className="arkcode-agents-turn-warning" role="status">
                         <AgentsIcon name="warning" size={14} />
@@ -458,8 +473,8 @@ export function TurnViewImpl(props: TurnViewProps): React.ReactElement {
                     </div>
                 </div>
             </div>;
-        })}
-    </>;
+        }}
+    </ConversationWindow>;
 }
 
 export const TurnView = React.memo(TurnViewImpl);

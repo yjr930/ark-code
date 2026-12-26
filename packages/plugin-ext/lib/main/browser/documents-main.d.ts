@@ -16,10 +16,14 @@ export declare class ModelReferenceCollection {
     private readonly maxAge;
     private readonly maxLength;
     private data;
-    private length;
-    constructor(maxAge?: number, maxLength?: number);
+    private readonly maxCount;
+    private opening;
+    private timer;
+    readonly disposed: boolean;
+    constructor(maxAge?: number, maxLength?: number, maxCount?: number);
     dispose(): void;
-    add(ref: Reference<MonacoEditorModel>): void;
+    hold(uri: string): () => void;
+    add(ref: Reference<MonacoEditorModel>, grace?: number): boolean;
     private cleanup;
 }
 export declare class DocumentsMainImpl implements DocumentsMain, Disposable {

@@ -110,6 +110,9 @@ exports.default = new inversify_1.ContainerModule((bind, unbind, isBound, rebind
     bind(browser_1.FrontendApplicationContribution).toDynamicValue(ctx => ({
         onStart() {
             ctx.container.get(hosted_plugin_1.HostedPluginSupport).onStart(ctx.container);
+        },
+        onStop() {
+            ctx.container.get(hosted_plugin_1.HostedPluginSupport).onStop();
         }
     }));
     bind(plugin_protocol_1.HostedPluginServer).toDynamicValue(ctx => {

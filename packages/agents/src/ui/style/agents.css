@@ -566,6 +566,11 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 96px;
 }
+/* The turn window already supplies spacers. Measure mounted rows before Select All reveals
+ * their text, so Chromium cannot replace estimated heights after the window restores its anchor. */
+[data-conversation-window] .arkcode-agents-source-message {
+    content-visibility: visible;
+}
 .arkcode-agents-ai-message { min-width: 0; }
 
 .arkcode-agents-ai-turn-header { min-height: var(--arkcode-agents-space-3xl); padding-bottom: var(--arkcode-agents-space-md); display: flex; align-items: center; gap: var(--arkcode-agents-space-md); }

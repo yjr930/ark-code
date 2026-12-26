@@ -2,6 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { ensureWorkspaceState, type WorkspaceDefinition } from "./config.js";
+import { createRustSessionSearch, type SearchFile, type SearchProjection } from "./rust-session-search.js";
 import { buildSessionDisplayMessages } from "./session-display.js";
 import { readSessionList } from "./session-list.js";
 import { getSessionMetadata } from "./session-metadata.js";
@@ -258,24 +259,26 @@ async function scanCandidate(
   workspacePath: string,
   metadata: Record<string, { archived?: boolean; name?: string }>,
   deadline: number,
+  projection?: SearchProjection,
 ): Promise<CandidateScanResult> {
   const empty = { scanned: false, timeExpired: false, sessionTruncated: false, group: null };
   if (Date.now() >= deadline) return { ...empty, timeExpired: true };
-  let manager: SessionManager;
-  try {
-    manager = SessionManager.open(candidate.filePath, sessionDir, workspacePath);
-  } catch {
-    return empty;
+  let manager: SessionManager | undefined;
+  if (!projection) {
+    try {
+      manager = SessionManager.open(candidate.filePath, sessionDir, workspacePath);
+    } catch {
+      return empty;
+    }
   }
-  let scanned = true;
+  const scanned = true;
   if (Date.now() >= deadline) return { ...empty, scanned, timeExpired: true };
   try {
-    const entries = manager.getEntries();
-    const isSubagent = entries.some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_ORIGIN_TYPE);
+    const isSubagent = projection?.isSubagent ?? manager!.getEntries().some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_ORIGIN_TYPE);
     if (isSubagent && !filters.includeSubagent) {
       return { scanned, timeExpired: false, sessionTruncated: false, group: null };
     }
-    const messages = buildSessionDisplayMessages(manager);
+    const messages = projection?.messages ?? buildSessionDisplayMessages(manager!);
     const meta = metadata[candidate.summary.id];
     const matches: SessionSearchMatch[] = [];
     const explicitName = meta?.name?.trim() || candidate.summary.name?.trim();
@@ -320,12 +323,11 @@ async function scanCandidate(
     };
     return { scanned, timeExpired, sessionTruncated, group };
   } catch {
-    scanned = true;
     return { scanned, timeExpired: false, sessionTruncated: false, group: null };
   }
 }
 
-export async function searchSessions(workspace: WorkspaceDefinition, input: SessionSearchInput): Promise<SessionSearchResponse> {
+export async function searchSessions(workspace: WorkspaceDefinition, input: SessionSearchInput, isCurrent?: () => boolean): Promise<SessionSearchResponse> {
   const query = typeof input?.query === "string" ? input.query.trim() : "";
   const filters: SessionSearchFilters = {
     includeAssistant: Boolean(input?.filters?.includeAssistant),
@@ -336,12 +338,13 @@ export async function searchSessions(workspace: WorkspaceDefinition, input: Sess
   if (query.length > MAX_QUERY_CHARS) {
     throw Object.assign(new Error(`Search query must be at most ${MAX_QUERY_CHARS} characters`), { statusCode: 400 });
   }
-  if (!query) {
-    return { query, filters, groups: [], totalMatches: 0, truncated: false, scannedSessions: 0 };
-  }
+  const empty: SessionSearchResponse = { query, filters, groups: [], totalMatches: 0, truncated: false, scannedSessions: 0 };
+  if (!query) return empty;
   const startedAt = Date.now();
   const deadline = startedAt + TIME_BUDGET_MS;
   const sessionDir = await ensureWorkspaceState(workspace);
+  // Workspace removal or relocation can finish while the directory is being prepared.
+  if (isCurrent && !isCurrent()) return empty;
   const [summaries, metadata, directoryNames] = await Promise.all([
     readSessionList(workspace.path, sessionDir),
     getSessionMetadata(workspace),
@@ -369,88 +372,96 @@ export async function searchSessions(workspace: WorkspaceDefinition, input: Sess
   const queryLower = query.toLowerCase();
   const metadataByName = metadata as Record<string, { archived?: boolean; name?: string }>;
 
-  for (let index = 0; index < candidates.length && !stop;) {
-    if (Date.now() >= deadline) {
-      truncated = true;
-      break;
-    }
-    if (groups.length >= MAX_SESSIONS_WITH_RESULTS || totalMatches >= MAX_TOTAL_MATCHES) {
-      truncated = true;
-      break;
-    }
-    const batch: CandidateSession[] = [];
-    while (batch.length < CONCURRENCY && index < candidates.length) {
-      const candidate = candidates[index++];
+  const worker = candidates.length ? createRustSessionSearch(deadline) : undefined;
+  try {
+    for (let index = 0; index < candidates.length && !stop;) {
       if (Date.now() >= deadline) {
         truncated = true;
-        stop = true;
         break;
       }
-      if (totalBytes >= MAX_TOTAL_BYTES) {
+      if (groups.length >= MAX_SESSIONS_WITH_RESULTS || totalMatches >= MAX_TOTAL_MATCHES) {
         truncated = true;
-        stop = true;
         break;
       }
-      let fileStats;
-      try {
-        fileStats = await stat(candidate.filePath);
-      } catch {
+      const batch: (CandidateSession & SearchFile)[] = [];
+      while (batch.length < CONCURRENCY && index < candidates.length) {
+        const candidate = candidates[index++];
+        if (Date.now() >= deadline) {
+          truncated = true;
+          stop = true;
+          break;
+        }
+        if (totalBytes >= MAX_TOTAL_BYTES) {
+          truncated = true;
+          stop = true;
+          break;
+        }
+        let fileStats;
+        try {
+          fileStats = await stat(candidate.filePath, { bigint: true });
+        } catch {
+          continue;
+        }
+        if (!fileStats.isFile()) continue;
+        const size = Number(fileStats.size);
+        if (size > MAX_FILE_BYTES) {
+          truncated = true;
+          continue;
+        }
+        if (totalBytes + size > MAX_TOTAL_BYTES) {
+          truncated = true;
+          stop = true;
+          break;
+        }
+        totalBytes += size;
+        batch.push({ ...candidate, stamp: fileStats });
+      }
+      if (batch.length === 0) {
+        if (stop) break;
         continue;
       }
-      if (!fileStats.isFile()) continue;
-      if (fileStats.size > MAX_FILE_BYTES) {
-        truncated = true;
-        continue;
+      const projections = await worker?.scan(batch, queryLower, filters);
+      const results = await Promise.all(batch.map((candidate, i) => scanCandidate(
+        candidate,
+        query,
+        queryLower,
+        filters,
+        sessionDir,
+        workspace.path,
+        metadataByName,
+        deadline,
+        projections?.[i],
+      )));
+      for (const result of results) {
+        if (result.scanned) scannedSessions++;
+        if (result.timeExpired) truncated = true;
+        if (result.sessionTruncated) truncated = true;
+        if (!result.group) continue;
+        if (groups.length >= MAX_SESSIONS_WITH_RESULTS) {
+          truncated = true;
+          continue;
+        }
+        const remaining = MAX_TOTAL_MATCHES - totalMatches;
+        if (remaining <= 0) {
+          truncated = true;
+          continue;
+        }
+        let matches = result.group.matches;
+        if (matches.length > remaining) {
+          matches = matches.slice(0, remaining);
+          truncated = true;
+        }
+        if (matches.length === 0) {
+          truncated = true;
+          continue;
+        }
+        const group = matches === result.group.matches ? result.group : { ...result.group, matches };
+        groups.push(group);
+        totalMatches += matches.length;
       }
-      if (totalBytes + fileStats.size > MAX_TOTAL_BYTES) {
-        truncated = true;
-        stop = true;
-        break;
-      }
-      totalBytes += fileStats.size;
-      batch.push(candidate);
     }
-    if (batch.length === 0) {
-      if (stop) break;
-      continue;
-    }
-    const results = await Promise.all(batch.map((candidate) => scanCandidate(
-      candidate,
-      query,
-      queryLower,
-      filters,
-      sessionDir,
-      workspace.path,
-      metadataByName,
-      deadline,
-    )));
-    for (const result of results) {
-      if (result.scanned) scannedSessions++;
-      if (result.timeExpired) truncated = true;
-      if (result.sessionTruncated) truncated = true;
-      if (!result.group) continue;
-      if (groups.length >= MAX_SESSIONS_WITH_RESULTS) {
-        truncated = true;
-        continue;
-      }
-      const remaining = MAX_TOTAL_MATCHES - totalMatches;
-      if (remaining <= 0) {
-        truncated = true;
-        continue;
-      }
-      let matches = result.group.matches;
-      if (matches.length > remaining) {
-        matches = matches.slice(0, remaining);
-        truncated = true;
-      }
-      if (matches.length === 0) {
-        truncated = true;
-        continue;
-      }
-      const group = matches === result.group.matches ? result.group : { ...result.group, matches };
-      groups.push(group);
-      totalMatches += matches.length;
-    }
+  } finally {
+    worker?.close();
   }
 
   return {

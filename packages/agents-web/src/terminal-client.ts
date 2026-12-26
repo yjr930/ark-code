@@ -1,5 +1,6 @@
 import { Terminal as XTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { TerminalReplay, TERMINAL_SCROLLBACK_LINES } from "../../agents/src/ui/terminal/terminal-replay";
 import { api, websocketUrl } from "./api";
 import { IS_MAC_CLIENT, TERMINAL_PASTE_SHORTCUT } from "./keyboard";
 import { effectiveFontSize, type TerminalAppearance } from "./terminal-preferences";
@@ -65,8 +66,20 @@ function findLinkTokens(text: string): LinkToken[] {
 }
 
 export class TerminalClient {
-  readonly terminal: XTerminal;
-  private readonly fitAddon = new FitAddon();
+  private renderer?: XTerminal;
+  private fitAddon?: FitAddon;
+  private readonly replay = new TerminalReplay(() => {
+    if (!this.composing && !this.active) this.releaseRenderer();
+  }, () => this.renderer);
+
+  get terminal(): XTerminal {
+    if (!this.renderer) this.mountRenderer();
+    return this.renderer!;
+  }
+
+  private set terminal(value: XTerminal) { this.renderer = value; }
+
+  private readonly online = () => { if (!this.ready && !this.closing && !this.remotelyClosed) this.retry(); };
   private socket: WebSocket | null = null;
   private retryTimer: number | undefined;
   private fitFrame: number | undefined;
@@ -90,14 +103,23 @@ export class TerminalClient {
 
   constructor(private readonly host: HTMLDivElement, private readonly workspaceId: string, private info: TerminalInfo, appearance: TerminalAppearance, private readonly callbacks: TerminalClientCallbacks) {
     this.appearance = appearance;
+    window.addEventListener("online", this.online);
+    queueMicrotask(() => this.connect());
+  }
+
+  private mountRenderer() {
+    if (this.disposed) throw new Error("Cannot open a disposed terminal");
+    const { host, info, appearance } = this;
+    const { cols, rows } = this.replay.dimensions(info);
+    this.fitAddon = new FitAddon();
     this.terminal = new XTerminal({
-      cols: info.cols,
-      rows: info.rows,
+      cols,
+      rows,
       cursorBlink: true,
       fontFamily: appearance.fontFamily,
       fontSize: effectiveFontSize(appearance.fontSize, appearance.zoom ?? 100),
       lineHeight: 1.35,
-      scrollback: 100000,
+      scrollback: TERMINAL_SCROLLBACK_LINES,
       allowTransparency: true,
       rightClickSelectsWord: false,
       macOptionClickForcesSelection: false,
@@ -160,8 +182,6 @@ export class TerminalClient {
     const fontsLoaded = () => this.scheduleFit();
     document.fonts.addEventListener("loadingdone", fontsLoaded);
     void document.fonts.ready.then(() => { if (!this.disposed) this.scheduleFit(); });
-    const online = () => { if (!this.ready && !this.closing && !this.remotelyClosed) this.retry(); };
-    window.addEventListener("online", online);
     const textarea = this.terminal.textarea;
     const nativePaste = (event: Event) => {
       event.preventDefault();
@@ -183,9 +203,18 @@ export class TerminalClient {
       () => host.removeEventListener("compositionstart", beginComposition, true),
       () => host.removeEventListener("compositionend", endComposition, true),
       () => document.fonts.removeEventListener("loadingdone", fontsLoaded),
-      () => window.removeEventListener("online", online),
     );
-    queueMicrotask(() => this.connect());
+    this.replay.resume(this.terminal, () => this.scheduleFit());
+    if (!this.active) this.replay.setActive(false);
+  }
+
+  private releaseRenderer() {
+    if (this.fitFrame !== undefined) window.cancelAnimationFrame(this.fitFrame);
+    this.fitFrame = undefined;
+    for (const dispose of this.disposers.splice(0)) dispose();
+    this.renderer?.dispose();
+    this.renderer = undefined;
+    this.fitAddon = undefined;
   }
 
   private theme() {
@@ -201,8 +230,8 @@ export class TerminalClient {
   }
 
   private syncMouseReporting() {
-    if (this.disposed) return;
-    const mouseReporting = this.terminal.modes.mouseTrackingMode !== "none";
+    if (this.disposed || !this.renderer) return;
+    const mouseReporting = this.renderer.modes.mouseTrackingMode !== "none";
     if (mouseReporting !== this.state.mouseReporting) this.updateState({ mouseReporting });
   }
 
@@ -410,7 +439,7 @@ export class TerminalClient {
     }
     const lines = text.split(/\r\n|\r|\n/);
     const hasNewline = lines.length > 1 || text.includes("\n") || text.includes("\r");
-    const bracketed = this.terminal.modes.bracketedPasteMode;
+    const bracketed = this.replay.bracketedPaste(this.terminal);
     const confirmation = this.appearance.pasteConfirmation ?? "multiline";
     const needsConfirmation = hasNewline && (confirmation === "always" || (confirmation === "multiline" && !bracketed));
     if (needsConfirmation) {
@@ -449,7 +478,7 @@ export class TerminalClient {
   }
 
   clear(): void {
-    this.terminal.clear();
+    if (!this.disposed) this.replay.clearAfterWrites(this.terminal, this.offset);
   }
 
   selectAll(): void {
@@ -457,7 +486,7 @@ export class TerminalClient {
   }
 
   focus(): void {
-    this.terminal.focus();
+    if (!this.disposed && this.active) this.terminal.focus();
   }
 
   private cellAt(clientX: number, clientY: number): { column: number; row: number } | undefined {
@@ -624,12 +653,15 @@ export class TerminalClient {
   }
 
   setActive(active: boolean) {
+    if (this.disposed) return;
     this.active = active;
+    this.replay.setActive(active);
     if (active) {
       this.terminal.options.theme = this.theme();
+      if (!this.ready) this.fit();
       this.scheduleFit();
       if (document.activeElement === document.body) this.terminal.focus();
-    } else this.terminal.blur();
+    } else this.renderer?.blur();
   }
 
   setAppearance(appearance: TerminalAppearance) {
@@ -638,6 +670,7 @@ export class TerminalClient {
       window.clearTimeout(this.copySelectionTimer);
       this.copySelectionTimer = undefined;
     }
+    if (!this.renderer) return;
     const fontSize = effectiveFontSize(appearance.fontSize, appearance.zoom ?? 100);
     if (this.terminal.options.fontFamily === appearance.fontFamily && this.terminal.options.fontSize === fontSize) return;
     this.terminal.options.fontFamily = appearance.fontFamily;
@@ -660,12 +693,14 @@ export class TerminalClient {
 
   fit() {
     if (this.disposed || !this.active || !this.host.isConnected || this.host.clientWidth < 30 || this.host.clientHeight < 30 || !this.host.getClientRects().length) return;
+    if (!this.fitAddon || this.replay.pending) return;
     const dimensions = this.fitAddon.proposeDimensions();
     if (!dimensions || !Number.isFinite(dimensions.cols) || !Number.isFinite(dimensions.rows) || dimensions.cols < 2 || dimensions.rows < 1) return;
     const buffer = this.terminal.buffer.active;
     const viewport = buffer.viewportY;
     const atBottom = viewport >= buffer.baseY;
     if (this.terminal.cols !== dimensions.cols || this.terminal.rows !== dimensions.rows) {
+      this.replay.resized();
       this.fitAddon.fit();
       if (atBottom) this.terminal.scrollToBottom();
       else this.terminal.scrollToLine(viewport);
@@ -696,11 +731,16 @@ export class TerminalClient {
       }
       this.offset = historyStart;
       // Queue CAN and SGR reset after pending writes so an unfinished escape cannot hide the notice.
-      this.terminal.write("\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n");
+      const terminal = this.terminal;
+      this.replay?.dispose();
+      terminal.write("\x18\x1b[0m\r\n[Earlier terminal output is no longer available.]\r\n");
     }
     if (offset <= this.offset) return;
-    this.terminal.write(data.slice(Math.max(0, this.offset - start)), () => this.syncMouseReporting());
-    this.syncMouseReporting();
+    const chunk = data.slice(Math.max(0, this.offset - start));
+    if (!this.replay?.defer(chunk, () => this.mountRenderer())) {
+      this.terminal.write(chunk, () => this.syncMouseReporting());
+      this.syncMouseReporting();
+    }
     this.offset = offset;
   }
 
@@ -764,9 +804,9 @@ export class TerminalClient {
   dispose() {
     this.disposed = true;
     window.clearTimeout(this.retryTimer);
-    if (this.fitFrame !== undefined) window.cancelAnimationFrame(this.fitFrame);
+    window.removeEventListener("online", this.online);
     this.socket?.close();
-    this.disposers.forEach((dispose) => dispose());
-    this.terminal.dispose();
+    this.replay.dispose();
+    this.releaseRenderer();
   }
 }

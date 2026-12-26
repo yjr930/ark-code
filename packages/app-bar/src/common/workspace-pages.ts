@@ -1,5 +1,6 @@
 export const WORKSPACE_CHANNEL = 'arkcode:workspace-pages';
 export const WORKSPACE_UPDATE = 'arkcode:workspace-update';
+export const WORKSPACE_DORMANT = 'arkcode:workspace-dormant';
 
 export type WorkspaceRequest =
     | { type: 'join'; directory?: string; remoteDirectories?: string[] }

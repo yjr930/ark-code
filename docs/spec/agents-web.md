@@ -16,7 +16,9 @@ Web UI 以同源方式访问服务，入口集中在 `src/api.ts`。
 - 所有路由封装在 `api` 对象中，路径通过 `withBasePath` 生成，因此 Web UI 可以部署在子路径下。
 - 事件流通过 `/api/events` 的 `EventSource` 接收会话状态变化，组件更新事件通过 `/api/components/events` 接收。
 - 会话数据通过 `/ws/agent/{workspaceId}/{sessionId}` 传输，Web 连接携带 `stream=2`，断线重连时根据已缓存快照决定使用起始偏移或重新加载。
+- `src/session-prefetch.ts` 通过 `snapshotsOnly=1&stream=2` 持续订阅正在运行的会话。IDE 的单次预取另用 `oneShot=1`。
 - 终端数据通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}` 传输，终端输入、输出、调整大小与退出事件都由 agent-service 处理。`src/terminal-client.ts` 在连接时声明支持有容量上限的历史回放。客户端在历史过期时显示提示并继续接收输出，在实时输出中断时按原偏移重连。
+- Web 和 IDE 共用 `packages/agents/src/ui/terminal/terminal-replay.ts`。xterm 的滚动历史行数上限为 `5000`。页面可以在非活动期间释放能够完整恢复的 xterm。传输层继续使用原有的累计偏移。
 - 启动时读取 `/api/health` 的 `serviceApi`，与构建时注入的接口版本比较，不兼容时显示兼容性提示页面。
 
 跨包复用包括 `packages/agents` 的文件链接规则与 `packages/agent-service` 的共享类型。版本接口常量在 `vite.config.ts` 与 `scripts/write-manifest.mjs` 中各有一份，构建时写入产物元数据。
@@ -36,6 +38,7 @@ Web UI 提供与桌面 Agent 一致的会话内检索与跨会话检索。会话
 ## 数据与状态
 
 - 会话缓存保存在 IndexedDB，数据库名按部署路径与用户名区分，对象仓库包含快照、界面状态、会话列表与文件链接，实现在 `src/session-cache.ts`。
+- 恢复草稿时，缓存保留附件的文件对象。`src/components/Chat.tsx` 通过共用的 `PreviewImage` 按需生成图片预览，避免后台草稿占用图片解码资源。
 - 外观设置与侧栏状态保存在 `localStorage`，外观项定义在 `src/appearance.ts`。
 - 服务状态同步在 `App.tsx` 中实现，收到会话状态变化事件后防抖拉取状态，页面不可见时跳过轮询。
 - 会话数据流与快照合并在 `src/components/Chat.tsx` 与 `src/streaming.ts` 中实现，流式增量按固定间隔合并后写入界面状态。

@@ -8,6 +8,7 @@ import { contentBlocks, toolCallLabel } from './conversation-segments';
 import { ConversationFindToolContentContext } from './conversation-find-context';
 import type { ParsedSessionLink } from './markdown';
 import { Markdown, parseSessionLink } from './markdown';
+import { PreviewImage } from './preview-image';
 import { QuestionCard } from './question-card';
 import { useHasOpened } from './lazy-details';
 import { SubagentClock, subagentCallTasks, subagentResultTasks, subagentStateLabel, type SubagentCallTask } from './subagent-badge';
@@ -319,7 +320,7 @@ export function ToolCallRowImpl(props: ToolCallRowProps): React.ReactElement | n
                             if (block.type === 'image' && block.data && block.mimeType) {
                                 const source = `data:${block.mimeType};base64,${block.data}`;
                                 return <button type="button" className="arkcode-agents-message-image-button" onClick={() => props.onImageOpen(source, 'Tool result image')} key={index}>
-                                    <img className="arkcode-agents-message-image" src={source} alt="Tool result" />
+                                    <PreviewImage className="arkcode-agents-message-image" source={source} alt="Tool result" />
                                 </button>;
                             }
                             return null;

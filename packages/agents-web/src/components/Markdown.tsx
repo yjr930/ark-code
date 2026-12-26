@@ -5,6 +5,7 @@ import { parseInternalSessionLink, sessionPermalink } from "../permalinks";
 import { FileLinksContext } from "../file-links";
 import { enhanceFileLinks } from "../file-link-dom";
 import { workspaceImageUrl } from "../markdown-images";
+import { observePreview } from "../../../agents/src/ui/conversation/preview-image";
 
 export const MarkdownLineBreaksContext = createContext(true);
 
@@ -35,7 +36,14 @@ export function Markdown({ source, className = "", resolveImage, onImageOpen, fi
     const document = new DOMParser().parseFromString(sanitized, "text/html");
     for (const image of document.querySelectorAll("img")) {
       const imageSource = image.getAttribute("src");
+      // Only move sanitized sources into the preview queue. Preserve picture/srcset behavior.
+      delete image.dataset.arkPreview;
       if (imageSource && resolveImageSource) image.src = resolveImageSource(imageSource);
+      if (image.hasAttribute("src") && !image.hasAttribute("srcset") && !image.closest("picture")) {
+        image.dataset.arkPreview = image.getAttribute("src")!;
+        image.removeAttribute("src");
+      }
+      image.decoding = "async";
       image.loading = "lazy";
     }
     for (const link of document.querySelectorAll("a")) {
@@ -55,9 +63,16 @@ export function Markdown({ source, className = "", resolveImage, onImageOpen, fi
     if (article.current && fileLinks?.workspaceId) return enhanceFileLinks(article.current, fileLinks.workspaceId, resolvedBasePath);
   }, [source, html, fileLinks?.workspaceId, resolvedBasePath]);
 
+  useEffect(() => {
+    if (!article.current) return;
+    const releases = Array.from(article.current.querySelectorAll<HTMLImageElement>("img[data-ark-preview]"), image =>
+      observePreview(image, image.dataset.arkPreview!));
+    return () => releases.forEach(release => release());
+  }, [html, workspaceId, resolvedBasePath]);
+
   function openImage(event: MouseEvent<HTMLElement>) {
     if (!onImageOpen || !(event.target instanceof HTMLImageElement)) return;
-    onImageOpen(event.target.src, event.target.alt || "Image");
+    onImageOpen(event.target.src || event.target.dataset.arkPreview || "", event.target.alt || "Image");
   }
 
   return <article key={JSON.stringify([fileLinks?.workspaceId, resolvedBasePath])} ref={article} className={`markdown-body ${className}`.trim()} onClick={openImage} dangerouslySetInnerHTML={innerHtml} />;

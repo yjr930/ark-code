@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { IDisposable, IPty } from "node-pty";
+import type { IDisposable } from "node-pty";
 import pty from "node-pty";
 import type { WebSocket } from "ws";
 import { canSendSocket, closeSocket, sendJson as send } from "./outbound-flow.js";
 import type { WorkspaceDefinition } from "./config.js";
 import { ensureNodePtySpawnHelpers } from "./node-pty-spawn-helper.js";
+import { spawnServicePty, type TerminalProcess } from "./rust-pty-loader.js";
 import { TerminalHistory } from "./terminal-history.js";
 import { defaultTerminalSettings, resolveTerminalShell, type TerminalSettings } from "./terminal-shells.js";
 
@@ -20,7 +21,7 @@ export interface TerminalInfo {
 }
 interface TerminalHandle {
   info: TerminalInfo;
-  process: IPty;
+  process: TerminalProcess;
   history: TerminalHistory;
   subscriptions: Map<WebSocket, () => void>;
   listeners: IDisposable[];
@@ -81,9 +82,11 @@ export class TerminalService {
     const cols = dimension(dimensions.cols, 100, 2);
     const rows = dimension(dimensions.rows, 30, 1);
     const shell = resolveTerminalShell(settings);
-    let processPty: IPty;
+    let processPty: TerminalProcess;
     try {
-      processPty = pty.spawn(shell.executable, shell.args, { name: "xterm-256color", cwd: workspace.path, cols, rows, env: shell.env });
+      const options = { cwd: workspace.path, cols, rows, env: shell.env };
+      processPty = spawnServicePty({ ...shell, ...options },
+        () => pty.spawn(shell.executable, shell.args, { name: "xterm-256color", ...options }), this.log);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.log(`Cannot start the terminal shell ${shell.executable}: ${detail}`);
@@ -184,7 +187,9 @@ export class TerminalService {
   private async releaseAndWait(workspaceId: string, handle: TerminalHandle): Promise<void> {
     const { info, process: terminal } = handle;
     if (info.status === "exited") return this.release(workspaceId, info.id, handle);
-    const { pid } = terminal;
+    // The adapter learns the shell PID asynchronously. During startup only its
+    // exit event can confirm cancellation, never a signal to a placeholder PID.
+    const hasExited = () => terminal.pid !== undefined && terminal.pid > 0 && processHasExited(terminal.pid);
     let listener: IDisposable | undefined;
     let poll: NodeJS.Timeout | undefined;
     let timeout: NodeJS.Timeout | undefined;
@@ -192,15 +197,15 @@ export class TerminalService {
       await new Promise<void>((resolve, reject) => {
         // Register separately before release disposes the regular listeners and requests termination.
         listener = terminal.onExit(({ exitCode }) => {
-          if (process.platform !== "win32" || exitCode !== undefined || processHasExited(pid)) resolve();
+          if (process.platform !== "win32" || exitCode !== undefined || hasExited()) resolve();
         });
         // On Windows node-pty can close the output pipe before exit or omit the exit event after kill.
         if (process.platform === "win32") {
-          poll = setInterval(() => { if (processHasExited(pid)) resolve(); }, 100);
+          poll = setInterval(() => { if (hasExited()) resolve(); }, 100);
         }
         timeout = setTimeout(() => {
-          if (processHasExited(pid)) resolve();
-          else reject(fail(`Timed out after ${terminalExitTimeoutMs} ms waiting for ${info.title} (PID ${pid}) in workspace ${workspaceId} to exit`, 500));
+          if (hasExited()) resolve();
+          else reject(fail(`Timed out after ${terminalExitTimeoutMs} ms waiting for ${info.title} (PID ${terminal.pid ?? "pending"}) in workspace ${workspaceId} to exit`, 500));
         }, terminalExitTimeoutMs);
         this.release(workspaceId, info.id, handle);
       });

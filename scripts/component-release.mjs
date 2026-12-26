@@ -28,6 +28,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import { checkDirectory, packagePaths, publishFiles, readFeedIndex, withPackageWork } from './feed-retention.mjs';
 import { patchElectronIcon } from './patch-electron-icon.mjs';
+import { checkNativeComponents, stageNativeComponents } from './native-components.mjs';
 import { excludedPluginDirectories, readPluginExcludeIds } from './plugin-excludes.mjs';
 import {
     atomicJson,
@@ -481,10 +482,14 @@ export function copyIdeSnapshot(source, target, appRoot) {
             return isInside(join(checkout, 'plugins', name), real);
         }
         return false;
+    }, path => {
+        // Workspace links can point at a checkout with manually staged service or IDE helpers.
+        const location = relative(shared, path);
+        return location === join('@arkcode', 'agents', 'native') || location === join('@arkcode', 'agent-service', 'native');
     });
 }
 
-function copyPayload(source, target, allowExternal = null) {
+function copyPayload(source, target, allowExternal = null, skipNative = null) {
     const root = realpathSync(source);
     mkdirSync(target, { recursive: true });
     cpSync(source, target, {
@@ -493,6 +498,7 @@ function copyPayload(source, target, allowExternal = null) {
         force: true,
         filter: (path) => {
             const name = basename(path);
+            if (name === 'native' && skipNative?.(path)) return false;
             if (name === '.tmp' || name === '.staging' || name === 'SHA256SUMS') {
                 return false;
             }
@@ -920,7 +926,10 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
             stageIdePlugins(appRoot, stage);
             validatePayloadLinks(stage);
         } else {
-            copyPayload(sourceDirectory, stage);
+            // An explicit --from payload already owns its binaries. A source build always stages fresh ones.
+            const skip = direct ? null : path => relative(sourceDirectory, path) === 'native';
+            copyPayload(sourceDirectory, stage, null, skip);
+            if (!direct) stageNativeComponents(appRoot, stage, 'agent-service');
         }
         if (spec.component === 'agent-service') {
             stageServiceWeb(appRoot, stage);
@@ -931,6 +940,7 @@ async function writeArtifact({ appRoot, spec, version, sourceDirectory, manifest
         checkPayloadFiles(spec.component, stage, true);
         payloadDirectory = stage;
     }
+    checkNativeComponents(payloadDirectory, spec.component, { required: process.env.ARKCODE_BUILD_RUST === '1' });
     const archiveOptions = useDirect ? { members: archiveMembers(payloadDirectory) } : {};
     if (spec.component === 'ide') {
         archiveOptions.dereference = false;

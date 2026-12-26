@@ -31,6 +31,7 @@ import { FILE_LINK_PATH_ATTRIBUTE, type FileLinkResolution } from './file-links'
 import { Markdown, MarkdownLineBreaksProvider, parseSessionLink, sessionLinkFor, type ParsedSessionLink } from './markdown';
 import { SubagentBadge, SubagentClock, SubagentList, subagentListItems, subagentStateLabel } from './subagent-badge';
 import { TurnView } from './turn';
+import { rememberTurnPosition, restoredTurnTop } from './conversation-window';
 import { registerConversationFindTarget } from './conversation-find';
 import { ConversationFindToolContentContext } from './conversation-find-context';
 import { SessionFindBar } from './session-find-bar';
@@ -174,8 +175,9 @@ interface SessionInfoRailProps {
 }
 
 /** Right-hand rail of the conversation: Session facts, the controls a Run does not change, and the link. */
-function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
+export function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
     const { snapshot, sessionInfo, contextPercent, presets } = props;
+    const pageStats = snapshot?.stats.scope === 'displayPage';
     const retention = snapshot?.cacheRetention;
     const speed = snapshot?.modelSpeed;
     const speedText = modelSpeedValue(speed);
@@ -200,7 +202,7 @@ function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
             <dl>
                 <div><dt>Created</dt><dd>{sessionInfo?.created ? new Date(sessionInfo.created).toLocaleString() : 'Unknown'}</dd></div>
                 <div><dt>Updated</dt><dd>{sessionInfo?.modified ? new Date(sessionInfo.modified).toLocaleString() : 'Unknown'}</dd></div>
-                <div><dt>Messages</dt><dd>{formatNumber(snapshot?.stats.totalMessages ?? sessionInfo?.messageCount ?? 0)}</dd></div>
+                <div><dt>{pageStats ? 'Page messages' : 'Messages'}</dt><dd>{formatNumber(snapshot?.stats.totalMessages ?? sessionInfo?.messageCount ?? 0)}</dd></div>
                 <div><dt>Context</dt><dd>{contextPercent === undefined || contextPercent === null ? 'Unknown' : `${contextPercent.toFixed(1)}% · ${formatNumber(snapshot?.stats.contextUsage?.tokens ?? 0)} / ${formatNumber(snapshot?.stats.contextUsage?.contextWindow ?? 0)}`}</dd></div>
                 <div>
                     <dt>Cache retention</dt>
@@ -239,21 +241,21 @@ function SessionInfoRail(props: SessionInfoRailProps): React.ReactElement {
                     </dd>
                 </div>}
                 <div>
-                    <dt>Input total</dt>
+                    <dt>{pageStats ? 'Page input tokens' : 'Input total'}</dt>
                     <dd>
                         {formatNumber(snapshot?.stats.tokens.input ?? 0)}
                         <ModelCallTime milliseconds={speed?.inputMs} description="Time spent in model requests before the first token; tool execution, waiting and idle time are excluded" />
                     </dd>
                 </div>
                 <div>
-                    <dt>Output total</dt>
+                    <dt>{pageStats ? 'Page output tokens' : 'Output total'}</dt>
                     <dd>
                         {formatNumber(snapshot?.stats.tokens.output ?? 0)}
                         <ModelCallTime milliseconds={speed?.outputMs} description="Time spent in model requests after the first token; tool execution, waiting and idle time are excluded" />
                     </dd>
                 </div>
                 <div><dt>Model speed</dt><dd className="arkcode-agents-rail-speed" title={speedTitle}>{speedText ?? '—'}</dd></div>
-                <div><dt>Cost</dt><dd>{snapshot ? `$${formatNumber(snapshot.stats.cost)}` : 'Unknown'}</dd></div>
+                <div><dt>{pageStats ? 'Page cost' : 'Cost'}</dt><dd>{snapshot ? `$${formatNumber(snapshot.stats.cost)}` : 'Unknown'}</dd></div>
             </dl>
             <code className="arkcode-agents-session-info-link" title={props.sessionLink}>{props.sessionLink}</code>
             <div className="arkcode-agents-session-rail-actions">
@@ -281,7 +283,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const { platform } = useAgentsUi();
     const view = useAgentsSession(client, sessionId);
     const clientState = useAgentsClientState(client);
-    const [initialViewState] = React.useState<ConversationViewState | undefined>(() => readConversationViewState(sessionId));
+    const initialViewState = React.useMemo<ConversationViewState | undefined>(() => readConversationViewState(sessionId), [sessionId]);
     const [disclosures, setDisclosures] = React.useState<Record<string, boolean>>(() => initialViewState ? { ...initialViewState.disclosures } : {});
     const [image, setImage] = React.useState<{ source: string; alt: string }>();
     const [renameOpen, setRenameOpen] = React.useState(false);
@@ -305,12 +307,14 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [atBottom, setAtBottom] = React.useState(initialViewState?.follow ?? true);
     const [contextMenu, setContextMenu] = React.useState<ConversationContextMenuState>();
     const [contextMenuIndex, setContextMenuIndex] = React.useState(0);
+    const pendingReference = peekPendingReferenceHighlight(sessionId);
+    const [highlightActive, setHighlightActive] = React.useState(false);
     const highlightTimerRef = React.useRef<number>();
     const sectionRef = React.useRef<HTMLElement>(null);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const followRef = React.useRef(initialViewState?.follow ?? true);
     const pendingScrollRestoreRef = React.useRef<number | null>(
-        initialViewState && !initialViewState.follow && !targetMessageId && initialViewState.scrollTop > 0
+        initialViewState && !initialViewState.follow && !targetMessageId
             ? initialViewState.scrollTop
             : null
     );
@@ -341,6 +345,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setSessionLinkCopied(false);
         setFindOpen(false);
         setFindRequestKey(0);
+        setHighlightActive(false);
     }, [sessionId]);
 
     React.useEffect(() => registerConversationFindTarget({
@@ -442,7 +447,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setContextMenu(undefined);
         setContextMenuIndex(0);
         followRef.current = saved ? saved.follow : true;
-        pendingScrollRestoreRef.current = saved && !saved.follow && !targetMessageId && saved.scrollTop > 0
+        pendingScrollRestoreRef.current = saved && !saved.follow && !targetMessageId
             ? saved.scrollTop
             : null;
         userScrollIntentRef.current = null;
@@ -475,8 +480,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     }, [sessionId]);
 
     /**
-     * Records the first direct child of the transcript content that is visible in the viewport with
-     * its distance from the transcript top. Height changes while the reader is scrolled up keep
+     * Records the visible segment within its turn and its distance from the transcript top.
+     * Height changes while the reader is scrolled up keep
      * that distance, so the visible content stays where the reader left it. A following transcript
      * clears the anchor.
      */
@@ -489,15 +494,19 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         const content = element.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
         if (!content) return;
         const containerTop = element.getBoundingClientRect().top;
-        for (const child of Array.from(content.children)) {
-            if (child.getClientRects().length === 0) continue;
+        for (const child of content.querySelectorAll(':scope > :not([data-conversation-window]), :scope > [data-conversation-window] > *')) {
             const rect = child.getBoundingClientRect();
-            if (rect.width === 0 && rect.height === 0) continue;
-            if (rect.bottom <= containerTop + 1) continue;
-            scrollAnchorRef.current = { element: child, offset: rect.top - containerTop };
+            if (rect.height === 0 || rect.bottom <= containerTop + 1) continue;
+            // A scrollbar jump can land in a spacer. The window captures the real row after mount.
+            if (child.hasAttribute('data-end')) return;
+            const segment = child.hasAttribute('data-turn-key')
+                ? Array.from(child.children).find(item => item.getBoundingClientRect().bottom > containerTop + 1) ?? child
+                : child;
+            scrollAnchorRef.current = { element: segment, offset: segment.getBoundingClientRect().top - containerTop };
+            rememberTurnPosition(sessionId, child, containerTop);
             return;
         }
-    }, []);
+    }, [sessionId]);
 
     React.useEffect(() => () => {
         if (pinScrollFrameRef.current !== undefined) cancelAnimationFrame(pinScrollFrameRef.current);
@@ -510,7 +519,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         }
         const highlights = (globalThis as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
         highlights?.delete(referenceHighlightName);
-    }, []);
+    }, [sessionId]);
 
     /**
      * A quote carried by a reference arrival becomes a CSS Custom Highlight for three seconds. The
@@ -518,14 +527,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
      * transcript content is in the DOM; browsers without the Highlight API skip the range step.
      */
     React.useEffect(() => {
-        if (!snapshot) return;
-        const pending = peekPendingReferenceHighlight(sessionId);
-        if (!pending) return;
+        if (!snapshot || !pendingReference || peekPendingReferenceHighlight(sessionId) !== pendingReference) return;
+        const pending = pendingReference;
         const element = scrollRef.current;
         if (!element) return;
         let root: HTMLElement | null;
         if (pending.messageId) {
-            const article = Array.from(element.querySelectorAll<HTMLElement>('[data-message-id]'))
+            const article = Array.from(element.querySelectorAll<HTMLElement>('.arkcode-agents-transcript-content [data-message-id]'))
                 .find(item => item.getAttribute('data-message-id') === pending.messageId);
             if (!article) return;
             root = article.querySelector<HTMLElement>('.arkcode-agents-message-content') ?? article;
@@ -543,15 +551,18 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             if (ranges.length > 0) {
                 const highlight = new highlightGlobal.Highlight(...ranges);
                 highlights.set(referenceHighlightName, highlight);
-                if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current);
-                highlightTimerRef.current = window.setTimeout(() => {
-                    highlights.delete(referenceHighlightName);
-                    highlightTimerRef.current = undefined;
-                }, 3000);
             }
         }
         clearPendingReferenceHighlight(sessionId);
-    }, [sessionId, snapshot, messages]);
+        // End full-history mode even if the browser cannot highlight or the quote no longer matches.
+        setHighlightActive(true);
+        if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+            highlights?.delete(referenceHighlightName);
+            setHighlightActive(false);
+            highlightTimerRef.current = undefined;
+        }, 3000);
+    }, [sessionId, snapshot, messages, pendingReference]);
 
     /**
      * Keeps a following transcript at the bottom while its content grows. Content grows without a
@@ -561,7 +572,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
      */
     React.useLayoutEffect(() => {
         const element = scrollRef.current;
-        if (!element) return;
+        if (!element || typeof ResizeObserver === 'undefined') return;
         const resize = new ResizeObserver(() => {
             if (followRef.current) {
                 pinToBottomNow(element);
@@ -644,16 +655,25 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         }
         const update = () => updateStickyUser(element);
         update();
-        const observer = new ResizeObserver(update);
-        observer.observe(element);
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : undefined;
+        observer?.observe(element);
         const content = element.querySelector<HTMLElement>('.arkcode-agents-transcript-content');
-        if (content) observer.observe(content);
+        if (content) observer?.observe(content);
         window.addEventListener('resize', update);
         return () => {
-            observer.disconnect();
+            observer?.disconnect();
             window.removeEventListener('resize', update);
         };
     }, [updateStickyUser, snapshot, messages, railOpen, chatWidth, sessionId, targetMessageId, loadingEarlier]);
+
+    /** A spacer replacement may move the viewport without changing the overall content height. */
+    const handleWindowChange = React.useCallback((element: HTMLDivElement) => {
+        if (pendingScrollRestoreRef.current !== null || earlierAnchorRef.current) return;
+        if (followRef.current) pinToBottomNow(element);
+        else captureScrollAnchor(element);
+        lastScrollTopRef.current = element.scrollTop;
+        updateStickyUser(element);
+    }, [captureScrollAnchor, pinToBottomNow, updateStickyUser]);
 
     /** Stops the follow of new output and cancels a send pin. */
     const stopFollowing = React.useCallback(() => {
@@ -741,7 +761,9 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         }
         setAtBottom(false);
         persist();
-        captureScrollAnchor(element);
+        // A programmatic restore already recorded its anchor. The rail can change width before
+        // the matching scroll event arrives; retain that anchor for the pending ResizeObserver.
+        if (movedUp || movedDown || !scrollAnchorRef.current) captureScrollAnchor(element);
     }, [captureScrollAnchor, pinToBottomNow, sessionId, stopFollowing, updateStickyUser]);
 
     React.useEffect(() => {
@@ -771,6 +793,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
             if (snapshot.messages !== anchor.messages) {
                 if (snapshot.messageNumberOffset !== anchor.offset) {
                     element.scrollTop = anchor.top + Math.max(0, element.scrollHeight - anchor.height);
+                    lastScrollTopRef.current = element.scrollTop;
+                    captureScrollAnchor(element);
                     writeConversationViewState(sessionId, { scrollTop: element.scrollTop, follow: followRef.current });
                     earlierAnchorRef.current = null;
                 } else {
@@ -785,7 +809,8 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         if (pendingRestore !== null) {
             pendingScrollRestoreRef.current = null;
             const max = Math.max(0, element.scrollHeight - element.clientHeight);
-            const top = Math.min(Math.max(pendingRestore, 0), max);
+            const restored = pendingRestore === 0 ? 0 : restoredTurnTop(sessionId, element) ?? pendingRestore;
+            const top = Math.min(Math.max(restored, 0), max);
             lastScrollTopRef.current = top;
             element.scrollTop = top;
             followRef.current = false;
@@ -1432,6 +1457,10 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                                     </button>
                                 </div>}
                                 <TurnView
+                                    sessionId={sessionId}
+                                    revealHistory={findOpen || findToolContentActive || highlightActive || Boolean(contextMenu?.range || pendingReference)}
+                                    restorePosition={initialViewState?.follow === false && !targetMessageId ? initialViewState.scrollTop : undefined}
+                                    onWindowChange={handleWindowChange}
                                     messages={messages}
                                     active={Boolean(snapshot && !snapshot.isIdle)}
                                     targetMessageId={targetMessageId}

@@ -1,27 +1,23 @@
-//! Offline probe for SessionReader.memorySourceStatus on persisted pi v3 files.
+//! SessionReader's optional v3 source status and pagination worker.
 //! cargo run --release --example source_status -- FILE SESSION_ID ENTRY_ID MESSAGE_ID LEAF_ENTRY_ID
-//! A nonzero exit requests fallback. The probe retains only metadata.
-//!
-//! Non-shipping local benchmark mode: --worker accepts trusted JSONL on stdin
-//! (64 KiB per request, excluding CRLF). Supply path, sessionId, entryId,
-//! messageId and leafEntryId as strings, or send {"clear":true}.
-//! {"op":"index","path":"...","sessionId":"..."} requests ordinary message
-//! rows [id,parentId,byteOffset,byteLength,visible] in file order. Both query
-//! types share the same single-file cache and report cache hit/miss.
-//! Indexes over either cache limit serve one query. Exceeding the larger
-//! per-read metadata limit requests fallback in both modes.
-//! Metadata checks cannot detect edits or replacements with identical stamps,
-//! or prevent a write after the final check. Serialize writers and clear the
-//! cache after such changes. Stable std exposes device/inode on Unix; on
-//! Windows this probe relies on length, modification and creation times.
+//! --worker accepts trusted JSONL on stdin (64 KiB/request). Send path,
+//! sessionId, entryId, messageId, leafEntryId or {op:"index",path,sessionId}.
+//! Index rows contain [id,parentId,byteOffset,byteLength,visible,kind?] in
+//! file order; omitted kind denotes a message. {"clear":true} drops RAM state.
+//! Persistence requires both an absolute ARKCODE_RUST_INDEX_DIR and a fileStamp
+//! supplied and independently rechecked by the service. The standalone probe
+//! uses native metadata only (stable Rust lacks Windows file identity).
+//! Both paths retain identifiers and ranges, never message bodies.
 
 #![forbid(unsafe_code)]
 
+#[path = "source_status/cache.rs"]
+mod cache;
 #[path = "source_status/projection.rs"]
 mod projection;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
@@ -58,14 +54,20 @@ struct Record {
     parent: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Entry {
     parent: Option<String>,
     order: usize,
     is_message: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Index {
+    #[serde(skip)]
+    reuse: cache::Reuse,
+    #[serde(skip)]
+    skipped: bool,
+    header_end: u64,
     session: String,
     entries: HashMap<String, Entry>,
     leaf: String,
@@ -84,17 +86,32 @@ fn parse<T: DeserializeOwned>(line: &str) -> io::Result<Option<T>> {
 }
 
 impl Index {
-    fn read(mut reader: impl BufRead) -> io::Result<Self> {
-        let mut index = Self {
+    fn empty() -> Self {
+        Self {
             ranges: Some(Vec::new()),
             ..Self::default()
-        };
-        let mut position = 0_u64;
-        // Charge entry storage and decoded UTF-8 identifiers as we read. The
-        // map's spare capacity, allocator overhead and read buffers are extra.
-        let mut metadata_bytes = 0;
+        }
+    }
+
+    fn read(reader: impl BufRead) -> io::Result<Self> {
+        Self::empty().extend(reader, 0)
+    }
+
+    fn extend(mut self, mut reader: impl BufRead, mut position: u64) -> io::Result<Self> {
+        let index = &mut self;
+        // Recalculate the prefix's charge before accepting any additional rows.
+        let mut metadata_bytes = index.session.len()
+            + index
+                .entries
+                .iter()
+                .map(|(id, entry)| {
+                    std::mem::size_of::<(String, Entry)>()
+                        + id.len()
+                        + entry.parent.as_ref().map_or(0, String::len)
+                })
+                .sum::<usize>();
         let mut line = Vec::new();
-        let mut first = true;
+        let mut first = position == 0;
         loop {
             line.clear();
             // Cap the read itself, including room for CRLF, before allocating
@@ -126,6 +143,7 @@ impl Index {
                 first = false;
             }
             if text.trim().is_empty() {
+                index.skipped = true;
                 continue;
             }
             if index.session.is_empty() {
@@ -135,6 +153,7 @@ impl Index {
                     index.ranges = None;
                 }
                 let Some(header) = parse::<Header>(text)? else {
+                    index.skipped = true;
                     continue;
                 };
                 if header.kind != "session" || header.version != 3 || header.id.is_empty() {
@@ -144,9 +163,11 @@ impl Index {
                     index.ranges = None;
                 }
                 metadata_bytes = header.id.len();
+                index.header_end = position;
                 index.session = header.id;
             } else {
                 let Some(record) = projection::read_record(text, offset, &mut index.ranges)? else {
+                    index.skipped = true;
                     continue;
                 };
                 let order = index.entries.len();
@@ -189,7 +210,7 @@ impl Index {
             return Err(InvalidData.into());
         }
         index.check_cycles()?;
-        Ok(index)
+        Ok(self)
     }
 
     fn can_retain(&self) -> bool {
@@ -276,13 +297,14 @@ fn message_id(session: &str, order: usize) -> String {
     String::from_utf8(id.to_vec()).unwrap()
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
+    service: Option<cache::FileStamp>,
     len: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
     #[cfg(unix)]
-    identity: (u64, u64),
+    identity: (u64, u64, i64, i64),
 }
 
 fn stamp(meta: Metadata) -> io::Result<Stamp> {
@@ -293,11 +315,12 @@ fn stamp(meta: Metadata) -> io::Result<Stamp> {
         return Err(InvalidData.into());
     }
     Ok(Stamp {
+        service: None,
         len: meta.len(),
         modified: meta.modified()?,
         created: meta.created().ok(),
         #[cfg(unix)]
-        identity: (meta.dev(), meta.ino()),
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
     })
 }
 
@@ -305,16 +328,33 @@ fn path_stamp(path: &Path) -> io::Result<Stamp> {
     stamp(fs::metadata(path)?)
 }
 
+impl Stamp {
+    fn check(&self, mut current: Stamp) -> io::Result<()> {
+        // The service verifies these extra fields around the whole operation.
+        current.service = self.service;
+        if *self == current {
+            Ok(())
+        } else {
+            Err(InvalidData.into())
+        }
+    }
+}
+
 fn read_file(path: &Path, before: &Stamp) -> io::Result<Index> {
-    let file = File::open(path)?;
-    if stamp(file.metadata()?)? != *before {
-        return Err(InvalidData.into());
-    }
-    let mut bounded = (&file).take(before.len);
-    let index = Index::read(BufReader::new(&mut bounded))?;
-    if bounded.limit() != 0 || stamp(file.metadata()?)? != *before || path_stamp(path)? != *before {
-        return Err(InvalidData.into());
-    }
+    let mut file = File::open(path)?;
+    before.check(stamp(file.metadata()?)?)?;
+    let index = if let Some(slot) = cache::Slot::open(before) {
+        slot.read(&mut file, path, before)?
+    } else {
+        let mut bounded = (&file).take(before.len);
+        let index = Index::read(BufReader::new(&mut bounded))?;
+        if bounded.limit() != 0 {
+            return Err(InvalidData.into());
+        }
+        index
+    };
+    before.check(stamp(file.metadata()?)?)?;
+    before.check(path_stamp(path)?)?;
     Ok(index)
 }
 
@@ -326,10 +366,12 @@ enum Request {
     },
     Index {
         op: String,
+        file_stamp: Option<String>,
         path: String,
         session_id: String,
     },
     Query {
+        file_stamp: Option<String>,
         path: String,
         session_id: String,
         entry_id: String,
@@ -354,7 +396,7 @@ fn respond(
     if !line.trim_ascii_start().starts_with(b"{") {
         return Err(InvalidData.into());
     }
-    let (path, session, status_query) = match serde_json::from_slice(line)? {
+    let (path, session, status_query, file_stamp) = match serde_json::from_slice(line)? {
         Request::Clear { clear: true } => {
             *cache = None;
             return Ok(br#"{"status":"cleared"}"#.to_vec());
@@ -363,8 +405,10 @@ fn respond(
             op,
             path,
             session_id,
-        } if op == "index" => (path, session_id, None),
+            file_stamp,
+        } if op == "index" => (path, session_id, None, file_stamp),
         Request::Query {
+            file_stamp,
             path,
             session_id,
             entry_id,
@@ -374,6 +418,7 @@ fn respond(
             path,
             session_id,
             Some((entry_id, message_id, leaf_entry_id)),
+            file_stamp,
         ),
         _ => return Err(InvalidData.into()),
     };
@@ -381,7 +426,10 @@ fn respond(
     // Restore the cached index only after both checks succeed. An I/O error
     // or a change during the walk also invalidates an otherwise matching hit.
     let previous = cache.take();
-    let before = stat(Path::new(&path))?;
+    let mut before = stat(Path::new(&path))?;
+    if let Some(raw) = file_stamp {
+        before.service = Some(cache::FileStamp::parse(&raw, &before)?);
+    }
     let (current, hit) = match previous {
         Some(cached) if cached.path == path && cached.stamp == before => (cached, true),
         stale => {
@@ -397,7 +445,11 @@ fn respond(
             )
         }
     };
-    let cache_state = if hit { "hit" } else { "miss" };
+    let cache_state = if hit {
+        "hit"
+    } else {
+        current.index.reuse.label()
+    };
     let response = match status_query {
         Some((entry, message, leaf)) => {
             let status = current.index.status(&session, &entry, &message, &leaf);
@@ -407,9 +459,7 @@ fn respond(
         }
         None => current.index.index_reply(&session, cache_state),
     };
-    if stat(Path::new(&current.path))? != current.stamp {
-        return Err(InvalidData.into());
-    }
+    current.stamp.check(stat(Path::new(&current.path))?)?;
     if hit || current.index.can_retain() {
         *cache = Some(current);
     }
@@ -484,11 +534,12 @@ mod tests {
 
     fn fixture_stamp(data: &str) -> Stamp {
         Stamp {
+            service: None,
             len: data.len() as u64,
             modified: SystemTime::UNIX_EPOCH,
             created: None,
             #[cfg(unix)]
-            identity: (0, 1),
+            identity: (0, 1, 0, 0),
         }
     }
 
@@ -584,7 +635,7 @@ mod tests {
         for data in [
             format!("{HEADER}\n{USER}"),
             format!("{V3}\n{MESSAGE}"),
-            format!("{V3}\n{USER}\n{{\"type\":\"session_info\",\"id\":\"b\",\"parentId\":\"a\",\"timestamp\":\"t\"}}"),
+            format!("{V3}\n{USER}\n{{\"type\":\"session_info\",\"id\":\"b\",\"parentId\":\"a\",\"timestamp\":\"t\",\"name\":null}}"),
             format!("{V3}\n{}", USER.replace("\"timestamp\":\"t\"", "\"timestamp\":null")),
             format!("{}\n{USER}", V3.replace("\"timestamp\":\"t\"", "\"timestamp\":null")),
             format!("{V3}\n{USER}").replace("\"user\"", "\"custom\""),

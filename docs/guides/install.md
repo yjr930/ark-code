@@ -257,7 +257,7 @@ arkcode detach "C:\Projects\Example App"
 ```
 
 `detach` 会从服务的配置中移除该工作区，停止其中的任务并关闭会话和终端。
-服务会等待文件索引和 MCP 列表任务结束，并释放该工作区的共享 MCP 连接。
+服务会等待文件索引和 MCP 列表任务结束，然后解除该工作区的 MCP 订阅。其他工作区仍在使用的共享连接会继续运行。
 命令成功后，用户可以自行移动或删除目录。其他工作区继续运行。
 服务保留工作区目录及其中的会话文件，也保留原有的 Memory 数据文件。重新添加目录时，服务会沿用目录中的工作区 ID，并建立新的登记记录。原有的 Memory 关联随旧登记移除。
 
@@ -298,7 +298,15 @@ ssh -L 8444:127.0.0.1:8444 <用户>@<服务器>
 
 ## 轻量远端连接
 
-需要远端的 Agent 和 Web Terminal 时，可以直接访问服务器上已运行的 Agent Service。此方式使用浏览器作为界面，连接本身无需启动远端的 Theia Backend。需要完整编辑器或插件时，使用 IDE 的 Remote-SSH。已有的 Remote-SSH 窗口继续独立运行。
+需要远端的 Agent 和 Web Terminal 时，可以直接访问服务器上已运行的 Agent Service。轻量连接使用 Web UI，远端按需运行 Agent 与终端。已有的 Remote-SSH 窗口继续独立运行。
+
+### IDE 窗口
+
+在本机 IDE 中选择 **Ark → Open Remote Agents (Lightweight SSH)...**，并输入可信的 OpenSSH 配置别名。请先确认系统的 OpenSSH 已记录主机密钥，且支持非交互登录。远端服务需要在 `127.0.0.1:8444` 提供 HTTPS。
+
+使用远端服务的账号在新窗口登录。关闭这个窗口后，IDE 会结束本次转发并清理临时登录状态。需要完整的编辑能力时，选择 **Open Full Remote Editor...**，然后按 Remote-SSH 的提示选择主机。完整编辑器拥有独立的连接和工作区。
+
+### 浏览器
 
 请在本机选择可信的 SSH 配置别名，确认主机密钥已记录，并确认 OpenSSH 能以非交互方式登录。建议选用专用别名，因为 OpenSSH 也会应用别名中已有的转发配置。以下示例使用 `my-server`。
 
@@ -577,18 +585,30 @@ node bin/arkcode.mjs source stop
 
 #### 源码版的 Rust 查询实验
 
-源码版默认使用 TypeScript 处理记忆来源查询与链接分页。如需验证 Rust 路径，请在可信的源码工作区内使用 Cargo 的默认输出目录，并从 `app/` 中执行以下命令。
+Agent Service 的默认查询实现为 TypeScript，终端的默认实现为 `node-pty`。以下命令在可信的源码工作区内构建可选程序，并在合成会话与临时终端中验证结果。请从 `app/` 目录执行命令，并使用 Cargo 的默认输出位置。
 
 ```sh
+npm run build:agents
 npm run build:agent-service
-cargo build --locked --release --manifest-path rust/session-pages/Cargo.toml --example source_status
+cargo build --locked --release --manifest-path rust/session-pages/Cargo.toml --example source_status --example session_search
+cargo build --locked --release --manifest-path rust/pty-host/Cargo.toml
 node scripts/session-source-integrated.mjs
 node scripts/session-index-integrated.mjs
+node scripts/session-search-parity.mjs
+node scripts/pty-host-shell.mjs
 ```
 
-对照脚本在合成的会话上检查来源查询、链接分页、索引复用与进程退出情况。普通消息可以使用 Rust 的字节位置索引。含其他类型条目的文件由 TypeScript 处理分页。脚本中的环境变量只对本次实验生效。
+在启动目标进程前设置需要验证的环境变量。值为 `1` 时启用对应功能。恢复默认值时，在下次启动前移除相应变量。
 
-如需在已完成初始化的源码版中试用，请在启动源码版之前将 `ARKCODE_RUST_SESSION_SOURCE` 设为 `1`，然后执行 `node bin/arkcode.mjs source start`。`source` 命令会设置源码模式标记。服务在符合条件的首次查询时启动本地程序，安装版继续使用 TypeScript。恢复默认路径时，将该变量设为 `0` 并在下次启动源码版时使用该设置。适用范围与性能数据见[迁移计划](../plans/rust-migration.md#源码模式的端到端对照)。
+| 环境变量 | 作用 |
+| --- | --- |
+| `ARKCODE_RUST_SESSION_SOURCE` | 在服务中启用记忆来源查询和链接分页索引 |
+| `ARKCODE_RUST_SESSION_SEARCH` | 在服务中启用全文搜索的候选行筛选 |
+| `ARKCODE_RUST_PTY` | 在目标组件中为新建的终端启用 Rust 宿主。Web 使用 Agent Service 的环境，桌面终端使用 Theia Backend 的环境 |
+
+如需在查询进程退出后保留可重建的索引，请另将 `ARKCODE_RUST_INDEX_DIR` 设为服务账号专用的绝对路径。请选择工作区以外的目录。Unix 现有目录的权限应为 `0700`。保留原始的会话 JSONL。
+
+源码版的启动命令为 `node bin/arkcode.mjs source start`。安装版需要包含目标平台的可选原生组件。构建方式见[开发与发布流程](../standard/README.md#可选的-rust-组件)。查询失败时服务可以使用 TypeScript。终端在确认启动失败时可以回退到 `node-pty`。若宿主在运行期间退出，用户需要新建终端并检查之前的命令是否已经生效。性能对照见[迁移计划](../plans/rust-migration.md#联合验证)。
 
 ### 迁移旧安装的依赖链接
 

@@ -17,7 +17,8 @@ import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
 import { AgentsIcon, type AgentsIconName } from '../icons';
 import { readStored, useAgentsUi, writeStored } from '../platform';
-import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, revokeAttachmentPreview, type PendingAttachment } from './attachments';
+import { appendAttachments, attachmentSizeLabel, encodeAttachment, isSupportedImage, type PendingAttachment } from './attachments';
+import { PreviewImage } from './preview-image';
 import { registerComposerEditingTarget } from './composer-editing';
 import {
     createComposerHistory,
@@ -844,7 +845,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     React.useEffect(() => {
         let cancelled = false;
-        for (const attachment of attachmentsRef.current) revokeAttachmentPreview(attachment.preview);
         applySegments([], undefined, false, 'reset');
         applyAttachments([]);
         applyReferences({});
@@ -930,7 +930,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     React.useEffect(() => () => {
         window.clearTimeout(searchTimerRef.current);
         window.clearTimeout(commandTimerRef.current);
-        for (const attachment of attachmentsRef.current) revokeAttachmentPreview(attachment.preview);
     }, []);
 
     React.useEffect(() => {
@@ -1396,7 +1395,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 text: sentText || undefined,
                 ...(encoded.length > 0 ? { attachments: encoded } : {})
             });
-            for (const attachment of submittedAttachments) revokeAttachmentPreview(attachment.preview);
         } catch (reason) {
             if (placeholderId) {
                 const message = reason instanceof Error ? reason.message : 'Cannot send the message.';
@@ -1489,8 +1487,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     pasteTextRef.current = pasteText;
 
     const removeAttachment = (id: string): void => {
-        const removed = attachmentsRef.current.find(attachment => attachment.id === id);
-        revokeAttachmentPreview(removed?.preview);
         applyAttachments(attachmentsRef.current.filter(attachment => attachment.id !== id));
         const content = segmentsRef.current;
         const editor = editorRef.current;
@@ -2034,8 +2030,8 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                     }}
                 >
                     <span className="arkcode-agents-attachment-number" aria-hidden="true">{index + 1}</span>
-                    {attachment.preview
-                        ? <img className="arkcode-agents-attachment-thumbnail" src={attachment.preview} alt={attachment.name} />
+                    {isSupportedImage(attachment.mimeType)
+                        ? <PreviewImage className="arkcode-agents-attachment-thumbnail" source={attachment.file} alt={attachment.name} />
                         : <AgentsIcon name="file" size={16} />}
                     <span>
                         <strong>{attachment.name}</strong>

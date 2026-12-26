@@ -21,12 +21,76 @@
 
 | 工作范围 | 交付内容 | 验收条件与后续决策 | 当前进度 |
 | --- | --- | --- | --- |
-| P0 资源归属 | 在 Linux 上分别测量 Theia 与 Agent Service 的进程树；在服务内部按类别记录资源量 | 能区分宿主、外部进程与 swap；能够解释空闲后的保留量 | 已完成 remote 服务从 `0.8.1` 升级到 `0.8.8` 前后的进程采样，待同负载复测与服务内部数据对照 |
-| P1 资源生命周期 | 限制 Terminal 的历史；让 Session 与 Subagent 的历史按需加载；限制慢连接的发送队列 | Terminal 的历史容量有上限，过期的偏移可以恢复；重复开关工作区后，活动对象与后台进程回到预期范围 | 已完成 Terminal 的历史限制、Subagent 调用回收与工作区历史缓存释放。已在本机验证 Subagent 历史按需加载、已关闭 Session 的链接分页与慢连接的出站积压限制。已测量已连接的空闲 Session 回收显示缓存后的保留量，后续验证远端重连 |
-| P2 Rust 数据处理 | 使用相同输入比较 Rust 与优化后的 TypeScript；对持久化的 Session 先实现按页读取和检索原型 | 回放与消息标识一致；记录内存、CPU 和延迟；达到下文的采用条件后接入可切换的实现 | 已完成 Terminal 的微基准测试与 Session 的物理行分页原型。源码模式下，Rust 的记忆来源查询与普通消息的分页共用索引。WSL 混合负载的采样峰值 Pss 降低了 8.88%。默认使用 TypeScript |
-| P3 Rust PTY Host | 以独立进程托管 PTY，批量传输输出，管理慢连接与退出；保留 `node-pty` 路径 | 验证连续输出、缩放、输入、重连、退出、工作区关闭以及宿主异常后的处理；计算整个进程树的开销 | Windows 与 Linux 已验证共享宿主的终端隔离与工作区清理。多终端实验中，Rust 的回放后保留量高于基准。产品继续使用 `node-pty` |
-| P4 轻量 remote 模式 | 先比较直接使用 Agent Service 和完整 Remote-SSH；需要时再实现按需启动的远端文件与终端服务 | Agent 工作流可以独立运行，打开完整编辑器时可恢复插件与 Language Server；比较空闲成本与首次启动延迟 | 已增加直接访问 Web UI 的 `remote-agents` 入口。完整 IDE 的后端支持共享状态 SSE。已记录部署版本的进程归属，现场的切换成本仍需独立对照 |
-| P5 核心迁移决策 | 评估保留 pi SDK 与重写 Agent 核心的长期成本；单独评估 Electron Renderer 的内存 | 先验证模型、工具、扩展、分支、Compaction 和更新兼容性，再决定扩大范围 | 已限制 Renderer 的非活动会话快照，并验证 IndexedDB 写入积压时的容量与恢复。保留 pi SDK |
+| P0 资源归属 | 在 Linux 上分别测量 Theia 与 Agent Service 的进程树；在服务内部按类别记录资源量 | 能区分宿主、外部进程与 swap；能够解释空闲后的保留量 | 已在 WSL 关联进程树与服务的认证诊断。工作区关闭后已完成长期空闲采样。现场的完整 IDE 同负载复测仍待进行 |
+| P1 资源生命周期 | 限制 Terminal 的历史；让 Session 与 Subagent 的历史按需加载；限制慢连接的发送队列 | Terminal 的历史容量有上限，过期的偏移可以恢复；重复开关工作区后，活动对象与后台进程回到预期范围 | 已接入单次快照的文件读取、Subagent 摘要的增量复用、Session List 的目录清理、空闲运行时的容量管理与 MCP 回收。需要实时状态的订阅继续使用 SDK |
+| P2 Rust 数据处理 | 使用相同输入比较 Rust 与优化后的 TypeScript；对持久化的 Session 先实现按页读取和检索原型 | 回放与消息标识一致；记录内存、CPU 和延迟；达到下文的采用条件后接入可切换的实现 | 可选的 Rust 路径支持共享分页索引、磁盘缓存与全文搜索的候选行筛选。默认使用 TypeScript。原始 JSONL 保留完整历史 |
+| P3 Rust PTY Host | 以独立进程托管 PTY，批量传输输出，管理慢连接与退出；保留 `node-pty` 路径 | 验证连续输出、缩放、输入、重连、退出、工作区关闭以及宿主异常后的处理；计算整个进程树的开销 | IDE 和 Web 已接入可选的真实 Shell 宿主。Windows 与 WSL 通过重连与清理验证。真实 Bash 的输入 P95 增加，默认使用 `node-pty` |
+| P4 轻量 remote 模式 | 先比较直接使用 Agent Service 和完整 Remote-SSH；需要时再实现按需启动的远端文件与终端服务 | Agent 工作流可以独立运行，打开完整编辑器时可恢复插件与 Language Server；比较空闲成本与首次启动延迟 | IDE 已增加隔离的轻量 SSH 窗口。打开完整编辑器时使用独立的 Remote-SSH。插件可以按需启动。完整连接下的空闲退出与复用仍需验证 |
+| P5 核心迁移决策 | 评估保留 pi SDK 与重写 Agent 核心的长期成本；单独评估 Electron Renderer 的内存 | 先验证模型、工具、扩展、分支、Compaction 和更新兼容性，再决定扩大范围 | 已比较 Node-API 与独立进程。保留 pi SDK。已接入对话窗口化、图片与终端的资源回收、后台页面休眠和 Monaco 引用清理 |
+
+## 联合验证
+
+[Fact] 本轮使用 Windows x64 和本机 WSL Ubuntu x86_64。以下结果来自源码构建与隔离的测试环境。开发版的开关见[安装指南](../guides/install.md#源码版的-rust-查询实验)，可选组件的打包方式见[开发与发布流程](../standard/README.md#可选的-rust-组件)。{来源：`scripts/native-components.mjs` 与 `scripts/native-components.test.mjs`}
+
+### 工作区的生命周期
+
+[Fact] WSL 测试使用合成的工作区。每轮的 Session 数量为 `6`，终端数量为 `2`。测试执行单次预取并验证终端重连，随后移除工作区。服务的认证诊断与 Linux 的进程树采样相邻执行。表中的 Pss 包含服务及其所有子进程。所有采样的 SwapPss 均为零。{来源：`scripts/service-lifecycle-memory.mjs`，参数为 `--cycles 3 --sessions 6 --terminals 2 --idle-seconds 5,720,1800`}
+
+| 采样点 | 进程数 | 进程树 Pss（MiB） |
+| --- | ---: | ---: |
+| 冷启动 | 1 | 144.79 |
+| 首轮预取后 | 1 | 164.28 |
+| 末轮重连后 | 3 | 171.70 |
+| 移除工作区后经过 5 秒 | 1 | 169.46 |
+| 移除工作区后经过 12 分钟 | 1 | 109.97 |
+| 移除工作区后经过 30 分钟 | 1 | 110.88 |
+
+[Fact] 修复前，移除工作区后仍保留的 Session List 文件摘要数量依次为 `6`、`12` 和 `18`。修复后，每轮移除工作区时，服务都释放了相关的运行时、终端和目录缓存。单次预取期间，运行时数量保持为零。{来源：`packages/agent-service/scripts/session-list-release.test.mjs` 与上述 WSL 测试}
+
+[infer] 进程树的占用在工作区关闭后继续变化。对象的生命周期与系统回收内存的时间需要分别观察。此处的降幅描述同一版本的空闲变化。{依据：移除后的诊断计数及相邻采样的 Pss。}
+
+### 检索与 Agent 核心的选择
+
+[Fact] WSL 混合负载使用大小为 `16781254` 字节的会话，交替读取末页与查询来源。每轮请求数为 `25`，每种实现的重复次数为 `5`。下表列出各轮中位数，Rust 列包含额外进程。{来源：`scripts/session-source-memory.mjs --mixed`}
+
+| 指标 | TypeScript | Rust |
+| --- | ---: | ---: |
+| 采样峰值 Pss（KiB） | 135396 | 124299 |
+| GC 后的 Pss（KiB） | 135468 | 124583 |
+| 一轮总耗时（ms） | 54.54 | 45.12 |
+
+[Fact] 另一组稀疏搜索使用大小为 `13.5 MiB` 的文件。行数为 `12000`。列表已缓存，计时包含进程启动。SDK 的耗时中位数为 `31.4 ms`，Rust 的耗时中位数为 `12.0 ms`。一致性对照通过次数为 `44`。{来源：`scripts/session-search-parity.mjs --measure`}
+
+[Fact] Node-API 的实验通过相同的 Rust 查询逻辑比较进程内调用与独立进程。每条路径都在独立的 Node 环境中执行。冷查询清空内存索引，热查询复用索引。计时排除启动与清空索引的时间。预热次数为 `3`，采样次数为 `21`。实验使用简化的传输层。{来源：`rust/session-napi/` 与 `scripts/session-napi-benchmark.mjs`，WSL Node.js v24.21.0}
+
+| 查询路径 | 冷查询 P95（ms） | 热查询 P95（ms） | GC 后的合计 Pss（KiB） |
+| --- | ---: | ---: | ---: |
+| TypeScript | 15.874 | 0.957 | 148293 |
+| 独立 Rust 进程 | 6.821 | 0.561 | 122588 |
+| Node-API | 8.816 | 0.741 | 121045 |
+
+[infer] 采用独立的可选 Rust 进程，并保留 pi SDK 对模型、工具与扩展的管理。Node-API 的同步扫描占用 Node 事件循环，且与服务共享故障范围。独立进程的冷查询与热查询 P95 在本次实验中均低于 Node-API。混合查询的采样峰值 Pss 降幅为 `8.20%`。默认路径的切换仍需完整适配器的跨平台 P95 与进程树对照。{依据：上表与下文的采用条件。}
+
+### 真实终端
+
+[Fact] WSL 使用相同的 `TerminalService` 运行交互式 Bash。每个 Shell 的输入探测次数为 `100`，输出大小为 `4194313` 字节。进程树包括 Node、所选的宿主与 Shell。目标采样间隔为 `5 ms`。每种组合的重复次数为 `5`。表中列出中位数。{来源：`scripts/pty-shell-memory.mjs --rounds 5`，使用含原生文件的服务暂存目录}
+
+| 并发 Shell 数量 | 实现 | 峰值 Pss（KiB） | 回放后 Pss（KiB） | 输入 P95（ms） | 关闭耗时（ms） |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | node-pty | 60595 | 54351 | 0.329 | 1.262 |
+| 1 | Rust | 62604 | 55864 | 0.513 | 13.397 |
+| 4 | node-pty | 91390 | 71833 | 0.399 | 1.447 |
+| 4 | Rust | 90821 | 73322 | 0.528 | 13.803 |
+
+[infer] 保留 `node-pty` 作为默认实现。Rust 在并发场景的峰值略低，但回放后的保留量与输入 P95 均更高。终端宿主异常退出后，应检查原命令的执行情况再决定是否重试。{依据：上述真实终端对照与 `scripts/rust-pty-adapter.test.mjs` 的传输中断测试。}
+
+### 界面与远端连接
+
+[Fact] 在 Chromium 158 的合成会话中，对话轮次总数为 `1000`。滚动到顶部、中部和末尾时，挂载的轮次分别为 `9`、`13` 和 `7`。全选时视图恢复已加载的消息，选区清除后恢复窗口化。修复布局高度估算问题后，全选时原轮次的偏移变化为 `0.188 px`。{来源：实际 `ConversationView` 的 Chromium 测试与 `scripts/conversation-window.test.mjs`}
+
+[Fact] 隔离的 Electron 窗口使用 Windows OpenSSH 连接 WSL 的临时 sshd。测试服务提供 HTTPS 登录与 WSS。验证内容覆盖 IPC 来源校验、Cookie 隔离、登录与退出后的转发清理。{来源：`packages/app-bar/src/electron-main/light-remote-contribution.ts` 的 Electron 42.3.0 集成验证与 `scripts/light-remote.test.mjs`}
+
+[infer] 下一轮验收应使用完整 IDE 对比轻量窗口与 Remote-SSH，计入额外的 SSH 连接和打开 Editor 的时间。还需要在 macOS 上验证原生组件，并核对长期使用下的插件、Language Server 与文件监听器。{依据：当前验证使用独立的 Electron 窗口与本机 WSL。}
 
 ## 测量与优先级
 
@@ -152,7 +216,7 @@ vmstat 1 10
 
 ## Subagent 历史的保留量
 
-[Fact] 工作区首次访问时，`SubagentStore` 逐份读取委派文件以建立摘要，并将中断的任务写回磁盘。列表与空闲压缩扫描通过摘要识别子会话。服务在打开会话时加载所属父会话的委派详情，随后在关闭工作区时释放缓存。{来源：`packages/agent-service/src/subagent-store.ts` 与 `packages/agent-service/src/agents.ts`}
+[Fact] 在缺少可复用的磁盘索引时，`SubagentStore` 读取委派文件以建立摘要，并将中断的任务写回磁盘。列表与空闲压缩扫描通过摘要识别子会话。服务在打开会话时加载所属父会话的委派详情，随后在关闭工作区时释放缓存。{来源：`packages/agent-service/src/subagent-store.ts` 与 `packages/agent-service/src/agents.ts`}
 
 [Fact] Windows x64 上的合成实验使用 Node.js v24.19.0。委派记录总数为 512，平均大小为 20.12 KiB，父会话数量为 64。每种模式分别启动独立的 Node.js 进程，重复次数为 3。下表列出 GC 后相对于空存储的 `heapUsed` 增量中位数。各模式都核对列表的任务来源。{来源：`scripts/subagent-history-benchmark.mjs`}
 
@@ -187,7 +251,7 @@ vmstat 1 10
 
 ## 已连接 Session 的显示缓存
 
-[Fact] 最后的客户端断开时，服务会释放当前 Session 的显示消息与问题分组。已有的空闲扫描每隔 60 秒执行。若会话空闲达到 60 秒，且运行状态和待处理工作允许清理，服务可在连接仍有效时释放显示缓存。会话运行时的回收仍要求客户端已断开、会话可重新打开并且空闲时间超过配置值。{来源：`packages/agent-service/src/agents.ts`}
+[Fact] 最后的客户端断开时，服务会释放当前 Session 的显示消息与问题分组。已有的空闲扫描每隔 60 秒执行。若会话空闲达到 60 秒，且运行状态和待处理工作允许清理，服务可在连接仍有效时释放显示缓存。服务在客户端断开后检查会话的可恢复性。常规的空闲回收和超出容量时的回收分别采用对应的时长配置。{来源：`packages/agent-service/src/agents.ts`}
 
 [Fact] Windows x64 上的 Node.js v24.19.0 实验保持 SDK 的历史数据和客户端的发送位置。已连接的空闲 Session 数量为 8，每个 Session 的消息数量为 2000。模拟空闲扫描后，缓存的显示消息数量从 16000 降至零。实验逐项核对 SDK 条目、客户端发送位置和按需重建结果。下表记录独立进程内执行 GC 后的 `heapUsed` 中位数，重复次数为 3。{来源：`scripts/session-display-benchmark.mjs`}
 
@@ -291,7 +355,7 @@ vmstat 1 10
 
 ### 分页与来源查询的共享索引
 
-[Fact] `source_status --worker` 对普通的 v3 消息返回按文件顺序排列的元数据（条目标识、父条目标识、字节位置、长度与显示数量）。TypeScript 根据分支顺序读取目标正文，并核对文件与条目身份。适配器对索引响应设置 1 MiB 的上限。复杂记录、无效范围或旧格式会触发兼容路径。{来源：`source_status/projection.rs`、`rust-session-source.ts` 与 `session-file-index.ts`}
+[Fact] `source_status --worker` 对普通的 v3 消息返回按文件顺序排列的元数据（条目标识、父条目标识、字节位置、长度与显示数量）。TypeScript 根据分支顺序读取目标正文，并核对文件与条目身份。适配器对索引响应设置 1 MiB 的上限。扩展后的索引还支持部分元数据与 Compaction 条目。遇到无法投影的记录、无效范围或旧格式时，服务使用兼容路径。{来源：`source_status/projection.rs`、`rust-session-source.ts` 与 `session-file-index.ts`}
 
 [Fact] 下表列出分页操作的 P50，单位为 ms。对照程序核对了 Rust 响应、进程复用和 Node 实际读取的范围。首次读取测试页时，TypeScript 的 FileHandle 读取量为 16767411 字节，Rust 辅助路径上 Node 的 FileHandle 读取量为 29314 字节。Rust 进程自身也需要扫描源文件。{来源：`scripts/session-index-integrated.mjs`}
 
@@ -343,13 +407,17 @@ vmstat 1 10
 
 ### 验证入口
 
-在 `app/` 中执行以下命令。Rust 工具链用于独立原型与源码模式的可选查询实验。常规服务构建继续使用现有流程。
+在 `app/` 中执行以下命令。Rust 工具链用于对照实验与原生组件的可选构建。常规服务构建继续使用现有流程。
 
 ```sh
 npm run build:agent-service
+npm run build:app-bar
+npm run build:editor-app
 npm run build:agents
+npm run build:agents-web
 npx --no-install theia build --mode development
-node --test packages/agents/test/*.test.mjs scripts/renderer-retention.test.mjs scripts/renderer-cache-pressure.test.mjs scripts/theia-*.test.mjs
+node --test packages/agents/test/*.test.mjs packages/agents-web/test/*.test.mjs scripts/renderer-*.test.mjs scripts/theia-*.test.mjs
+node --test scripts/editor-resources.test.mjs scripts/workspace-dormancy.test.mjs scripts/light-remote.test.mjs scripts/conversation-window.test.mjs scripts/ui-retention.test.mjs
 node scripts/renderer-retention-benchmark.mjs
 node scripts/theia-retention-benchmark.mjs
 python -B scripts/test_ark_memory.py
@@ -359,9 +427,10 @@ node scripts/terminal-history-benchmark.mjs
 node scripts/subagent-history-benchmark.mjs
 cargo fetch --locked --manifest-path rust/session-pages/Cargo.toml
 cargo test --offline --locked --all-targets --manifest-path rust/session-pages/Cargo.toml
+cargo build --offline --locked --release --manifest-path rust/session-pages/Cargo.toml --example source_status --example session_search
 node scripts/session-source-parity.mjs
 node scripts/session-source-worker.mjs
-cargo build --offline --locked --release --manifest-path rust/session-pages/Cargo.toml --example source_status
+node scripts/session-search-parity.mjs --measure
 node scripts/session-source-integrated.mjs
 node scripts/session-index-integrated.mjs
 node scripts/session-read-benchmark.mjs
@@ -371,6 +440,8 @@ cargo test --offline --locked --manifest-path rust/pty-host/Cargo.toml
 cargo build --offline --locked --release --manifest-path rust/pty-host/Cargo.toml
 node scripts/pty-host-protocol.mjs
 node scripts/pty-host-multi.mjs
+node scripts/pty-host-shell.mjs
+node --test scripts/mcp-idle.test.mjs scripts/service-lifecycle-memory.test.mjs scripts/rust-pty-adapter.test.mjs
 node --test packages/agent-service/scripts/*.test.mjs scripts/remote-agents.test.mjs scripts/workspace-mcp-detach.test.mjs scripts/terminal-history.test.mjs scripts/terminal-reconnect.test.mjs scripts/service-command-wrappers.test.mjs
 ```
 
@@ -380,7 +451,7 @@ node --test packages/agent-service/scripts/*.test.mjs scripts/remote-agents.test
 
 [Fact] 增加 Theia 的回归测试后，Windows 的 Node.js 回归测试通过数为 145，Python 的测试通过数为 5。Windows 与 Linux 各自通过了 Rust PTY 的测试（通过数为 7）和独立协议测试（通过数为 3）。{来源：上述命令与 Theia 的开发构建}
 
-[Fact] 本轮统一回归中，Windows 的服务与 CLI 测试通过数为 168，IDE 测试通过数为 155，Python 测试通过数为 5，Rust 测试通过数为 44。Windows 与 Linux 均通过了独立的 PTY 协议测试和共享索引的端到端对照。CLI 使用模拟 SSH 进程验证，并通过本地 OpenSSH 的离线参数解析。{来源：上述命令与 `ssh -G -F none`}
+[Fact] 在接入真实 Shell 之前的回归中，Windows 的服务与 CLI 测试通过数为 168，IDE 测试通过数为 155，Python 测试通过数为 5，Rust 测试通过数为 44。Windows 与 Linux 均通过了独立的 PTY 协议测试和共享索引的端到端对照。CLI 使用模拟 SSH 进程验证，并通过本地 OpenSSH 的离线参数解析。{来源：上述命令与 `ssh -G -F none`}
 
 在 Linux 上完成上述构建后，使用以下命令测量进程树。采样需要访问测试进程的 `/proc/<pid>/smaps_rollup`。PTY 的对照还需要 Linux 的 `node-pty` 原生模块。
 

@@ -20,10 +20,18 @@ const MAX_TERMINALS: usize = 16;
 // Keep at most one frame plus CRLF. Discard the remainder of an oversized line
 // before parsing the next command, even when the sender writes in fragments.
 fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    read_frame(input, line, MAX_FRAME)
+}
+
+pub(crate) fn read_frame(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<bool> {
     line.clear();
     if input
         .by_ref()
-        .take((MAX_FRAME + 2) as u64)
+        .take((limit + 2) as u64)
         .read_until(b'\n', line)?
         == 0
     {
@@ -34,7 +42,7 @@ fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-    } else if line.len() > MAX_FRAME {
+    } else if line.len() > limit {
         input.skip_until(b'\n')?;
     }
     Ok(true)

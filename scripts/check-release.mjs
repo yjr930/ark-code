@@ -30,6 +30,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkDirectory, recycleWork } from "./feed-retention.mjs";
+import { checkNativeComponents } from "./native-components.mjs";
 
 const workspaceDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -441,6 +442,7 @@ async function checkService(archive, { allowDirty = false } = {}) {
   try {
     await extractArchive(archive, extracted);
     await assertNoSymbolicLinks(extracted, "agent-service");
+    const native = checkNativeComponents(extracted, "agent-service", { required: process.env.ARKCODE_BUILD_RUST === "1" });
     const manifest = await readJson(join(extracted, "RELEASE.json"));
     assertCommonManifest(manifest, "agent-service");
     assert.equal(manifest.version, version, "The service archive name and RELEASE.json version must match");
@@ -484,6 +486,8 @@ async function checkService(archive, { allowDirty = false } = {}) {
     await mkdir(workspace, { recursive: true });
     const install = await installArchive(extracted, { prefix, binDirectory, env });
     if (install.stdout.trim()) console.log(install.stdout.trim());
+    const installed = join(prefix, "releases", "agent-service", version);
+    assert.equal(checkNativeComponents(installed, "agent-service", { required: native, smoke: true }), native);
 
     for (const [path, label] of [
       [join(prefix, "bin", "arkcode.mjs"), "prefix/bin/arkcode.mjs"],

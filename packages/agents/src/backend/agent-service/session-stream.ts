@@ -302,10 +302,9 @@ export class SessionStream {
 /**
  * Reads the latest snapshot of a Session over a snapshot-only connection.
  *
- * The service accepts `snapshotsOnly=1`, which keeps the connection out of the agent event, queue,
- * preset, model speed, notice and subagent broadcasts while it still answers with one complete
- * snapshot. The socket closes as soon as that snapshot arrives, so the caller gets cache data
- * without a live stream and without a frame that the client would turn into a Session view.
+ * `oneShot=1` allows a display-only result for the cache. Older services ignore it and honor
+ * `snapshotsOnly=1`; close locally after the first frame in either case. The Web client uses
+ * snapshotsOnly without oneShot for a continuous subscription.
  *
  * Failures reject like `SessionStream.open` rejects: an error frame rejects with its message, a
  * closed socket rejects with the connection message and a missing snapshot with a timeout.
@@ -379,6 +378,7 @@ function sessionStreamPath(workspaceId: string, sessionId: string, options: Open
     }
     if (snapshotOnly) {
         params.set('snapshotsOnly', '1');
+        params.set('oneShot', '1');
     }
     const query = params.toString();
     return `/ws/agent/${encodeURIComponent(workspaceId)}/${encodeURIComponent(sessionId)}${query ? `?${query}` : ''}`;

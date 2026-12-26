@@ -182,14 +182,53 @@ index 2ee96fa..e1a0041 100644
  declare const _default: ExtensionFactory;
  export default _default;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-index 073dcb0..b80d5d2 100644
+index 073dcb0..7a967ad 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-@@ -183,6 +183,106 @@ function describeTransport(entry) {
+@@ -26,7 +26,7 @@
+  * current session for registered servers.
+  */
+ import { join, resolve } from "node:path";
+-import { createMcpToolName, mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
++import { createMcpToolName, mcpNamespace, mcpServerSummary, STATELESS_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
+ import { getAgentDir } from "../../config.js";
+ import { sliceHead } from "../../core/tools/truncate.js";
+ import { openBrowser } from "../../utils/open-browser.js";
+@@ -183,6 +183,165 @@ function describeTransport(entry) {
          return config.url;
      return [config.command, ...(config.args ?? [])].join(" ");
  }
-+const SHARED_CONNECTION_IDLE_MS = 10 * 60 * 1000;
++function sharedConnectionIdleMs() {
++    const value = process.env.ARKCODE_MCP_IDLE_MS?.trim() ?? "";
++    const delay = Number(value);
++    // Node converts out-of-range timeouts to 1 ms.
++    return /^[0-9]+$/.test(value) && delay > 0 && delay <= 2_147_483_647 ? delay : 60_000;
++}
++const PUBLIC_HTTP_FIELDS = new Set([
++    "shareStatelessTools", "url", "type", "protocol", "timeout", "enabled", "description", "exposure", "toolExposure",
++]);
++/** Explicit opt-in to anonymous tools. Never carry project settings or a custom transport into another workspace. */
++function publicHttpCandidate({ config, scope, override }, options) {
++    if (scope !== "global" || override !== undefined || config.shareStatelessTools !== true ||
++        config.protocol !== STATELESS_PROTOCOL_VERSION || options.createTransport || options.credentials ||
++        options.logPath !== undefined || Object.keys(config).some((key) => !PUBLIC_HTTP_FIELDS.has(key)) ||
++        (config.type !== undefined && config.type !== "http" && config.type !== "streamable-http"))
++        return false;
++    // Require a remote DNS name and a conventional endpoint path, not URL credentials or token parameters.
++    if (typeof config.url !== "string" || !/^https:\/\/[a-z0-9.-]+(?:\/mcp)?\/?$/i.test(config.url) || !URL.canParse(config.url))
++        return false;
++    const { hostname } = new URL(config.url);
++    return /\.[a-z]{2,}$/.test(hostname) && !/\.(?:localhost|local|internal|lan|home|arpa)$/.test(hostname);
++}
++const connectionIdentities = new WeakMap();
++let nextIdentity = 0;
++function identity(value) {
++    if (!value)
++        return undefined;
++    if (!connectionIdentities.has(value))
++        connectionIdentities.set(value, ++nextIdentity);
++    return connectionIdentities.get(value);
++}
 +const SHARED_CONNECTION_CONFIG_FIELDS = [
 +    "command",
 +    "args",
@@ -202,13 +241,13 @@ index 073dcb0..b80d5d2 100644
 +    "oauth",
 +    "auth",
 +];
-+/** Connections shared by all extension instances in this process, keyed by server name, session cwd, and transport config. */
++/** Process-wide registry. Only anonymous HTTP candidates may use a workspace-independent key. */
 +const sharedConnections = new Map();
 +function stableJsonValue(value) {
 +    if (Array.isArray(value))
 +        return value.map(stableJsonValue);
 +    if (value && typeof value === "object") {
-+        const sorted = {};
++        const sorted = Object.create(null);
 +        for (const key of Object.keys(value).sort()) {
 +            if (value[key] !== undefined)
 +                sorted[key] = stableJsonValue(value[key]);
@@ -217,13 +256,17 @@ index 073dcb0..b80d5d2 100644
 +    }
 +    return value;
 +}
-+function sharedConnectionKey(serverName, cwd, config) {
++function sharedConnectionKey({ name, config, source }, cwd, anonymous, options, modelRegistry) {
 +    const projection = {};
 +    for (const field of SHARED_CONNECTION_CONFIG_FIELDS) {
 +        if (Object.prototype.hasOwnProperty.call(config, field) && config[field] !== undefined)
 +            projection[field] = config[field];
 +    }
-+    return JSON.stringify(stableJsonValue([serverName, cwd, projection]));
++    return JSON.stringify(stableJsonValue([
++        name, cwd, projection, getAgentDir(), anonymous ? source : null, anonymous,
++        identity(options.credentials), identity(options.createTransport), options.logPath,
++        config.auth?.provider ? identity(modelRegistry) : null,
++    ]));
 +}
 +function dispatchSharedConnectionEvent(entry, method, connection) {
 +    for (const listener of [...entry.listeners.values()]) {
@@ -234,6 +277,16 @@ index 073dcb0..b80d5d2 100644
 +            // A failing listener must not break other sessions or the connection.
 +        }
 +    }
++}
++// Keep the shared callbacks outside the extension factory so they cannot retain its first session.
++function sharedConnectionCallbacks(entry) {
++    return {
++        onTools: (connection) => dispatchSharedConnectionEvent(entry, "onTools", connection),
++        onChange: (connection) => dispatchSharedConnectionEvent(entry, "onChange", connection),
++    };
++}
++function providerTokenFor(registry) {
++    return async (provider) => registry?.getApiKeyForProvider(provider);
 +}
 +function clearSharedConnectionIdleTimer(entry) {
 +    if (entry.idleTimer === undefined)
@@ -247,14 +300,23 @@ index 073dcb0..b80d5d2 100644
 +        sharedConnections.delete(entry.key);
 +    return entry.connection.close();
 +}
-+/** Close all shared MCP connections after the workspace's sessions have shut down. */
++/** Revoke just this workspace's listeners, closing its last active or idle connections. */
 +export async function closeWorkspaceMcpConnections(cwd) {
 +    const closing = [];
 +    for (const entry of sharedConnections.values()) {
-+        if (entry.cwd !== cwd)
-+            continue;
-+        entry.listeners.clear();
-+        closing.push(closeSharedConnectionEntry(entry));
++        for (const [token, listener] of entry.listeners) {
++            if (listener.cwd !== cwd)
++                continue;
++            listener.revoke();
++            entry.listeners.delete(token);
++            entry.lastCwd = cwd;
++        }
++        if (entry.lastCwd === cwd) {
++            if (entry.listeners.size === 0)
++                closing.push(closeSharedConnectionEntry(entry));
++            else
++                entry.lastCwd = entry.listeners.values().next().value.cwd;
++        }
 +    }
 +    const results = await Promise.allSettled(closing);
 +    const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason);
@@ -263,24 +325,30 @@ index 073dcb0..b80d5d2 100644
 +}
 +function scheduleSharedConnectionIdleClose(entry) {
 +    clearSharedConnectionIdleTimer(entry);
-+    entry.idleTimer = setTimeout(() => {
++    const timer = setTimeout(() => {
++        if (entry.idleTimer !== timer || sharedConnections.get(entry.key) !== entry || entry.listeners.size !== 0)
++            return;
 +        entry.idleTimer = undefined;
 +        void closeSharedConnectionEntry(entry).catch(() => undefined);
-+    }, SHARED_CONNECTION_IDLE_MS);
-+    if (typeof entry.idleTimer.unref === "function")
-+        entry.idleTimer.unref();
++    }, sharedConnectionIdleMs());
++    entry.idleTimer = timer;
++    timer.unref?.();
 +}
 +function attachSharedConnectionListener(entry, listener) {
 +    clearSharedConnectionIdleTimer(entry);
 +    const token = Symbol("mcp-listener");
 +    entry.listeners.set(token, listener);
++    entry.lastCwd = listener.cwd;
 +    return token;
 +}
 +function detachSharedConnectionListener(entry, token, reason) {
-+    if (!entry.listeners.delete(token))
++    const listener = entry.listeners.get(token);
++    if (!listener)
 +        return Promise.resolve();
++    entry.listeners.delete(token);
 +    if (entry.listeners.size > 0)
 +        return Promise.resolve();
++    entry.lastCwd = listener.cwd;
 +    if (reason === "shutdown") {
 +        scheduleSharedConnectionIdleClose(entry);
 +        return Promise.resolve();
@@ -292,14 +360,20 @@ index 073dcb0..b80d5d2 100644
  const MCP_USAGE = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]";
  export function createMcpExtension(options = {}) {
      return (pi) => {
-@@ -450,11 +550,76 @@ export function createMcpExtension(options = {}) {
+@@ -450,30 +609,108 @@ export function createMcpExtension(options = {}) {
              await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
              ensureDiscoveryActive(ctx);
          };
 -        /** Create the server's connection, loading the MCP runtime on first use. */
+-        const createConnection = async (server, isCurrent) => {
+-            const runtime = await loadMcpRuntime();
+-            if (!isCurrent())
+-                return undefined;
+-            const connection = new runtime.McpServerConnection({
+-                entry: server.entry,
 +        /** Listeners this session attached to shared connections, by connection. */
 +        const attachedConnections = new Map();
-+        const attachSessionListener = (entry, isCurrent) => {
++        const attachSessionListener = (entry, isCurrent, server) => {
 +            const previous = attachedConnections.get(entry.connection);
 +            if (previous) {
 +                previous.listener.active = false;
@@ -308,16 +382,32 @@ index 073dcb0..b80d5d2 100644
 +            }
 +            const listener = {
 +                active: true,
-+                onTools: (connection) => {
-+                    if (listener.active && isCurrent())
-+                        registerTools(connection);
+                 cwd: sessionCwd,
+-                createTransport: options.createTransport ?? runtime.createDefaultTransport,
+-                credentials: getCredentials(runtime),
+-                providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
+-                log: getServerLog(runtime),
++                revoke: () => {
++                    listener.active = false;
++                    attachedConnections.delete(entry.connection);
++                    tokensAtSignIn.delete(entry.connection);
++                    if (server.connection === entry.connection) {
++                        server.connection = undefined;
++                        server.attempt = undefined;
++                    }
 +                },
-+                onChange: (connection) => {
+                 onTools: (connection) => {
+-                    if (isCurrent())
 +                    if (listener.active && isCurrent())
-+                        onConnectionChange(connection);
-+                    else
-+                        tokensAtSignIn.delete(connection);
-+                },
+                         registerTools(connection);
+                 },
+                 onChange: (connection) => {
+-                    if (isCurrent())
++                    if (listener.active && isCurrent())
+                         onConnectionChange(connection);
+                     else
+                         tokensAtSignIn.delete(connection);
+                 },
 +            };
 +            const token = attachSharedConnectionListener(entry, listener);
 +            attachedConnections.set(entry.connection, { entry, token, listener });
@@ -329,17 +419,30 @@ index 073dcb0..b80d5d2 100644
 +            const attachment = attachedConnections.get(connection);
 +            if (!attachment)
 +                return Promise.resolve();
-+            attachedConnections.delete(connection);
-+            attachment.listener.active = false;
++            attachment.listener.revoke();
 +            return detachSharedConnectionListener(attachment.entry, attachment.token, reason);
 +        };
 +        /** Create or reuse the server's shared connection, loading the MCP runtime on first use. */
-         const createConnection = async (server, isCurrent) => {
-+            const key = sharedConnectionKey(server.entry.name, sessionCwd, server.entry.config);
++        const createConnection = async (server, isCurrent) => {
++            const runtime = await loadMcpRuntime();
++            if (!isCurrent())
++                return undefined;
++            const anonymous = publicHttpCandidate(server.entry, options);
++            const keyFor = (cwd) => sharedConnectionKey(server.entry, cwd, anonymous, options, modelRegistry);
++            let key = keyFor(anonymous ? null : sessionCwd);
++            const candidate = sharedConnections.get(key);
++            if (candidate && anonymous && candidate.lastCwd !== sessionCwd) {
++                // Discovery must confirm tool-only capabilities before a second workspace can attach.
++                const shareable = await candidate.connection.allowWorkspaceSharing();
++                if (!isCurrent())
++                    return undefined;
++                if (!shareable || sharedConnections.get(key) !== candidate)
++                    key = keyFor(sessionCwd);
++            }
 +            const attachExisting = (entry) => {
 +                const connection = entry.connection;
 +                server.connection = connection;
-+                const listener = attachSessionListener(entry, isCurrent);
++                const listener = attachSessionListener(entry, isCurrent, server);
 +                if (isCurrent() && (connection.state === "connected" || connection.tools.length > 0)) {
 +                    try {
 +                        listener.onTools(connection);
@@ -354,46 +457,32 @@ index 073dcb0..b80d5d2 100644
 +            const existing = sharedConnections.get(key);
 +            if (existing)
 +                return attachExisting(existing);
-             const runtime = await loadMcpRuntime();
-             if (!isCurrent())
-                 return undefined;
-+            const raced = sharedConnections.get(key);
-+            if (raced)
-+                return attachExisting(raced);
 +            const entry = {
 +                key,
-+                cwd: sessionCwd,
++                lastCwd: sessionCwd,
 +                connection: undefined,
 +                listeners: new Map(),
 +                idleTimer: undefined,
 +            };
-             const connection = new runtime.McpServerConnection({
-                 entry: server.entry,
-                 cwd: sessionCwd,
-@@ -463,17 +628,16 @@ export function createMcpExtension(options = {}) {
-                 providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
-                 log: getServerLog(runtime),
-                 onTools: (connection) => {
--                    if (isCurrent())
--                        registerTools(connection);
-+                    dispatchSharedConnectionEvent(entry, "onTools", connection);
-                 },
-                 onChange: (connection) => {
--                    if (isCurrent())
--                        onConnectionChange(connection);
--                    else
--                        tokensAtSignIn.delete(connection);
-+                    dispatchSharedConnectionEvent(entry, "onChange", connection);
-                 },
++            const connection = new runtime.McpServerConnection({
++                entry: server.entry,
++                ...(anonymous ? { anonymous: true } : {
++                    cwd: sessionCwd,
++                    createTransport: options.createTransport ?? runtime.createDefaultTransport,
++                    credentials: getCredentials(runtime),
++                    providerToken: server.entry.config.auth?.provider ? providerTokenFor(modelRegistry) : undefined,
++                    log: getServerLog(runtime),
++                }),
++                ...sharedConnectionCallbacks(entry),
              });
 +            entry.connection = connection;
 +            sharedConnections.set(key, entry);
              server.connection = connection;
-+            attachSessionListener(entry, isCurrent);
++            attachSessionListener(entry, isCurrent, server);
              emitChange();
              return connection;
          };
-@@ -626,8 +790,8 @@ export function createMcpExtension(options = {}) {
+@@ -626,8 +863,8 @@ export function createMcpExtension(options = {}) {
                  server.connection = undefined;
                  if (connection) {
                      // A reconnect may already have detached its old client while awaiting transport
@@ -404,7 +493,7 @@ index 073dcb0..b80d5d2 100644
                  }
                  const closing = server.closing;
                  hideTools(server.entry.name);
-@@ -1090,14 +1254,14 @@ export function createMcpExtension(options = {}) {
+@@ -1090,14 +1327,14 @@ export function createMcpExtension(options = {}) {
              servers.push(...added);
              emitChange();
              ensureDiscoveryActive(ctx);
@@ -421,7 +510,7 @@ index 073dcb0..b80d5d2 100644
                      return;
                  }
              }
-@@ -1111,10 +1275,10 @@ export function createMcpExtension(options = {}) {
+@@ -1111,10 +1348,10 @@ export function createMcpExtension(options = {}) {
          });
          pi.on("session_shutdown", async () => {
              session.abort();
@@ -434,6 +523,98 @@ index 073dcb0..b80d5d2 100644
          });
          pi.registerCommand("mcp", {
              description: "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure",
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
+index 2041fff..b849c02 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
+@@ -82,6 +82,20 @@ export function createDefaultTransport(entry, cwd, authProvider) {
+         stderr: "pipe",
+     });
+ }
++// Public stateless mode bypasses implicit OAuth, even if a token for this URL is stored locally.
++function createAnonymousTransport(entry) {
++    return new StreamableHttpTransport({
++        url: entry.config.url,
++        fetch: async (url, init) => {
++            const response = await fetch(url, { ...init, credentials: "omit", redirect: "error" });
++            if (response.headers.has("mcp-session-id") || response.headers.has("set-cookie")) {
++                await response.body?.cancel().catch(() => undefined);
++                throw new Error("Expected a stateless MCP response");
++            }
++            return response;
++        },
++    });
++}
+ /** Servers that do not implement `resources/templates/list` have no templates. */
+ async function withoutTemplates(list, empty) {
+     try {
+@@ -126,7 +140,8 @@ export class McpServerConnection {
+     constructor(options) {
+         this.entry = options.entry;
+         this.cwd = options.cwd;
+-        this.createTransport = options.createTransport;
++        this.anonymous = options.anonymous === true;
++        this.createTransport = this.anonymous ? createAnonymousTransport : options.createTransport;
+         this.onTools = options.onTools;
+         this.onChange = options.onChange;
+         this.log = options.log;
+@@ -157,7 +172,7 @@ export class McpServerConnection {
+     }
+     /** Server URL when the server authenticates with OAuth. */
+     get oauthUrl() {
+-        return usesOAuth(this.entry) && "url" in this.entry.config ? this.entry.config.url : undefined;
++        return !this.anonymous && usesOAuth(this.entry) && "url" in this.entry.config ? this.entry.config.url : undefined;
+     }
+     oauthSettings() {
+         const oauth = "url" in this.entry.config ? this.entry.config.oauth : undefined;
+@@ -306,6 +321,21 @@ export class McpServerConnection {
+             }
+         }
+     }
++    async allowWorkspaceSharing() {
++        if (!this.anonymous)
++            return false;
++        await this.opening?.catch(() => undefined);
++        if (this.closed || this.client?.connectionState !== "connected" || !this.toolsOnly(this.client))
++            return false;
++        // Every later reconnect must preserve this isolation, even after the original owner detaches.
++        this.requireToolsOnly = true;
++        return true;
++    }
++    toolsOnly(client) {
++        const capabilities = client.serverCapabilities;
++        return client.protocolVersion === STATELESS_PROTOCOL_VERSION && !!capabilities?.tools &&
++            !capabilities.tools.listChanged && Object.keys(capabilities).every((key) => key === "tools");
++    }
+     async connectOnce(protocol, connectTimeoutMs) {
+         const log = this.log;
+         const client = new McpClient({
+@@ -314,7 +344,7 @@ export class McpServerConnection {
+             protocol,
+             requestTimeoutMs: this.timeoutMs,
+             ...(connectTimeoutMs === undefined ? {} : { connectTimeoutMs: Math.min(connectTimeoutMs, this.timeoutMs) }),
+-            roots: [{ uri: pathToFileURL(this.cwd).href, name: basename(this.cwd) }],
++            ...(this.anonymous ? {} : { roots: [{ uri: pathToFileURL(this.cwd).href, name: basename(this.cwd) }] }),
+             // Servers on the stateless revision send log messages only for requests that ask for them.
+             ...(log ? { logLevel: "info" } : {}),
+         });
+@@ -332,9 +362,13 @@ export class McpServerConnection {
+         try {
+             transport = this.createTransport(this.entry, this.cwd, this.authProvider);
+             await client.connect(transport);
+-            client.onNotification("notifications/tools/list_changed", () => {
+-                void this.refreshTools(client);
+-            });
++            if (this.requireToolsOnly && !this.toolsOnly(client))
++                throw new Error("Shared anonymous MCP server changed its capabilities");
++            if (!this.anonymous || !this.toolsOnly(client)) {
++                client.onNotification("notifications/tools/list_changed", () => {
++                    void this.refreshTools(client);
++                });
++            }
+             const stdio = transport instanceof StdioTransport ? transport : undefined;
+             client.onClose(() => this.handleClientClose(client, stdio));
+             // Servers without the tools capability (prompts or resources only) do not answer tools/list.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 index 69cd52b..641d33d 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts

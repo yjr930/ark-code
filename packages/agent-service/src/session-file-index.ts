@@ -3,7 +3,7 @@ import type { BigIntStats } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { PROJECT_INSTRUCTIONS_TYPE } from "./project-instructions-message.js";
-import type { SourceLookup } from "./rust-session-source.js";
+import { validRowKind, type SourceLookup } from "./rust-session-source.js";
 import { MAX_SESSION_MESSAGES } from "./session-display.js";
 
 const CHUNK_BYTES = 256 * 1024;
@@ -209,10 +209,11 @@ async function projectIndex(file: FileHandle, size: number, path: string, sessio
   const entries = new Map<string, FileEntry>();
   let leafId: string | null = null;
   let end = lf;
+  let name: string | undefined;
   let units = sessionId.length;
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== 5) return;
-    const [id, parentId, offset, length, visible] = row;
+    if (!Array.isArray(row) || !validRowKind(row)) return;
+    const [id, parentId, offset, length, visible, kind] = row;
     if (typeof id !== "string" || !id || entries.has(id) ||
         (parentId !== null && (typeof parentId !== "string" || !entries.has(parentId))) ||
         (visible !== 0 && visible !== 1)) return;
@@ -221,16 +222,18 @@ async function projectIndex(file: FileHandle, size: number, path: string, sessio
         !Number.isSafeInteger(length) || length <= 0 || length > MAX_LINE_BYTES || length > size - offset) return;
     units += id.length + (parentId?.length ?? 0);
     if (units > MAX_CACHED_UNITS) return;
-    entries.set(id, Object.freeze({ id, parentId, ordinal: entries.size, isMessage: true, visible, offset, length }));
+    entries.set(id, Object.freeze({ id, parentId, ordinal: entries.size, isMessage: kind === undefined, visible, offset, length }));
     leafId = id;
     end = offset + length;
   }
   if (size - end > 2) return;
   // Hidden rows never pass through the display loader, so check them before publishing the projection.
   for (const entry of entries.values()) {
-    if (!entry.visible) await readEntry(file, entry, signal);
+    if (entry.visible) continue;
+    const value = await readEntry(file, entry, signal);
+    if (value.type === "session_info") name = value.name?.trim() || undefined;
   }
-  return { projected: true, leafId, entries };
+  return { projected: true, name, leafId, entries };
 }
 
 async function buildIndex(file: FileHandle, size: number, sessionId: string, signal?: AbortSignal): Promise<IndexData | undefined> {

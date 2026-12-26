@@ -2,8 +2,9 @@ import * as React from 'react';
 import type { AgentMessage, ContentBlock } from '../../common/agents-types';
 import { AgentsIcon } from '../icons';
 import { contentBlocks } from './conversation-segments';
-import { formatNumber, hasAssistantFooterContent, hasTextFeedContent } from './conversation-format';
-import { cachedMessageMarkdown, Markdown } from './markdown';
+import { formatNumber, hasAssistantFooterContent, hasTextFeedContent, messageMarkdown } from './conversation-format';
+import { Markdown } from './markdown';
+import { PreviewImage } from './preview-image';
 import type { ParsedSessionLink } from './markdown';
 import { isImageAttachmentName, userMessageParts, type UserMessageAttachment, type UserMessagePart } from './user-message-text';
 import { ReferenceCard } from './reference-card';
@@ -224,7 +225,7 @@ function UserMessageImage(props: { source: string; number?: number }): React.Rea
         title={expanded ? 'Collapse image' : 'Expand image'}
         onClick={() => setExpanded(value => !value)}
     >
-        <img className="arkcode-agents-message-image" src={props.source} alt={alt} />
+        <PreviewImage className="arkcode-agents-message-image" source={props.source} alt={alt} />
         {props.number ? <span className="arkcode-agents-message-image-index" aria-hidden="true">{props.number}</span> : undefined}
     </button>;
 }
@@ -275,7 +276,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             className={`arkcode-agents-source-message arkcode-agents-instructions-message ${target ? 'arkcode-agents-permalink-target' : ''}`}
         >
             <ProjectInstructionsBlock
-                text={cachedMessageMarkdown(message)}
+                text={messageMarkdown(message)}
                 open={disclosures[instructionsKey] ?? false}
                 stateKey={instructionsKey}
                 onDisclosureChange={onDisclosureChange}
@@ -308,7 +309,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
             const source = `data:${block.mimeType};base64,${block.data}`;
             const number = imageNumbers.get(index);
             return <button type="button" className="arkcode-agents-message-image-button arkcode-agents-text-block" onClick={() => props.onImageOpen(source, 'Attached image')} key={index}>
-                <img className="arkcode-agents-message-image" src={source} alt={number ? `Attached image ${number}` : 'Attached image'} />
+                <PreviewImage className="arkcode-agents-message-image" source={source} alt={number ? `Attached image ${number}` : 'Attached image'} />
                 {number ? <span className="arkcode-agents-message-image-index" aria-hidden="true">{number}</span> : undefined}
             </button>;
         }
@@ -503,7 +504,6 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
 
     const hasText = hasTextFeedContent(message);
     const showFooter = hasAssistantFooterContent(message);
-    const markdown = cachedMessageMarkdown(message);
     const hasVisibleBlock = contentBlocksOfMessage.some(block => {
         if (block.type === 'toolCall') return !props.hiddenCalls?.has(block);
         if (block.type === 'text') return Boolean(block.text?.trim());
@@ -540,7 +540,7 @@ export function MessageViewImpl(props: MessageViewProps): React.ReactElement {
                     <div className="arkcode-agents-text-actions">
                         <MessageTime timestamp={message.timestamp} />
                         {forkAction}
-                        {message.entryId && <button type="button" title="Copy Markdown" aria-label="Copy Markdown" disabled={!markdown} onClick={() => props.onCopyMarkdown(markdown)}>
+                        {message.entryId && <button type="button" title="Copy Markdown" aria-label="Copy Markdown" disabled={!contentBlocksOfMessage.some(block => block.type === 'text' && block.text)} onClick={() => props.onCopyMarkdown(messageMarkdown(message))}>
                             <AgentsIcon name="copy" size={14} />
                         </button>}
                         <button

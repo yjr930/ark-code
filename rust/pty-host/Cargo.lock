@@ -13,10 +13,12 @@ name = "arkcode-pty-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "nix",
  "portable-pty",
  "serde",
  "serde_json",
  "terminal-history",
+ "windows-sys",
 ]
 
 [[package]]

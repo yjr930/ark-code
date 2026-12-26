@@ -8,6 +8,8 @@
  *                                Run the app build in the background, then snapshot app/lib as
  *                                release/build/<name> or release/stable/ide/<name> with --stable.
  *                                --full adds rebuild:electron and download:plugins.
+ *                                ARKCODE_BUILD_RUST=1 stages the host PTY binary and builds
+ *                                source service workers for development snapshots.
  *   prerelease --component <ide|service|both> [--bump <major|minor|patch>] [--label <version>] [--dry-run]
  *                                Development stage 3 of the four stages: stage 1 develops and builds
  *                                a local test snapshot, stage 2 is the preview instance the operator
@@ -140,6 +142,7 @@ import { patchElectronAppName } from '../patch-electron-app-name.mjs';
 import { patchElectronDefaultApp } from '../patch-electron-default-app.mjs';
 import { patchElectronIcon } from '../patch-electron-icon.mjs';
 import { checkDirectory } from '../feed-retention.mjs';
+import { stageNativeComponents } from '../native-components.mjs';
 import { layoutFor } from './workspace-layout.mjs';
 import {
     MAX_LOCK_AGE_MS,
@@ -899,6 +902,10 @@ async function prepareSnapshot(versionDirectory, libSource, stage, metadata) {
     process.stdout.write(`Copying ${libSource} -> ${versionDirectory}/lib\n`);
     await cp(libSource, join(versionDirectory, 'lib'), { recursive: true });
     await cp(join(appRoot, 'package.json'), join(versionDirectory, 'package.json'));
+    // create and preview copy existing JS only. The build path owns native compilation.
+    if (metadata.buildMode) {
+        stageNativeComponents(appRoot, versionDirectory, 'ide', { development: stage === 'build' });
+    }
     try {
         const pruned = pruneExcludedPlugins({
             pluginsRoot,

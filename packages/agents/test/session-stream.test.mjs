@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { SessionStream } from '../lib/backend/agent-service/session-stream.js';
+import { readSessionSnapshot, SessionStream } from '../lib/backend/agent-service/session-stream.js';
 
 class FakeSocket extends EventEmitter {
     readyState = 1;
@@ -29,16 +29,32 @@ function setup(t) {
     const sockets = [];
     const frames = [];
     const http = {
-        createWebSocket() {
+        createWebSocket(path) {
             const socket = new FakeSocket();
+            socket.path = path;
             sockets.push(socket);
             return socket;
         }
     };
     const stream = new SessionStream('session', () => http, frame => frames.push(frame));
     t.after(() => stream.close());
-    return { stream, sockets, frames };
+    return { stream, sockets, frames, http };
 }
+
+test('only cache prefetch requests oneShot and closes after an older service sends a snapshot', async t => {
+    const { stream, sockets, frames, http } = setup(t);
+    const prefetch = readSessionSnapshot(() => http, 'workspace', 'session');
+    assert.equal(sockets[0].path, '/ws/agent/workspace/session?snapshotsOnly=1&oneShot=1');
+    sockets[0].snapshot('cached');
+    assert.deepEqual(await prefetch, { id: 'session', name: 'cached' });
+    assert.equal(sockets[0].readyState, 3);
+    assert.deepEqual(frames, []);
+    const open = stream.open('workspace', { start: 2 });
+    assert.equal(sockets[1].path, '/ws/agent/workspace/session?start=2');
+    sockets[1].snapshot('live');
+    await open;
+    assert.equal(stream.isOpen, true);
+});
 
 test('RPC opens return the first snapshot and push other frames, including the next snapshot', async t => {
     const { stream, sockets, frames } = setup(t);

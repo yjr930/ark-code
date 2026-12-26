@@ -101,7 +101,16 @@ jobs:
       - run: npm run build:palette
       - run: npm run build:agents-web
       - run: npm run build:agent-service
+      - name: Prepare the native Rust toolchain
+        if: vars.ARKCODE_BUILD_RUST == '1'
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup run stable rustc -vV
+          rustup run stable cargo --version
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
       - name: Build and smoke the service archive
+        env:
+          ARKCODE_BUILD_RUST: ${{ vars.ARKCODE_BUILD_RUST }}
         run: npm run release:build -- --component service
       - name: Upload the service artifact
         uses: actions/upload-artifact@v4

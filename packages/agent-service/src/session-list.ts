@@ -61,8 +61,15 @@ interface SessionListOptions {
   onTimeout?: (info: SessionListTimeoutInfo) => void;
 }
 
+interface DirectoryState {
+  cache?: DirectoryCache;
+  inflight?: InflightScan;
+  lastKnown?: SessionSummary[];
+}
+
 interface ScanContext {
   directory: string;
+  state: DirectoryState;
   startedAt: number;
   deadline: number;
   timeoutMs: number;
@@ -87,27 +94,39 @@ const MAX_CONCURRENT_PARSES = 4;
 const MAX_FIRST_MESSAGE_CHARS = 2000;
 const NO_MESSAGES = "(no messages)";
 
-const caches = new Map<string, DirectoryCache>();
-const inflight = new Map<string, InflightScan>();
-const lastKnown = new Map<string, SessionSummary[]>();
+const directories = new Map<string, DirectoryState>();
+// Serialize disk operations across reopenings: an already submitted rename or unlink must finish
+// before a new scan publishes a replacement. The queue removes itself when the last write settles.
 const cacheWrites = new Map<string, Promise<void>>();
 let parsedFiles = 0;
 let statCalls = 0;
 let scanTimeouts = 0;
 
+/** Detach this directory's scans and summaries, leaving its persisted cache available on reopen. */
+export function releaseSessionListCache(sessionDir: string): void {
+  directories.delete(resolve(sessionDir));
+}
+
+function isCurrent(context: ScanContext): boolean {
+  return directories.get(context.directory) === context.state;
+}
+
 export function resetSessionListCache(): void {
-  caches.clear();
-  inflight.clear();
-  lastKnown.clear();
+  directories.clear();
   parsedFiles = 0;
   statCalls = 0;
   scanTimeouts = 0;
 }
 
 export function sessionListCacheStats(): { workspaces: number; files: number; parsedFiles: number; statCalls: number; scanTimeouts: number } {
+  let workspaces = 0;
   let files = 0;
-  for (const directory of caches.values()) files += directory.files.size;
-  return { workspaces: caches.size, files, parsedFiles, statCalls, scanTimeouts };
+  for (const { cache } of directories.values()) {
+    if (!cache) continue;
+    workspaces++;
+    files += cache.files.size;
+  }
+  return { workspaces, files, parsedFiles, statCalls, scanTimeouts };
 }
 
 /**
@@ -123,25 +142,24 @@ export async function readSessionList(workspacePath: string, sessionDir: string,
   const directory = resolve(sessionDir);
   const now = options.now ?? Date.now;
   const timeoutMs = options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS;
-  let scan = inflight.get(directory);
-  if (!scan) {
-    const context: ScanContext = { directory, startedAt: now(), deadline: now() + timeoutMs, timeoutMs, now, expired: false, onTimeout: options.onTimeout, partial: [] };
+  const state = directories.get(directory) ?? {};
+  if (!state.inflight) {
+    directories.set(directory, state);
+    const context: ScanContext = { directory, state, startedAt: now(), deadline: now() + timeoutMs, timeoutMs, now, expired: false, onTimeout: options.onTimeout, partial: [] };
     const promise = scanDirectory(directory, options, context)
       .then((sessions) => {
-        const known = lastKnown.get(directory);
-        if (!context.expired) lastKnown.set(directory, sessions);
-        else if ((!known || known.length === 0) && sessions.length > 0) lastKnown.set(directory, sessions);
+        if (!context.expired || (!state.lastKnown?.length && sessions.length > 0)) state.lastKnown = sessions;
         return sessions;
       })
       .finally(() => {
-        if (inflight.get(directory)?.context === context) inflight.delete(directory);
+        state.inflight = undefined;
+        if (!state.cache && isCurrent(context)) directories.delete(directory);
       });
-    scan = { promise, context };
-    inflight.set(directory, scan);
+    state.inflight = { promise, context };
   }
-  const pending: InflightScan = scan;
+  const pending = state.inflight;
   const sessions = await raceDeadline(pending, Math.max(0, pending.context.deadline - pending.context.now()));
-  const summaries = pending.context.expired ? lastKnown.get(directory) ?? sessions : sessions;
+  const summaries = pending.context.expired ? state.lastKnown ?? sessions : sessions;
   // Shared scans and cached summaries belong to the directory; each caller supplies its own workspace path.
   return summaries.map((summary) => ({ ...summary, cwd: workspacePath }));
 }
@@ -154,7 +172,7 @@ function raceDeadline(scan: InflightScan, remainingMs: number): Promise<SessionS
       if (settled) return;
       settled = true;
       reportScanTimeout(scan.context);
-      resolve(lastKnown.get(scan.context.directory) ?? sortedSnapshot(scan.context.partial));
+      resolve(scan.context.state.lastKnown ?? sortedSnapshot(scan.context.partial));
     }, remainingMs);
     timer.unref();
     scan.promise.then(
@@ -184,7 +202,7 @@ function reportScanTimeout(context: ScanContext): void {
   context.expired = true;
   scanTimeouts++;
   const elapsedMs = context.now() - context.startedAt;
-  const known = lastKnown.get(context.directory);
+  const known = context.state.lastKnown;
   console.warn(`[session-list] scan for ${context.directory} exceeded the ${context.timeoutMs} ms deadline; serving ${known && known.length > 0 ? "the last known list" : "the partial list"}`);
   try {
     context.onTimeout?.({ directory: context.directory, elapsedMs });
@@ -201,13 +219,15 @@ async function scanDirectory(directory: string, options: SessionListOptions, con
   const now = context.now;
   const refreshInterval = options.fileRefreshIntervalMs ?? DEFAULT_FILE_REFRESH_INTERVAL_MS;
   const paths = await listSessionFiles(directory);
+  if (!isCurrent(context)) return [];
   if (paths.length === 0) {
-    caches.delete(directory);
-    await removePersistedCache(directory);
+    context.state.cache = undefined;
+    await removePersistedCache(context);
     return [];
   }
-  const cache = getDirectoryCache(directory);
+  const cache = context.state.cache ??= createDirectoryCache(directory);
   await cache.loaded;
+  if (!isCurrent(context)) return [];
   const present = new Set(paths);
   for (const path of [...cache.files.keys()]) {
     if (!present.has(path)) {
@@ -216,7 +236,7 @@ async function scanDirectory(directory: string, options: SessionListOptions, con
     }
   }
   const stats = await mapWithConcurrency(paths, MAX_CONCURRENT_STATS, async (path) => {
-    if (deadlineReached(context)) return { path, stats: undefined, skipped: true };
+    if (!isCurrent(context) || deadlineReached(context)) return { path, stats: undefined, skipped: true };
     statCalls++;
     try {
       return { path, stats: await lstat(path), skipped: false };
@@ -224,6 +244,7 @@ async function scanDirectory(directory: string, options: SessionListOptions, con
       return { path, stats: undefined, skipped: false };
     }
   });
+  if (!isCurrent(context)) return [];
   const sessions: SessionSummary[] = [];
   const collected = new Set<SessionSummary>();
   context.partial = sessions;
@@ -252,7 +273,7 @@ async function scanDirectory(directory: string, options: SessionListOptions, con
   }
   if (pending.length > 0) {
     await mapWithConcurrency(pending, MAX_CONCURRENT_PARSES, async ({ path, stats: fileStats }) => {
-      if (deadlineReached(context)) return;
+      if (!isCurrent(context) || deadlineReached(context)) return;
       const parsedAt = now();
       parsedFiles++;
       const info = await parseSessionFile(path, fileStats);
@@ -264,22 +285,18 @@ async function scanDirectory(directory: string, options: SessionListOptions, con
   // A scan that stops at the deadline still caches every entry it verified, and serves those entries
   // when no complete list is available yet.
   if (deadlineReached(context)) reportScanTimeout(context);
-  if (cache.dirty && await persistDirectoryCache(directory, cache)) cache.dirty = false;
+  if (cache.dirty && isCurrent(context) && await persistDirectoryCache(context, cache)) cache.dirty = false;
   return sortedSnapshot(sessions);
 }
 
-function getDirectoryCache(directory: string): DirectoryCache {
-  const existing = caches.get(directory);
-  if (existing) return existing;
+function createDirectoryCache(directory: string): DirectoryCache {
   const files = new Map<string, CachedFile>();
   const loaded = loadPersistedFiles(directory)
     .then((entries) => {
       for (const [path, entry] of entries) files.set(path, entry);
     })
     .catch(() => undefined);
-  const cache: DirectoryCache = { files, loaded, dirty: false };
-  caches.set(directory, cache);
-  return cache;
+  return { files, loaded, dirty: false };
 }
 
 async function loadPersistedFiles(directory: string): Promise<Map<string, CachedFile>> {
@@ -358,40 +375,39 @@ function serializeDirectoryCache(directory: string, cache: DirectoryCache): stri
   return JSON.stringify(payload);
 }
 
-async function persistDirectoryCache(directory: string, cache: DirectoryCache): Promise<boolean> {
+async function persistDirectoryCache(context: ScanContext, cache: DirectoryCache): Promise<boolean> {
+  const { directory } = context;
   const snapshot = serializeDirectoryCache(directory, cache);
   let written = false;
-  await enqueueCacheWrite(directory, async () => {
+  await enqueueCacheWrite(context, async () => {
     const target = join(directory, CACHE_FILE_NAME);
     const temporary = `${target}.${process.pid}.tmp`;
     try {
       await writeFile(temporary, snapshot, { encoding: "utf8", mode: 0o600 });
+      if (!isCurrent(context)) return;
       await rename(temporary, target);
       written = true;
-    } catch {
-      try {
-        await unlink(temporary);
-      } catch {
-        // The temporary file may not exist when the write itself failed.
-      }
+    } finally {
+      if (!written) await unlink(temporary).catch(() => undefined);
     }
   });
   return written;
 }
 
-async function removePersistedCache(directory: string): Promise<void> {
-  await enqueueCacheWrite(directory, async () => {
+async function removePersistedCache(context: ScanContext): Promise<void> {
+  await enqueueCacheWrite(context, async () => {
     try {
-      await unlink(join(directory, CACHE_FILE_NAME));
+      await unlink(join(context.directory, CACHE_FILE_NAME));
     } catch {
       // An absent cache file is the desired state.
     }
   });
 }
 
-function enqueueCacheWrite(directory: string, write: () => Promise<void>): Promise<void> {
+function enqueueCacheWrite(context: ScanContext, write: () => Promise<void>): Promise<void> {
+  const { directory } = context;
   const previous = cacheWrites.get(directory) ?? Promise.resolve();
-  const operation = previous.catch(() => undefined).then(write).catch(() => undefined);
+  const operation = previous.then(() => isCurrent(context) ? write() : undefined).catch(() => undefined);
   cacheWrites.set(directory, operation);
   return operation.finally(() => {
     if (cacheWrites.get(directory) === operation) cacheWrites.delete(directory);

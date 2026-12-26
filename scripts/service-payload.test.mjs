@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { stageServiceRelease } from '../install.mjs';
 import { checkRequiredFiles, componentReleaseDir, pruneInstalledPrefix, readComponents, resolveInstalledWebDirectory, stageReleasePayload, validateRegistry, writeComponents } from '../bin/platform.mjs';
 
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -179,6 +180,39 @@ test('staging accepts a self-contained service and its installed files pass roll
     const target = componentReleaseDir(options.prefix, component, version);
     assert.deepEqual(await stageReleasePayload(options), { directory: target, reused: false });
     assert.equal(await checkRequiredFiles(component, target), true);
+});
+
+test('installer stages optional native helpers and skills independently from the service archive', async () => {
+    const suffix = process.platform === 'win32' ? '.exe' : '';
+    const helpers = ['source_status', 'session_search', 'arkcode-pty-host'].map(name => name + suffix);
+    const entries = {
+        native: [...helpers, 'rust-pty.cjs'],
+        skills: ['example/SKILL.md']
+    };
+    for (const included of [[], ['skills'], ['native'], ['skills', 'native']]) {
+        const { prefix, payloadPath, tmpDir } = await fixture();
+        await writeService(payloadPath);
+        await mkdir(join(payloadPath, 'scripts'));
+        await writeFile(join(payloadPath, 'scripts', 'setup.mjs'), '');
+        for (const entry of included) {
+            for (const file of entries[entry]) {
+                const path = join(payloadPath, entry, file);
+                await mkdir(dirname(path), { recursive: true });
+                await writeFile(path, file);
+            }
+        }
+        const release = await stageServiceRelease(prefix, manifest, tmpDir, payloadPath);
+        assert.equal(release, componentReleaseDir(prefix, component, version));
+        for (const [entry, files] of Object.entries(entries)) {
+            if (!included.includes(entry)) {
+                await assert.rejects(lstat(join(release, entry)), { code: 'ENOENT' });
+                continue;
+            }
+            for (const file of files) {
+                assert.equal(await readFile(join(release, entry, file), 'utf8'), file);
+            }
+        }
+    }
 });
 
 test('rollback validation rejects a linked service release directory', async () => {

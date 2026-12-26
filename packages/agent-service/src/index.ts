@@ -111,6 +111,7 @@ const memory = new WorkspaceMemory(join(arkHome, "memory"), undefined, loadMemor
 // The statuses endpoint answers from in-memory handle state, so the service reports the workspaces
 // whose status changed and a client fetches the statuses once per change instead of once per second.
 const agents = new AgentService(settings, workspaces, memory, ensureMemoryStore, (workspaceId) => broadcast("session-status-changed", { workspaceId }));
+agents.subagents.store.enableSummaryIndex(arkHome);
 const skills = new SkillService(workspaces, () => agents.reloadIdleSessions());
 const mcp = new McpService(() => agents.reloadIdleSessions());
 const extensions = new ExtensionService(workspaces, async (workspace) => {
@@ -634,7 +635,7 @@ app.get<{ Params: { workspaceId: string }; Querystring: { q?: string; ai?: strin
   return searchSessions(workspace, {
     query: request.query.q ?? "",
     filters: parseSessionSearchFilters(request.query),
-  });
+  }, () => !closingWorkspaces.has(workspace.id) && !!workspaces.currentRegistration(workspace));
 });
 app.post<{ Params: { workspaceId: string } }>("/api/workspaces/:workspaceId/sessions", async (request, reply) => {
   const created = await agents.create(workspaces.get(request.params.workspaceId));
@@ -700,12 +701,22 @@ app.post<{ Params: { workspaceId: string; sessionId: string; approvalId: string 
   return reply.code(204).send();
 });
 
-app.get<{ Params: { workspaceId: string; sessionId: string }; Querystring: { message?: string; start?: string; leafEntryId?: string; snapshotsOnly?: string; stream?: string } }>("/ws/agent/:workspaceId/:sessionId", { websocket: true }, (socket, request) => {
-  startHeartbeat(socket, { notice: true });
+app.get<{ Params: { workspaceId: string; sessionId: string }; Querystring: { message?: string; start?: string; leafEntryId?: string; snapshotsOnly?: string; oneShot?: string; stream?: string } }>("/ws/agent/:workspaceId/:sessionId", { websocket: true }, (socket, request) => {
   const workspace = workspaces.get(request.params.workspaceId);
+  const oneShot = request.query.oneShot === "1";
   const targetMessage = request.query.message?.trim() || undefined;
   const requestedStart = Number(request.query.start);
-  const connection = agents.connect(workspace, request.params.sessionId, socket, { targetMessage, leafEntryId: request.query.leafEntryId, snapshotsOnly: request.query.snapshotsOnly === "1", stream: request.query.stream, start: Number.isInteger(requestedStart) && requestedStart >= 0 ? requestedStart : undefined });
+  const connection = agents.connect(workspace, request.params.sessionId, socket, { oneShot, targetMessage, leafEntryId: request.query.leafEntryId, snapshotsOnly: request.query.snapshotsOnly === "1", stream: request.query.stream, start: Number.isInteger(requestedStart) && requestedStart >= 0 ? requestedStart : undefined });
+  const failed = (error: unknown) => {
+    sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Agent connection failed" });
+    closeSocket(socket);
+  };
+  // A one-shot socket never gains a command handler, even during a slow read or runtime fallback.
+  if (oneShot) {
+    void connection.then(() => closeSocket(socket), failed);
+    return;
+  }
+  startHeartbeat(socket, { notice: true });
   const onMessage = async (raw: Buffer) => {
     try {
       const message = JSON.parse(raw.toString()) as { type?: string; text?: string; name?: string; provider?: string; model?: string; level?: string; value?: string; presetId?: string; instructions?: string; attachments?: Array<{ name: string; mimeType: string; data: string }>; toolCallId?: string; answers?: unknown; approvalId?: string };
@@ -729,10 +740,7 @@ app.get<{ Params: { workspaceId: string; sessionId: string }; Querystring: { mes
     }
   };
   socket.on("message", onMessage);
-  connection.catch((error) => {
-    sendJson(socket, { type: "error", message: error instanceof Error ? error.message : "Agent connection failed" });
-    closeSocket(socket);
-  });
+  connection.catch(failed);
   socket.on("close", () => {
     socket.off("message", onMessage);
     void connection.then((disconnect) => disconnect()).catch(() => undefined);

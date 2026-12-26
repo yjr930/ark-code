@@ -5,8 +5,8 @@
  * Two release layouts are supported, selected by the component in <releaseRoot>/RELEASE.json:
  *
  *   - agent-service: the extracted agent-service release root holds the service payload (dist/,
- *     node_modules/, package.json, scripts/setup.mjs, RELEASE.json and, when the archive carries
- *     it, skills/), the Web UI build inside dist/agents-web/ (index.html, arkcode.svg and assets/),
+ *     node_modules/, package.json, scripts/setup.mjs, RELEASE.json and optional skills/ and
+ *     native/), the Web UI build inside dist/agents-web/ (index.html, arkcode.svg and assets/),
  *     the stable bootstrap CLI (bin/arkcode.mjs, bin/platform.mjs and bin/arkcode-ide.mjs) and this
  *     installer. When <releaseRoot>/ide holds an IDE payload, the same run also stages and
  *     registers the ide component.
@@ -65,10 +65,9 @@ const minimumNode = '22.19.0';
 const servicePayloadEntries = ['dist', 'node_modules', 'package.json', 'RELEASE.json'];
 /**
  * Service archive entries copied only when the archive carries them.
- * The service reads its builtin skills from `<release>/skills`, so the skill travels with the
- * service release. A source tree without an `app/skills` directory installs without it.
+ * The service resolves builtin skills and native helpers relative to its release directory.
  */
-const optionalServicePayloadEntries = ['skills'];
+const optionalServicePayloadEntries = ['skills', 'native'];
 /** Bootstrap files copied from bin/ into <prefix>/bin. */
 const bootstrapFiles = ['arkcode.mjs', 'platform.mjs', 'arkcode-ide.mjs'];
 /** Files an agent-service installer needs before it can stage anything. */
@@ -405,7 +404,7 @@ async function stageComponent({ prefix, component, manifest, scratchRoot, buildP
 }
 
 /** Stages the service payload into <prefix>/releases/agent-service/<version>. */
-function stageServiceRelease(prefix, manifest, scratchRoot) {
+export function stageServiceRelease(prefix, manifest, scratchRoot, sourceRoot = releaseRoot) {
     return stageComponent({
         prefix,
         component: 'agent-service',
@@ -413,15 +412,15 @@ function stageServiceRelease(prefix, manifest, scratchRoot) {
         scratchRoot,
         buildPayload: async payload => {
             for (const entry of servicePayloadEntries) {
-                await copyPayloadEntry(join(releaseRoot, entry), join(payload, entry));
+                await copyPayloadEntry(join(sourceRoot, entry), join(payload, entry));
             }
             for (const entry of optionalServicePayloadEntries) {
-                if (existsSync(join(releaseRoot, entry))) {
-                    await copyPayloadEntry(join(releaseRoot, entry), join(payload, entry));
+                if (existsSync(join(sourceRoot, entry))) {
+                    await copyPayloadEntry(join(sourceRoot, entry), join(payload, entry));
                 }
             }
             await mkdir(join(payload, 'scripts'), { recursive: true });
-            await copyFile(join(releaseRoot, 'scripts', 'setup.mjs'), join(payload, 'scripts', 'setup.mjs'));
+            await copyFile(join(sourceRoot, 'scripts', 'setup.mjs'), join(payload, 'scripts', 'setup.mjs'));
         }
     });
 }
@@ -1024,15 +1023,17 @@ async function install(options) {
     }
 }
 
-try {
-    const options = parseArguments(process.argv.slice(2));
-    if (options.help) {
-        process.stdout.write(helpText);
-    } else {
-        assertNodeVersion();
-        await install(options);
+if (import.meta.main ?? (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+    try {
+        const options = parseArguments(process.argv.slice(2));
+        if (options.help) {
+            process.stdout.write(helpText);
+        } else {
+            assertNodeVersion();
+            await install(options);
+        }
+    } catch (error) {
+        process.stderr.write(`install: ${error.message}\n`);
+        process.exitCode = 1;
     }
-} catch (error) {
-    process.stderr.write(`install: ${error.message}\n`);
-    process.exitCode = 1;
 }

@@ -50,11 +50,13 @@
 
 IDE 和 Web 的终端宿主各自使用同目录的 `terminal-history.ts` 保存有容量上限的回放窗口。两个宿主随各自的组件独立分发，`scripts/terminal-history.test.mjs` 核对实现的一致性，`scripts/terminal-reconnect.test.mjs` 核对宿主与客户端的恢复行为。历史窗口滚动时，宿主保留累计偏移，并在回放起点过期时通知客户端，以便客户端区分历史截断与实时传输中断。
 
-`rust/terminal-history` 是独立的试验库，`scripts/terminal-history-parity.mjs` 对照 Rust 与 TypeScript 的回放结果。`rust/pty-host` 通过 `--serve` 启动固定的测试程序。`--multi` 模式在同一进程内按工作区与终端标识管理独立的 PTY。独立宿主使用 `rust/terminal-history` 保留近期的输出，并通过 JSONL 按偏移响应回放请求。客户端暂停读取期间，宿主的读取线程继续接收 PTY 的输出。产品继续使用 `node-pty` 与 TypeScript 的回放实现。开发状态与验证命令见[迁移计划](../plans/rust-migration.md)。
+`node-pty` 是默认的终端实现。IDE 和 Web 可以通过 `packages/agents/src/backend/terminal/rust-pty.ts` 选择共享的 `arkcode-pty-host --shell`。共享范围是各自的 Node 主进程。宿主通过标准管道传送实时输出，Node 负责历史回放。宿主缺失或确认创建失败时，适配器可用 `node-pty` 创建终端。传输异常且命令可能已经执行时，适配器向相关终端报告退出。下次创建终端时可以重新启动宿主。
 
-### 源码模式的 Session 查询实验
+`--serve` 与 `--multi` 供固定程序的对照实验使用。对应的 Rust 历史缓冲区位于 `rust/terminal-history`。实际 Shell 的对照使用 `scripts/pty-shell-memory.mjs`。
 
-Agent Service 在源码模式下可以通过 `packages/agent-service/src/rust-session-source.ts` 启动本地 Rust 查询进程。进程通过标准输入与标准输出交换 JSONL，负责已关闭 Session 的记忆来源查询和普通消息的分页索引。服务继续负责工作区与文件定位，并提供 TypeScript 的默认路径和回退路径。详见 [Agent Service](agent-service.md)。
+### Session 的查询进程
+
+Agent Service 默认使用 TypeScript。可选的 Rust 程序通过标准管道交换 JSONL。`source_status` 负责记忆来源及分页索引。`session_search` 负责全文搜索的候选行。服务保留工作区与文件的定位逻辑，并负责最终的显示投影。详情见 [Agent Service](agent-service.md)。有关进程内 Node-API 的实验与采用条件，见[迁移计划](../plans/rust-migration.md)。
 
 ### 接口版本
 

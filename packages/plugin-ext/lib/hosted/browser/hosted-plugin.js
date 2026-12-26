@@ -87,22 +87,43 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
         super((0, uuid_1.generateUuid)());
         this.webviewsToRestore = new Map();
         this.webviewRevivers = new Map();
+        this.toStop = new core_1.DisposableCollection();
+        this.stopped = false;
+        try {
+            this.deferPluginStart = globalThis.localStorage?.getItem('arkcode.deferEditorPlugins') === 'true';
+        }
+        catch {
+            this.deferPluginStart = false;
+        }
+        this.onDemand = this.deferPluginStart;
+        this.shutdown = new promise_util_1.Deferred();
     }
     init() {
         super.init();
-        this.workspaceService.onWorkspaceChanged(() => this.updateStoragePath());
+        this.toStop.push(this.workspaceService.onWorkspaceChanged(() => this.updateStoragePath()));
         const languageService = standaloneServices_1.StandaloneServices.get(language_1.ILanguageService);
+        // Monaco requests basic languages during bootstrap, even without editors.
+        // Replay those hints when the host starts; restored editors signal demand separately.
+        const languageRequested = language => {
+            if (this.deferPluginStart && this.appState.state !== 'ready') {
+                this.activationEvents.add('onLanguage');
+                this.activationEvents.add(`onLanguage:${language}`);
+            }
+            else {
+                this.activateByLanguage(language);
+            }
+        };
         for (const language of languageService['_requestedBasicLanguages']) {
-            this.activateByLanguage(language);
+            languageRequested(language);
         }
-        languageService.onDidRequestBasicLanguageFeatures(language => this.activateByLanguage(language));
-        this.commands.onWillExecuteCommand(event => this.ensureCommandHandlerRegistration(event));
-        this.viewRegistry.onDidExpandView(id => this.activateByView(id));
-        this.fileService.onWillActivateFileSystemProvider(event => this.ensureFileSystemActivation(event));
-        this.customEditorRegistry.onWillOpenCustomEditor(event => this.activateByCustomEditor(event));
-        this.notebookService.onWillOpenNotebook(async (event) => this.activateByNotebook(event));
-        this.notebookRendererMessagingService.onWillActivateRenderer(rendererId => this.activateByNotebookRenderer(rendererId));
-        this.widgets.onDidCreateWidget(({ factoryId, widget }) => {
+        this.toStop.push(languageService.onDidRequestBasicLanguageFeatures(languageRequested));
+        this.toStop.push(this.commands.onWillExecuteCommand(event => this.ensureCommandHandlerRegistration(event)));
+        this.toStop.push(this.viewRegistry.onDidExpandView(id => this.activateByView(id)));
+        this.toStop.push(this.fileService.onWillActivateFileSystemProvider(event => this.ensureFileSystemActivation(event)));
+        this.toStop.push(this.customEditorRegistry.onWillOpenCustomEditor(event => this.activateByCustomEditor(event)));
+        this.toStop.push(this.notebookService.onWillOpenNotebook(async (event) => this.activateByNotebook(event)));
+        this.toStop.push(this.notebookRendererMessagingService.onWillActivateRenderer(rendererId => this.activateByNotebookRenderer(rendererId)));
+        this.toStop.push(this.widgets.onDidCreateWidget(({ factoryId, widget }) => {
             // note: state restoration of custom editors is handled in `PluginCustomEditorRegistry.init`
             if (factoryId === webview_1.WebviewWidget.FACTORY_ID && widget instanceof webview_1.WebviewWidget) {
                 const storeState = widget.storeState.bind(widget);
@@ -123,26 +144,73 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
                     }
                 };
             }
-        });
+        }));
+    }
+    get awaitingPluginDemand() {
+        return !this.stopped && this.deferPluginStart;
+    }
+    requestPluginStart() {
+        if (this.awaitingPluginDemand) {
+            this.deferPluginStart = false;
+            if (this.container) {
+                this.load();
+            }
+        }
+    }
+    activateByEvent(event) {
+        this.requestPluginStart();
+        // Record immediately for replay. Waiting for didStart here would block
+        // layout-time file providers and re-entrant calls from manager.$start.
+        return super.activateByEvent(event);
+    }
+    async activatePlugin(id) {
+        this.requestPluginStart();
+        if (this.onDemand && !this.managers.size && !this.stopped) {
+            // A frontend contribution awaiting activation during onStart would
+            // otherwise block attached_shell, which is needed to load contributions.
+            if (!this.container || this.appState.state === 'init' || this.appState.state === 'started_contributions') {
+                this.activationEvents.add(`onPlugin:${id}`);
+                return;
+            }
+            // After shell attachment direct requests can await the actual manager.
+            await Promise.race([this.didStart, this.shutdown.promise]);
+        }
+        if (!this.stopped) {
+            return super.activatePlugin(id);
+        }
     }
     createTheiaReadyPromise() {
         return Promise.all([this.preferenceServiceImpl.ready, this.workspaceService.roots]);
     }
     runOperation(operation) {
-        return this.progressService.withProgress('', exports.PluginProgressLocation, () => this.doLoad());
+        return this.progressService.withProgress('', exports.PluginProgressLocation, () => this.stopped ? Promise.resolve() : operation());
     }
     afterStart() {
-        this.watcher.onDidDeploy(() => this.load());
-        this.server.onDidOpenConnection(() => this.load());
+        this.toStop.push(this.watcher.onDidDeploy(() => this.load()));
+        this.toStop.push(this.server.onDidOpenConnection(() => this.load()));
+    }
+    onStop() {
+        this.stopped = true;
+        this.shutdown.resolve();
+        this.load.cancel();
+        this.toStop.dispose();
+        this.contributions.forEach(contribution => contribution.dispose());
+        this.webviewsToRestore.clear();
+        this.webviewRevivers.clear();
     }
     // Only load connection-scoped plugins
     acceptPlugin(plugin) {
         return (0, hosted_plugin_1.isConnectionScopedBackendPlugin)(plugin);
     }
     async beforeSyncPlugins(toDisconnect) {
+        this.toStop.push(toDisconnect);
+        toDisconnect.push(core_1.Disposable.create(() => {
+            if (!this.stopped) {
+                this.preserveWebviews();
+            }
+        }));
+        toDisconnect.push(this.server.onDidCloseConnection(() => toDisconnect.dispose()));
         await super.beforeSyncPlugins(toDisconnect);
-        toDisconnect.push(core_1.Disposable.create(() => this.preserveWebviews()));
-        this.server.onDidCloseConnection(() => toDisconnect.dispose());
     }
     async beforeLoadContributions(toDisconnect) {
         // Make sure the shell is attached so that registries (commands, menus, views, etc.)
@@ -176,11 +244,18 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
     handlePluginStarted(manager, plugin) {
         this.activateByWorkspaceContains(manager, plugin);
     }
+    async startPlugins(contributionsByHost, toDisconnect) {
+        // A dropped connection can leave in-flight plugin RPC promises pending.
+        // Allow a reconnect to use the existing serialized load queue.
+        const closed = new promise_util_1.Deferred();
+        toDisconnect.push(core_1.Disposable.create(() => closed.resolve()));
+        await Promise.race([super.startPlugins(contributionsByHost, toDisconnect), closed.promise]);
+    }
     async obtainManager(host, hostContributions, toDisconnect) {
         let manager = this.managers.get(host);
         if (!manager) {
             const pluginId = (0, plugin_protocol_1.getPluginId)(hostContributions[0].plugin.metadata.model);
-            const rpc = this.initRpc(host, pluginId);
+            const rpc = this.initRpc(host, pluginId, toDisconnect);
             toDisconnect.push(rpc);
             manager = rpc.getProxy(plugin_api_rpc_1.MAIN_RPC_CONTEXT.HOSTED_PLUGIN_MANAGER_EXT);
             this.managers.set(host, manager);
@@ -206,6 +281,9 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
                 this.envServer.getValue(HostedPluginSupport_1.ADDITIONAL_ACTIVATION_EVENTS_ENV),
                 this.applicationServer.getApplicationRoot()
             ]);
+            if (toDisconnect.disposed) {
+                return undefined;
+            }
             if (additionalActivationEvents && additionalActivationEvents.value) {
                 additionalActivationEvents.value.split(',').forEach(event => supportedActivationEvents.push(event));
             }
@@ -239,13 +317,13 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
         }
         return manager;
     }
-    initRpc(host, pluginId) {
-        const rpc = host === 'frontend' ? new plugin_worker_1.PluginWorker().rpc : this.createServerRpc(host);
+    initRpc(host, pluginId, toDisconnect) {
+        const rpc = host === 'frontend' ? new plugin_worker_1.PluginWorker().rpc : this.createServerRpc(host, toDisconnect);
         (0, main_context_1.setUpPluginApi)(rpc, this.container);
         this.mainPluginApiProviders.getContributions().forEach(p => p.initialize(rpc, this.container));
         return rpc;
     }
-    createServerRpc(pluginHostId) {
+    createServerRpc(pluginHostId, toDisconnect = this.toStop) {
         const channel = new channel_1.BasicChannel(() => {
             const writer = new uint8_array_message_buffer_1.Uint8ArrayWriteBuffer();
             writer.onCommit(buffer => {
@@ -255,11 +333,11 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
         });
         // Create RPC protocol before adding the listener to the watcher to receive the watcher's cached messages after the rpc protocol was created.
         const rpc = new rpc_protocol_1.RPCProtocolImpl(channel);
-        this.watcher.onPostMessageEvent(received => {
+        toDisconnect.push(this.watcher.onPostMessageEvent(received => {
             if (pluginHostId === received.pluginHostId) {
                 channel.onMessageEmitter.fire(() => new uint8_array_message_buffer_1.Uint8ArrayReadBuffer(received.message));
             }
-        });
+        }));
         return rpc;
     }
     async updateStoragePath() {
@@ -325,13 +403,26 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
             // and will be replayed when managers start. This does not depend on
             // layout initialization, so it cannot deadlock.
             await this.willStart;
-            await this.activateByFileSystem(event);
+            if (this.deferPluginStart && event.scheme === 'file') {
+                // Theia registers its own file provider asynchronously.
+                this.activationEvents.add('onFileSystem:file');
+            }
+            else {
+                await this.activateByFileSystem(event);
+            }
             if (!this.fileService.hasProvider(event.scheme)) {
                 return (0, promise_util_1.waitForEvent)(event_1.Event.filter(this.fileService.onDidChangeFileSystemProviderRegistrations, ({ added, scheme }) => added && scheme === event.scheme), 3000);
             }
         })());
     }
     ensureCommandHandlerRegistration(event) {
+        if (this.deferPluginStart && this.commands.getCommand(event.commandId) && !this.contributionHandler.hasCommand(event.commandId)) {
+            const activationEvent = `onCommand:${event.commandId}`;
+            if (![...this.contributions.values()].some(entry => entry.plugin.contributes?.activationEvents?.includes(activationEvent))) {
+                this.activationEvents.add(activationEvent);
+                return;
+            }
+        }
         const activation = this.activateByCommand(event.commandId);
         if (this.commands.getCommand(event.commandId) &&
             (!this.contributionHandler.hasCommand(event.commandId) ||
@@ -345,6 +436,7 @@ let HostedPluginSupport = class HostedPluginSupport extends hosted_plugin_1.Abst
                 waitForCommandHandler.resolve();
             }
         });
+        this.toStop.push(listener);
         const p = Promise.all([
             activation,
             waitForCommandHandler.promise

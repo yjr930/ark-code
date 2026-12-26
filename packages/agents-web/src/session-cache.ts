@@ -1,3 +1,4 @@
+import { isSupportedImage } from "../../agents/src/ui/conversation/attachments";
 import type { AgentSnapshot, SessionInfo } from "./types";
 import { fileLinkKey, type PersistedFileLink } from "./file-links";
 
@@ -228,8 +229,8 @@ function restoreUiState(record: PersistedUiState): SessionUiState {
         ? new File([attachment.file], "attachment", { type: attachment.file.type, lastModified: Date.now() })
         : undefined;
     if (!file) continue;
-    const preview = attachment.previewable && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
-    attachments.push({ id: attachment.id, file, preview });
+    // Chat passes the File to PreviewImage, which owns the URL while the image is visible.
+    attachments.push({ id: attachment.id, file });
   }
   const questionDrafts: QuestionDraftMap = {};
   if (record.questionDrafts && typeof record.questionDrafts === "object") {
@@ -257,7 +258,7 @@ function persistedUiState(key: string, state: SessionUiState): PersistedUiState 
     draft: state.draft,
     disclosures: state.disclosures,
     questionDrafts: state.questionDrafts,
-    attachments: state.attachments.map((attachment) => ({ id: attachment.id, file: attachment.file, previewable: Boolean(attachment.preview) })),
+    attachments: state.attachments.map((attachment) => ({ id: attachment.id, file: attachment.file, previewable: isSupportedImage(attachment.file.type) })),
   };
 }
 

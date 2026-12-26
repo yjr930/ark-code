@@ -2,9 +2,8 @@ import * as React from '@theia/core/shared/react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
-import type { AgentMessage } from '../../common/agents-types';
+import { PreviewImage } from './preview-image';
 import { AgentsUiContext } from '../platform';
-import { messageMarkdown } from './conversation-format';
 import { stabilizeStreamingMarkdown } from './markdown-streaming';
 import {
     enhanceFileLinks,
@@ -118,22 +117,6 @@ function FileLinkIcon(): React.ReactElement {
     </svg>;
 }
 
-interface MessageMarkdownCacheEntry {
-    content: AgentMessage['content'];
-    markdown: string;
-}
-
-/** The computed markdown string of one message object; replacing its content invalidates the entry. */
-const MESSAGE_MARKDOWN_CACHE = new WeakMap<AgentMessage, MessageMarkdownCacheEntry>();
-
-export function cachedMessageMarkdown(message: AgentMessage): string {
-    const cached = MESSAGE_MARKDOWN_CACHE.get(message);
-    if (cached && cached.content === message.content) return cached.markdown;
-    const markdown = messageMarkdown(message);
-    MESSAGE_MARKDOWN_CACHE.set(message, { content: message.content, markdown });
-    return markdown;
-}
-
 export interface MarkdownProps {
     source: string;
     className?: string;
@@ -152,50 +135,9 @@ export interface MarkdownProps {
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const REMARK_PLUGINS_WITHOUT_BREAKS = [remarkGfm];
 
-interface MarkdownCacheEntry {
-    content: React.ReactNode;
-    characters: number;
-    components: Components;
-}
-
-/** Rendered Markdown nodes are reused when the same source and line-break mode render again. */
-const MARKDOWN_CACHE = new Map<string, MarkdownCacheEntry>();
-const MARKDOWN_CACHE_MAX_CHARACTERS = 250_000;
-const MARKDOWN_CACHE_MAX_ENTRIES = 300;
-let markdownCacheCharacters = 0;
-
-function markdownCacheKey(source: string, lineBreaks: boolean): string {
-    return `${lineBreaks ? '1' : '0'}\u0000${source}`;
-}
-
-function readMarkdownCache(source: string, lineBreaks: boolean, components: Components): React.ReactNode | undefined {
-    const key = markdownCacheKey(source, lineBreaks);
-    const entry = MARKDOWN_CACHE.get(key);
-    if (!entry || entry.components !== components) return undefined;
-    // Refresh insertion order so the least recently used entry is evicted first.
-    MARKDOWN_CACHE.delete(key);
-    MARKDOWN_CACHE.set(key, entry);
-    return entry.content;
-}
-
-function writeMarkdownCache(source: string, lineBreaks: boolean, components: Components, content: React.ReactNode): void {
-    const key = markdownCacheKey(source, lineBreaks);
-    const characters = source.length;
-    if (characters > MARKDOWN_CACHE_MAX_CHARACTERS / 2) return;
-    const previous = MARKDOWN_CACHE.get(key);
-    if (previous) {
-        markdownCacheCharacters -= previous.characters;
-        MARKDOWN_CACHE.delete(key);
-    }
-    MARKDOWN_CACHE.set(key, { content, characters, components });
-    markdownCacheCharacters += characters;
-    while (MARKDOWN_CACHE.size > MARKDOWN_CACHE_MAX_ENTRIES || markdownCacheCharacters > MARKDOWN_CACHE_MAX_CHARACTERS) {
-        const oldest = MARKDOWN_CACHE.entries().next().value as [string, MarkdownCacheEntry] | undefined;
-        if (!oldest) break;
-        MARKDOWN_CACHE.delete(oldest[0]);
-        markdownCacheCharacters -= oldest[1].characters;
-    }
-}
+// A React element can keep its owner fiber, link handlers and the conversation alive.
+// Memoize only within a mounted block. Neither the source nor a tree outlives its view.
+let nextMarkdownKey = 0;
 
 function createMarkdownComponents(
     onImageOpen: MarkdownProps['onImageOpen'],
@@ -242,44 +184,13 @@ function createMarkdownComponents(
         },
         img({ node: _node, src, alt }) {
             const source = typeof src === 'string' ? src : undefined;
-            return <img
-                src={source}
+            return <PreviewImage
+                source={source}
                 alt={alt || 'Image'}
-                loading="lazy"
                 onClick={() => source && onImageOpen?.(source, alt || 'Image')}
             />;
         }
     };
-}
-
-const handlerIds = new WeakMap<object, number>();
-let nextHandlerId = 0;
-const MARKDOWN_COMPONENTS = new Map<string, Components>();
-
-function handlerId(handler: ((...args: never[]) => unknown) | undefined): number {
-    if (!handler) return 0;
-    let id = handlerIds.get(handler);
-    if (id === undefined) {
-        nextHandlerId += 1;
-        id = nextHandlerId;
-        handlerIds.set(handler, id);
-    }
-    return id;
-}
-
-/** One components object per handler set, so rendered Markdown can be reused across blocks. */
-function markdownComponentsFor(
-    onImageOpen: MarkdownProps['onImageOpen'],
-    onFileOpen: MarkdownProps['onFileOpen'],
-    onSessionLink: MarkdownProps['onSessionLink']
-): Components {
-    const key = `${handlerId(onImageOpen)}:${handlerId(onFileOpen)}:${handlerId(onSessionLink)}`;
-    const cached = MARKDOWN_COMPONENTS.get(key);
-    if (cached) return cached;
-    const components = createMarkdownComponents(onImageOpen, onFileOpen, onSessionLink);
-    if (MARKDOWN_COMPONENTS.size >= 16) MARKDOWN_COMPONENTS.clear();
-    MARKDOWN_COMPONENTS.set(key, components);
-    return components;
 }
 
 function MarkdownView(props: MarkdownProps): React.ReactElement {
@@ -289,28 +200,21 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
     const platform = React.useContext(AgentsUiContext)?.platform;
     const containerRef = React.useRef<HTMLDivElement>(null);
     const components = React.useMemo(
-        () => markdownComponentsFor(onImageOpen, onFileOpen, onSessionLink),
+        () => createMarkdownComponents(onImageOpen, onFileOpen, onSessionLink),
         [onImageOpen, onFileOpen, onSessionLink]
     );
     const renderedSource = React.useMemo(() => streaming ? stabilizeStreamingMarkdown(source) : source, [source, streaming]);
-    const content = React.useMemo(() => {
-        if (!streaming) {
-            const cached = readMarkdownCache(renderedSource, lineBreaks, components);
-            if (cached) return cached;
-        }
-        const rendered = <ReactMarkdown
-            remarkPlugins={lineBreaks ? REMARK_PLUGINS : REMARK_PLUGINS_WITHOUT_BREAKS}
-            components={components}
-            urlTransform={url => /^(?:agent|pi-ark):\/\//.test(url) ? url : defaultUrlTransform(url)}
-        >{renderedSource}</ReactMarkdown>;
-        if (!streaming) writeMarkdownCache(renderedSource, lineBreaks, components, rendered);
-        return rendered;
-    }, [renderedSource, streaming, lineBreaks, components]);
+    const content = React.useMemo(() => <ReactMarkdown
+        remarkPlugins={lineBreaks ? REMARK_PLUGINS : REMARK_PLUGINS_WITHOUT_BREAKS}
+        components={components}
+        urlTransform={url => /^(?:agent|pi-ark):\/\//.test(url) ? url : defaultUrlTransform(url)}
+    >{renderedSource}</ReactMarkdown>, [renderedSource, lineBreaks, components]);
 
     // Bare paths become links after the host confirms them. The container is keyed by the constant
     // streaming key while the message streams, so the React DOM nodes stay mounted across deltas;
-    // the source in the key remounts a fresh tree after file-link anchors rewrite the DOM, because a
+    // a short revision key remounts a fresh tree after file-link anchors rewrite the DOM, because a
     // rewritten path splits the Text nodes react-markdown owns.
+    const revision = React.useMemo(() => ++nextMarkdownKey, [streaming ? undefined : renderedSource]);
     React.useEffect(() => {
         if (streaming) return;
         const container = containerRef.current;
@@ -322,7 +226,7 @@ function MarkdownView(props: MarkdownProps): React.ReactElement {
         });
     }, [fileBasePath, onFileOpen, platform, renderedSource, streaming]);
 
-    return <div key={streaming ? 'streaming' : renderedSource} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
+    return <div key={streaming ? 'streaming' : revision} ref={containerRef} className={['arkcode-agents-markdown', className].filter(Boolean).join(' ')}>
         {content}
     </div>;
 }

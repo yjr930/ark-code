@@ -85,15 +85,15 @@ let HostedPluginServerImpl = class HostedPluginServerImpl {
         this.client = client;
         this.hostedPlugin.setClient(client);
     }
-    async getDeployedPluginIds() {
-        return this.getInstalledPluginIds()
+    async getDeployedPluginIds(metadataOnly = false) {
+        return this.getInstalledPluginIds(metadataOnly)
             .then(ids => ids.filter(candidate => this.isInstalledPlugin(candidate) && !this.disabledPlugins.has(plugin_protocol_1.PluginIdentifiers.toUnversioned(candidate))));
     }
-    async getInstalledPluginIds() {
+    async getInstalledPluginIds(metadataOnly = false) {
         await this.initialized.promise;
         const backendPlugins = (await this.deployerHandler.getDeployedBackendPlugins())
             .filter(this.backendPluginHostableFilter);
-        if (backendPlugins.length > 0) {
+        if (!metadataOnly && backendPlugins.length > 0) {
             this.hostedPlugin.runPluginServer(this.getServerName());
         }
         const plugins = new Set();

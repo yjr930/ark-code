@@ -38,6 +38,7 @@ class EchoPty {
 async function fixture(mode) {
     const { LocalTerminalHost } = loadBackend('terminal/terminal-service.ts', {
         'node-pty': { spawn: () => new EchoPty() },
+        './rust-pty': { spawnIdePty: (_, fallback) => fallback() },
         './node-pty-spawn-helper': { ensureNodePtySpawnHelpers: () => [] },
         './terminal-shells': { resolveTerminalShell: () => ({ executable: 'synthetic' }) },
         './terminal-history': loadBackend('terminal/terminal-history.ts')

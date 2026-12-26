@@ -38,6 +38,8 @@ Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工�
 
 `SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 请求恢复。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
 
+`LightRemoteContribution` 提供单独的轻量入口。Electron 主进程核对本机 IDE 的 IPC 来源，并在隔离的窗口内加载远端 Agent Service 的 Web UI。`LightRemoteTunnel` 在本机回环地址监听临时端口。每条 TCP 连接通过 OpenSSH 的 `-W` 访问远端回环地址。主进程先通过 SSH 获取服务证书，随后将证书校验限制在该窗口的临时会话中。关闭窗口时，主进程释放转发连接。使用方式见[安装指南](../guides/install.md)。
+
 `SshTunnels` 的重试与超时规则如下。网络类错误按 2 秒、4 秒、8 秒、16 秒与 30 秒的间隔退避重试，之后保持 30 秒间隔持续重试，直到连接恢复或用户关闭连接。认证失败进入 `authentication` 阶段并等待手动重连，主机解析结果变化等不可重试的错误进入 `failed` 阶段。每次连接尝试在 60 秒没有进展时超时，总时长上限为 20 分钟，`remoteSetup.setup` 阶段的进度更新会重置无进展计时，因此慢速上传不会被误判为超时。初次连接的进度提示可以取消，取消后连接尝试中止并释放已建立的 SSH 连接。中止信号会传递到远端初始化的每一步，包括下载 Node.js、上传归档、执行远端命令与解压，中止后对应的 HTTP 请求、文件流与 SSH 通道都会结束，未完成的临时文件会被删除。手动重连会取消进行中的尝试并立即发起新的交互式连接，`status`、`auto` 与 `online` 请求不会在已有尝试进行时启动第二个并行尝试。过期的自动重试不会覆盖较新的状态。
 
 Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作区连接。`SshConnectionSource` 复用这个实例。若前端模块重新绑定该实例，后端会收到相同页面标识的重复连接请求，随后关闭原连接，导致前端启动停滞。`ssh-preload.test.cjs` 按预加载顺序检查连接实例和创建次数。
@@ -51,6 +53,8 @@ Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作�
 远程窗口通过命令面板与 Ark 菜单提供四条手动指令，这四条指令只在远程窗口内可见，在任何连接状态下都可以执行。`arkcode.remote.reconnect` 显示为 `Remote: Reconnect to Remote`，立即向本机后端请求一次交互式重连。`arkcode.remote.reload` 显示为 `Remote: Reload Remote Workspace`，直接请求重新加载当前页面，不受重载标志与页面是否位于前台的限制。`arkcode.remote.reset` 显示为 `Remote: Reset Remote Connection`，先请求重连再重新加载页面，页面在新 SSH 连接建立后继续通过原端口恢复通信。`arkcode.remote.disconnect` 显示为 `Remote: Close Remote Connection`，关闭远程连接并返回本机工作区。手动操作通过本机 RPC 发出，5 秒内没有响应时横幅显示 `Local backend not responding`，同时继续轮询后端状态。`restored` 通知返回的状态会直接应用到页面，后端报告的状态不是 `connected` 时页面保持监控。
 
 `WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
+
+`workspace-dormancy.ts` 按空闲时间选择后台的子页面。窗口隐藏符合条件的页面并释放可回收的渲染缓存。页面保留 JavaScript 的状态与连接。重新选中时，窗口恢复页面的可见性和焦点。开发验证时可用 `ARKCODE_WORKSPACE_DORMANCY=0` 关闭空闲清理。
 
 IDE 更新入口的后端服务位于 `packages/app-bar/src/node/ide-update-backend-service.ts`，前端对话框位于 `packages/app-bar/src/browser/ark-about-dialog.ts`。
 
@@ -146,6 +150,10 @@ Editor 设置页面由 `packages/editor-app/src/browser/settings/ark-preferences
 ## 插件层
 
 `packages/plugin-ext` 是本地维护的 `@theia/plugin-ext` 1.74.0 副本。该目录保存移除了 debug、task 与 console 模块后的预编译产物与资源，`node_modules/@theia/plugin-ext` 指向该工作区包。升级 Theia 时需要按原流程重新复制并再次移除这些模块。相关理由见归档设计文档 [editor-app-final.md](../archive/design/editor-app-final.md) 与 `packages/plugin-ext/README.md`。
+
+`packages/editor-app/src/browser/editor-plugin-demand.ts` 将 Editor 的使用状态传给插件层。默认启动方式保持原有流程。在 IDE 页面的 `localStorage` 中将 `arkcode.deferEditorPlugins` 设为字符串 `true` 并重新加载页面，可以试用按需启动。插件层先完成元数据同步并发出 `willStart`。打开 Editor、恢复编辑器或请求激活插件时，插件层启动宿主，并在启动完成后发出 `didStart`。升级本地副本时应保留这些改动，并运行 `scripts/editor-resources.test.mjs`。
+
+`packages/plugin-ext/lib/main/browser/documents-main.js` 的 `ModelReferenceCollection` 按保留时间、数量与文本长度回收空闲的 Monaco 引用。正在打开、已经挂载或包含未保存编辑的模型保持可用。
 
 根目录的 `theiaPluginsExcludeIds` 记录不随 IDE 分发的插件清单，`scripts/prune-plugins.mjs` 依据该清单清理插件目录。`scripts/electron-start.js` 把 `THEIA_DEFAULT_PLUGINS` 指向发布目录下 `plugins` 目录的绝对路径，Dock 启动入口把工作目录切换到发布目录。
 

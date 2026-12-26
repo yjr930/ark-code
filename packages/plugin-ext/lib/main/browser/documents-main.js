@@ -21,7 +21,6 @@ const core_1 = require("@theia/core");
 const uri_1 = require("@theia/core/lib/common/uri");
 const vscode_uri_1 = require("@theia/core/shared/vscode-uri");
 const browser_1 = require("@theia/core/lib/browser");
-const disposable_util_1 = require("../../common/disposable-util");
 const monaco = require("@theia/monaco-editor-core");
 const types_impl_1 = require("../../plugin/types-impl");
 /*---------------------------------------------------------------------------------------------
@@ -29,37 +28,95 @@ const types_impl_1 = require("../../plugin/types-impl");
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 class ModelReferenceCollection {
-    constructor(maxAge = 1000 * 60 * 3, maxLength = 1024 * 1024 * 80) {
+    // Monaco reports UTF-16 code units, not bytes. Limits apply to idle models.
+    constructor(maxAge = 30000, maxLength = 8 * 1024 * 1024, maxCount = 32) {
         this.maxAge = maxAge;
         this.maxLength = maxLength;
-        this.data = new Array();
-        this.length = 0;
+        this.maxCount = maxCount;
+        this.data = new Map();
+        this.opening = new Map();
+        this.disposed = false;
     }
     dispose() {
-        this.data = (0, disposable_util_1.dispose)(this.data) || [];
-    }
-    add(ref) {
-        const length = ref.object.textEditorModel.getValueLength();
-        const handle = setTimeout(_dispose, this.maxAge);
-        const entry = { length, dispose: _dispose };
-        const self = this;
-        function _dispose() {
-            const idx = self.data.indexOf(entry);
-            if (idx >= 0) {
-                self.length -= length;
+        this.disposed = true;
+        clearTimeout(this.timer);
+        const entries = [...this.data.values()];
+        this.data.clear();
+        this.opening.clear();
+        for (const { ref } of entries) {
+            try {
                 ref.dispose();
-                clearTimeout(handle);
-                self.data.splice(idx, 1);
+            }
+            catch (error) {
+                console.error('Failed to release a cached editor reference', error);
             }
         }
-        ;
-        this.data.push(entry);
-        this.length += length;
+    }
+    hold(uri) {
+        if (this.disposed) {
+            return () => { };
+        }
+        this.opening.set(uri, (this.opening.get(uri) ?? 0) + 1);
+        return () => {
+            if (this.disposed) {
+                return;
+            }
+            const remaining = this.opening.get(uri) - 1;
+            if (remaining > 0) {
+                this.opening.set(uri, remaining);
+            }
+            else {
+                this.opening.delete(uri);
+                this.cleanup();
+            }
+        };
+    }
+    add(ref, grace = 0) {
+        if (this.disposed) {
+            ref.dispose();
+            return false;
+        }
+        const now = Date.now();
+        const previous = this.data.get(ref.object);
+        this.data.delete(ref.object);
+        this.data.set(ref.object, { ref, expires: now + this.maxAge, protectedUntil: now + grace });
+        if (previous && previous.ref !== ref) {
+            previous.ref.dispose();
+        }
         this.cleanup();
+        return true;
     }
     cleanup() {
-        while (this.length > this.maxLength) {
-            this.data[0].dispose();
+        clearTimeout(this.timer);
+        const now = Date.now();
+        let next = Infinity;
+        let count = 0;
+        let length = 0;
+        // Visit newest first. Drop only cache-owned references, never the model.
+        for (const [model, entry] of [...this.data].reverse()) {
+            const text = model.textEditorModel;
+            if (!text.isDisposed?.()) {
+                if (model.dirty || text.isAttachedToEditor?.() || (this.opening.size && this.opening.has(text.uri.toString()))) {
+                    next = Math.min(next, now + this.maxAge);
+                    continue;
+                }
+                if (entry.protectedUntil > now) {
+                    next = Math.min(next, entry.protectedUntil);
+                    continue;
+                }
+                const size = text.getValueLength();
+                if (entry.expires > now && count < this.maxCount && length + size <= this.maxLength) {
+                    count++;
+                    length += size;
+                    next = Math.min(next, entry.expires);
+                    continue;
+                }
+            }
+            this.data.delete(model);
+            entry.ref.dispose();
+        }
+        if (next < Infinity && !this.disposed) {
+            this.timer = setTimeout(() => this.cleanup(), next - now);
         }
     }
 }
@@ -157,9 +214,16 @@ class DocumentsMainImpl {
         //   - Uncaught (in promise) Error: Cannot read property 'message' of undefined.
         try {
             const editorOptions = DocumentsMainImpl.toEditorOpenerOptions(this.shell, options);
-            const uriArg = new uri_1.default(vscode_uri_1.URI.revive(uri));
-            const opener = await this.openerService.getOpener(uriArg, editorOptions);
-            await opener.open(uriArg, editorOptions);
+            const resource = vscode_uri_1.URI.revive(uri);
+            const uriArg = new uri_1.default(resource);
+            const release = this.modelReferenceCache.hold(resource.toString());
+            try {
+                const opener = await this.openerService.getOpener(uriArg, editorOptions);
+                await opener.open(uriArg, editorOptions);
+            }
+            finally {
+                release();
+            }
         }
         catch (err) {
             throw new Error(err);
@@ -173,7 +237,7 @@ class DocumentsMainImpl {
         const theiaUri = new uri_1.default(vscode_uri_1.URI.revive(uri));
         // Create model reference
         const ref = await this.modelService.createModelReference(theiaUri);
-        if (ref.object) {
+        if (ref.object && !this.modelReferenceCache.disposed) {
             // If we have encoding option, make sure to apply it
             if (encoding && ref.object.setEncoding) {
                 try {
@@ -184,8 +248,9 @@ class DocumentsMainImpl {
                     console.error(`Failed to set encoding ${encoding} for ${theiaUri.toString()}`, e);
                 }
             }
-            this.modelReferenceCache.add(ref);
-            return true;
+            // The extension reads its synchronized document after this RPC returns.
+            // Even oversized documents need time to cross that boundary.
+            return this.modelReferenceCache.add(ref, 1000);
         }
         else {
             ref.dispose();

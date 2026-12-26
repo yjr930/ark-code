@@ -6,6 +6,7 @@ import { ContainerModule, interfaces } from '@theia/core/shared/inversify';
 import { AppContribution } from '@arkcode/app-bar/lib/browser/app-bar-contribution';
 import { QuickFileSelectService } from '@theia/file-search/lib/browser/quick-file-select-service';
 import { EditorApp } from './editor-app';
+import { EditorPluginDemand } from './editor-plugin-demand';
 import { EditorNavigationHistoryContribution } from './editor-navigation-history-contribution';
 import { EditorReferenceContribution } from './editor-reference-contribution';
 import { EditorQuickFileSelectService } from './editor-quick-file-select-service';
@@ -55,6 +56,7 @@ export default new ContainerModule((
 ) => {
     bind(EditorApp).toSelf().inSingletonScope();
     bind(AppContribution).toService(EditorApp);
+    bind(FrontendApplicationContribution).to(EditorPluginDemand).inSingletonScope();
 
     bind(EditorNavigationHistoryContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(EditorNavigationHistoryContribution);
