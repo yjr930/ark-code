@@ -49,7 +49,7 @@ function channel(container, input) {
     assert.notEqual(provider.establishConnection, RemoteSSHConnectionProviderImpl.prototype.establishConnection);
     assert.equal(provider.tunnels, container.get(SshTunnels));
     const recovery = target(sshRecoveryPath);
-    assert.deepEqual(Object.keys(recovery), ['recover']);
+    assert.deepEqual(Object.keys(recovery).sort(), ['readSession', 'recentHosts', 'recover', 'saveSession']);
     return recovery;
 }
 

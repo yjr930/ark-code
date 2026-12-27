@@ -1,0 +1,146 @@
+.ark-welcome {
+  --welcome-border: var(--theia-widget-border, var(--theia-editorGroup-border));
+  container-type: inline-size;
+  height: 100%;
+  overflow: auto;
+  color: var(--theia-editor-foreground);
+  background: var(--theia-editor-background);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ark-welcome article {
+  max-width: 760px;
+  margin: auto;
+  padding: clamp(24px, 9cqi, 88px) 6% 40px;
+}
+
+.ark-welcome h1 {
+  margin: 0 0 20px;
+  font-size: 2.4em;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.ark-welcome h2 {
+  margin: 36px 0 12px;
+  font-size: 1.45em;
+  font-weight: 500;
+}
+
+.ark-welcome h3 {
+  margin: 0 0 6px;
+  font-size: 0.9em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ark-welcome h3,
+.ark-welcome p,
+.ark-welcome li span {
+  color: var(--theia-descriptionForeground);
+}
+
+.ark-welcome [role='alert'] {
+  color: var(--theia-errorForeground);
+}
+
+.ark-welcome section + section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--welcome-border);
+}
+
+.ark-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ark-welcome button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--welcome-border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ark-welcome button:hover {
+  background: var(--theia-list-hoverBackground);
+}
+
+.ark-welcome button:focus-visible {
+  outline: 2px solid var(--theia-focusBorder);
+  outline-offset: 1px;
+}
+
+.ark-welcome-actions button:first-child {
+  background: var(--theia-button-background);
+  color: var(--theia-button-foreground);
+  border-color: var(--theia-button-border, transparent);
+}
+
+.ark-welcome-actions button:first-child:hover {
+  background: var(--theia-button-hoverBackground);
+}
+
+.ark-welcome ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ark-welcome li button {
+  width: 100%;
+  border-color: transparent;
+  padding-inline: 8px;
+  gap: 12px;
+}
+
+.ark-welcome li strong {
+  color: var(--theia-textLink-foreground);
+  font-weight: 500;
+}
+
+.ark-welcome-folder {
+  display: grid;
+  min-width: 0;
+}
+
+.ark-welcome-folder span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.94em;
+}
+
+.ark-welcome-window {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+  gap: 6px;
+  font-size: 0.94em;
+}
+
+@container (max-width: 540px) {
+  .ark-welcome-actions {
+    flex-direction: column;
+  }
+
+  .ark-welcome h2 {
+    margin-top: 24px;
+  }
+
+  .ark-welcome-folder span {
+    white-space: normal;
+  }
+}

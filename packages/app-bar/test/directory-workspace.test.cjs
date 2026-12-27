@@ -169,6 +169,19 @@ test('recent workspaces keep directories and supported connections in order', as
         file.withScheme('localfile').toString(), 'unknown://host/project', local
     ];
     assert.deepEqual(await service.recentWorkspaces(), [directory.toString(), remote, local]);
+    const hosts = [{ host: 'host', user: 'user' }];
+    service.sshRecovery = { recentHosts: t.mock.fn(async () => hosts) };
+    const directories = [{ uri: directory, label: 'folder.workspace', description: directory.path.fsPath() }];
+    const recent = await service.recentEntries();
+    assert.deepEqual(recent.hosts, hosts);
+    assert.deepEqual(recent.directories.map(item => ({ ...item, uri: item.uri.toString() })),
+        [{ ...directories[0], uri: directory.toString() }]);
+    window.location.searchParams.set('localPort', '4001');
+    assert.deepEqual((await service.recentEntries()).hosts, []);
+    assert.equal(service.sshRecovery.recentHosts.mock.callCount(), 1);
+    window.location.searchParams.delete('localPort');
+    service.sshRecovery.recentHosts = async () => { throw new Error('Unavailable'); };
+    assert.equal((await service.recentEntries()).directories.length, 1);
 });
 
 test('Electron switches in place by default and restores an encoded Windows directory', async t => {
@@ -230,7 +243,7 @@ test('a resident page open failure propagates without reloading the source', asy
     assert.equal(service.windowService.reload.mock.callCount(), 0);
 });
 
-function remoteFixture(t) {
+function remoteFixture(t, sshRecovery) {
     setupWindow(t);
     const entries = new Map();
     window.localStorage = {
@@ -244,6 +257,7 @@ function remoteFixture(t) {
         if (reload !== undefined) window.location.searchParams.set('arkcodeReload', reload);
         window.location.hash = hash;
         const service = createWorkspace(t);
+        service.sshRecovery = sshRecovery;
         service.server.getMostRecentlyUsedWorkspace = localMRU;
         service.server.setMostRecentlyUsedWorkspace = localMRU;
         service.remoteStatusService = { getStatus: t.mock.fn(async () => ({ alive: true, type, name })) };
@@ -284,6 +298,100 @@ test('a false remote page open reports the target and retry guidance to the pick
         return true;
     });
     assert.equal(service.windowService.reload.mock.callCount(), 0);
+});
+
+test('SSH RPC restores validated directories on a fresh origin even when the scope is ephemeral', async t => {
+    let session;
+    const rpc = {
+        readSession: t.mock.fn(async () => session),
+        saveSession: t.mock.fn(async (port, value) => { session = value; })
+    };
+    const { start, entries } = remoteFixture(t, rpc);
+    const first = await start({ home: 'relative' });
+    first.saveRemoteSession(order, order[1]);
+    assert.deepEqual(rpc.saveSession.mock.calls[0].arguments, [4000, { directories: order, active: order[1], recent: [order[1], order[0]] }]);
+    assert.equal(entries.size, 0);
+    window.localStorage = { getItem: () => null, setItem: () => assert.fail('Unexpected legacy write') };
+    session = { ...session, directories: [...order, 'file:///a/../b', remote, order[0]] };
+    const next = await start({ port: 5902, hash: DEFAULT_WINDOW_HASH, home: 'relative' });
+    assert.deepEqual(rpc.readSession.mock.calls[1].arguments, [5902]);
+    assert.deepEqual(next.remoteDirectories, order);
+    assert.equal(next.workspace.resource.toString(), order[1]);
+    const closed = await start({ port: 5902, hash: DEFAULT_WINDOW_HASH, reload: '1' });
+    assert.deepEqual(closed.remoteDirectories, []);
+    assert.equal(closed.workspace, undefined);
+    closed.saveRemoteSession([]);
+    assert.equal(rpc.saveSession.mock.calls[1].arguments[0], 5902);
+    assert.deepEqual(session.directories, []);
+    assert.deepEqual(session.recent, [order[1], order[0]]);
+    assert.deepEqual((await start()).remoteDirectories, []);
+});
+
+test('remote recent folders survive last close and exclude local, missing and invalid entries', async t => {
+    const { start, entries } = remoteFixture(t);
+    const initial = await start();
+    entries.set(`arkcode.workspaceSession:${initial.remoteScope}`, JSON.stringify({
+        directories: order, active: order[1],
+        recent: [remote, null, 'file:///missing', file.toString(), 'file:///a/../b', order[0], order[0]]
+    }));
+    const closed = await start({ hash: DEFAULT_WINDOW_HASH, reload: '1' });
+    closed.saveRemoteSession([]);
+    const next = await start();
+    next.server.getRecentWorkspaces = t.mock.fn(() => []);
+    const result = await next.recentEntries();
+    assert.equal(next.server.getRecentWorkspaces.mock.callCount(), 0);
+    assert.deepEqual(result.hosts, []);
+    assert.deepEqual(result.directories.map(item => [item.uri.toString(), item.description]), [
+        [order[1], directory.path.toString()], [order[0], neighbor.path.toString()]
+    ]);
+    assert.deepEqual((await (await start({ name: 'other' })).recentEntries()).directories, []);
+});
+
+test('remote folder history promotes the active tab and retains up to 20 unique paths', async t => {
+    let saved;
+    const { start } = remoteFixture(t, {
+        readSession: async () => saved,
+        saveSession: async (_, session) => { saved = session; }
+    });
+    const service = await start();
+    const paths = Array.from({ length: 21 }, (_, i) => `file:///project/${i}`);
+    service.saveRemoteSession(paths, paths[20]);
+    service.saveRemoteSession([paths[1]], paths[1]);
+    service.saveRemoteSession([]);
+    assert.deepEqual(saved.recent, [paths[1], paths[20], paths[0], ...paths.slice(2, 19)]);
+});
+
+test('SSH RPC migrates legacy state and respects an explicitly empty persisted session', async t => {
+    let saved;
+    const { start, entries } = remoteFixture(t, {
+        readSession: async () => saved,
+        saveSession: async (_, session) => { saved = session; }
+    });
+    const first = await start();
+    const key = `arkcode.workspaceSession:${first.remoteScope}`;
+    const legacy = JSON.stringify({ directories: order, active: order[1] });
+    entries.set(key, legacy);
+    const migrated = await start();
+    assert.deepEqual(migrated.remoteDirectories, order);
+    migrated.saveRemoteSession([]);
+    assert.equal(entries.get(key), legacy);
+    assert.deepEqual((await start()).remoteDirectories, []);
+});
+
+test('SSH lookup runs alongside scope resolution and protects stored data on timeout', async t => {
+    const rpc = { readSession: t.mock.fn(() => new Promise(() => {})), saveSession: t.mock.fn(async () => {}) };
+    const { create } = remoteFixture(t, rpc);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const service = create();
+    const startup = service.doInit();
+    assert.equal(service.remoteStatusService.getStatus.mock.callCount(), 1);
+    assert.equal(rpc.readSession.mock.callCount(), 1);
+    t.mock.timers.tick(5000);
+    await startup;
+    service.saveRemoteSession([]);
+    assert.equal(rpc.saveSession.mock.callCount(), 0);
+    service.saveRemoteSession(order, order[1]);
+    assert.equal(rpc.saveSession.mock.callCount(), 1);
 });
 
 test('SSH restores the ordered list and active directory across forwarded ports and login fragments', async t => {
@@ -339,7 +447,7 @@ test('remote session validation rejects malformed state, noncanonical directorie
         'file:///a?x', 'file:///b#x', 'file:///a%00', 'file://user@host/share', null, 42];
     first.saveRemoteSession([...invalid, ...order, ...order], 'file:///elsewhere');
     const [key, saved] = entries.entries().next().value;
-    assert.deepEqual(JSON.parse(saved), { directories: order });
+    assert.deepEqual(JSON.parse(saved), { directories: order, recent: order });
     for (const raw of ['{bad', 'null', '{"directories":"file:///a"}', JSON.stringify({ directories: invalid })]) {
         entries.set(key, raw);
         const service = await start();

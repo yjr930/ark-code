@@ -318,6 +318,18 @@ arkcode remote-agents my-server
 
 默认情况下，本机的 `127.0.0.1:18444` 转发到服务器的 `127.0.0.1:8444`。如果本机端口已占用，使用 `--local-port` 指定空闲端口。使用 `--remote-port` 指定远端服务的 HTTPS 端口。请依据 SSH 进程的退出状态和浏览器的实际连接结果确认服务是否可达。
 
+## 从 Welcome 和 Open Recent Workspace 打开最近访问的项目
+
+在本机窗口中，Welcome 的 Recent 区域和 Open Recent Workspace 都按用途分组（本机目录、最近登录的 SSH 机器）。
+选择本机目录时，IDE 在当前窗口中打开该目录。
+选择 SSH 机器时，IDE 在新窗口中连接该机器，并恢复上次打开的目录和当前选择。
+在远程窗口中，Recent 显示当前登录目标的最近目录。
+关闭最后打开的目录后，下次登录会进入空窗口。你仍可从 Recent 重新打开该目录。
+
+IDE 在本机的 Theia 配置目录中保存 `ssh-history.json` （默认路径为 `<ARKCODE_HOME>/theia/ssh-history.json` ，可通过 `THEIA_CONFIG_DIR` 指定目录）。
+使用相同配置目录的 IDE 版本共享记录。
+请使用相同的 SSH 用户名和主机地址（或相同的 SSH 别名）重新连接。
+
 ## 在 IDE 中重新连接 Remote-SSH
 
 连接中断时，远程窗口的底部会显示主机名和连接状态。

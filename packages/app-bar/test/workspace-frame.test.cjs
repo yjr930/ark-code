@@ -139,7 +139,7 @@ test('remote join seeds canonical keys once and reuses resident pages without lo
     const read = t.mock.method(sessionStore, 'readWindowSession');
     const write = t.mock.method(sessionStore, 'writeWindowSession');
     const { host, a, views, active } = remoteFrame(t, [Y, Y, null, 42, 'relative', 'ssh://host/x', `${X}?q`, `${X}/../y`]);
-    const stat = t.mock.method(host, 'isDirectory', () => false);
+    const stat = t.mock.method(host, 'isLocalDirectory', () => false);
     await drain();
     assert.deepEqual(a.update, { directories: [Y, X], active: true });
     assert.deepEqual(a.request({ type: 'join', directory: X, remoteDirectories: [Z] }), [Y, X]);

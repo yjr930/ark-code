@@ -52,7 +52,7 @@ Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作�
 
 远程窗口通过命令面板与 Ark 菜单提供四条手动指令，这四条指令只在远程窗口内可见，在任何连接状态下都可以执行。`arkcode.remote.reconnect` 显示为 `Remote: Reconnect to Remote`，立即向本机后端请求一次交互式重连。`arkcode.remote.reload` 显示为 `Remote: Reload Remote Workspace`，直接请求重新加载当前页面，不受重载标志与页面是否位于前台的限制。`arkcode.remote.reset` 显示为 `Remote: Reset Remote Connection`，先请求重连再重新加载页面，页面在新 SSH 连接建立后继续通过原端口恢复通信。`arkcode.remote.disconnect` 显示为 `Remote: Close Remote Connection`，关闭远程连接并返回本机工作区。手动操作通过本机 RPC 发出，5 秒内没有响应时横幅显示 `Local backend not responding`，同时继续轮询后端状态。`restored` 通知返回的状态会直接应用到页面，后端报告的状态不是 `connected` 时页面保持监控。
 
-`WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
+`WorkspaceElectronWindow` 管理窗口中的工作区页面，`WorkspaceSessionStore` 保存本机的窗口状态。Remote-SSH 的转发端口会随连接发生变化，因此 `DirectoryWorkspaceService` 使用连接类型、主机名和远程用户主目录来识别远程环境，并按远程环境和目录区分 Theia 的工作区存储。`WorkspaceRailContribution` 从前台页面保存工作区的排列顺序和当前选择。`DirectoryWorkspaceService` 通过本机的 `SshRecovery` 读取和保存远程窗口的状态。`SshTunnels` 根据当前连接的转发端口找到原始的 SSH 登录目标。`SshHistory` 在本机的 Theia 配置目录中按登录目标保存状态，使不同版本的 IDE 能够共享记录。远程目录的访问历史与窗口中打开的目录分开保存。`ArkGettingStartedWidget` 和 `WorkspaceRailContribution` 共用 `DirectoryWorkspaceService.recentEntries()` 提供的列表。`RecentSshContribution` 在新窗口中连接选中的机器。重新连接时，`WorkspaceElectronWindow` 先恢复选中的工作区，再按需创建其余页面。同一连接内的页面可以复用，切换后端时窗口会先检查各页面是否允许关闭。
 
 `workspace-dormancy.ts` 按空闲时间选择后台的子页面。窗口隐藏符合条件的页面并释放可回收的渲染缓存。页面保留 JavaScript 的状态与连接。重新选中时，窗口恢复页面的可见性和焦点。开发验证时可用 `ARKCODE_WORKSPACE_DORMANCY=0` 关闭空闲清理。
 

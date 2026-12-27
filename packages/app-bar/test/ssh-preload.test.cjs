@@ -10,7 +10,7 @@ const { WindowService } = require('@theia/core/lib/browser/window/window-service
 const { messagingFrontendModule } = require('@theia/core/lib/electron-browser/messaging/electron-messaging-frontend-module');
 const { ElectronWebSocketConnectionSource } = require('@theia/core/lib/electron-browser/messaging/electron-ws-connection-source');
 
-function loadAppBar(t, container) {
+function stubUi(t) {
     // Supply the UI bindings normally installed by the desktop shell without loading the DOM in Node.
     function stub(path, exports) {
         const id = require.resolve(path);
@@ -18,6 +18,13 @@ function loadAppBar(t, container) {
         require.cache[id] = { loaded: true, exports };
         t.after(() => previous ? require.cache[id] = previous : delete require.cache[id]);
     }
+    stub('@theia/remote/lib/electron-browser/remote-ssh-contribution', { RemoteSSHContribution: class {} });
+    stub('../lib/browser/workspace-rail-contribution', { openRecentSsh: { id: 'arkcode.workspace.openRecentSsh' } });
+    return stub;
+}
+
+function loadAppBar(t, container) {
+    const stub = stubUi(t);
     const ContextMenuRenderer = Symbol('ContextMenuRenderer');
     class ElectronMenuContribution {}
     class ElectronMainMenuFactory {}
@@ -55,4 +62,29 @@ test('app-bar frontend contributions reuse the Electron socket opened during pre
         preloadContributed: contributions.includes(preload),
         sockets: openSocket.mock.callCount()
     }, { sameSource: true, preloadContributed: true, sockets: 1 });
+});
+
+test('recent SSH connects to the selected machine in a new window with the original local port', async t => {
+    stubUi(t);
+    const { RecentSshContribution } = require('../lib/electron-browser/recent-ssh-contribution');
+    const previous = globalThis.location;
+    t.after(() => { globalThis.location = previous; });
+    const contribution = new RecentSshContribution();
+    const sendSSHConnect = t.mock.fn(async () => 6000);
+    const openNewDefaultWindow = t.mock.fn();
+    contribution.ssh = { sendSSHConnect };
+    contribution.windows = { openNewDefaultWindow };
+    const registerCommand = t.mock.fn();
+    contribution.registerCommands({ registerCommand });
+    const [command, handler] = registerCommand.mock.calls[0].arguments;
+    assert.equal(command.id, 'arkcode.workspace.openRecentSsh');
+
+    for (const search of ['port=4000', 'port=5000&localPort=4000']) {
+        globalThis.location = new URL(`file:///index.html?${search}`);
+        await handler.execute({ host: 'build.example', user: 'alice' });
+        assert.deepEqual(sendSSHConnect.mock.calls.at(-1).arguments, ['build.example', 'alice']);
+        assert.deepEqual(openNewDefaultWindow.mock.calls.at(-1).arguments, [{ search: { port: 6000, localPort: '4000' } }]);
+    }
+    assert.equal(sendSSHConnect.mock.callCount(), 2);
+    assert.equal(openNewDefaultWindow.mock.callCount(), 2);
 });

@@ -4,7 +4,8 @@ import { RemoteConnectionService } from '@theia/remote/lib/electron-node/remote-
 import type { RemoteSSHConnection } from '@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider';
 import { once } from 'node:events';
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
-import type { RecoveryAction, RecoveryState } from '../common/ssh-recovery';
+import type { RecoveryAction, RecoveryState, SshHost, SshSession } from '../common/ssh-recovery';
+import { SshHistory } from './ssh-history';
 
 type Connect = (
     options: RemoteSSHConnectionProviderOptions,
@@ -46,6 +47,7 @@ interface PendingAttempt {
 @injectable()
 export class SshTunnels {
     private readonly tunnels = new Map<number, Tunnel>();
+    private readonly history = new SshHistory();
     private stopped = false;
 
     constructor(@inject(RemoteConnectionService) private readonly connections: RemoteConnectionService) { }
@@ -80,6 +82,29 @@ export class SshTunnels {
         } finally {
             listener.dispose();
             remote.client.off('close', lost);
+        }
+    }
+
+    recordLogin(port: number): void {
+        const target = this.tunnels.get(port)?.identity;
+        if (target) {
+            void this.history.recordLogin(target);
+        }
+    }
+
+    recentHosts(): Promise<SshHost[]> {
+        return this.history.recentHosts();
+    }
+
+    async readSession(port: number): Promise<SshSession | undefined> {
+        const target = this.tunnels.get(port)?.identity;
+        return target && this.history.readSession(target);
+    }
+
+    async saveSession(port: number, session: SshSession): Promise<void> {
+        const target = this.tunnels.get(port)?.identity;
+        if (target) {
+            await this.history.saveSession(target, session);
         }
     }
 
@@ -130,6 +155,11 @@ class Tunnel {
         server.on('connection', this.onConnection);
         server.on('error', this.onServerError);
         this.attach(remote);
+    }
+
+    get identity(): SshHost | undefined {
+        const { host, user } = this.options;
+        return this.live ? { host, user } : undefined;
     }
 
     private forward(socket: Socket): void {

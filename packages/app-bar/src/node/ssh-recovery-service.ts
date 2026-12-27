@@ -157,6 +157,7 @@ class TunnelSshProvider extends RemoteSSHConnectionProviderImpl {
                 this.tunnels.close(Number(port));
                 throw abortReason(controller.signal);
             }
+            this.tunnels.recordLogin(Number(port));
             return port;
         } finally {
             finished = true;
@@ -217,7 +218,10 @@ const recoveryModule = ConnectionContainerModule.create(({ bind, rebind, bindBac
                     const provider = container.get(interactive ? RetryProvider : AutomaticRetryProvider);
                     return provider.reconnect(options, expectedHost, signal, activity);
                 });
-            }
+            },
+            recentHosts: () => tunnels.recentHosts(),
+            readSession: port => tunnels.readSession(port),
+            saveSession: (port, session) => tunnels.saveSession(port, session)
         };
     }).inSingletonScope();
     bindBackendService(sshRecoveryPath, SshRecovery);

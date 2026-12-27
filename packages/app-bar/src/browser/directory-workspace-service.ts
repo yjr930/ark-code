@@ -10,11 +10,26 @@ import { WorkspaceStorageService } from '@theia/workspace/lib/browser/workspace-
 import { WorkspaceInput, WorkspaceOpenHandlerContribution, WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { UntitledWorkspaceService } from '@theia/workspace/lib/common';
 import { bindDirectoryWorkspacePolicy } from '../common/directory-workspace-policy';
+import { maxRecentDirectories, SshHost, SshRecovery, SshSession } from '../common/ssh-recovery';
 import type { WorkspacePages } from '../common/workspace-pages';
 
-interface RemoteSession {
-    directories: string[];
-    active?: string;
+export type RecentEntries = {
+    directories: { uri: URI; label: string; description: string }[];
+    hosts: SshHost[];
+};
+
+async function withLookupTimeout<T>(request: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            request,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Remote workspace lookup timed out.')), 5000);
+            })
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 function directoryUri(uri: URI): URI {
@@ -38,7 +53,7 @@ function remoteDirectory(value: unknown): string | undefined {
     }
 }
 
-function remoteSession(value: unknown): RemoteSession {
+function remoteSession(value: unknown): SshSession {
     if (!value || typeof value !== 'object' || !('directories' in value) || !Array.isArray(value.directories)) {
         return { directories: [] };
     }
@@ -50,7 +65,26 @@ function remoteSession(value: unknown): RemoteSession {
         }
     }
     const active = 'active' in value && typeof value.active === 'string' && directories.has(value.active) ? value.active : undefined;
-    return { directories: [...directories], active };
+    const recent = new Set<string>(active ? [active] : []);
+    if ('recent' in value && Array.isArray(value.recent)) {
+        for (const entry of value.recent) {
+            const directory = remoteDirectory(entry);
+            if (directory) {
+                recent.add(directory);
+                if (recent.size === maxRecentDirectories) {
+                    break;
+                }
+            }
+        }
+    }
+    // Seed history from open tabs for sessions stored before recent folders were tracked.
+    for (const directory of directories) {
+        if (recent.size === maxRecentDirectories) {
+            break;
+        }
+        recent.add(directory);
+    }
+    return { directories: [...directories], active, recent: [...recent] };
 }
 
 function rejectWorkspaceEdit(): Promise<never> {
@@ -69,7 +103,10 @@ export class DirectoryWorkspaceService extends WorkspaceService {
     @inject(RemoteStatusService) @optional()
     protected readonly remoteStatusService?: RemoteStatusService;
 
-    private remote?: { scope: string; storageKey?: string; session: RemoteSession };
+    @inject(SshRecovery) @optional()
+    protected readonly sshRecovery?: SshRecovery;
+
+    private remote?: { scope: string; storageKey?: string; port?: number; session: SshSession; protectEmpty: boolean };
 
     public get remoteScope(): string | undefined {
         return this.remote?.scope;
@@ -83,11 +120,30 @@ export class DirectoryWorkspaceService extends WorkspaceService {
         if (!this.remote) {
             return;
         }
-        const session = remoteSession({ directories, active: active ?? this.remote.session.active });
-        this.remote.session = session;
-        if (this.remote.storageKey) {
+        const remote = this.remote;
+        const session = remoteSession({ directories, active: active ?? remote.session.active, recent: remote.session.recent });
+        remote.session = session;
+        // The rail broadcasts an empty list at startup even when the session lookup timed out.
+        if (remote.protectEmpty && !session.directories.length) {
+            return;
+        }
+        remote.protectEmpty = false;
+        if (remote.port && this.sshRecovery) {
+            void this.sshRecovery.saveSession(remote.port, session).catch(error => {
+                void this.logger.warn('Could not save the SSH workspace session.', error);
+                if (remote.session === session) {
+                    this.saveLegacySession(remote.storageKey, session);
+                }
+            });
+        } else {
+            this.saveLegacySession(remote.storageKey, session);
+        }
+    }
+
+    private saveLegacySession(key: string | undefined, session: SshSession): void {
+        if (key) {
             try {
-                window.localStorage.setItem(this.remote.storageKey, JSON.stringify(session));
+                window.localStorage.setItem(key, JSON.stringify(session));
             } catch (error) {
                 void this.logger.warn('Could not save the remote workspace session.', error);
             }
@@ -95,18 +151,13 @@ export class DirectoryWorkspaceService extends WorkspaceService {
     }
 
     private async resolveRemoteScope(port: number): Promise<string | undefined> {
-        if (!this.remoteStatusService || !Number.isInteger(port) || port < 1 || port > 65535) {
+        if (!this.remoteStatusService) {
             return undefined;
         }
-        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            // The forwarded port identifies the live connection only. A reconnect can allocate a different port.
-            const [status, homeUri] = await Promise.race([
-                Promise.all([this.remoteStatusService.getStatus(port), this.envVariableServer.getHomeDirUri()]),
-                new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new Error('Remote workspace identity timed out.')), 5000);
-                })
-            ]);
+            const [status, homeUri] = await withLookupTimeout(Promise.all([
+                this.remoteStatusService.getStatus(port), this.envVariableServer.getHomeDirUri()
+            ]));
             const home = remoteDirectory(homeUri);
             if (status.alive === true && typeof status.type === 'string' && status.type.trim()
                 && typeof status.name === 'string' && status.name.trim() && home) {
@@ -114,26 +165,41 @@ export class DirectoryWorkspaceService extends WorkspaceService {
             }
         } catch (error) {
             void this.logger.warn('Could not identify the remote workspace session.', error);
-        } finally {
-            clearTimeout(timer);
+        }
+    }
+
+    private async readSshSession(port: number): Promise<SshSession | undefined | null> {
+        try {
+            return await withLookupTimeout(this.sshRecovery!.readSession(port));
+        } catch (error) {
+            void this.logger.warn('Could not read the SSH workspace session.', error);
+            return null; // Distinguish an unavailable service from a new host with no session.
         }
     }
 
     private async initRemoteSession(params: URLSearchParams, empty: boolean): Promise<void> {
-        const scope = await this.resolveRemoteScope(Number(params.get('port')));
-        if (!scope) {
-            this.remote = { scope: `remote:ephemeral:${generateUuid()}`, session: { directories: [] } };
-            return;
-        }
-        const storageKey = `arkcode.workspaceSession:${scope}`;
-        this.remote = { scope, storageKey, session: { directories: [] } };
-        if (!empty) {
+        const value = Number(params.get('port'));
+        const port = Number.isInteger(value) && value > 0 && value <= 65535 ? value : undefined;
+        const [scope, saved] = await Promise.all([
+            port ? this.resolveRemoteScope(port) : undefined,
+            port && this.sshRecovery ? this.readSshSession(port) : undefined
+        ]);
+        const storageKey = scope ? `arkcode.workspaceSession:${scope}` : undefined;
+        let session = remoteSession(saved);
+        if (!saved && storageKey) {
             try {
-                this.remote.session = remoteSession(JSON.parse(window.localStorage.getItem(storageKey) ?? 'null'));
+                session = remoteSession(JSON.parse(window.localStorage.getItem(storageKey) ?? 'null'));
             } catch (error) {
                 void this.logger.warn('Could not read the remote workspace session.', error);
             }
         }
+        if (empty) {
+            session = { directories: [], recent: session.recent };
+        }
+        this.remote = {
+            scope: scope ?? `remote:ephemeral:${generateUuid()}`, storageKey, port, session,
+            protectEmpty: saved === null
+        };
     }
 
     // Resolve exactly the requested directory. Theia otherwise retries an unrelated local recent on failure.
@@ -264,6 +330,49 @@ export class DirectoryWorkspaceService extends WorkspaceService {
             const check = checks[index];
             return check.status === 'fulfilled' && !!check.value;
         });
+    }
+
+    public async recentEntries(): Promise<RecentEntries> {
+        if (this.isRemoteSession()) {
+            const recent = this.remote?.session.recent ?? [];
+            const stats = await Promise.all(recent.map(entry => this.resolveDirectory(new URI(entry))));
+            const directories = stats.flatMap(stat => {
+                if (!stat) {
+                    return [];
+                }
+                const uri = stat.resource;
+                const description = uri.authority ? `//${uri.authority}${uri.path}` : uri.path.toString();
+                return [{ uri, label: uri.path.base || description, description }];
+            });
+            return { directories, hosts: [] };
+        }
+        const [entries, hosts] = await Promise.all([
+            this.recentWorkspaces().catch(error => {
+                void this.logger.warn('Could not load recent workspaces.', error);
+                return [];
+            }),
+            this.recentHosts()
+        ]);
+        const directories = entries.flatMap(entry => {
+            const uri = new URI(entry);
+            if (uri.scheme !== 'file') {
+                return [];
+            }
+            const description = uri.authority ? uri.toString(true) : uri.path.fsPath();
+            return [{ uri, label: uri.path.base || description, description }];
+        });
+        return { directories, hosts };
+    }
+
+    private async recentHosts(): Promise<SshHost[]> {
+        if (this.sshRecovery && !this.isRemoteSession()) {
+            try {
+                return await withLookupTimeout(this.sshRecovery.recentHosts());
+            } catch (error) {
+                void this.logger.warn('Could not load recent SSH hosts.', error);
+            }
+        }
+        return [];
     }
 
     public get workspacePages(): WorkspacePages | undefined {

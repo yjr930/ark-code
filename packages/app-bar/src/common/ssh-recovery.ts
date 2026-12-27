@@ -10,6 +10,13 @@ export interface RecoveryState {
     name: string;
 }
 
+export type SshHost = { host: string; user: string };
+export const maxRecentDirectories = 20;
+export type SshSession = { directories: string[]; active?: string; recent?: string[] };
+
 export interface SshRecovery {
+    recentHosts(): Promise<SshHost[]>;
+    readSession(port: number): Promise<SshSession | undefined>;
+    saveSession(port: number, session: SshSession): Promise<void>;
     recover(port: number, action: RecoveryAction): Promise<RecoveryState | undefined>;
 }

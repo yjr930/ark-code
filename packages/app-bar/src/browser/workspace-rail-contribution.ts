@@ -2,10 +2,12 @@ import { CommandContribution, CommandRegistry, ContributionProvider, Disposable,
 import { ContextMenuRenderer, FrontendApplicationContribution, QuickInputService } from '@theia/core/lib/browser';
 import { CancellationError, isCancelled } from '@theia/core/lib/common/cancellation';
 import { MenuContribution, MenuModelRegistry } from '@theia/core/lib/common/menu';
+import type { QuickPickInput, QuickPickValue } from '@theia/core/lib/common/quick-pick-service';
 import URI from '@theia/core/lib/common/uri';
 import { getCurrentPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
 import { inject, injectable, named } from '@theia/core/shared/inversify';
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog/file-dialog-service';
+import type { SshHost } from '../common/ssh-recovery';
 import { ARK_OPEN_WORKSPACE_ID, ARK_RECENT_WORKSPACE_ID } from '../common/workbench-mode';
 import type { WorkspacePages, WorkspaceUpdate } from '../common/workspace-pages';
 import { AppContribution } from './app-bar-contribution';
@@ -16,6 +18,8 @@ import { WorkspaceIcons } from './workspace-icons';
 
 const openWorkspace = { id: ARK_OPEN_WORKSPACE_ID, label: 'Open Workspace...' };
 const openRecent = { id: ARK_RECENT_WORKSPACE_ID, label: 'Open Recent Workspace...' };
+export const openRecentSsh = { id: 'arkcode.workspace.openRecentSsh' };
+type RecentEntry = URI | SshHost;
 const iconMenu = ['arkcode-workspace-icon'];
 const iconActions = [
     { id: 'arkcode.workspace.editLogo', label: 'Edit Workspace Logo', action: 'logo' },
@@ -75,6 +79,9 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     @inject(FileDialogService)
     protected readonly dialogs: FileDialogService;
 
+    @inject(CommandRegistry)
+    protected readonly commands: CommandRegistry;
+
     @inject(QuickInputService)
     protected readonly input: QuickInputService;
 
@@ -99,6 +106,9 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     registerCommands(commands: CommandRegistry): void {
         commands.registerCommand(openWorkspace, { execute: () => this.chooseDirectory() });
         commands.registerCommand(openRecent, { execute: () => this.run(() => this.chooseRecent()) });
+        commands.registerCommand({ id: 'arkcode.workspace.openRecentEntry' }, {
+            execute: (entry: RecentEntry) => this.run(() => this.openRecentEntry(entry))
+        });
         for (const { id, label, action } of iconActions) {
             const available = (key: string) => this.buttons.has(key);
             commands.registerCommand({ id, label }, {
@@ -699,21 +709,32 @@ export class WorkspaceRailContribution implements FrontendApplicationContributio
     }
 
     private async chooseRecent(): Promise<void> {
-        const entries = await this.workspaces.recentWorkspaces();
-        if (!entries.length) {
+        const { directories, hosts } = await this.workspaces.recentEntries();
+        if (!directories.length && !hosts.length) {
             void this.messages.info('No recent workspaces.');
             return;
         }
-        const items = entries.map(entry => {
-            const uri = new URI(entry);
-            const description = uri.scheme === 'file' && !uri.authority ? uri.path.fsPath() : uri.withoutQuery().withoutFragment().toString(true);
-            return { uri, label: uri.path.base || uri.authority || description, description };
-        });
+        const items: QuickPickInput<QuickPickValue<RecentEntry>>[] = directories.map(({ uri, label, description }) =>
+            ({ value: uri, label, description }));
+        if (directories.length && hosts.length) {
+            items.push({ type: 'separator' });
+        }
+        for (const host of hosts) {
+            items.push({ value: host, label: `${host.user}@${host.host}`, description: 'SSH · New Window' });
+        }
         const picked = await this.input.showQuickPick(items, {
             placeholder: 'Open Recent Workspace', matchOnDescription: true, sortByLabel: false
         });
         if (picked) {
-            await this.open(picked.uri);
+            await this.openRecentEntry(picked.value);
+        }
+    }
+
+    private async openRecentEntry(entry: RecentEntry): Promise<void> {
+        if (entry instanceof URI) {
+            await this.open(entry);
+        } else {
+            await this.commands.executeCommand(openRecentSsh.id, entry);
         }
     }
 

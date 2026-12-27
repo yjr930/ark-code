@@ -15,6 +15,8 @@ stub('@theia/core/shared/inversify', { inject: decorator, injectable: decorator,
 stub('@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source', { getCurrentPort: () => port });
 stub('@theia/core', { Emitter: require('@theia/core/lib/common/event').Emitter });
 stub('@theia/core/lib/browser');
+stub('@theia/core/lib/browser/window/window-service');
+stub('@theia/remote/lib/electron-browser/remote-ssh-contribution');
 stub('@theia/filesystem/lib/browser/file-dialog/file-dialog-service');
 stub('@theia/filesystem/lib/browser/file-service');
 stub('@theia/filesystem/lib/common/files');
@@ -24,6 +26,7 @@ stub('../src/browser/style/workspace-rail.css');
 const { AppBarService } = require('../lib/browser/app-bar-service');
 const { WorkspaceIcons } = require('../lib/browser/workspace-icons');
 const { WorkspaceRailContribution } = require('../lib/browser/workspace-rail-contribution');
+const { RecentSshContribution } = require('../lib/electron-browser/recent-ssh-contribution');
 const alpha = new URI('file:///work/alpha');
 const beta = new URI('file:///work/beta');
 
@@ -52,6 +55,74 @@ function mockGlobal(t, name, value) {
     Object.defineProperty(globalThis, name, { configurable: true, value });
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
 }
+
+function recentFixture(t) {
+    mockGlobal(t, 'location', { search: '?port=4000' });
+    const rail = new WorkspaceRailContribution();
+    const remote = new RecentSshContribution();
+    const handlers = new Map();
+    rail.commands = {
+        registerCommand: ({ id }, handler) => handlers.set(id, handler),
+        executeCommand: (id, ...args) => handlers.get(id).execute(...args)
+    };
+    rail.registerCommands(rail.commands);
+    remote.registerCommands(rail.commands);
+    const entries = {
+        directories: [{ uri: alpha, label: 'alpha', description: '/work/alpha' }],
+        hosts: [{ host: 'dev', user: 'alice' }]
+    };
+    const calls = [];
+    rail.messages = { error: message => calls.push(['error', message]), info: message => calls.push(['info', message]) };
+    rail.workspaces = { recentEntries: async () => entries, openWorkspace: (...args) => calls.push(['open', ...args]) };
+    remote.ssh = { async sendSSHConnect(...args) { calls.push(['ssh', ...args]); return '5000'; } };
+    remote.windows = { openNewDefaultWindow: options => calls.push(['window', options]) };
+    return { rail, remote, entries, calls, execute: rail.commands.executeCommand };
+}
+
+test('recent picker separates directories from SSH hosts and opens hosts in new windows', async t => {
+    const { rail, entries, calls, execute } = recentFixture(t);
+    let items;
+    let index;
+    rail.input = { showQuickPick(picks) { items = picks; return picks[index]; } };
+    await execute('arkcode.workspace.recent');
+    assert.deepEqual(items, [
+        { value: alpha, label: 'alpha', description: '/work/alpha' },
+        { type: 'separator' },
+        { value: entries.hosts[0], label: 'alice@dev', description: 'SSH · New Window' }
+    ]);
+    assert.deepEqual(calls, []);
+    index = 0;
+    const directories = entries.directories;
+    entries.directories = [];
+    await execute('arkcode.workspace.recent');
+    assert.equal(items.length, 1);
+    entries.directories = directories;
+    entries.hosts = [];
+    await execute('arkcode.workspace.recent');
+    assert.equal(items.length, 1);
+    entries.directories = [];
+    rail.input.showQuickPick = assert.fail;
+    await execute('arkcode.workspace.recent');
+    assert.deepEqual(calls, [
+        ['ssh', 'dev', 'alice'], ['window', { search: { port: '5000', localPort: '4000' } }],
+        ['open', alpha, { preserveWindow: true }], ['info', 'No recent workspaces.']
+    ]);
+});
+
+test('Welcome reuses recent dispatch, preserves explicit localPort and reports connection failures', async t => {
+    const { remote, entries, calls, execute } = recentFixture(t);
+    location.search = '?port=4001&localPort=4000';
+    const command = 'arkcode.workspace.openRecentEntry';
+    await execute(command, beta);
+    await execute(command, entries.hosts[0]);
+    remote.ssh.sendSSHConnect = async () => { throw new Error('Connection failed'); };
+    await execute(command, entries.hosts[0]);
+    assert.deepEqual(calls, [
+        ['open', beta, { preserveWindow: true }],
+        ['ssh', 'dev', 'alice'], ['window', { search: { port: '5000', localPort: '4000' } }],
+        ['error', 'Connection failed']
+    ]);
+});
 
 function mockStorage(t, name) {
     const data = new Map();
