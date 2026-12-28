@@ -155,17 +155,27 @@ function isShippedPlaywrightLauncher(value: unknown): boolean {
 }
 
 const NODE_COMMAND_PATTERN = /(^|[\\/])node(\.exe)?$/i;
+const LEGACY_ELECTRON_COMMAND_PATTERN = /(?:^|[\\/])(?:electron(?: helper)?|ark code(?:\.exe)?|arkcode|ark-code)$/i;
 
 // The shipped node launcher names this node executable; an operator can also keep an equivalent node binary.
 function isNodeCommand(command: string): boolean {
   return command === nodeExecutable() || NODE_COMMAND_PATTERN.test(command);
 }
 
+// Earlier releases could launch the service through Electron, so saved MCP entries may name that executable.
+function isLegacyElectronCommand(command: string): boolean {
+  return LEGACY_ELECTRON_COMMAND_PATTERN.test(command);
+}
+
+function isMigratableLauncherCommand(command: string): boolean {
+  return isNodeCommand(command) || isLegacyElectronCommand(command);
+}
+
 // The cli path carries the installed release version, so a new release has to repoint an entry written by the
 // previous one. A launcher with a custom command keeps its own command and arguments.
 function repointPlaywrightCli(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   const command = entry.command;
-  if (typeof command !== "string" || !isNodeCommand(command)) return undefined;
+  if (typeof command !== "string" || !isMigratableLauncherCommand(command)) return undefined;
   const args = entry.args;
   if (!Array.isArray(args) || typeof args[0] !== "string" || !PLAYWRIGHT_CLI_PATTERN.test(args[0])) return undefined;
   let expected: string;
@@ -214,7 +224,7 @@ function isLegacyExaEntry(entry: Record<string, unknown>): boolean {
 const EXA_PROXY_PATH_PATTERN = /(?:^|\/)(?:apps\/server|packages\/agent-service|releases\/agent-service\/\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\/dist\/agent-tools\/exa-proxy\.js$/;
 
 function refreshExaProxy(entry: Record<string, unknown>): boolean {
-  if (typeof entry.command !== "string" || !isNodeCommand(entry.command)) return false;
+  if (typeof entry.command !== "string" || !isMigratableLauncherCommand(entry.command)) return false;
   const args = entry.args;
   if (!Array.isArray(args) || typeof args[0] !== "string" || args[0].startsWith("-")) return false;
   if (args[0] !== EXA_PROXY_PATH && !EXA_PROXY_PATH_PATTERN.test(args[0].replaceAll("\\", "/"))) return false;

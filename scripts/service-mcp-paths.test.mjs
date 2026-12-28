@@ -57,6 +57,37 @@ test('normalize a stale Node command even when the proxy is current, then skip f
     await checkEntry(current);
 });
 
+test('repoint entries saved with a legacy Electron launcher', async () => {
+    const electron = '/Applications/Ark Code.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper';
+    await checkEntry(
+        { ...settings, command: electron, args: ['/old/releases/agent-service/0.8.1-dev.22/dist/agent-tools/exa-proxy.js', '--profile', 'search'] },
+        { ...settings, command: process.execPath, args: [proxy, '--profile', 'search'] }
+    );
+    await checkEntry(
+        { ...settings, command: '/opt/Ark Code/Ark Code.exe', args: ['D:\\old\\releases\\agent-service\\0.8.1-dev.22\\dist\\agent-tools\\exa-proxy.js'] },
+        { ...settings, command: process.execPath, args: [proxy] }
+    );
+});
+
+test('repoint a legacy Electron launcher for the playwright CLI', async () => {
+    const electron = '/Applications/Ark Code.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper';
+    const legacyCli = '/old/releases/agent-service/0.8.3/node_modules/@playwright/mcp/cli.js';
+    const playwright = {
+        command: electron,
+        args: [legacyCli, '--browser=chromium', '--headless'],
+        enabled: true,
+        exposure: 'codemode'
+    };
+    const exa = { ...settings, command: process.execPath, args: [proxy] };
+    await writeFile(configPath, JSON.stringify({ mcpServers: { playwright, exa } }));
+    await new McpService().ensureConfig();
+    const saved = JSON.parse(await readFile(configPath, 'utf8'));
+    assert.equal(saved.mcpServers.playwright.command, process.execPath);
+    assert.match(saved.mcpServers.playwright.args[0], /[\\/]@playwright[\\/]mcp[\\/]cli\.js$/);
+    assert.deepEqual(saved.mcpServers.playwright.args.slice(1), ['--browser=chromium', '--headless']);
+    assert.deepEqual(saved.mcpServers.exa, exa);
+});
+
 test('leave custom commands, lookalike paths, and unrelated launchers unchanged', async () => {
     const description = 'Web search and page content fetching (Exa). Earlier description.';
     for (const command of ['/custom/mynode', 'wrapper.exe', 'npx']) {

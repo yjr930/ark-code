@@ -19,7 +19,7 @@
 
 服务 CLI 的 `source` 命令在 `app/bin/arkcode.mjs` 中选择源码检出的构建产物、独立的默认配置目录与 `ARKCODE_SOURCE_MODE=1` 标记。`src/components.ts` 根据实际运行的服务模块目录判断来源。只有模块目录的真实路径位于 `<prefix>/releases/agent-service/` 下、`<prefix>/components.json` 存在且没有 `ARKCODE_SOURCE_MODE=1` 时，服务才报告 `installed: true` 与 `origin: "installed"`。其他情况下服务报告 `installed: false` 与 `origin: "source"`，不读取安装目录的组件注册表与任务记录，管理令牌写入 `<ARKCODE_HOME>/run/control.token`。源码服务即使继承了安装版的环境变量，也报告 `origin: "source"` 与 `installed: false`。
 配置与环境变量可以在源码版与安装版之间共享，来源标识以实际运行的发行路径为准，About 对话框据此显示 `Installed release` 或 `Source build`。安装版发行目录包含独立文件，源码目录的删除、移动或故障不会影响安装版。
-`src/pi-core.ts` 为源码实例生成对应的管理命令。`src/mcp.ts` 在初始化时将内置 MCP 的启动路径指向当前服务的程序文件和依赖目录。该步骤用于处理工作区迁移和发行版本切换产生的旧路径。自定义的启动命令保留原配置。
+`src/pi-core.ts` 为源码实例生成对应的管理命令。`src/mcp.ts` 在初始化时将内置 MCP 的启动路径指向当前服务的程序文件和依赖目录。该步骤用于处理工作区迁移和发行版本切换产生的旧路径，早期发行版本保存的 Electron 启动器条目也会改写为当前服务的 Node 可执行文件与路径。自定义的启动命令保留原配置。
 
 ## 配置与环境
 
