@@ -354,6 +354,19 @@ SSH 隧道断开时，IDE 会按递增的间隔重连，同一远程连接中的
 
 如果 Agent 页面显示工作区加载超时，请点击 `Retry`。如果 `Loading conversation` 变成超时提示，请在会话列表中重新选择该会话。上述操作会重新读取数据。
 
+## 远端 IDE 目录
+
+Remote-SSH 在远端主目录的 `~/.arkcode-remote` 下保存 IDE 后端、Node.js 运行时与安装暂存文件：
+
+```text
+~/.arkcode-remote/
+  ide/<version>/
+  node/<nodeDirectory>/
+  staging/<timestamp>-<token>/
+```
+
+IDE 版本与 Node.js 运行时从暂存目录解压后移动到对应目录。每次连接成功并启动远端后端后，IDE 会保留当前版本与正在运行的版本，并在其余版本中保留最新的两个 IDE 版本与两个 Node.js 运行时。旧布局创建的 `.ark-code-<version>-remote` 目录在超过 10 分钟且对应后端未运行时会被删除，超过 1 小时的暂存目录也会被删除。远端清理失败不会中断已经建立的连接。
+
 ## Terminal 的历史回放
 
 IDE 和 Web 的终端宿主会为每个终端保留近期的输出，回放缓冲区的容量上限为 2 MiB（按 UTF-16 存储）。这个上限适用于重新连接时的历史回放。当前页面的滚动记录由终端界面另行管理。

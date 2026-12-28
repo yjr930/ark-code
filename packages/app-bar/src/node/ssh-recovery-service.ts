@@ -4,10 +4,11 @@ import { ConnectionContainerModule } from '@theia/core/lib/node/messaging/connec
 import { inject, injectable, interfaces } from '@theia/core/shared/inversify';
 import type { RemoteSSHConnectionProviderOptions } from '@theia/remote/lib/electron-common/remote-ssh-connection-provider';
 import { RemoteStatusServiceImpl } from '@theia/remote/lib/electron-node/remote-status-service';
-import type { RemoteSetupService } from '@theia/remote/lib/electron-node/setup/remote-setup-service';
+import { RemoteSetupService } from '@theia/remote/lib/electron-node/setup/remote-setup-service';
 import { RemoteSSHConnectionProviderImpl, type RemoteSSHConnection } from '@theia/remote/lib/electron-node/ssh/remote-ssh-connection-provider';
 import type { SSHKey } from '@theia/remote/lib/electron-node/ssh/ssh-identity-file-collector';
 import { SshRecovery, sshRecoveryPath } from '../common/ssh-recovery';
+import { ArkRemoteSetupService } from './ark-remote-setup-service';
 import { SshTunnels, SSH_ATTEMPT_HARD_CAP, SSH_STALL_TIMEOUT } from './ssh-tunnels';
 
 function checkHost(host: string, expectedHost: string): void {
@@ -232,6 +233,9 @@ export function bindSshRecovery(bind: interfaces.Bind, isBound: interfaces.IsBou
         bind(SshTunnels).toSelf().inSingletonScope();
         bind(BackendApplicationContribution).toService(SshTunnels);
         rebind(RemoteStatusServiceImpl).to(TunnelStatusService).inSingletonScope();
+        if (isBound?.(RemoteSetupService)) {
+            rebind(RemoteSetupService).to(ArkRemoteSetupService).inSingletonScope();
+        }
         bind(ConnectionContainerModule).toConstantValue(recoveryModule);
     }
 }

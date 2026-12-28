@@ -42,6 +42,10 @@ Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工�
 
 `SshTunnels` 的重试与超时规则如下。网络类错误按 2 秒、4 秒、8 秒、16 秒与 30 秒的间隔退避重试，之后保持 30 秒间隔持续重试，直到连接恢复或用户关闭连接。认证失败进入 `authentication` 阶段并等待手动重连，主机解析结果变化等不可重试的错误进入 `failed` 阶段。每次连接尝试在 60 秒没有进展时超时，总时长上限为 20 分钟，`remoteSetup.setup` 阶段的进度更新会重置无进展计时，因此慢速上传不会被误判为超时。初次连接的进度提示可以取消，取消后连接尝试中止并释放已建立的 SSH 连接。中止信号会传递到远端初始化的每一步，包括下载 Node.js、上传归档、执行远端命令与解压，中止后对应的 HTTP 请求、文件流与 SSH 通道都会结束，未完成的临时文件会被删除。手动重连会取消进行中的尝试并立即发起新的交互式连接，`status`、`auto` 与 `online` 请求不会在已有尝试进行时启动第二个并行尝试。过期的自动重试不会覆盖较新的状态。
 
+`ArkRemoteSetupService` 替换 Theia 的 `RemoteSetupService` 绑定，负责远端 IDE 的安装目录与陈旧内容管理。远端根目录固定为 `~/.arkcode-remote`，其下包含 `ide/<version>`、`node/<nodeDirectory>` 与 `staging/<timestamp>-<token>` 三个子目录。IDE 版本与 Node.js 运行时由暂存目录解压后移动到对应目录，安装成功后删除暂存目录。远端根目录采用 `~/.arkcode-remote`，避免与 agent-service 使用的 `~/.arkcode` 混用。
+
+远端安装成功并启动后端后执行清理。清理保留当前 IDE 版本与当前 Node.js 运行时，保留进程命令行指向的活跃 IDE 版本与活跃 Node.js 运行时，并在保护项之外按版本号保留最新的两个 IDE 版本与两个 Node.js 运行时。遗留安装目录 `.ark-code-<version>-remote` 中超过 10 分钟且没有活跃进程的目录会被删除，超过 1 小时的暂存目录会被删除。进程列表获取失败时清理跳过删除步骤。清理失败不影响已经建立的连接。目录名称校验、版本比较、保留计划与跨平台脚本生成位于 `packages/app-bar/src/node/remote-layout.ts`，安装与清理流程位于 `packages/app-bar/src/node/ark-remote-setup-service.ts`。
+
 Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作区连接。`SshConnectionSource` 复用这个实例。若前端模块重新绑定该实例，后端会收到相同页面标识的重复连接请求，随后关闭原连接，导致前端启动停滞。`ssh-preload.test.cjs` 按预加载顺序检查连接实例和创建次数。
 
 `SshConnectionSource` 在本机后端确认连接类型为 SSH 后接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。重新协商会取消上一次尚未完成的协商监听，连接反复中断时不会累积监听器。自动重载在每个断线与重连周期内请求一次，重载被 Electron 推迟后由手动指令重新发起。
