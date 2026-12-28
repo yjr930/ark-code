@@ -1,7 +1,8 @@
 import { CommandRegistry, Disposable, DisposableCollection } from '@theia/core';
 import { FrontendApplicationContribution } from '@theia/core/lib/browser';
 import { getCurrentPort, getLocalPort } from '@theia/core/lib/electron-browser/messaging/electron-local-ws-connection-source';
-import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
+import { MessageService } from '@theia/core/lib/common/message-service';
+import { inject, injectable, optional, postConstruct } from '@theia/core/shared/inversify';
 import { RecoveryAction, RecoveryState, SshRecovery } from '../common/ssh-recovery';
 import { RemoteRequestMonitor } from './remote-request-monitor';
 import { SshConnectionSource } from './ssh-connection-source';
@@ -10,8 +11,11 @@ import '../../src/electron-browser/ssh-recovery.css';
 const SOCKET_GRACE_MS = 20_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 const RECHECK_INTERVAL_MS = 5_000;
-const ACTIVITY_NOTICE_MS = 1500;
-const ACTIVITY_RECONNECT_MS = 15000;
+const ACTIVITY_NOTICE_MS = 15_000;
+const ACTIVITY_COOLDOWN_MS = 60_000;
+const ACTIVITY_DURATION_MS = 8_000;
+const reconnectAction = 'Reconnect Now';
+const closeAction = 'Close Remote Connection';
 const userActions: ReadonlySet<RecoveryAction> = new Set(['retry', 'pause']);
 const messages: Record<RecoveryState['phase'] | 'offline' | 'reload' | 'timeout' | 'activity', string> = {
     offline: 'Offline. Waiting for network…',
@@ -41,6 +45,13 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
     @inject(RemoteRequestMonitor)
     protected readonly requests: RemoteRequestMonitor;
 
+    @inject(MessageService)
+    @optional()
+    protected readonly messageService?: MessageService;
+
+    private activityNotice?: Disposable;
+    private stallNotified = false;
+    private lastNotice = Number.NEGATIVE_INFINITY;
     private readonly listeners = new DisposableCollection();
     private readonly commandDisposables = new DisposableCollection();
     private port: number;
@@ -193,6 +204,7 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
     private stopMonitoring(): void {
         this.active = false;
         this.listeners.dispose();
+        this.dismissActivity();
         this.cancelRequest();
         this.restoredRequest++;
         this.state = undefined;
@@ -292,16 +304,70 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         return Math.max(0, activity.oldestMs);
     }
 
-    private get activityNotice(): boolean {
+    private get slowPending(): boolean {
         return this.activityElapsed >= ACTIVITY_NOTICE_MS && this.source.socket.connected
             && !this.offline && this.state?.phase === 'connected' && this.pollTimer === undefined
             && !this.pending && !this.requestFailed && !this.needsReload;
     }
 
-    private get slowPending(): boolean {
-        return this.activityElapsed >= ACTIVITY_RECONNECT_MS && this.source.socket.connected
-            && !this.offline && this.state?.phase === 'connected' && this.pollTimer === undefined
-            && !this.pending && !this.requestFailed && !this.needsReload;
+    private dismissActivity(): void {
+        const notice = this.activityNotice;
+        this.activityNotice = undefined;
+        notice?.dispose();
+    }
+
+    private updateActivity(host: string): void {
+        // A status recheck can temporarily suppress actions without ending the RPC stall.
+        if (this.activityElapsed < ACTIVITY_NOTICE_MS) {
+            this.stallNotified = false;
+        }
+        if (!this.slowPending) {
+            this.dismissActivity();
+            return;
+        }
+        const now = Date.now();
+        if (!this.messageService || this.stallNotified || now - this.lastNotice < ACTIVITY_COOLDOWN_MS) {
+            return;
+        }
+        this.stallNotified = true;
+        this.lastNotice = now;
+        void this.showActivity(this.messageService, host);
+    }
+
+    private async showActivity(service: MessageService, host: string): Promise<void> {
+        let cancel: (() => void) | undefined;
+        const timer = window.setTimeout(() => this.dismissActivity(), ACTIVITY_DURATION_MS);
+        const notice = this.activityNotice = Disposable.create(() => {
+            window.clearTimeout(timer);
+            cancel?.();
+        });
+        try {
+            const progress = await service.showProgress({
+                text: `${host}: ${messages.activity}`,
+                actions: [reconnectAction, closeAction],
+                options: { cancelable: false }
+            });
+            if (this.activityNotice !== notice) {
+                progress.cancel();
+                return;
+            }
+            cancel = () => progress.cancel();
+            const action = await progress.result;
+            if (this.activityNotice !== notice || !this.slowPending) {
+                return;
+            }
+            if (action === reconnectAction) {
+                this.retry();
+            } else if (action === closeAction) {
+                this.closeRemote();
+            }
+        } catch {
+            // Notification failures must not interrupt SSH monitoring.
+        } finally {
+            if (this.activityNotice === notice) {
+                this.dismissActivity();
+            }
+        }
     }
 
     private requestReload(manual = false): void {
@@ -520,24 +586,19 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
             return;
         }
         const showPending = this.requestFailed || this.pending?.action === 'retry' || this.pending?.action === 'pause';
-        const notice = this.activityNotice;
-        if (this.pollTimer === undefined && !this.needsReload && state.phase !== 'closed' && !showPending && !notice) {
-            if (this.banner && this.banner.element.dataset.phase === 'activity') {
-                this.banner.element.remove();
-                this.banner = undefined;
-            }
+        this.updateActivity(state.name);
+        if (this.pollTimer === undefined && !this.needsReload && state.phase !== 'closed' && !showPending) {
             return;
         }
-        if (!this.banner && state.phase === 'connected' && !this.offline && !showPending && !notice && Date.now() < this.startupUntil) {
+        if (!this.banner && state.phase === 'connected' && !this.offline && !showPending && Date.now() < this.startupUntil) {
             return;
         }
         const banner = this.banner ??= this.createBanner();
-        const basePhase = this.needsReload ? 'reload'
+        const phase = this.needsReload ? 'reload'
             : this.pending?.action === 'retry' ? 'connecting'
             : state.phase === 'closed' ? 'closed'
             : this.requestFailed ? 'timeout'
             : this.offline && !this.offlineRetry ? 'offline' : state.phase;
-        const phase = basePhase === 'connected' && notice ? 'activity' : basePhase;
         banner.element.dataset.phase = phase;
         const status = `${state.name}: ${messages[phase]}`;
         if (banner.status.textContent !== status) {
@@ -546,12 +607,9 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         const countdown = !this.offline && state.phase === 'waiting' && state.retryAt
             ? ` · Retry in ${Math.max(0, Math.ceil((state.retryAt - Date.now()) / 1000))}s` : '';
         banner.detail.hidden = phase === 'reload' || phase === 'closed';
-        banner.detail.textContent = phase === 'activity'
-            ? `Pending requests: ${this.requests.activity.pending} · ${Math.floor(this.activityElapsed / 1000)}s`
-            : `Attempts: ${state.attempt}${countdown}`;
-        banner.retry.textContent = phase === 'reload' ? 'Reload Workspace' : 'Reconnect Now';
-        const slowRetry = phase === 'activity' && this.slowPending;
-        banner.retry.hidden = phase !== 'reload' && phase !== 'timeout' && !this.disconnected && !slowRetry;
+        banner.detail.textContent = `Attempts: ${state.attempt}${countdown}`;
+        banner.retry.textContent = phase === 'reload' ? 'Reload Workspace' : reconnectAction;
+        banner.retry.hidden = phase !== 'reload' && phase !== 'timeout' && !this.disconnected;
         banner.retry.disabled = phase !== 'reload' && phase !== 'timeout' && !this.canRetry();
         banner.pause.hidden = !this.disconnected || !this.retrying;
         banner.pause.disabled = this.pending?.action === 'pause';
@@ -574,9 +632,9 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
             element.append(control);
             return control;
         };
-        const retry = button('Reconnect Now', () => this.needsReload ? this.requestReload(true) : this.retry(), true);
+        const retry = button(reconnectAction, () => this.needsReload ? this.requestReload(true) : this.retry(), true);
         const pause = button('Pause', () => void this.request('pause'));
-        button('Close Remote Connection', () => this.closeRemote());
+        button(closeAction, () => this.closeRemote());
         document.body.append(element);
         return { element, status, detail, retry, pause };
     }

@@ -88,6 +88,14 @@ function session(t, { local = false, connected = false, online = true, pendingRe
         commands.set(id, handler);
         return { dispose: () => commands.delete(id) };
     } };
+    const notices = [];
+    contribution.messageService = { async showProgress(message) {
+        const { promise: result, resolve: choose } = Promise.withResolvers();
+        // Allow late results after cancellation to exercise stale action guards.
+        const progress = { message, result, choose, cancel: t.mock.fn() };
+        notices.push(progress);
+        return progress;
+    } };
     const monitorEvents = new EventEmitter();
     const activity = { pending: pendingRequests, oldestMs };
     contribution.requests = {
@@ -101,7 +109,7 @@ function session(t, { local = false, connected = false, online = true, pendingRe
     contribution.onStart();
     return {
         socket, events, enable, checkLiveness, document, documentEvents, reload, actions, stop,
-        monitorEvents, pendingRequests(next) {
+        notices, monitorEvents, pendingRequests(next) {
             Object.assign(activity, next);
             monitorEvents.emit('change');
         },
@@ -389,53 +397,84 @@ test('a timed out manual retry shows the local backend failure until a state cha
     assert.equal(page.phase, undefined);
 });
 
-test('pending requests below the activity notice threshold keep the banner hidden', async t => {
+test('healthy SSH stays silent for short RPC delays and shows one native notice per continuous stall', async t => {
     const page = session(t, { connected: true, reply: () => state('connected') });
     await drain();
-    assert.equal(page.phase, undefined);
-    page.pendingRequests({ pending: 1, oldestMs: 1400 });
-    assert.equal(page.phase, undefined);
+    for (const oldestMs of [3000, 14999]) {
+        page.pendingRequests({ pending: 7, oldestMs });
+        assert.equal(page.notices.length, 0);
+        assert.equal(page.document.body.children.length, 0);
+    }
+    page.pendingRequests({ pending: 7, oldestMs: 15000 });
+    await drain();
+    const [notice] = page.notices;
+    assert.equal(notice.message.text, 'test.invalid: Waiting for the remote workspace…');
+    assert.deepEqual(notice.message.actions, ['Reconnect Now', 'Close Remote Connection']);
     assert.equal(page.document.body.children.length, 0);
-    page.pendingRequests({ pending: 0, oldestMs: 0 });
-    assert.equal(page.phase, undefined);
+    await page.advance(7999);
+    assert.equal(notice.cancel.mock.callCount(), 0);
+    await page.advance(1);
+    assert.equal(notice.cancel.mock.callCount(), 1);
+    await page.advance(60000);
+    page.pendingRequests({ pending: 2, oldestMs: 83000 });
+    assert.equal(page.notices.length, 1);
+    notice.choose('Reconnect Now');
+    await drain();
+    assert.deepEqual(page.actions, ['status']);
 });
 
-test('slow pending requests show the activity banner with elapsed seconds and no retry button', async t => {
+test('recovery cancels progress and the next stall waits for the notification cooldown', async t => {
     const page = session(t, { connected: true, reply: () => state('connected') });
     await drain();
-    page.pendingRequests({ pending: 2, oldestMs: 1600 });
-    assert.equal(page.phase, 'activity');
-    assert.match(page.status, /Waiting for the remote workspace/);
-    assert.equal(page.detail, 'Pending requests: 2 · 1s');
-    assert.equal(page.buttons[0].hidden, true);
-    assert.equal(page.buttons[0].disabled, true);
-    await page.advance(1000);
-    page.pendingRequests({ pending: 2, oldestMs: 2600 });
-    assert.equal(page.detail, 'Pending requests: 2 · 2s');
+    page.pendingRequests({ pending: 1, oldestMs: 15000 });
+    await drain();
+    page.pendingRequests({ pending: 0, oldestMs: 0 });
+    assert.equal(page.notices[0].cancel.mock.callCount(), 1);
+    await page.advance(59999);
+    page.pendingRequests({ pending: 1, oldestMs: 20000 });
+    assert.equal(page.notices.length, 1);
+    await page.advance(1);
+    page.pendingRequests({ pending: 1, oldestMs: 20001 });
+    assert.equal(page.notices.length, 2);
+    page.notices[0].choose('Close Remote Connection');
+    await drain();
+    assert.equal(page.reload.mock.callCount(), 0);
+    page.notices[1].choose('Close Remote Connection');
+    await drain();
+    assert.deepEqual(page.reload.mock.calls[0].arguments, ['file:///index.html?port=3000']);
 });
 
-test('a long pending stall enables the reconnect button and sends a retry action', async t => {
+test('Reconnect Now starts a manual retry for the current stall', async t => {
     const page = session(t, { connected: true, reply: action => state(action === 'retry' ? 'connecting' : 'connected') });
     await drain();
     page.pendingRequests({ pending: 1, oldestMs: 15500 });
-    assert.equal(page.phase, 'activity');
-    assert.equal(page.detail, 'Pending requests: 1 · 15s');
-    assert.equal(page.buttons[0].hidden, false);
-    assert.equal(page.buttons[0].disabled, false);
-    page.buttons[0].click();
-    assert.ok(page.actions.includes('retry'));
+    page.notices[0].choose('Reconnect Now');
     await drain();
+    assert.deepEqual(page.actions, ['status', 'retry']);
+    assert.equal(page.phase, 'connecting');
+    assert.equal(page.notices[0].cancel.mock.callCount(), 1);
 });
 
-test('the activity banner disappears once pending requests settle', async t => {
+test('disconnect cancels the activity notice and retains the outage banner', async t => {
     const page = session(t, { connected: true, reply: () => state('connected') });
     await drain();
-    page.pendingRequests({ pending: 1, oldestMs: 2000 });
-    assert.equal(page.phase, 'activity');
-    assert.equal(page.document.body.children.length, 1);
-    page.pendingRequests({ pending: 0, oldestMs: 0 });
-    assert.equal(page.phase, undefined);
-    assert.equal(page.document.body.children.length, 0);
+    page.pendingRequests({ pending: 1, oldestMs: 15000 });
+    await drain();
+    page.connect(false);
+    assert.equal(page.notices[0].cancel.mock.callCount(), 1);
+    assert.equal(page.phase, 'connected');
+    assert.equal(page.buttons[0].hidden, false);
+});
+
+test('stop cancels a progress handle delivered after teardown and ignores its action', async t => {
+    const page = session(t, { connected: true, reply: () => state('connected') });
+    await drain();
+    page.pendingRequests({ pending: 1, oldestMs: 15000 });
+    page.stop();
+    page.notices[0].choose('Reconnect Now');
+    await page.advance(10000);
+    assert.equal(page.notices[0].cancel.mock.callCount(), 1);
+    assert.deepEqual(page.actions, ['status']);
 });
 
 test('onStop disposes the command, listeners, banner and pending outage polling', async t => {
