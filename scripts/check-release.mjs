@@ -448,7 +448,7 @@ async function checkService(archive, { allowDirty = false } = {}) {
     assert.equal(manifest.version, version, "The service archive name and RELEASE.json version must match");
     assert.equal(manifest.platform, archivePlatform, "RELEASE.json platform must match the archive name");
     assert.equal(manifest.architecture, archiveArchitecture, "RELEASE.json architecture must match the archive name");
-    assert.equal(manifest.provides?.serviceApi, 1, "agent-service RELEASE.json provides.serviceApi must be 1");
+    assert.equal(manifest.provides?.serviceApi, 2, "agent-service RELEASE.json provides.serviceApi must be 2");
     assert.ok(typeof manifest.piCoreVersion === "string" && manifest.piCoreVersion.length > 0, "agent-service RELEASE.json needs piCoreVersion");
     assert.match(manifest.sourceCommit || "", /^[a-f0-9]{40,64}$/, "agent-service RELEASE.json needs a full sourceCommit");
     assert.equal(typeof manifest.sourceDirty, "boolean", "agent-service RELEASE.json needs sourceDirty");

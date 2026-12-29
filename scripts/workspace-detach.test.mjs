@@ -85,7 +85,7 @@ async function checkDetach(installed) {
             registry.components['agent-service'] = {
                 ...registry.components['agent-service'],
                 version: serviceVersion,
-                serviceApi: 1,
+                serviceApi: 2,
                 current: releaseRoot,
                 installedAt: now,
             };

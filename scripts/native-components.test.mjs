@@ -69,8 +69,8 @@ test('CLI update staging retains optional files for the pending, current and pre
         const manifest = {
             schemaVersion: 1, component, version, builtAt: stamp, platform: process.platform, architecture: process.arch,
             ...component === service
-                ? { provides: { serviceApi: 1 }, requires: {}, piCoreVersion: '1.0.0', sourceCommit: 'fixture', sourceDirty: false }
-                : { provides: {}, requires: { serviceApi: [1] } }
+                ? { provides: { serviceApi: 2 }, requires: {}, piCoreVersion: '1.0.0', sourceCommit: 'fixture', sourceDirty: false }
+                : { provides: {}, requires: { serviceApi: [2] } }
         };
         const required = component === service ? [
             'dist/index.js', 'dist/agents-web/index.html', 'dist/agents-web/arkcode.svg', 'dist/agents-web/assets/index.js',

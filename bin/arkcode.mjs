@@ -1628,7 +1628,7 @@ async function printComponents(argumentsList) {
         context = await loadContext();
     }
     const versions = readVersions(context);
-    const registry = context.installed ? context.registry : emptyComponents(context.prefix ?? appRoot, 1);
+    const registry = context.installed ? context.registry : emptyComponents(context.prefix ?? appRoot, 2);
     if (json) {
         const output = {
             schemaVersion: registry.schemaVersion,
@@ -3496,7 +3496,7 @@ async function installComponents(argumentsList) {
         builtAt,
         platform: triple.platform,
         architecture: triple.architecture,
-        provides: { serviceApi: 1 },
+        provides: { serviceApi: 2 },
         requires: {},
         piCoreVersion: readServicePiCoreVersion(),
         sourceCommit: git?.commit ?? 'unknown',

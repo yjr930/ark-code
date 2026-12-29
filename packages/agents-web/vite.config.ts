@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 const packageJson = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
 // Keep in sync with the supported serviceApi array in scripts/write-manifest.mjs.
-const supportedServiceApi = [1];
+const supportedServiceApi = [2];
 
 // `@arkcode/palette` compiles to CommonJS for the desktop shell, and the workspace link resolves to
 // `packages/palette/lib`, which the Rollup CommonJS plugin skips because it only covers

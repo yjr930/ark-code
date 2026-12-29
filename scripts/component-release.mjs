@@ -358,7 +358,7 @@ async function readReleaseManifest(directory, expectation) {
     return validateManifest(manifest, expectation);
 }
 
-function buildServiceManifest(appRoot, version, triple, serviceApi = 1) {
+function buildServiceManifest(appRoot, version, triple, serviceApi = 2) {
     const git = gitState(appRoot);
     return {
         schemaVersion: 1,
@@ -385,7 +385,7 @@ function buildIdeManifest(version, triple) {
         architecture: triple.architecture,
         provides: {},
         requires: {
-            serviceApi: [1],
+            serviceApi: [2],
             agentService: agentServiceRange(version)
         }
     };
@@ -1050,7 +1050,7 @@ function parseOptions(args, valueNames, booleanNames = []) {
 
 function parseServiceApiList(value) {
     if (value === undefined) {
-        return [1];
+        return [2];
     }
     const parts = String(value).split(',').map(part => part.trim()).filter(part => part.length > 0);
     const result = parts.map(Number);
@@ -1088,7 +1088,7 @@ async function runManifestCommand(args) {
     };
     if (component === 'agent-service') {
         const git = gitState(values['app-root'] ?? process.cwd());
-        manifest.provides = { serviceApi: Number(values['service-api'] ?? 1) };
+        manifest.provides = { serviceApi: Number(values['service-api'] ?? 2) };
         manifest.piCoreVersion = values['pi-core-version'] ?? 'unknown';
         manifest.sourceCommit = values['source-commit'] ?? git.commit ?? 'unknown';
         manifest.sourceDirty = values['source-dirty'] === true || (values['source-commit'] === undefined && git.dirty);

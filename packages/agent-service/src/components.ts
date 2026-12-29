@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { arkHome } from "./config.js";
 
 /** The service interface version this build provides. */
-export const SERVICE_API = 1;
+export const SERVICE_API = 2;
 
 const SCHEMA_VERSION = 1;
 const CLIENT_MAX_AGE_MS = 60_000;

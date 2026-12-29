@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Keep in sync with the supported serviceApi array in vite.config.ts.
-const supportedServiceApi = [1];
+const supportedServiceApi = [2];
 
 const packageJsonUrl = new URL("../package.json", import.meta.url);
 const manifestPath = fileURLToPath(new URL("../../../lib/agents-web/RELEASE.json", import.meta.url));

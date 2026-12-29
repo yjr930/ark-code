@@ -12,7 +12,7 @@ const component = 'agent-service';
 const version = '1.0.0';
 const manifest = {
     schemaVersion: 1, component, version, platform: process.platform, architecture: process.arch,
-    builtAt: '2026-01-01T00:00:00Z', provides: { serviceApi: 1 }, requires: {},
+    builtAt: '2026-01-01T00:00:00Z', provides: { serviceApi: 2 }, requires: {},
     piCoreVersion: '1.0.0', sourceCommit: 'fixture', sourceDirty: false
 };
 

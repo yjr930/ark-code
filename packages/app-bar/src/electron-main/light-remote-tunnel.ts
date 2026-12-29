@@ -127,7 +127,7 @@ function probe(origin: string, signal: AbortSignal): Promise<string> {
             response.on('end', () => {
                 try {
                     const health = JSON.parse(body);
-                    if (certificate && response.statusCode === 200 && health?.status === 'ok' && health.serviceApi === 1) {
+                    if (certificate && response.statusCode === 200 && health?.status === 'ok' && health.serviceApi === 2) {
                         resolve(certificate);
                         return;
                     }

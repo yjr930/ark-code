@@ -60,7 +60,7 @@ Agent Service 默认使用 TypeScript。可选的 Rust 程序通过标准管道�
 
 ### 接口版本
 
-`serviceApi` 是服务与客户端的接口版本。服务在 `/api/health` 返回该版本，IDE 与 Web 在启动时检查兼容性。版本清单在 `packages/agent-service/src/components.ts`、`packages/agents/src/backend/agent-service/connection.ts` 与 `packages/agents-web/vite.config.ts`。
+`serviceApi` 是服务与客户端的接口版本，当前值为 2。服务在 `/api/health` 返回该版本，IDE 与 Web 在启动时检查兼容性。加入队列消息的 `prompt-ack` 帧与 `clientId` 幂等处理后，服务接口发生破坏性变化，`serviceApi` 从 1 升为 2。版本清单在 `packages/agent-service/src/components.ts`、`packages/agents/src/backend/agent-service/connection.ts` 与 `packages/agents-web/vite.config.ts`。
 
 ## 共享与依赖关系
 

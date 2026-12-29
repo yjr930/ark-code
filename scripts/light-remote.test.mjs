@@ -86,7 +86,7 @@ function fixture(t, scenario = 'ok', platform = 'win32') {
                 setEncoding: noop, statusCode: scenario === 'redirect' ? 302 : 200
             });
             response(result);
-            result.emit('data', scenario === 'wrong' ? '{"status":"ok"}' : '{"status":"ok","serviceApi":1}');
+            result.emit('data', scenario === 'wrong' ? '{"status":"ok"}' : '{"status":"ok","serviceApi":2}');
             result.emit('end');
         });
         return request;

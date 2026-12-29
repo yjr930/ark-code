@@ -426,7 +426,7 @@ function requireServiceApi(value, name) {
 }
 
 /** Empty registry used before the first install and when components.json is missing or corrupt. */
-export function emptyComponents(prefix, serviceApi = 1) {
+export function emptyComponents(prefix, serviceApi = 2) {
     if (typeof prefix !== 'string' || prefix.length === 0) {
         throw new Error('emptyComponents needs a prefix path.');
     }
@@ -563,7 +563,7 @@ function fillMissingComponents(prefix, registry) {
     if (!isPlainObject(registry) || !isPlainObject(registry.components)) {
         return registry;
     }
-    const defaults = emptyComponents(prefix, 1);
+    const defaults = emptyComponents(prefix, 2);
     const components = {};
     for (const name of COMPONENTS) {
         components[name] = registry.components[name] === undefined
@@ -584,7 +584,7 @@ export async function readComponents(prefix) {
         const registry = fillMissingComponents(prefix, await readJson(registryPath(prefix)));
         return validateRegistry(registry, prefix);
     } catch {
-        return emptyComponents(prefix, 1);
+        return emptyComponents(prefix, 2);
     }
 }
 
@@ -2429,7 +2429,7 @@ export function normalizePending(prefix, value) {
         pid: Number.isInteger(value.pid) ? value.pid : process.pid,
         log: value.log ?? jobLogPath(prefix, value.jobId)
     };
-    const registry = emptyComponents(prefix, 1);
+    const registry = emptyComponents(prefix, 2);
     registry.pending = pending;
     validateRegistry(registry, prefix);
     return pending;

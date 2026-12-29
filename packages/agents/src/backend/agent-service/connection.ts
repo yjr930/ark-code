@@ -49,7 +49,7 @@ const OUTPUT_TAIL_CHARS = 4_000;
  * The service reports its value in `/api/health`; a value outside this list makes the IDE
  * enter the `incompatible` phase and skip the session probe.
  */
-export const SUPPORTED_SERVICE_API: readonly number[] = [1];
+export const SUPPORTED_SERVICE_API: readonly number[] = [2];
 
 /** Client id, client version and required API sent with every health and session probe. */
 const CLIENT_ID_HEADER = 'X-ArkCode-Client-Id';

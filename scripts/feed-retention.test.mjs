@@ -234,7 +234,7 @@ test('service release archives include dist/agents-web and keep only current fee
     save(join(from, 'RELEASE.json'), {
         schemaVersion: 1, component: 'agent-service', version, builtAt: new Date().toISOString(),
         platform: process.platform, architecture: process.arch,
-        provides: { serviceApi: 1 }, requires: {},
+        provides: { serviceApi: 2 }, requires: {},
         piCoreVersion: '1.0.0', sourceCommit: 'a'.repeat(40), sourceDirty: false
     });
     mkdir(join(from, 'node_modules'));
