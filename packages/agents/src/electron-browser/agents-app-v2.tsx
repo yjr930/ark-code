@@ -243,6 +243,8 @@ function createShellSession(
 ): AgentsShellSession {
     const remote = new URLSearchParams(window.location.search).has('localPort');
     const store = new AgentsClientStore(service, agentsStorageAdapter(storageService), { remote });
+    store.setServiceApi(serviceStatus.current.serviceApi);
+    const stopServiceApiWatch = serviceStatus.onDidChange(status => store.setServiceApi(status.serviceApi));
     let binding: WorkspaceBinding | undefined;
     let disposed = false;
 
@@ -319,6 +321,7 @@ function createShellSession(
             disposed = true;
             binding?.controller.abort();
             stopListening();
+            stopServiceApiWatch.dispose();
             store.dispose();
         }
     };

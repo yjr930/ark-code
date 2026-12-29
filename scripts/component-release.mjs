@@ -385,7 +385,7 @@ function buildIdeManifest(version, triple) {
         architecture: triple.architecture,
         provides: {},
         requires: {
-            serviceApi: [2],
+            serviceApi: [1, 2],
             agentService: agentServiceRange(version)
         }
     };
@@ -1050,7 +1050,7 @@ function parseOptions(args, valueNames, booleanNames = []) {
 
 function parseServiceApiList(value) {
     if (value === undefined) {
-        return [2];
+        return [1, 2];
     }
     const parts = String(value).split(',').map(part => part.trim()).filter(part => part.length > 0);
     const result = parts.map(Number);

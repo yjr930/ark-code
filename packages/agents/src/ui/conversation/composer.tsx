@@ -35,6 +35,7 @@ import { ComposerQueue, outboxDisplayText, outboxDraft, takeStagedOutboxAttachme
 import {
     copyOutboxText,
     enqueueOutboxMessage,
+    handleOutboxPromptSent,
     patchOutboxMessage,
     removeOutboxMessage,
     resendOutboxMessage,
@@ -1367,6 +1368,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                 ...(encoded.length > 0 ? { attachments: encoded } : {}),
                 clientId
             }, clientId);
+            handleOutboxPromptSent(sessionId, clientId);
         } catch (reason) {
             const message = reason instanceof Error && reason.message ? reason.message : 'Cannot send the message.';
             patchOutboxMessage(sessionId, clientId, { status: 'failed', error: message });

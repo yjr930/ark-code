@@ -86,7 +86,9 @@ function fixture(t, scenario = 'ok', platform = 'win32') {
                 setEncoding: noop, statusCode: scenario === 'redirect' ? 302 : 200
             });
             response(result);
-            result.emit('data', scenario === 'wrong' ? '{"status":"ok"}' : '{"status":"ok","serviceApi":2}');
+            result.emit('data', scenario === 'wrong'
+                ? '{"status":"ok"}'
+                : scenario === 'legacy' ? '{"status":"ok","serviceApi":1}' : '{"status":"ok","serviceApi":2}');
             result.emit('end');
         });
         return request;
@@ -168,6 +170,12 @@ test('IPC requires the active local IDE main frame, actual backend port and a va
     }
     assert.equal(state.servers.length, 0);
     assert.equal(state.windows.length, 0);
+});
+
+test('legacy serviceApi 1 is accepted by the health check', async t => {
+    const state = fixture(t, 'legacy');
+    assert.equal(await state.open(), true);
+    assert.equal(state.windows.length, 1);
 });
 
 for (const platform of ['win32', 'darwin']) {

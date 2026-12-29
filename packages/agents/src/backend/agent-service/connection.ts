@@ -47,9 +47,11 @@ const OUTPUT_TAIL_CHARS = 4_000;
  * `serviceApi` values this IDE speaks.
  *
  * The service reports its value in `/api/health`; a value outside this list makes the IDE
- * enter the `incompatible` phase and skip the session probe.
+ * enter the `incompatible` phase and skip the session probe. Version 1 is the legacy protocol
+ * without prompt acknowledgements, and version 2 adds `prompt-ack` frames and queued items that
+ * carry the client id.
  */
-export const SUPPORTED_SERVICE_API: readonly number[] = [2];
+export const SUPPORTED_SERVICE_API: readonly number[] = [1, 2];
 
 /** Client id, client version and required API sent with every health and session probe. */
 const CLIENT_ID_HEADER = 'X-ArkCode-Client-Id';

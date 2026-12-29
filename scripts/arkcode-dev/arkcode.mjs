@@ -892,7 +892,7 @@ async function writeSnapshotManifest(versionDirectory, label) {
         architecture: ideTriple.architecture,
         provides: {},
         requires: {
-            serviceApi: [2],
+            serviceApi: [1, 2],
             agentService: agentServiceRange(label)
         }
     });

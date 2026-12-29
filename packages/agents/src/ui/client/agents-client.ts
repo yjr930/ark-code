@@ -78,7 +78,8 @@ import {
     handleOutboxConnectionLost,
     handleOutboxPromptAck,
     resendOutboxAfterReconnect,
-    retireOutboxFromQueue
+    retireOutboxFromQueue,
+    setPromptAckSupported
 } from '../conversation/outbox-store';
 
 /** Storage key of the draft session records, relative to the agents prefix of the platform. */
@@ -427,6 +428,14 @@ export class AgentsClientStore {
         this.openingSessions.clear();
         this.pendingOperations.clear();
         this.releaseOutboxTransport();
+    }
+
+    /**
+     * Updates the outbox protocol from the connected service's `serviceApi`. Service versions from
+     * 2 support prompt acknowledgements; version 1 and an unknown version use the legacy outbox.
+     */
+    setServiceApi(serviceApi: number | undefined): void {
+        setPromptAckSupported(typeof serviceApi === 'number' && serviceApi >= 2);
     }
 
     /** The conversation view reports whether reasoning is displayed for this session. */

@@ -26,6 +26,36 @@ const ackTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Sessions whose records wait for a snapshot that proves the reconnect. */
 const resendOnSnapshot = new Set<string>();
 let transport: OutboxTransport | undefined;
+/**
+ * True when the connected service acknowledges prompts with `prompt-ack` (serviceApi >= 2).
+ * Unknown and legacy services use fire-and-forget sends, so no acknowledgement timer or automatic
+ * resend runs for them.
+ */
+let promptAckSupported = false;
+
+/** Updates whether the connected service supports prompt acknowledgements. */
+export function setPromptAckSupported(supported: boolean): void {
+    if (promptAckSupported === supported) return;
+    promptAckSupported = supported;
+    if (supported) return;
+    clearAllTimers();
+    resendOnSnapshot.clear();
+    let changed = false;
+    for (const [sessionId, records] of [...sessionRecords]) {
+        let updated: OutboxMessage[] | undefined;
+        for (let index = 0; index < records.length; index += 1) {
+            const record = records[index];
+            if (record.status !== 'scheduling') continue;
+            const next: OutboxMessage = { ...record, status: 'failed', error: 'Connection lost' };
+            if (!updated) updated = records.slice();
+            updated[index] = next;
+            persistRecord(sessionId, next);
+            changed = true;
+        }
+        if (updated) sessionRecords.set(sessionId, updated);
+    }
+    if (changed) emit();
+}
 
 function timerKey(sessionId: string, clientId: string): string {
     return `${sessionId}\u0000${clientId}`;
@@ -122,13 +152,17 @@ function dispatchSend(sessionId: string, message: OutboxMessage): void {
         patchOutboxMessage(sessionId, message.clientId, { status: 'failed', error: 'Cannot send the message.' });
         return;
     }
+    const expectAck = promptAckSupported;
     let sending: Promise<void>;
     try {
         sending = transport.send(sessionId, message);
     } catch (reason) {
         sending = Promise.reject(reason);
     }
-    void sending.catch(reason => {
+    void sending.then(() => {
+        // Legacy mode has no acknowledgement frame, so the record leaves once the frame is sent.
+        if (!expectAck) removeOutboxMessage(sessionId, message.clientId);
+    }, reason => {
         const current = getRecord(sessionId, message.clientId);
         if (!current || current.status !== 'scheduling') return;
         const error = reason instanceof Error && reason.message ? reason.message : 'Cannot send the message.';
@@ -137,6 +171,7 @@ function dispatchSend(sessionId: string, message: OutboxMessage): void {
 }
 
 function handleAckTimeout(sessionId: string, clientId: string): void {
+    if (!promptAckSupported) return;
     const record = getRecord(sessionId, clientId);
     if (!record || record.status !== 'scheduling') return;
     if (record.attempts < OUTBOX_MAX_AUTO_ATTEMPTS) {
@@ -184,7 +219,7 @@ export function enqueueOutboxMessage(sessionId: string, message: OutboxMessage):
     const stored = kept.find(record => record.clientId === message.clientId);
     if (stored) {
         persistRecord(sessionId, stored);
-        if (stored.status === 'scheduling') startAckTimer(sessionId, stored.clientId);
+        if (stored.status === 'scheduling' && promptAckSupported) startAckTimer(sessionId, stored.clientId);
     }
     emit();
 }
@@ -205,7 +240,7 @@ export function patchOutboxMessage(sessionId: string, clientId: string, patch: P
     const updated = records.slice();
     updated[index] = next;
     sessionRecords.set(sessionId, sortRecords(updated));
-    if (next.status === 'scheduling') startAckTimer(sessionId, clientId);
+    if (next.status === 'scheduling' && promptAckSupported) startAckTimer(sessionId, clientId);
     else clearAckTimer(sessionId, clientId);
     persistRecord(sessionId, next);
     emit();
@@ -223,6 +258,15 @@ export function removeOutboxMessage(sessionId: string, clientId: string): void {
     else sessionRecords.set(sessionId, next);
     forgetPersistedRecord(sessionId, clientId);
     emit();
+}
+
+/**
+ * Applies the result of the composer's direct prompt send. Legacy mode removes the record as soon
+ * as the send resolves, while acknowledgement mode keeps it until the service answers.
+ */
+export function handleOutboxPromptSent(sessionId: string, clientId: string): void {
+    if (promptAckSupported) return;
+    removeOutboxMessage(sessionId, clientId);
 }
 
 /** Sends a failed or rejected record again with the same client id and a fresh attempt count. */
@@ -259,7 +303,10 @@ export function handleOutboxPromptAck(sessionId: string, clientId: string, statu
  * each Session with records waits for the next snapshot before its eligible records are resent.
  */
 export function handleOutboxConnectionLost(): void {
-    for (const sessionId of sessionRecords.keys()) resendOnSnapshot.add(sessionId);
+    // Legacy mode keeps failed records for manual resend only, so no snapshot resend is scheduled.
+    for (const sessionId of sessionRecords.keys()) {
+        if (promptAckSupported) resendOnSnapshot.add(sessionId);
+    }
     let changed = false;
     for (const [sessionId, records] of [...sessionRecords]) {
         let updated: OutboxMessage[] | undefined;
@@ -285,6 +332,9 @@ export function handleOutboxConnectionLost(): void {
 export function resendOutboxAfterReconnect(sessionId: string): void {
     if (!resendOnSnapshot.has(sessionId)) return;
     resendOnSnapshot.delete(sessionId);
+    // Without prompt acknowledgements an automatic resend can duplicate a prompt, so failed
+    // records stay for manual resend.
+    if (!promptAckSupported) return;
     const records = sessionRecords.get(sessionId) ?? [];
     const eligible = records.filter(record => (record.status === 'scheduling' || record.status === 'failed')
         && record.attempts < OUTBOX_MAX_AUTO_ATTEMPTS);
@@ -337,9 +387,11 @@ function restoreWorkspaceOutbox(workspaceId: string, records: readonly Persisted
         const { kept, dropped } = trimRecords(list);
         for (const record of dropped) forgetPersistedRecord(sessionId, record.clientId);
         if (kept.length === 0) continue;
-        // A record restored as `scheduling` waited for an acknowledgement while the app was closing,
-        // so its outcome is unknown. It fails with `Connection lost` and waits for the next snapshot,
-        // which resends it with the same client id, so no acknowledgement timer starts at restore.
+        // A record restored as `scheduling` waited for a response while the app was closing, so its
+        // outcome is unknown. It fails with `Connection lost`. With prompt acknowledgements it waits
+        // for the next snapshot, which resends it with the same client id. In legacy mode restored
+        // and failed records stay failed for manual resend, because no acknowledgement stops a
+        // duplicate automatic send.
         const restored = kept.map(record => {
             if (record.status !== 'scheduling') return record;
             const next: OutboxMessage = { ...record, status: 'failed', error: 'Connection lost' };
@@ -347,7 +399,7 @@ function restoreWorkspaceOutbox(workspaceId: string, records: readonly Persisted
             return next;
         });
         sessionRecords.set(sessionId, restored);
-        if (restored.some(record => record.status === 'failed')) resendOnSnapshot.add(sessionId);
+        if (promptAckSupported && restored.some(record => record.status === 'failed')) resendOnSnapshot.add(sessionId);
     }
     emit();
 }
