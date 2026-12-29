@@ -179,3 +179,98 @@ setTimeout(() => {}, 60000);
         }
     }
 });
+
+test('terminateProcessTree ends a detached descendant process group while an outside helper survives', async () => {
+    const work = fixture();
+    const marker = join(work, 'helper.pid');
+    const targetsFile = join(work, 'targets.json');
+    const detachedPidFile = join(work, 'detached.pid');
+    const leafPidFile = join(work, 'leaf.pid');
+    const platformUrl = pathToFileURL(join(appRoot, 'bin', 'platform.mjs')).href;
+    writeFileSync(join(work, 'leaf.mjs'), 'setTimeout(() => {}, 60000);\n');
+    writeFileSync(join(work, 'detached.mjs'), `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const leafPidFile = process.argv[2];
+const leafScript = process.argv[3];
+const leaf = spawn(process.execPath, [leafScript], { stdio: 'ignore', windowsHide: true });
+writeFileSync(leafPidFile, String(leaf.pid));
+setTimeout(() => {}, 60000);
+`);
+    writeFileSync(join(work, 'helper.mjs'), `
+import { writeFileSync } from 'node:fs';
+const parentPid = Number(process.argv[2]);
+await new Promise(resolve => setTimeout(resolve, 300));
+const { terminateProcessTree } = await import(${JSON.stringify(platformUrl)});
+const targets = terminateProcessTree(parentPid, { preservePid: process.pid });
+writeFileSync(${JSON.stringify(targetsFile)}, JSON.stringify(targets));
+writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+setTimeout(() => {}, 15000);
+`);
+    writeFileSync(join(work, 'parent.mjs'), `
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const [detachedPidFile, leafPidFile, helperScript] = process.argv.slice(2);
+const detachedScript = fileURLToPath(new URL('./detached.mjs', import.meta.url));
+const leafScript = fileURLToPath(new URL('./leaf.mjs', import.meta.url));
+const detached = spawn(process.execPath, [detachedScript, leafPidFile, leafScript], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+});
+detached.unref();
+writeFileSync(detachedPidFile, String(detached.pid));
+while (!existsSync(leafPidFile) || readFileSync(leafPidFile, 'utf8').trim().length === 0) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+}
+const helper = spawn(process.execPath, [helperScript, String(process.pid)], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+});
+helper.unref();
+setTimeout(() => {}, 60000);
+`);
+    const parent = spawn(process.execPath, [
+        join(work, 'parent.mjs'),
+        detachedPidFile,
+        leafPidFile,
+        join(work, 'helper.mjs')
+    ], { stdio: 'ignore', windowsHide: true });
+    const parentPid = parent.pid;
+    let helperPid = null;
+    let detachedPid = null;
+    let leafPid = null;
+    try {
+        await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').trim().length > 0, 'the helper marker');
+        helperPid = Number(readFileSync(marker, 'utf8').trim());
+        assert.ok(Number.isInteger(helperPid) && helperPid > 0, 'helper pid');
+        detachedPid = Number(readFileSync(detachedPidFile, 'utf8').trim());
+        assert.ok(Number.isInteger(detachedPid) && detachedPid > 0, 'detached pid');
+        leafPid = Number(readFileSync(leafPidFile, 'utf8').trim());
+        assert.ok(Number.isInteger(leafPid) && leafPid > 0, 'leaf pid');
+        const targets = JSON.parse(readFileSync(targetsFile, 'utf8'));
+        await waitFor(() => !isAlive(parentPid) && !isAlive(detachedPid) && !isAlive(leafPid), 'the parent, detached descendant and leaf to exit', 10000);
+        assert.equal(isAlive(parentPid), false);
+        assert.equal(isAlive(detachedPid), false);
+        assert.equal(isAlive(leafPid), false);
+        assert.ok(targets.includes(detachedPid), 'targets includes the detached descendant pid');
+        assert.ok(targets.includes(leafPid), 'targets includes the leaf pid');
+        assert.equal(isAlive(helperPid), true);
+    } finally {
+        killPid(helperPid);
+        killPid(leafPid);
+        killPid(detachedPid);
+        killPid(parentPid);
+        if (parent.exitCode === null && parent.signalCode === null) {
+            const exited = once(parent, 'exit');
+            try {
+                parent.kill('SIGKILL');
+            } catch {
+                // The parent already exited.
+            }
+            await Promise.race([exited, delay(5000)]);
+        }
+    }
+});

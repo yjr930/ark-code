@@ -1847,19 +1847,38 @@ async function failActiveJob(prefix, jobId, message, log = null) {
 }
 
 function forceKillProcessTree(pid, { preservePid = null } = {}) {
-    terminateProcessTree(pid, { preservePid, signal: 'SIGKILL' });
+    return terminateProcessTree(pid, { preservePid, signal: 'SIGKILL' });
+}
+
+/** Waits for every pid in the list to exit and returns the pids that are still alive. */
+async function waitForPidsExit(pids, timeoutMilliseconds) {
+    const deadline = Date.now() + timeoutMilliseconds;
+    let alive = pids.filter(isAlive);
+    while (alive.length > 0 && Date.now() < deadline) {
+        await delay(200);
+        alive = alive.filter(isAlive);
+    }
+    return alive;
 }
 
 async function stopProcess(pid, label = 'process', timeoutMilliseconds = 10000, { preservePid = null } = {}) {
     if (!isAlive(pid)) {
         return;
     }
-    terminateProcessTree(pid, { preservePid, signal: isWindows ? 'SIGKILL' : 'SIGTERM' });
-    if (!(await waitForExit(pid, timeoutMilliseconds))) {
-        forceKillProcessTree(pid, { preservePid });
-        if (!(await waitForExit(pid, 5000))) {
-            throw new Error(`The ${label} ${pid} is still running.`);
+    const targets = terminateProcessTree(pid, { preservePid, signal: isWindows ? 'SIGKILL' : 'SIGTERM' });
+    let remaining = await waitForPidsExit(targets, timeoutMilliseconds);
+    if (remaining.length > 0) {
+        for (const target of remaining) {
+            try {
+                process.kill(target, 'SIGKILL');
+            } catch {
+                // The process already exited.
+            }
         }
+        remaining = await waitForPidsExit(remaining, 5000);
+    }
+    if (remaining.length > 0) {
+        throw new Error(`The ${label} ${pid} is still running (${describePids(remaining)}).`);
     }
 }
 

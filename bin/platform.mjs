@@ -957,32 +957,46 @@ function signalProcessOnly(rootPid, signal) {
 }
 
 /**
- * Terminates rootPid and its process tree. When preservePid is inside the tree, each target
+ * Terminates rootPid and its process tree, and returns the pids that were signalled. On Windows
+ * taskkill /T follows the parent relation. On other platforms the process table is read before any
+ * signal is sent, so a descendant that started its own process group, such as the detached IDE
+ * backend, is still reachable through its parent. When preservePid is inside the tree, each target
  * process is signalled individually so the preserved process survives the termination.
  */
 export function terminateProcessTree(rootPid, options = {}) {
     const { preservePid = null, signal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM' } = options;
-    if (preservePid === null) {
-        signalProcessTree(rootPid, signal);
-        return;
-    }
-    const pairs = readProcessPairs();
+    const pairs = process.platform === 'win32' && preservePid === null ? [] : readProcessPairs();
     if (pairs.length === 0) {
-        signalProcessOnly(rootPid, signal);
-        return;
+        if (preservePid === null) {
+            signalProcessTree(rootPid, signal);
+        } else {
+            signalProcessOnly(rootPid, signal);
+        }
+        return [rootPid];
     }
     const selection = selectProcessTree(pairs, rootPid, preservePid);
-    if (!selection.selfInside) {
-        signalProcessTree(rootPid, signal);
-        return;
-    }
-    for (const pid of selection.targets) {
-        try {
-            process.kill(pid, signal);
-        } catch {
-            // The process already exited.
+    if (preservePid !== null && selection.selfInside) {
+        for (const pid of selection.targets) {
+            try {
+                process.kill(pid, signal);
+            } catch {
+                // The process already exited.
+            }
         }
+        return selection.targets;
     }
+    if (process.platform === 'win32') {
+        signalProcessTree(rootPid, signal);
+        return [rootPid];
+    }
+    signalProcessTree(rootPid, signal);
+    for (const pid of selection.targets) {
+        if (pid === rootPid) {
+            continue;
+        }
+        signalProcessOnly(pid, signal);
+    }
+    return selection.targets;
 }
 
 // ---------------------------------------------------------------------------------------------
