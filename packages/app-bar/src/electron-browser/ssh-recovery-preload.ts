@@ -460,6 +460,22 @@ export interface SshRecoveryProxy {
 }
 
 /**
+ * The preload watchdog and the frontend share one local connection channel per service path.
+ * Opening a second channel with the same id throws in the channel multiplexer, so the
+ * preload publishes its proxy for the frontend binding to reuse.
+ */
+const sharedRecoveryKey = '__arkSshRecovery';
+
+type SharedRecoveryWindow = Window & { [sharedRecoveryKey]?: SshRecovery };
+
+export function sharedSshRecovery(): SshRecovery | undefined {
+    if (typeof window === 'undefined') {
+        return undefined;
+    }
+    return (window as SharedRecoveryWindow)[sharedRecoveryKey];
+}
+
+/**
  * Preload contribution that keeps the recovery overlay and local backend recovery loop alive
  * while the remote frontend modules cannot start.
  */
@@ -483,8 +499,10 @@ export class SshRecoveryPreloadContribution implements PreloadContribution {
             let recover: ((action: RecoveryAction) => Promise<RecoveryState | undefined>) | undefined;
             if (this.connectionProvider) {
                 try {
-                    const proxy = this.connectionProvider.createProxy<Pick<SshRecovery, 'recover'>>(sshRecoveryPath);
+                    const existing = sharedSshRecovery();
+                    const proxy = existing ?? this.connectionProvider.createProxy<SshRecovery>(sshRecoveryPath);
                     if (proxy && typeof proxy.recover === 'function') {
+                        (window as SharedRecoveryWindow)[sharedRecoveryKey] = proxy;
                         recover = action => proxy.recover(ports.port, action);
                     }
                 } catch {

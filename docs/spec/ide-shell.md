@@ -36,19 +36,25 @@ Electron 侧的模块分布如下。
 
 Windows 的任务栏按钮使用应用名称。`WorkspaceElectronWindow` 将工作区页面的标题与原生窗口的标题分开。`windows-main-application.ts` 与 `windows-taskbar.ts` 为安装版的进程、窗口及默认快捷方式指定相同的 AppUserModelID。开发快照使用独立的标识，避免覆盖安装版的菜单。`windows-jump-list.ts` 负责注册任务和最近工作区。
 
-`SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 请求恢复。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
+`SshTunnels` 在本机后端持有 Remote-SSH 的转发端口。同一连接中的工作区页面共用该端口。SSH 连接中断后，`SshRecoveryContribution` 通过本机 RPC 读取状态并发出手动操作，等待阶段的重试由 `SshTunnels` 自己的定时器驱动，页面关闭或卡在启动阶段时重试仍会继续。`ssh-recovery-service.ts` 使用当前页面的认证通道处理手动重连，自动重连只使用无需交互的认证方式。重连过程中，本机后端保留原端口，并将新的 SSH 连接注册到 Theia 的 `RemoteConnectionService`。用户主动关闭连接时，本机后端释放端口并取消重连。
+
+重连时 `connectAndSetup` 先只建立 SSH 连接，检查主机解析结果与客户端状态，再通过 `forwardOut` 探测上一次附着的远端后端端口。探测成功时直接把原端口作为 `remote.remotePort` 返回，跳过远端安装与清理步骤，页面 socket 重连后由 Theia 的 `RECONNECT` 协商恢复原前端通道，无需重新加载页面。探测失败时执行完整的 `remoteSetup.setup` 流程并启动新的远端后端，页面在新的后端中找不到原前端标识，随后按重连重载流程重新加载。
 
 `LightRemoteContribution` 提供单独的轻量入口。Electron 主进程核对本机 IDE 的 IPC 来源，并在隔离的窗口内加载远端 Agent Service 的 Web UI。`LightRemoteTunnel` 在本机回环地址监听临时端口。每条 TCP 连接通过 OpenSSH 的 `-W` 访问远端回环地址。主进程先通过 SSH 获取服务证书，随后将证书校验限制在该窗口的临时会话中。关闭窗口时，主进程释放转发连接。使用方式见[安装指南](../guides/install.md)。
 
-`SshTunnels` 的重试与超时规则如下。网络类错误按 2 秒、4 秒、8 秒、16 秒与 30 秒的间隔退避重试，之后保持 30 秒间隔持续重试，直到连接恢复或用户关闭连接。认证失败进入 `authentication` 阶段并等待手动重连，主机解析结果变化等不可重试的错误进入 `failed` 阶段。每次连接尝试在 60 秒没有进展时超时，总时长上限为 20 分钟，`remoteSetup.setup` 阶段的进度更新会重置无进展计时，因此慢速上传不会被误判为超时。初次连接的进度提示可以取消，取消后连接尝试中止并释放已建立的 SSH 连接。中止信号会传递到远端初始化的每一步，包括下载 Node.js、上传归档、执行远端命令与解压，中止后对应的 HTTP 请求、文件流与 SSH 通道都会结束，未完成的临时文件会被删除。手动重连会取消进行中的尝试并立即发起新的交互式连接，`status`、`auto` 与 `online` 请求不会在已有尝试进行时启动第二个并行尝试。过期的自动重试不会覆盖较新的状态。
+`SshTunnels` 的重试与超时规则如下。网络类错误按 2 秒、4 秒、8 秒、16 秒与 30 秒的间隔退避重试，之后保持 30 秒间隔持续重试，直到连接恢复或用户关闭连接。认证失败进入 `authentication` 阶段并等待手动重连，主机解析结果变化等不可重试的错误进入 `failed` 阶段。每次连接尝试在 60 秒没有进展时超时，总时长上限为 20 分钟，`remoteSetup.setup` 阶段的进度更新会重置无进展计时，因此慢速上传不会被误判为超时。初次连接的进度提示可以取消，取消后连接尝试中止并释放已建立的 SSH 连接。中止信号会传递到远端初始化的每一步，包括下载 Node.js、上传归档、执行远端命令与解压，中止后对应的 HTTP 请求、文件流与 SSH 通道都会结束，未完成的临时文件会被删除。等待阶段由本机后端的定时器按退避时间发起重试，页面轮询只读取状态并在联网时用 `online` 提前触发。`pause` 取消当前尝试和重试定时器，`retry` 取消当前尝试并重新启动交互式连接，`restored` 只在连接仍存活时重置尝试计数。`status`、`auto` 与 `online` 请求不会在已有尝试进行时启动第二个并行尝试。SSH 存活而工作区 socket 长时间未建立时，`auto` 请求在 10 秒保护期之后触发重新连接。过期的自动重试不会覆盖较新的状态。
 
 `ArkRemoteSetupService` 替换 Theia 的 `RemoteSetupService` 绑定，负责远端 IDE 的安装目录与陈旧内容管理。远端根目录固定为 `~/.arkcode-remote`，其下包含 `ide/<version>`、`node/<nodeDirectory>` 与 `staging/<timestamp>-<token>` 三个子目录。IDE 版本与 Node.js 运行时由暂存目录解压后移动到对应目录，安装成功后删除暂存目录。远端根目录采用 `~/.arkcode-remote`，避免与 agent-service 使用的 `~/.arkcode` 混用。
+
+远端后端由 `startApplication` 通过独立会话启动，POSIX 使用 `nohup` 与 `sh -c` 脱离 SSH 通道，Windows 使用隐藏窗口的 PowerShell `Start-Process`。启动前截断 `ide/<version>/run/backend.log`，把进程号、监听端口与启动时间写入同目录的 `backend.json`。远端后端继承环境变量 `FRONTEND_CONNECTION_TIMEOUT=600000`，使 Theia 在主通道断开后保留前端连接记录 10 分钟，供 SSH 恢复后的 `RECONNECT` 协商复用；最后一个前端连接断开后由 `--remote-auto-shutdown` 在默认 5 分钟后退出。
 
 远端安装成功并启动后端后执行清理。清理保留当前 IDE 版本与当前 Node.js 运行时，保留进程命令行指向的活跃 IDE 版本与活跃 Node.js 运行时，并在保护项之外按版本号保留最新的两个 IDE 版本与两个 Node.js 运行时。遗留安装目录 `.ark-code-<version>-remote` 中超过 10 分钟且没有活跃进程的目录会被删除，超过 1 小时的暂存目录会被删除。进程列表获取失败时清理跳过删除步骤。清理失败不影响已经建立的连接。目录名称校验、版本比较、保留计划与跨平台脚本生成位于 `packages/app-bar/src/node/remote-layout.ts`，安装与清理流程位于 `packages/app-bar/src/node/ark-remote-setup-service.ts`。
 
 Theia 在预加载阶段通过 `ElectronWebSocketConnectionSource` 建立工作区连接。`SshConnectionSource` 复用这个实例。若前端模块重新绑定该实例，后端会收到相同页面标识的重复连接请求，随后关闭原连接，导致前端启动停滞。`ssh-preload.test.cjs` 按预加载顺序检查连接实例和创建次数。
 
-`SshConnectionSource` 在本机后端确认连接类型为 SSH 后接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信。远程后端失去原连接记录时，页面会丢弃旧连接的待发送数据，并通过 `WorkspaceElectronWindow` 请求重新加载。前台页面先执行关闭检查，后台页面等到用户选中时再请求重新加载。重新协商会取消上一次尚未完成的协商监听，连接反复中断时不会累积监听器。自动重载在每个断线与重连周期内请求一次，重载被 Electron 推迟后由手动指令重新发起。
+`SshConnectionSource` 在远程页面初始化时接管该实例的重连协商。Theia 确认原连接仍然有效时，页面恢复通信并刷出写缓冲。远程后端失去原连接记录时，页面丢弃旧连接的待发送数据并触发重载，重载使用当前窗口的 `window.location.reload()`，避免主进程关闭审批在远端通道失效时阻塞。重新协商会取消上一次尚未完成的协商监听，连接反复中断时不会累积监听器。自动重载在每个断线与重连周期内请求一次。`reconnectNow()` 在 socket 未连接时先断开再连接，用于本机后端报告恢复后立即跳过 socket.io 退避。
+
+远程窗口通过 `theiaExtensions` 的 `frontendPreload` 扩展模块 `ssh-recovery-preload-module` 在 Theia 的 `Preloader` 之前加载 `ssh-recovery-preload.ts`。该模块只在同时包含有效 `port` 与 `localPort` 参数时激活，创建本机后端连接代理并把全屏恢复遮罩挂到页面。遮罩按阶段显示 `SSH disconnected`、`Reconnecting to SSH…`、`SSH connected. Loading remote workspace…` 等文案，提供 `Reconnect Now` 与 `Close Remote Connection` 按钮，并在页面派发 `arkcode:remote-ready` 事件后移除。预加载代理保存在 `window.__arkSshRecovery`，前端 `SshRecovery` 绑定优先复用它，避免同一服务路径在通道复用器中重复打开。`patches/@theia+core+1.74.0.patch` 为 `OSPreloadContribution` 的 `getBackendOS` 调用增加 1.5 秒超时与本地平台兜底，远端后端暂时不可达时预加载仍能完成。`patches/@theia+ai-core+1.74.0.patch` 让 `SkillPromptCoordinator.onStart` 不再等待技能扫描完成，技能命令在扫描结束后异步注册。
 
 本地后端与远端后端都使用 `packages/app-bar/src/node/ark-websocket-endpoint.ts` 中的 `ArkWebsocketEndpoint` 创建 socket.io 服务，并把心跳间隔设为 10 秒、心跳超时设为 20 秒，页面约 30 秒可以发现失效的连接。`SshConnectionSource` 记录连接引擎的心跳时间，连续 45 秒没有心跳时主动重建连接。页面在获得焦点、从隐藏变为可见与恢复联网时复核连接状态，三种触发共享 5 秒的节流间隔。Theia 的连接状态探测在 `patches/@theia+core+1.74.0.patch` 中为 ping 请求增加了 `offlineTimeout` 超时，后端不响应 ping 时状态栏切换到 `Offline`。
 

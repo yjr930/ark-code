@@ -27,6 +27,9 @@ interface NodeProgressUpdate {
     total?: number;
 }
 
+/** Keep the remote frontend channel across SSH outages so a reconnected socket can resume it. */
+const REMOTE_FRONTEND_CONNECTION_TIMEOUT_MS = 10 * 60_000;
+
 const BACKEND_LISTENING_PATTERN = /listening on http:\/\/0\.0\.0\.0:(\d+)/;
 const BACKEND_LOG_TAIL_LIMIT = 1_000;
 const DEFAULT_BACKEND_START_TIMEOUT_MS = 60_000;
@@ -342,7 +345,11 @@ export class ArkRemoteSetupService extends RemoteSetupService {
         signal?: AbortSignal
     ): Promise<number> {
         const argumentText = args.map(arg => ` ${posixQuote(arg)}`).join('');
-        const inner = `cd ${posixQuote(remotePath)} || exit 1; nohup ${posixQuote(nodeExecutable)} ${posixQuote(mainJsFile)}${argumentText} >> ${posixQuote(logFile)} 2>&1 < /dev/null & echo $!`;
+        // Truncate the shared log before launching so a stale listening line from an earlier run
+        // can never be mistaken for this backend's port.
+        // Keep the frontend connection alive across an SSH outage so a reconnected socket can
+        // negotiate the same channel instead of forcing a full page reload.
+        const inner = `: > ${posixQuote(logFile)}; cd ${posixQuote(remotePath)} || exit 1; export FRONTEND_CONNECTION_TIMEOUT=${REMOTE_FRONTEND_CONNECTION_TIMEOUT_MS}; nohup ${posixQuote(nodeExecutable)} ${posixQuote(mainJsFile)}${argumentText} >> ${posixQuote(logFile)} 2>&1 < /dev/null & echo $!`;
         const command = `sh -c ${posixQuote(inner)}`;
         const result = await this.execRemoteCommand(connection, command, undefined, signal);
         signal?.throwIfAborted();
@@ -367,6 +374,7 @@ export class ArkRemoteSetupService extends RemoteSetupService {
         const argumentList = [mainJsFile, ...args].map(windowsArgument).join(' ');
         const script = [
             `$ErrorActionPreference = 'Stop'`,
+            `$env:FRONTEND_CONNECTION_TIMEOUT = '${REMOTE_FRONTEND_CONNECTION_TIMEOUT_MS}'`,
             `$backend = Start-Process -FilePath ${powershellQuote(nodeExecutable)}`
                 + ` -ArgumentList ${powershellQuote(argumentList)}`
                 + ` -WorkingDirectory ${powershellQuote(remotePath)}`

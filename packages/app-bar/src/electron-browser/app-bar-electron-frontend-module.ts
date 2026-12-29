@@ -13,6 +13,7 @@ import { RecentSshContribution } from './recent-ssh-contribution';
 import { RemoteFailureContribution } from './remote-failure-contribution';
 import { RemoteRequestMonitor } from './remote-request-monitor';
 import { SshConnectionSource } from './ssh-connection-source';
+import { sharedSshRecovery } from './ssh-recovery-preload';
 import { SshRecoveryContribution } from './ssh-recovery-contribution';
 import { WorkspaceWindowService } from './workspace-window-service';
 
@@ -25,7 +26,7 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(CommandContribution).to(RecentSshContribution).inSingletonScope();
     bind(SshConnectionSource).toSelf().inSingletonScope();
     bind(SshRecovery).toDynamicValue(ctx =>
-        ServiceConnectionProvider.createLocalProxy<SshRecovery>(ctx.container, sshRecoveryPath)
+        sharedSshRecovery() ?? ServiceConnectionProvider.createLocalProxy<SshRecovery>(ctx.container, sshRecoveryPath)
     ).inSingletonScope();
     bind(SshRecoveryContribution).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(SshRecoveryContribution);

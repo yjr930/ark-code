@@ -1,0 +1,32 @@
+diff --git a/node_modules/@theia/ai-core/lib/browser/skill-prompt-coordinator.js b/node_modules/@theia/ai-core/lib/browser/skill-prompt-coordinator.js
+--- a/node_modules/@theia/ai-core/lib/browser/skill-prompt-coordinator.js
++++ b/node_modules/@theia/ai-core/lib/browser/skill-prompt-coordinator.js
+@@ -24,15 +24,20 @@
+     constructor() {
+         this.registeredSkillCommands = new Set();
+     }
+-    async onStart() {
+-        // Wait for skills to be loaded before registering commands
+-        await this.skillService.ready;
+-        // Register initial skills
+-        this.updateSkillCommands();
+-        // Listen for skill changes
+-        this.skillService.onSkillsChanged(() => {
++    onStart() {
++        // Skill discovery runs remote file system RPCs. Never block the frontend startup on it;
++        // register commands and watch for changes once the initial scan settles.
++        const initialize = () => {
+             this.updateSkillCommands();
+-        });
++            this.skillService.onSkillsChanged(() => {
++                this.updateSkillCommands();
++            });
++        };
++        if (this.skillService.ready && typeof this.skillService.ready.then === 'function') {
++            this.skillService.ready.then(initialize, initialize);
++            return;
++        }
++        initialize();
+     }
+     updateSkillCommands() {
+         const currentSkills = this.skillService.getSkills();

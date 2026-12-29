@@ -80,7 +80,7 @@ Agent Service 默认使用 TypeScript。可选的 Rust 程序通过标准管道�
 | `<ARKCODE_HOME>/ide-terminal.json` | IDE 终端设置 | `packages/agents/src/backend/terminal/terminal-settings.ts` |
 | `<workspace>/.arkcode/agents` | 会话 JSONL、会话元数据、工作区设置、附件、subagent 记录、工作区技能 | `packages/agent-service/src/config.ts` |
 | `<prefix>` | 安装目录，包含组件注册表 `components.json`、本地更新源 `feed`、服务与 IDE 发行目录、运行目录与日志，服务发行目录的 `dist/agents-web/` 保存随服务发布的 Web UI | `bin/platform.mjs` |
-| 远端主目录的 `~/.arkcode-remote` | Remote-SSH 远端 IDE 的版本目录 `ide/<version>`、共享 Node.js 运行时 `node/<nodeDirectory>` 与暂存目录 `staging` | `packages/app-bar/src/node/ark-remote-setup-service.ts` |
+| 远端主目录的 `~/.arkcode-remote` | Remote-SSH 远端 IDE 的版本目录 `ide/<version>`（其中 `run/` 保存远端后端日志与启动状态）、共享 Node.js 运行时 `node/<nodeDirectory>` 与暂存目录 `staging` | `packages/app-bar/src/node/ark-remote-setup-service.ts` |
 | 工作区 `release/` | 源码检出的快照、更新源、状态与运行实例记录 | `scripts/arkcode-dev/arkcode.mjs` |
 
 ## 版本与发布

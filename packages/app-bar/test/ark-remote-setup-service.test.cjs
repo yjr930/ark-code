@@ -606,13 +606,14 @@ test('startApplication launches the remote backend detached and waits for its li
     assert.ok(command.endsWith("'"));
     // Decode the outer shell quoting to inspect the script evaluated by the inner sh.
     const inner = command.slice("sh -c '".length, -1).replace(/'\\''/g, "'");
-    assert.ok(inner.includes(`cd '${VERSION_DIR}'`));
+    assert.ok(inner.startsWith(`: > '${VERSION_DIR}/run/backend.log'; cd '${VERSION_DIR}'`));
     assert.ok(inner.includes(`'${REMOTE_NODE_DIR}/bin/node'`));
     assert.ok(inner.includes(`'${VERSION_DIR}/lib/backend/main.js'`));
     assert.ok(inner.includes("'--hostname=0.0.0.0'"));
     assert.ok(inner.includes("'--port=0'"));
     assert.ok(inner.includes("'--remote'"));
     assert.ok(inner.includes("'--remote-auto-shutdown'"));
+    assert.ok(inner.includes('export FRONTEND_CONNECTION_TIMEOUT=600000;'));
     assert.ok(inner.includes('nohup'));
     assert.ok(inner.includes(`>> '${VERSION_DIR}/run/backend.log'`));
     assert.ok(inner.includes('2>&1 < /dev/null'));
@@ -799,6 +800,7 @@ test('startApplication builds a detached PowerShell launch on Windows', async ()
 
     assert.equal(port, 6789);
     assert.ok(launchScript);
+    assert.ok(launchScript.includes("$env:FRONTEND_CONNECTION_TIMEOUT = '600000'"));
     assert.ok(launchScript.includes('Start-Process'));
     assert.ok(launchScript.includes('-PassThru'));
     assert.ok(launchScript.includes('-RedirectStandardOutput'));
