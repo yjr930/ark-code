@@ -719,9 +719,19 @@ app.get<{ Params: { workspaceId: string; sessionId: string }; Querystring: { mes
   startHeartbeat(socket, { notice: true });
   const onMessage = async (raw: Buffer) => {
     try {
-      const message = JSON.parse(raw.toString()) as { type?: string; text?: string; name?: string; provider?: string; model?: string; level?: string; value?: string; presetId?: string; instructions?: string; attachments?: Array<{ name: string; mimeType: string; data: string }>; toolCallId?: string; answers?: unknown; approvalId?: string };
+      const message = JSON.parse(raw.toString()) as { type?: string; text?: string; name?: string; provider?: string; model?: string; level?: string; value?: string; presetId?: string; instructions?: string; attachments?: Array<{ name: string; mimeType: string; data: string }>; toolCallId?: string; answers?: unknown; approvalId?: string; clientId?: string };
+      const clientId = typeof message.clientId === "string" && message.clientId.trim() && message.clientId.trim().length <= 128 ? message.clientId.trim() : undefined;
       if (request.query.leafEntryId && message.type !== "load-earlier") throw Object.assign(new Error("Open the current conversation to send commands"), { statusCode: 409 });
-      if (message.type === "prompt" && (message.text?.trim() || message.attachments?.length)) await agents.prompt(workspace, request.params.sessionId, message.text || "", message.attachments || []);
+      if (message.type === "prompt" && (message.text?.trim() || message.attachments?.length)) {
+        let result: { disposition: "delivered" | "queued"; itemId?: string };
+        try {
+          result = await agents.prompt(workspace, request.params.sessionId, message.text || "", message.attachments || [], clientId);
+        } catch (error) {
+          if (clientId) sendJson(socket, { type: "prompt-ack", clientId, status: "rejected", error: error instanceof Error ? error.message : "Agent command failed" });
+          throw error;
+        }
+        if (clientId) sendJson(socket, { type: "prompt-ack", clientId, status: result.disposition, ...(result.itemId ? { itemId: result.itemId } : {}) });
+      }
       else if (message.type === "load-earlier") agents.loadEarlier(workspace, request.params.sessionId, socket);
       else if (message.type === "abort") await agents.abort(workspace, request.params.sessionId);
       else if (message.type === "compact") await agents.compact(workspace, request.params.sessionId, message.instructions);

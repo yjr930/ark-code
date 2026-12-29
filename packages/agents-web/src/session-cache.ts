@@ -1,6 +1,8 @@
 import { isSupportedImage } from "../../agents/src/ui/conversation/attachments";
+import type { OutboxMessage } from "../../agents/src/common/outbox";
 import type { AgentSnapshot, SessionInfo } from "./types";
 import { fileLinkKey, type PersistedFileLink } from "./file-links";
+import { base64ToBlob, blobToBase64, OUTBOX_RECORD_LIMIT } from "./outbox";
 
 export const SESSION_CACHE_LIMIT = 50;
 export const SESSION_LIST_CACHE_LIMIT = 100;
@@ -10,12 +12,14 @@ export interface CachedSessionAttachment { id: string; file: File; preview?: str
 export interface QuestionDraft { selected: string[]; custom: string }
 export type QuestionDraftByIndex = Record<number, QuestionDraft>;
 export type QuestionDraftMap = Record<string, QuestionDraftByIndex>;
-export interface SessionUiState { draft: string; attachments: CachedSessionAttachment[]; disclosures: Record<string, boolean>; questionDrafts: QuestionDraftMap }
+export interface SessionUiState { draft: string; attachments: CachedSessionAttachment[]; disclosures: Record<string, boolean>; questionDrafts: QuestionDraftMap; outbox?: OutboxMessage[] }
 export interface SessionCacheSummary { bytes: number; entries: number; persistent: boolean }
 
 interface PersistedSnapshot { key: string; usedAt: number; snapshot: AgentSnapshot }
 interface PersistedAttachment { id: string; file: Blob; previewable: boolean }
-interface PersistedUiState { key: string; usedAt: number; draft: string; disclosures: Record<string, boolean>; questionDrafts?: QuestionDraftMap; attachments: PersistedAttachment[] }
+interface PersistedOutboxAttachment { name: string; mimeType: string; file: Blob }
+interface PersistedOutboxMessage { clientId: string; text: string; createdAt: number; status: OutboxMessage["status"]; error?: string; attempts: number; attachments: PersistedOutboxAttachment[] }
+interface PersistedUiState { key: string; usedAt: number; draft: string; disclosures: Record<string, boolean>; questionDrafts?: QuestionDraftMap; attachments: PersistedAttachment[]; outbox?: PersistedOutboxMessage[] }
 interface PersistedSessionList { key: string; usedAt: number; sessions: SessionInfo[] }
 export interface PersistedFileLinkRecord extends PersistedFileLink { key: string; usedAt: number }
 
@@ -218,7 +222,21 @@ function isPersistedFileLinkRecord(value: unknown): value is PersistedFileLinkRe
   return Boolean(record && typeof record === "object" && typeof record.key === "string" && typeof record.workspaceId === "string" && typeof record.basePath === "string" && typeof record.input === "string" && typeof record.path === "string" && (record.type === "file" || record.type === "directory") && Number.isFinite(record.resolvedAt) && Number.isFinite(record.usedAt));
 }
 
-function restoreUiState(record: PersistedUiState): SessionUiState {
+async function restoreOutboxMessage(record: PersistedOutboxMessage): Promise<OutboxMessage | undefined> {
+  if (!record || typeof record.clientId !== "string" || !record.clientId || typeof record.text !== "string" || !Number.isFinite(record.createdAt) || (record.status !== "scheduling" && record.status !== "failed" && record.status !== "rejected") || !Number.isFinite(record.attempts)) return undefined;
+  const attachments: NonNullable<OutboxMessage["attachments"]> = [];
+  for (const attachment of Array.isArray(record.attachments) ? record.attachments : []) {
+    if (!attachment || typeof attachment.name !== "string" || typeof attachment.mimeType !== "string" || !(attachment.file instanceof Blob)) continue;
+    try { attachments.push({ name: attachment.name, mimeType: attachment.mimeType, data: await blobToBase64(attachment.file) }); }
+    catch { /* Skip attachments whose blob cannot be read. */ }
+  }
+  const message: OutboxMessage = { clientId: record.clientId, text: record.text, createdAt: record.createdAt, status: record.status, attempts: record.attempts };
+  if (typeof record.error === "string" && record.error) message.error = record.error;
+  if (attachments.length > 0) message.attachments = attachments;
+  return message;
+}
+
+async function restoreUiState(record: PersistedUiState): Promise<SessionUiState> {
   const disclosures = record.disclosures && typeof record.disclosures === "object" ? Object.fromEntries(Object.entries(record.disclosures).filter((entry): entry is [string, boolean] => typeof entry[0] === "string" && typeof entry[1] === "boolean")) : {};
   const attachments: CachedSessionAttachment[] = [];
   for (const attachment of Array.isArray(record.attachments) ? record.attachments : []) {
@@ -248,7 +266,29 @@ function restoreUiState(record: PersistedUiState): SessionUiState {
       questionDrafts[toolCallId] = drafts;
     }
   }
-  return { draft: typeof record.draft === "string" ? record.draft : "", attachments, disclosures, questionDrafts };
+  const outbox: OutboxMessage[] = [];
+  for (const outboxRecord of Array.isArray(record.outbox) ? record.outbox.slice(0, OUTBOX_RECORD_LIMIT) : []) {
+    const message = await restoreOutboxMessage(outboxRecord);
+    if (message) outbox.push(message);
+  }
+  return { draft: typeof record.draft === "string" ? record.draft : "", attachments, disclosures, questionDrafts, outbox };
+}
+
+function persistedOutboxMessage(message: OutboxMessage): PersistedOutboxMessage {
+  const attachments: PersistedOutboxAttachment[] = [];
+  for (const attachment of message.attachments || []) {
+    try { attachments.push({ name: attachment.name, mimeType: attachment.mimeType, file: base64ToBlob(attachment.data, attachment.mimeType) }); }
+    catch { /* Skip attachments whose data cannot be decoded. */ }
+  }
+  return {
+    clientId: message.clientId,
+    text: message.text,
+    createdAt: message.createdAt,
+    status: message.status,
+    ...(message.error ? { error: message.error } : {}),
+    attempts: message.attempts,
+    attachments,
+  };
 }
 
 function persistedUiState(key: string, state: SessionUiState): PersistedUiState {
@@ -259,6 +299,7 @@ function persistedUiState(key: string, state: SessionUiState): PersistedUiState 
     disclosures: state.disclosures,
     questionDrafts: state.questionDrafts,
     attachments: state.attachments.map((attachment) => ({ id: attachment.id, file: attachment.file, previewable: isSupportedImage(attachment.file.type) })),
+    outbox: (state.outbox || []).slice(0, OUTBOX_RECORD_LIMIT).map(persistedOutboxMessage),
   };
 }
 
@@ -280,8 +321,10 @@ function measureSnapshot(key: string): number {
 function measureUiState(key: string): number {
   const state = uiStates.get(key);
   if (!state) return 0;
-  const metadata = { key, usedAt: uiStateUsedAt.get(key) || 0, draft: state.draft, disclosures: state.disclosures, questionDrafts: state.questionDrafts };
-  return byteSize(metadata) + state.attachments.reduce((total, attachment) => total + (attachment.file?.size || 0), 0);
+  const outbox = state.outbox || [];
+  const metadata = { key, usedAt: uiStateUsedAt.get(key) || 0, draft: state.draft, disclosures: state.disclosures, questionDrafts: state.questionDrafts, outbox: outbox.map((message) => ({ ...message, attachments: (message.attachments || []).map((attachment) => ({ name: attachment.name, mimeType: attachment.mimeType, length: attachment.data.length })) })) };
+  const outboxAttachmentBytes = outbox.reduce((total, message) => total + (message.attachments || []).reduce((sum, attachment) => sum + attachment.data.length, 0), 0);
+  return byteSize(metadata) + state.attachments.reduce((total, attachment) => total + (attachment.file?.size || 0), 0) + outboxAttachmentBytes;
 }
 
 function measureSessionList(key: string): number {
@@ -310,8 +353,9 @@ export async function initializeSessionCache(scope: string): Promise<void> {
       snapshotUsedAt.set(record.key, record.usedAt);
       usageClock = Math.max(usageClock, record.usedAt);
     }
-    for (const record of validUiStates) {
-      uiStates.set(record.key, restoreUiState(record));
+    const restoredUiStates = await Promise.all(validUiStates.map(async (record) => ({ record, state: await restoreUiState(record) })));
+    for (const { record, state } of restoredUiStates) {
+      uiStates.set(record.key, state);
       uiStateUsedAt.set(record.key, record.usedAt);
       usageClock = Math.max(usageClock, record.usedAt);
     }

@@ -12,6 +12,7 @@ import type {
     ModelPresetSettings,
     ModelSpeed,
     ProjectInstructionsSettings,
+    PromptAckStatus,
     QueueState,
     SessionAutomationSettings,
     SessionGroup,
@@ -86,6 +87,15 @@ export interface ServiceQueueFrame {
     confirmedOperationId?: string;
 }
 
+/** Acknowledgement of one prompt, sent only to the socket that sent the prompt. */
+export interface ServicePromptAckFrame {
+    type: 'prompt-ack';
+    clientId: string;
+    status: PromptAckStatus;
+    itemId?: string;
+    error?: string;
+}
+
 export interface ServiceSubagentFrame {
     type: 'subagent-state';
     subagents: SubagentSessionState;
@@ -129,6 +139,7 @@ export type ServiceAgentFrame =
     | ServiceSnapshotFrame
     | ServiceAgentEventFrame
     | ServiceQueueFrame
+    | ServicePromptAckFrame
     | ServiceSubagentFrame
     | ServiceModelSpeedFrame
     | ServiceModelPresetsFrame

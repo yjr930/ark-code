@@ -222,6 +222,8 @@ export interface QueuedMessage {
   id: string;
   mode: "steering" | "followUp";
   text: string;
+  /** Client generated id of the prompt that produced this queued item. */
+  clientId?: string;
 }
 
 export interface QueueState {

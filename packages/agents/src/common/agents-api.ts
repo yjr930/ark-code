@@ -43,6 +43,7 @@ import type {
     ProviderInstanceResult,
     ProviderPluginsReloadResult,
     ProviderPluginsResponse,
+    PromptAckStatus,
     QuestionAnswer,
     QuestionGroupState,
     QueueState,
@@ -231,6 +232,8 @@ export interface PromptAttachment {
 export interface PromptInput {
     text?: string;
     attachments?: PromptAttachment[];
+    /** Client generated prompt id the service acknowledges and deduplicates retries with. */
+    clientId?: string;
 }
 
 export interface PromptAcceptance {
@@ -297,6 +300,8 @@ export type AgentsFrame =
     | { type: 'snapshot'; sessionId: string; snapshot: AgentSnapshot }
     | { type: 'event'; sessionId: string; event: unknown }
     | { type: 'queue'; sessionId: string; queue: QueueState['queue']; queueRevision: number }
+    /** Acknowledgement of one prompt of this Session. */
+    | { type: 'promptAck'; sessionId: string; clientId: string; status: PromptAckStatus; itemId?: string; error?: string }
     | { type: 'subagents'; sessionId: string; state: SubagentSessionState }
     | { type: 'modelSpeed'; sessionId: string; modelSpeed: ModelSpeed }
     /** Saved preset list; every open Session uses the same catalog. */
@@ -347,7 +352,7 @@ export interface AgentsService {
     clearSession(id: string): Promise<void>;
     exportSession(id: string): Promise<{ filename: string; content: string }>;
 
-    prompt(id: string, input: PromptInput): Promise<PromptAcceptance>;
+    prompt(id: string, input: PromptInput, clientId?: string): Promise<PromptAcceptance>;
     abort(id: string): Promise<void>;
     /** `instructions` are appended to the compaction request of a manual `/compact`. */
     compact(id: string, instructions?: string): Promise<void>;

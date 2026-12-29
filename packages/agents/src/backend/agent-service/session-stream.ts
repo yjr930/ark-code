@@ -189,6 +189,16 @@ export class SessionStream {
                     queueRevision: frame.queueRevision
                 });
                 return;
+            case 'prompt-ack':
+                this.emit({
+                    type: 'promptAck',
+                    sessionId: this.sessionId,
+                    clientId: frame.clientId,
+                    status: frame.status,
+                    ...(frame.itemId ? { itemId: frame.itemId } : {}),
+                    ...(frame.error ? { error: frame.error } : {})
+                });
+                return;
             case 'subagent-state':
                 this.emit({ type: 'subagents', sessionId: this.sessionId, state: frame.subagents });
                 return;

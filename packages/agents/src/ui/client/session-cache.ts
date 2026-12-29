@@ -1,4 +1,5 @@
 import type { AgentMessage, AgentSnapshot } from '../../common/agents-types';
+import type { OutboxMessage } from '../../common/outbox';
 
 /**
  * Snapshot cache of the Agents app.
@@ -33,9 +34,16 @@ export const SESSION_CACHE_WRITE_CONCURRENCY = 2;
 const DATABASE_OPEN_TIMEOUT_MS = 1000;
 
 const DATABASE_NAME = 'arkcode-agents-session-cache';
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const SNAPSHOT_STORE = 'snapshots';
+const OUTBOX_STORE = 'outbox';
 const RETENTION_INDEX = 'byStoredAtBytesWorkspace';
+
+/**
+ * Attachment payloads above this size stay in memory only. The outbox record still lives in the
+ * store until it is sent or dismissed, and IndexedDB quota remains available to snapshots.
+ */
+const OUTBOX_MAX_PERSISTED_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 
 /** One Session snapshot with the metadata that states when it was stored and which list row it matches. */
 export interface CachedSessionRecord {
@@ -49,6 +57,49 @@ export interface CachedSessionRecord {
     sessionModified: string;
     /** Serialized size of the record excluding this field, measured before admission. */
     bytes: number;
+}
+
+/** One outbox record persisted for a Session. */
+export interface PersistedOutboxRecord {
+    key: string;
+    workspaceId: string;
+    sessionId: string;
+    clientId: string;
+    message: OutboxMessage;
+}
+
+type OutboxRestoreListener = (workspaceId: string, records: readonly PersistedOutboxRecord[]) => void;
+type OutboxSessionDropListener = (workspaceId: string, sessionIds: readonly string[]) => void;
+
+const outboxRestoreListeners = new Set<OutboxRestoreListener>();
+const outboxSessionDropListeners = new Set<OutboxSessionDropListener>();
+let lastOutboxRestore: { workspaceId: string; records: readonly PersistedOutboxRecord[] } | undefined;
+
+/** Receives the outbox records restored for a workspace, so the outbox store keeps them in memory. */
+export function subscribeOutboxRestore(listener: OutboxRestoreListener): () => void {
+    outboxRestoreListeners.add(listener);
+    if (lastOutboxRestore) listener(lastOutboxRestore.workspaceId, lastOutboxRestore.records);
+    return () => {
+        outboxRestoreListeners.delete(listener);
+    };
+}
+
+/** Receives the Sessions whose outbox records were dropped with their cached snapshot. */
+export function subscribeOutboxSessionDrop(listener: OutboxSessionDropListener): () => void {
+    outboxSessionDropListeners.add(listener);
+    return () => {
+        outboxSessionDropListeners.delete(listener);
+    };
+}
+
+function notifyOutboxRestored(workspaceId: string, records: readonly PersistedOutboxRecord[]): void {
+    lastOutboxRestore = { workspaceId, records };
+    for (const listener of [...outboxRestoreListeners]) listener(workspaceId, records);
+}
+
+function notifyOutboxSessionsDropped(workspaceId: string, sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    for (const listener of [...outboxSessionDropListeners]) listener(workspaceId, sessionIds);
 }
 
 interface Completion {
@@ -84,6 +135,7 @@ export function openSessionCache(nextWorkspaceId: string): Promise<void> {
         initialization = undefined;
         records.clear();
         discardRemovedWrites();
+        notifyOutboxRestored('', []);
         return Promise.resolve();
     }
     if (cachedWorkspaceId === nextWorkspaceId && initialization) return initialization;
@@ -91,6 +143,8 @@ export function openSessionCache(nextWorkspaceId: string): Promise<void> {
     restoreGeneration += 1;
     records.clear();
     discardRemovedWrites();
+    // Clear the previous workspace's outbox before the store reads the persisted records.
+    notifyOutboxRestored(nextWorkspaceId, []);
     initialization = restoreWorkspace(nextWorkspaceId, restoreGeneration);
     return initialization;
 }
@@ -147,6 +201,8 @@ export function dropCachedSession(workspaceId: string | undefined, sessionId: st
     records.delete(key);
     discardRemovedWrites();
     void deletePersisted([key]);
+    void deletePersistedOutboxSessions(workspaceId, [sessionId]);
+    notifyOutboxSessionsDropped(workspaceId, [sessionId]);
 }
 
 /** Drops cached snapshots of the workspace whose Session id the given set does not contain. */
@@ -158,9 +214,12 @@ export function pruneCachedSessions(workspaceId: string | undefined, keep: Reado
         records.delete(record.key);
         dropped.push(record.key);
     }
-    if (dropped.length === 0) return;
-    discardRemovedWrites();
-    void deletePersisted(dropped);
+    if (dropped.length > 0) {
+        discardRemovedWrites();
+        void deletePersisted(dropped);
+    }
+    // The outbox store holds records for Sessions without a cached snapshot as well, so prune by keep set.
+    void deletePersistedOutboxExcept(workspaceId, keep).then(droppedSessions => notifyOutboxSessionsDropped(workspaceId, droppedSessions));
 }
 
 /**
@@ -212,6 +271,9 @@ async function restoreWorkspace(workspaceId: string, generation: number): Promis
         records.set(record.key, record);
     }
     trim();
+    const outbox = await readPersistedOutbox(database, workspaceId);
+    if (generation !== restoreGeneration) return;
+    notifyOutboxRestored(workspaceId, outbox);
 }
 
 /** Memory follows local access order. IndexedDB evicts independently by global write time. */
@@ -368,6 +430,9 @@ function openDatabase(): Promise<IDBDatabase | null> {
                 : database.createObjectStore(SNAPSHOT_STORE, { keyPath: 'key' });
             if (store.indexNames.contains('byStoredAt')) store.deleteIndex('byStoredAt');
             store.createIndex(RETENTION_INDEX, ['storedAt', 'bytes', 'workspaceId']);
+            if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
+                database.createObjectStore(OUTBOX_STORE, { keyPath: 'key' });
+            }
         };
         request.onsuccess = () => {
             const database = request.result;
@@ -449,6 +514,160 @@ async function deletePersisted(keys: readonly string[]): Promise<void> {
     const database = await openDatabase();
     if (!database) return;
     await deletePersistedWith(database, keys);
+}
+
+/** Key of one persisted outbox record; the record also stores the three ids, so the key is never parsed. */
+export function outboxRecordKey(workspaceId: string, sessionId: string, clientId: string): string {
+    return `${workspaceId}:${sessionId}:${clientId}`;
+}
+
+/**
+ * Stores one outbox record. A record whose attachment payload is above 2 MiB stays in memory only;
+ * an older persisted copy leaves so a restored record never carries stale attachments.
+ */
+export function writePersistedOutboxMessage(workspaceId: string, sessionId: string, message: OutboxMessage): Promise<void> {
+    if (!workspaceId || !sessionId || !message.clientId) return Promise.resolve();
+    const key = outboxRecordKey(workspaceId, sessionId, message.clientId);
+    if (message.attachments && message.attachments.length > 0 && byteSize(message.attachments) > OUTBOX_MAX_PERSISTED_ATTACHMENT_BYTES) {
+        return deletePersistedOutboxKeys([key]);
+    }
+    return putPersistedOutboxRecord({
+        key,
+        workspaceId,
+        sessionId,
+        clientId: message.clientId,
+        message
+    });
+}
+
+/** Removes one persisted outbox record. */
+export function deletePersistedOutboxMessage(workspaceId: string, sessionId: string, clientId: string): Promise<void> {
+    if (!workspaceId || !sessionId || !clientId) return Promise.resolve();
+    return deletePersistedOutboxKeys([outboxRecordKey(workspaceId, sessionId, clientId)]);
+}
+
+function putPersistedOutboxRecord(record: PersistedOutboxRecord): Promise<void> {
+    return openDatabase().then(database => {
+        if (!database) return;
+        return new Promise<void>(resolve => {
+            try {
+                const transaction = database.transaction(OUTBOX_STORE, 'readwrite');
+                transaction.objectStore(OUTBOX_STORE).put(record);
+                transaction.oncomplete = () => resolve();
+                transaction.onerror = () => resolve();
+                transaction.onabort = () => resolve();
+            } catch {
+                resolve();
+            }
+        });
+    });
+}
+
+async function deletePersistedOutboxKeys(keys: readonly string[]): Promise<void> {
+    if (keys.length === 0) return;
+    const database = await openDatabase();
+    if (!database) return;
+    await new Promise<void>(resolve => {
+        try {
+            const transaction = database.transaction(OUTBOX_STORE, 'readwrite');
+            const store = transaction.objectStore(OUTBOX_STORE);
+            for (const key of keys) store.delete(key);
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => resolve();
+            transaction.onabort = () => resolve();
+        } catch {
+            resolve();
+        }
+    });
+}
+
+async function deletePersistedOutboxSessions(workspaceId: string, sessionIds: readonly string[]): Promise<void> {
+    if (!workspaceId || sessionIds.length === 0) return;
+    await deletePersistedOutboxExcept(workspaceId, undefined, new Set(sessionIds));
+}
+
+/**
+ * Deletes persisted outbox records of a workspace. With `keep` defined every Session outside the set
+ * leaves, otherwise only Sessions inside `drop` leave.
+ */
+async function deletePersistedOutboxExcept(workspaceId: string, keep?: ReadonlySet<string>, drop?: ReadonlySet<string>): Promise<string[]> {
+    if (!workspaceId) return [];
+    const database = await openDatabase();
+    if (!database) return [];
+    return new Promise<string[]>(resolve => {
+        const dropped = new Set<string>();
+        try {
+            const transaction = database.transaction(OUTBOX_STORE, 'readwrite');
+            const store = transaction.objectStore(OUTBOX_STORE);
+            const request = store.openCursor();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const record = readPersistedOutboxRecord(cursor.value);
+                const matchesWorkspace = record ? record.workspaceId === workspaceId : false;
+                const shouldDrop = record && matchesWorkspace
+                    && (keep ? !keep.has(record.sessionId) : Boolean(drop?.has(record.sessionId)));
+                if (record && shouldDrop) {
+                    store.delete(cursor.primaryKey);
+                    dropped.add(record.sessionId);
+                }
+                cursor.continue();
+            };
+            transaction.oncomplete = () => resolve([...dropped]);
+            transaction.onerror = () => resolve([...dropped]);
+            transaction.onabort = () => resolve([...dropped]);
+        } catch {
+            resolve([]);
+        }
+    });
+}
+
+function readPersistedOutbox(database: IDBDatabase, workspaceId: string): Promise<PersistedOutboxRecord[]> {
+    return new Promise(resolve => {
+        const recordsForWorkspace: PersistedOutboxRecord[] = [];
+        try {
+            const transaction = database.transaction(OUTBOX_STORE, 'readonly');
+            const store = transaction.objectStore(OUTBOX_STORE);
+            const request = store.openCursor();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const record = readPersistedOutboxRecord(cursor.value);
+                if (record && record.workspaceId === workspaceId) recordsForWorkspace.push(record);
+                cursor.continue();
+            };
+            transaction.oncomplete = () => {
+                recordsForWorkspace.sort((left, right) => left.message.createdAt - right.message.createdAt);
+                resolve(recordsForWorkspace);
+            };
+            transaction.onerror = () => resolve([]);
+            transaction.onabort = () => resolve([]);
+        } catch {
+            resolve([]);
+        }
+    });
+}
+
+function readPersistedOutboxRecord(value: unknown): PersistedOutboxRecord | undefined {
+    const record = value as Partial<PersistedOutboxRecord> | null;
+    if (!record || typeof record !== 'object') return undefined;
+    if (typeof record.key !== 'string' || typeof record.workspaceId !== 'string'
+        || typeof record.sessionId !== 'string' || typeof record.clientId !== 'string') return undefined;
+    const message = record.message as Partial<OutboxMessage> | undefined;
+    if (!message || typeof message !== 'object' || message.clientId !== record.clientId) return undefined;
+    if (typeof message.text !== 'string' || typeof message.createdAt !== 'number' || !Number.isFinite(message.createdAt)) return undefined;
+    if (message.status !== 'scheduling' && message.status !== 'failed' && message.status !== 'rejected') return undefined;
+    if (typeof message.attempts !== 'number' || !Number.isFinite(message.attempts) || message.attempts < 1) return undefined;
+    if (message.error !== undefined && typeof message.error !== 'string') return undefined;
+    if (message.attachments !== undefined) {
+        if (!Array.isArray(message.attachments)) return undefined;
+        for (const attachment of message.attachments) {
+            if (!attachment || typeof attachment.name !== 'string' || typeof attachment.mimeType !== 'string' || typeof attachment.data !== 'string') {
+                return undefined;
+            }
+        }
+    }
+    return record as PersistedOutboxRecord;
 }
 
 function isCachedRecord(value: unknown): value is CachedSessionRecord {

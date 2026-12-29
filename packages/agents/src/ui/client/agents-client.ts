@@ -73,9 +73,23 @@ import {
     readCachedSession,
     writeCachedSession
 } from './session-cache';
+import {
+    bindOutboxTransport,
+    handleOutboxConnectionLost,
+    handleOutboxPromptAck,
+    resendOutboxAfterReconnect,
+    retireOutboxFromQueue
+} from '../conversation/outbox-store';
 
 /** Storage key of the draft session records, relative to the agents prefix of the platform. */
 const DRAFT_SESSIONS_KEY = 'drafts';
+
+/**
+ * Text that identifies the throttled `warning` frame of a failing session status poll. That frame
+ * names a failed poll of the connected service, so the session streams stay open and the outbox
+ * records must keep waiting for their acknowledgement.
+ */
+const STATUS_POLL_WARNING = 'did not answer the session status poll';
 
 /** Storage key of the last active session per workspace, relative to the agents prefix of the platform. */
 const ACTIVE_SESSIONS_KEY = 'active-sessions';
@@ -353,11 +367,20 @@ export class AgentsClientStore {
     private prefetching = false;
     /** Probe every caller shares while it runs; the settings section and the composer read it once. */
     private mcpServersRequest?: Promise<McpServersResponse>;
+    /** Releases the outbox transport bound to this store. */
+    private readonly releaseOutboxTransport: () => void;
 
     constructor(service: AgentsService, storage?: AgentsUiPlatform['storage'], options: { remote?: boolean } = {}) {
         this.service = service;
         this.storage = storage;
         this.remote = options.remote ?? false;
+        this.releaseOutboxTransport = bindOutboxTransport({
+            send: (sessionId, message) => this.service.prompt(sessionId, {
+                text: message.text || undefined,
+                ...(message.attachments && message.attachments.length > 0 ? { attachments: message.attachments } : {}),
+                clientId: message.clientId
+            }, message.clientId).then(() => undefined)
+        });
     }
 
     subscribe = (listener: AgentsClientListener): (() => void) => {
@@ -403,6 +426,7 @@ export class AgentsClientStore {
         this.openRequests.clear();
         this.openingSessions.clear();
         this.pendingOperations.clear();
+        this.releaseOutboxTransport();
     }
 
     /** The conversation view reports whether reasoning is displayed for this session. */
@@ -599,6 +623,9 @@ export class AgentsClientStore {
             case 'queue':
                 this.applyQueue(frame.sessionId, frame.queue, frame.queueRevision);
                 return;
+            case 'promptAck':
+                handleOutboxPromptAck(frame.sessionId, frame.clientId, frame.status, frame.error);
+                return;
             case 'subagents':
                 this.applySubagents(frame.sessionId, frame.state);
                 return;
@@ -674,6 +701,11 @@ export class AgentsClientStore {
         if (this.state.activeSessionId === sessionId) this.markViewed(sessionId);
         this.rememberSessionSnapshot(sessionId, nextSnapshot);
         this.retainIdleSnapshot(sessionId);
+        // A queued item already carries the client id of its prompt, so its outbox row retires even
+        // when the prompt acknowledgement was lost. A snapshot after a disconnect also resends the
+        // records that still wait for confirmation.
+        retireOutboxFromQueue(sessionId, nextSnapshot.queue ?? []);
+        resendOutboxAfterReconnect(sessionId);
         this.emit();
     }
 
@@ -904,6 +936,7 @@ export class AgentsClientStore {
     }
 
     private applyQueue(sessionId: string, queue: QueuedMessage[], queueRevision: number): void {
+        retireOutboxFromQueue(sessionId, queue);
         this.changeViewSnapshot(sessionId, snapshot => queueRevision < snapshot.queueRevision
             ? undefined : { ...snapshot, queue, queueRevision });
     }
@@ -1002,7 +1035,12 @@ export class AgentsClientStore {
     /** Shows a connection-level frame in the shell banner; a repeated identical message is ignored. */
     private showConnectionError(message: string): void {
         const next = message.trim();
-        if (!next || next === this.state.connectionError) return;
+        if (!next) return;
+        // Only a lost or switched connection closes the session streams, so only that warning fails
+        // outbox records still scheduling with `Connection lost` and waits for a snapshot that proves
+        // the reconnect. A status poll failure leaves the live records in place.
+        if (!next.includes(STATUS_POLL_WARNING)) handleOutboxConnectionLost();
+        if (next === this.state.connectionError) return;
         this.update({ connectionError: next });
     }
 
@@ -1519,8 +1557,8 @@ export class AgentsClientStore {
 
     // ----- conversation commands ---------------------------------------
 
-    async prompt(sessionId: string, input: PromptInput): Promise<PromptAcceptance> {
-        return this.run(sessionId, () => this.service.prompt(sessionId, input));
+    async prompt(sessionId: string, input: PromptInput, clientId?: string): Promise<PromptAcceptance> {
+        return this.run(sessionId, () => this.service.prompt(sessionId, input, clientId));
     }
 
     async abort(sessionId: string): Promise<void> {

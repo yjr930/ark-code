@@ -10,6 +10,7 @@ import type {
     SessionInfo,
     ToolApprovalRequest
 } from '../../common/agents-types';
+import type { OutboxMessage } from '../../common/outbox';
 import type { QuestionAnswer } from '../../common/questions';
 import { isSubagentActive } from '../../common/subagent-types';
 import { AgentsClientStore, useAgentsClientState, useAgentsSession } from '../client/agents-client';
@@ -36,6 +37,9 @@ import { registerConversationFindTarget } from './conversation-find';
 import { ConversationFindToolContentContext } from './conversation-find-context';
 import { SessionFindBar } from './session-find-bar';
 import { userMessageText } from './user-message-text';
+import { OutboxActionButtons, OutboxStatus, OutboxText, outboxDisplayText, outboxDraft, stageOutboxAttachments } from './composer-queue';
+import { serializeDraft } from './composer-segments';
+import { copyOutboxText, removeOutboxMessage, resendOutboxMessage, useOutboxMessages } from './outbox-store';
 
 /**
  * A Session without a generated name falls back to the stored first prompt, and the stored prompt
@@ -283,6 +287,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const { platform } = useAgentsUi();
     const view = useAgentsSession(client, sessionId);
     const clientState = useAgentsClientState(client);
+    const outboxMessages = useOutboxMessages(sessionId);
     const initialViewState = React.useMemo<ConversationViewState | undefined>(() => readConversationViewState(sessionId), [sessionId]);
     const [disclosures, setDisclosures] = React.useState<Record<string, boolean>>(() => initialViewState ? { ...initialViewState.disclosures } : {});
     const [image, setImage] = React.useState<{ source: string; alt: string }>();
@@ -304,6 +309,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
     const [findRequestKey, setFindRequestKey] = React.useState(0);
     const [findToolContentActive, setFindToolContentActive] = React.useState(false);
     const [composerRevision, setComposerRevision] = React.useState(0);
+    const [outboxEdit, setOutboxEdit] = React.useState<OutboxMessage>();
     const [atBottom, setAtBottom] = React.useState(initialViewState?.follow ?? true);
     const [contextMenu, setContextMenu] = React.useState<ConversationContextMenuState>();
     const [contextMenuIndex, setContextMenuIndex] = React.useState(0);
@@ -346,6 +352,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setFindOpen(false);
         setFindRequestKey(0);
         setHighlightActive(false);
+        setOutboxEdit(undefined);
     }, [sessionId]);
 
     React.useEffect(() => registerConversationFindTarget({
@@ -990,6 +997,37 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
         setComposerRevision(revision => revision + 1);
     }, [platform, sessionId]);
 
+    const applyOutboxEdit = React.useCallback((record: OutboxMessage) => {
+        removeOutboxMessage(sessionId, record.clientId);
+        const draft = outboxDraft(record);
+        // The stored draft carries the text and attachment chips; the attachments themselves live
+        // only in memory, so the remounted composer takes them from the staged outbox draft.
+        stageOutboxAttachments(sessionId, draft.attachments);
+        void restoreComposerDraft(serializeDraft(draft.segments));
+    }, [restoreComposerDraft, sessionId]);
+
+    const editOutbox = React.useCallback((record: OutboxMessage) => {
+        void readStored(platform, composerDraftKey(sessionId), '').then(existing => {
+            if (typeof existing === 'string' && existing.trim()) {
+                setOutboxEdit(record);
+                return;
+            }
+            applyOutboxEdit(record);
+        });
+    }, [applyOutboxEdit, platform, sessionId]);
+
+    const copyOutbox = React.useCallback((record: OutboxMessage) => {
+        void copyOutboxText(outboxDisplayText(record)).catch(reason => setActionError(errorText(reason, 'Cannot copy to the clipboard.')));
+    }, []);
+
+    const resendOutbox = React.useCallback((record: OutboxMessage) => {
+        resendOutboxMessage(sessionId, record.clientId);
+    }, [sessionId]);
+
+    const dismissOutbox = React.useCallback((record: OutboxMessage) => {
+        removeOutboxMessage(sessionId, record.clientId);
+    }, [sessionId]);
+
     const forkFromHere = React.useCallback((entryId: string) => {
         if (branchBusy) return;
         setBranchBusy(entryId);
@@ -1422,7 +1460,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                 <ConversationFindToolContentContext.Provider value={findToolContentActive}>
                 <div
                     ref={scrollRef}
-                    className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 ? 'empty' : ''}`}
+                    className={`arkcode-agents-transcript ${!snapshot && view.loading ? 'loading' : messages.length === 0 && outboxMessages.length === 0 ? 'empty' : ''}`}
                     onScroll={event => handleTranscriptScroll(event.currentTarget)}
                     onContextMenu={handleTranscriptContextMenu}
                     onPointerDown={handleTranscriptPointerDown}
@@ -1444,7 +1482,7 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                             <div className="arkcode-agents-session-loading-icon"><AgentsIcon name="loader" size={20} /></div>
                             <div><strong>Loading conversation</strong><span>{status}</span></div>
                         </div>
-                        : messages.length === 0
+                        : messages.length === 0 && outboxMessages.length === 0
                             ? <div className="arkcode-agents-empty-chat">
                                 <div className="arkcode-agents-empty-orb"><AgentsIcon name="sparkles" size={20} /></div>
                                 <h1>{props.emptyTitle || (origin ? 'SubAgent conversation' : 'What are we building?')}</h1>
@@ -1503,6 +1541,29 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                                     </div>
                                 </section>}
                                 {snapshot?.activity && <SessionActivityRow activity={snapshot.activity} />}
+                                {outboxMessages.map(record => <article
+                                    className="arkcode-agents-source-message arkcode-agents-user-message arkcode-agents-outbox-message"
+                                    data-outbox-client-id={record.clientId}
+                                    key={record.clientId}
+                                >
+                                    <div className="arkcode-agents-user-header">
+                                        <div className="arkcode-agents-user-identity">
+                                            <div className="arkcode-agents-user-avatar"><AgentsIcon name="user" size={16} /></div>
+                                            <div className="arkcode-agents-user-label">{roles.user}</div>
+                                        </div>
+                                    </div>
+                                    <div className="arkcode-agents-message-content">
+                                        <OutboxText text={outboxDisplayText(record)} />
+                                        <OutboxStatus record={record} />
+                                        <OutboxActionButtons
+                                            record={record}
+                                            onCopy={copyOutbox}
+                                            onEdit={editOutbox}
+                                            onResend={resendOutbox}
+                                            onDismiss={dismissOutbox}
+                                        />
+                                    </div>
+                                </article>)}
                             </div>}
                     {!atBottom && messages.length > 0 && <button type="button" className="arkcode-agents-jump-latest" title="Jump to the latest message" onClick={() => {
                         const element = scrollRef.current;
@@ -1543,6 +1604,13 @@ export function ConversationView(props: ConversationViewProps): React.ReactEleme
                         onDeny={denyApproval}
                         key={approval.approvalId}
                     />)}
+                </div>}
+                {outboxEdit && <div className="arkcode-agents-composer-confirm" role="alertdialog" aria-label="Replace composer draft">
+                    <span>The composer already contains content. Replace it with the queued message?</span>
+                    <div>
+                        <button type="button" className="arkcode-agents-secondary-button" onClick={() => setOutboxEdit(undefined)}>Cancel</button>
+                        <button type="button" className="arkcode-agents-secondary-button" onClick={() => { applyOutboxEdit(outboxEdit); setOutboxEdit(undefined); }}>Replace draft</button>
+                    </div>
                 </div>}
                 {!projectMode && !origin && composer}
                 {projectMode && <div className="arkcode-agents-managed-notice">

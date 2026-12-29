@@ -8,6 +8,8 @@ import { conversationSticksToBottom } from "../conversation-scroll";
 import { formatMessageTime } from "../message-time";
 import { internalMessageLink, internalSessionLink, sessionPermalink } from "../permalinks";
 import { cacheSessionSnapshot, cacheSessionUiState, getCachedSessionSnapshot, getCachedSessionUiState, sessionCacheKey, type CachedSessionAttachment, type QuestionDraftByIndex, type QuestionDraftMap } from "../session-cache";
+import { OUTBOX_ACK_TIMEOUT_MS, OUTBOX_MAX_AUTO_ATTEMPTS, type OutboxMessage } from "../../../agents/src/common/outbox";
+import { capOutbox, outboxAttachmentFiles, outboxDisplayText, OUTBOX_CONNECTION_LOST_ERROR, OUTBOX_CONNECTION_NOT_READY_ERROR, OUTBOX_REJECTED_ERROR, OUTBOX_UNCONFIRMED_ERROR } from "../outbox";
 import { applyAssistantUpdate, mergeAgentSnapshot, type AssistantUpdate } from "../streaming";
 import type { AgentMessage, AgentSnapshot, ContentBlock, ModelPresetSettings, ModelSpeed, QueuedMessage, QueueState, QuestionAnswer, QuestionGroupState, SessionActivity, SessionInfo, SessionModelOption, SessionRuntimeStatus, SubagentRun, ToolApprovalRequest, Workspace } from "../types";
 import { Markdown } from "./Markdown";
@@ -60,7 +62,6 @@ type PendingAttachment = CachedSessionAttachment;
 type DisclosureChange = (key: string, open: boolean) => void;
 interface ComposerSuggestState { trigger: Trigger; items: SuggestItem[]; selected: number; loading: boolean; truncated: boolean }
 interface CommandNotice { kind: "working" | "success" | "error"; message: string }
-interface PendingQueuedMessage { id: string; text: string; matchText: string; expectedMatchCount: number; status: "scheduling" | "failed"; error?: string }
 type OptimisticQueueOperation =
   | { id: string; type: "update"; itemId: string; update: { direction?: "up" | "down"; mode?: "steering" | "followUp" } }
   | { id: string; type: "remove"; itemId: string }
@@ -112,10 +113,6 @@ function blocks(content: AgentMessage["content"]): ContentBlock[] {
 
 function messageMarkdown(message: AgentMessage): string {
   return blocks(message.content).filter((block) => block.type === "text" && block.text).map((block) => block.text).join("\n\n");
-}
-
-function queuedTextMatches(queuedText: string, matchText: string): boolean {
-  return queuedText === matchText || queuedText.startsWith(`${matchText}\n\nAttached files:\n`);
 }
 
 function hasReasoning(message: AgentMessage): boolean {
@@ -420,6 +417,55 @@ function ProjectInstructionsCard({ message, stateKey, disclosureOpen, onDisclosu
   return <details open={open} onToggle={(event) => { if (event.currentTarget.open !== open) onDisclosureChange(stateKey, event.currentTarget.open); }} className="feed-instructions-details"><summary><FileText size={13} /><span>Project instructions added to this session</span><small>{text.length} characters</small></summary><pre>{text || "No instruction text was recorded."}</pre></details>;
 }
 
+function OutboxStatusLine({ record }: { record: OutboxMessage }) {
+  if (record.status === "scheduling") return <span className="outbox-status scheduling"><LoaderCircle className="outbox-spinner" size={12} />Scheduling</span>;
+  const label = record.status === "rejected" ? "Rejected" : "Failed";
+  return <span className={`outbox-status ${record.status}`}><TriangleAlert size={12} /><strong>{label}</strong>{record.error && <span className="outbox-error">{record.error}</span>}</span>;
+}
+
+interface OutboxActionHandlers {
+  onCopy: (record: OutboxMessage) => void;
+  onEdit: (record: OutboxMessage) => void;
+  onResend: (record: OutboxMessage) => void;
+  onDismiss: (record: OutboxMessage) => void;
+}
+
+function OutboxActions({ record, onCopy, onEdit, onResend, onDismiss }: OutboxActionHandlers & { record: OutboxMessage }) {
+  const resendable = record.status === "failed" || record.status === "rejected";
+  return <div className="outbox-actions">
+    <button type="button" title="Copy message" onClick={() => onCopy(record)}>Copy</button>
+    <button type="button" title="Edit message" onClick={() => onEdit(record)}>Edit</button>
+    {resendable && <button type="button" title="Resend message" onClick={() => onResend(record)}>Resend</button>}
+    <button type="button" title="Dismiss message" onClick={() => onDismiss(record)}>Dismiss</button>
+  </div>;
+}
+
+function OutboxQueueRow({ record, ...handlers }: OutboxActionHandlers & { record: OutboxMessage }) {
+  const text = outboxDisplayText(record);
+  return <div className={`queued-message outbox ${record.status}`}>
+    <span className="queue-mode followUp">Follow-up</span>
+    <div className="outbox-message-body">
+      <div className="outbox-message-text" title={text}>{text}</div>
+      <OutboxStatusLine record={record} />
+    </div>
+    <OutboxActions record={record} {...handlers} />
+  </div>;
+}
+
+function OutboxTranscriptMessage({ record, userLabel, ...handlers }: OutboxActionHandlers & { record: OutboxMessage; userLabel: string }) {
+  const text = outboxDisplayText(record);
+  return <article className={`feed-source-message feed-user message-user outbox-transcript ${record.status}`}>
+    <div className="feed-user-header">
+      <div className="feed-user-identity"><div className="feed-user-avatar"><UserRound size={16} /></div><div className="feed-user-label">{userLabel}</div></div>
+      <OutboxActions record={record} {...handlers} />
+    </div>
+    <div className="feed-message-content">
+      <div className="outbox-transcript-text" title={text}>{text}</div>
+      <OutboxStatusLine record={record} />
+    </div>
+  </article>;
+}
+
 function FeedMessage({ message, hiddenCalls, sequenceToggle, idByMessage, resultByCall, targetMessageId, hideReasoning, canRollback, rollbackTargetId, disclosures, onDisclosureChange, onImageOpen, onCopyLink, onFork, onRollback }: { message: AgentMessage; hiddenCalls?: ReadonlySet<ContentBlock>; sequenceToggle?: { call: ContentBlock; node: ReactNode }; idByMessage: Map<AgentMessage, string | undefined>; resultByCall: Map<ContentBlock, AgentMessage>; targetMessageId?: string; hideReasoning: boolean; canRollback: boolean; rollbackTargetId?: string; disclosures: Record<string, boolean>; onDisclosureChange: DisclosureChange; onImageOpen: (source: string, alt: string) => void; onCopyLink: (messageId: string) => void; onFork: (entryId: string) => void; onRollback: (entryId: string) => void }) {
   const roles = useContext(RoleLabels);
   const subagentRuns = useContext(SubagentRunsContext);
@@ -660,7 +706,9 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
   const [queuedEditCandidate, setQueuedEditCandidate] = useState<{ id: string; text: string } | null>(null);
   const [queueBusy, setQueueBusy] = useState(false);
-  const [pendingQueuedMessages, setPendingQueuedMessages] = useState<PendingQueuedMessage[]>([]);
+  const [outbox, setOutbox] = useState<OutboxMessage[]>(() => cachedUiState?.outbox || []);
+  const outboxRef = useRef(outbox);
+  const outboxTimersRef = useRef<Map<string, number>>(new Map());
   const [optimisticQueueOperations, setOptimisticQueueOperations] = useState<OptimisticQueueOperation[]>([]);
   const [retryNotice, setRetryNotice] = useState<{ attempt: number; maxAttempts: number; errorMessage: string } | null>(null);
   const [connectFailures, setConnectFailures] = useState(0);
@@ -771,7 +819,28 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
 
   useEffect(() => { void api.sessionModels(workspace.id).then((result) => setModels(result.models)).catch(() => setModels([])); }, [workspace.id]);
   useEffect(() => { if (snapshot) cacheSessionSnapshot(cacheKey, snapshot); }, [cacheKey, snapshot]);
-  useEffect(() => { cacheSessionUiState(cacheKey, { draft, attachments, disclosures, questionDrafts }); }, [attachments, cacheKey, disclosures, draft, questionDrafts]);
+  useEffect(() => { cacheSessionUiState(cacheKey, { draft, attachments, disclosures, questionDrafts, outbox }); }, [attachments, cacheKey, disclosures, draft, outbox, questionDrafts]);
+  useEffect(() => {
+    const timers = outboxTimersRef.current;
+    const schedulingIds = new Set(outbox.filter((record) => record.status === "scheduling").map((record) => record.clientId));
+    for (const [clientId, timer] of timers) {
+      if (schedulingIds.has(clientId)) continue;
+      window.clearTimeout(timer);
+      timers.delete(clientId);
+    }
+    for (const record of outbox) {
+      if (record.status !== "scheduling" || timers.has(record.clientId)) continue;
+      const timer = window.setTimeout(() => {
+        timers.delete(record.clientId);
+        handleOutboxTimeout(record.clientId);
+      }, OUTBOX_ACK_TIMEOUT_MS);
+      timers.set(record.clientId, timer);
+    }
+  }, [outbox]);
+  useEffect(() => () => {
+    for (const timer of outboxTimersRef.current.values()) window.clearTimeout(timer);
+    outboxTimersRef.current.clear();
+  }, []);
   useEffect(() => {
     if (!snapshot) return;
     const active = new Set([...(snapshot.questions || []), ...(snapshot.backgroundQuestions || [])].filter((group) => group.status === "pending").map((group) => group.toolCallId));
@@ -796,7 +865,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     textarea.style.overflowY = textarea.scrollHeight > maxHeight + 1 ? "auto" : "hidden";
   }, [draft]);
   useEffect(() => {
-    setInfoOpen(false); setRenameOpen(false); setForkDialog(null); setRollbackEntryId(null); setStickyUserMessageId(undefined); setLoadingEarlierMessages(false); setQueuedEditCandidate(null); setQueueBusy(false); setPendingQueuedMessages([]); setOptimisticQueueOperations([]); setRetryNotice(null); setConnectFailures(0); setStatus(cachedSnapshot ? "Refreshing conversation" : "Connecting session"); rollbackDraftRef.current = ""; rollbackPromptRef.current = null; scrolledPermalinkRef.current = ""; followOutputRef.current = restorePosition?.followOutput ?? true; programmaticScrollRef.current = false; conversationMetricsRef.current = undefined; messageNumberOffsetRef.current = snapshot?.messageNumberOffset || 0;
+    setInfoOpen(false); setRenameOpen(false); setForkDialog(null); setRollbackEntryId(null); setStickyUserMessageId(undefined); setLoadingEarlierMessages(false); setQueuedEditCandidate(null); setQueueBusy(false); setOptimisticQueueOperations([]); setRetryNotice(null); setConnectFailures(0); setStatus(cachedSnapshot ? "Refreshing conversation" : "Connecting session"); rollbackDraftRef.current = ""; rollbackPromptRef.current = null; scrolledPermalinkRef.current = ""; followOutputRef.current = restorePosition?.followOutput ?? true; programmaticScrollRef.current = false; conversationMetricsRef.current = undefined; messageNumberOffsetRef.current = snapshot?.messageNumberOffset || 0;
     streamingRef.current = null; pendingUpdatesRef.current = []; window.clearTimeout(flushTimerRef.current); flushTimerRef.current = undefined;
     let active = true;
     let socket: WebSocket | null = null;
@@ -806,6 +875,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     let failedConnects = 0;
     let lastMessageAt = Date.now();
     let receivedSnapshot = false;
+    let snapshotReceivedOnConnection = false;
     let windowStart = 0;
     let windowHasEarlier = false;
     const baseQuery = new URLSearchParams();
@@ -824,7 +894,6 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       }
       return websocketUrl(`${connectionPath}${query.size ? `?${query}` : ""}`);
     };
-    const failPendingQueue = (error: string) => { setPendingQueuedMessages((current) => current.map((item) => item.status === "scheduling" ? { ...item, status: "failed", error } : item)); };
     const flushStreaming = () => {
       flushTimerRef.current = undefined;
       const updates = pendingUpdatesRef.current.splice(0);
@@ -874,7 +943,11 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
         if (!rollback) { rollbackDraftRef.current = ""; rollbackPromptRef.current = null; }
         setLoadingEarlierMessages(false);
         setQuestionBusyId(undefined);
-        setPendingQueuedMessages((current) => current.filter((item) => nextSnapshot.queue.filter((queued) => queued.mode === "followUp" && queuedTextMatches(queued.text, item.matchText)).length < item.expectedMatchCount));
+        removeQueuedOutbox(nextSnapshot.queue);
+        if (!snapshotReceivedOnConnection) {
+          snapshotReceivedOnConnection = true;
+          resendOutboxAfterSnapshot();
+        }
         setSnapshot((current) => mergeAgentSnapshot(current || undefined, nextSnapshot, streamingRef.current?.message));
         const activityStatus = nextSnapshot.activity?.status === "running" ? nextSnapshot.activity.kind === "compact" ? "Compacting context" : "Reloading session resources" : undefined;
         setStatus(activityStatus || (nextSnapshot.isStreaming ? "AI is working" : "Ready"));
@@ -885,6 +958,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       }
       if (payload.type === "model-presets") setPresetCatalog(payload.modelPresets as ModelPresetSettings);
       if (payload.type === "queue-state") applyAuthoritativeQueueState(payload as QueueState);
+      if (payload.type === "prompt-ack") handlePromptAck(payload.clientId, payload.status, payload.error);
       if (payload.type === "model-speed") setSnapshot((current) => current ? { ...current, modelSpeed: payload.modelSpeed as ModelSpeed } : current);
       if (payload.type === "agent-event") {
         const agentEvent = payload.event;
@@ -927,7 +1001,8 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
         // A rejected prompt leaves the rollback marker in place; return the sent text instead of the old rollback draft.
         const failedRollbackPrompt = rollbackPromptRef.current;
         if (failedRollbackPrompt && rollbackDraftRef.current === failedRollbackPrompt.rollbackId) { rollbackPromptRef.current = null; setDraft((current) => current || failedRollbackPrompt.text); }
-        setLoadingEarlierMessages(false); setQuestionBusyId(undefined); setPendingQueuedMessages((current) => { let pendingIndex = -1; for (let index = current.length - 1; index >= 0; index -= 1) if (current[index].status === "scheduling") { pendingIndex = index; break; } return pendingIndex < 0 ? current : current.map((item, index) => index === pendingIndex ? { ...item, status: "failed", error: payload.message } : item); }); }
+        setLoadingEarlierMessages(false); setQuestionBusyId(undefined);
+      }
     };
     const scheduleReconnect = () => {
       if (!active) return;
@@ -941,6 +1016,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       window.clearTimeout(connectTimer);
       connectTimer = undefined;
       streamingRef.current = null; pendingUpdatesRef.current = []; window.clearTimeout(flushTimerRef.current); flushTimerRef.current = undefined;
+      snapshotReceivedOnConnection = false;
       const previous = socket;
       const next = new WebSocket(connectionUrl());
       socket = next;
@@ -969,7 +1045,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
           setConnectFailures(failedConnects);
         }
         setLoadingEarlierMessages(false);
-        failPendingQueue("Connection lost");
+        failSchedulingOutbox(OUTBOX_CONNECTION_LOST_ERROR);
         if (event.code === 1008) { setStatus("Disconnected"); return; }
         setStatus("Reconnecting…");
         scheduleReconnect();
@@ -1040,7 +1116,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     restoredPositionRef.current = restorePosition;
     messageNumberOffsetRef.current = snapshot.messageNumberOffset || 0;
     rememberConversationMetrics(conversation);
-  }, [snapshot?.messages, snapshot?.isStreaming, snapshot?.activity, targetMessageId, restorePosition, pinConversationToBottom]);
+  }, [snapshot?.messages, snapshot?.isStreaming, snapshot?.activity, outbox.length, targetMessageId, restorePosition, pinConversationToBottom]);
   const resolvedTargetMessageId = targetMessageId ? snapshot?.targetMessageId || (/^m[0-9a-z]{6}$/.test(targetMessageId) ? targetMessageId : undefined) : undefined;
   useEffect(() => {
     if (restorePosition || !resolvedTargetMessageId || !snapshot) return;
@@ -1093,7 +1169,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   const runtimeError = !commandNotice && status === "Ready" && runtimeStatus?.state === "error" ? runtimeStatus.errorMessage || "Session error" : undefined;
   const displayStatus = commandNotice?.message ?? (runtimeError ? "Error" : Boolean(snapshot?.waitingForApproval) ? "Waiting for approval" : Boolean(snapshot?.waitingForAnswer) ? "Waiting for answer" : status === "AI is working" && isSubagent ? "SubAgent is working" : idleSubagentsWorking ? "AI is working" : status);
   const allMessages = useMemo(() => snapshot?.messages.filter((message) => message.role !== "system") || [], [snapshot]);
-  const conversationHasContent = !isLoading && allMessages.length > 0;
+  const conversationHasContent = !isLoading && (allMessages.length > 0 || outbox.length > 0);
   /** Keeps the newest output in view when the content grows without a new snapshot, for example a tool row that expands, a run collapse that opens, or streamed Markdown that reflows. */
   useEffect(() => {
     const conversation = conversationRef.current;
@@ -1178,8 +1254,106 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
 
   function applyAuthoritativeQueueState(state: QueueState) {
     if (state.confirmedOperationId) setOptimisticQueueOperations((current) => current.filter((operation) => operation.id !== state.confirmedOperationId));
-    setPendingQueuedMessages((current) => current.filter((item) => state.queue.filter((queued) => queued.mode === "followUp" && queuedTextMatches(queued.text, item.matchText)).length < item.expectedMatchCount));
+    removeQueuedOutbox(state.queue);
     setSnapshot((current) => !current || state.queueRevision < current.queueRevision ? current : { ...current, queue: state.queue, queueRevision: state.queueRevision });
+  }
+
+  function mutateOutbox(updater: (current: OutboxMessage[]) => OutboxMessage[]): void {
+    const next = capOutbox(updater(outboxRef.current));
+    if (next === outboxRef.current) return;
+    outboxRef.current = next;
+    setOutbox(next);
+  }
+  function clearOutboxTimer(clientId: string): void {
+    const timer = outboxTimersRef.current.get(clientId);
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    outboxTimersRef.current.delete(clientId);
+  }
+  function patchOutbox(clientId: string, patch: Partial<OutboxMessage>): void {
+    if (!outboxRef.current.some((record) => record.clientId === clientId)) return;
+    clearOutboxTimer(clientId);
+    mutateOutbox((current) => current.map((record) => {
+      if (record.clientId !== clientId) return record;
+      const next: OutboxMessage = { ...record, ...patch };
+      if ("error" in patch && patch.error === undefined) delete next.error;
+      return next;
+    }));
+  }
+  function removeOutbox(clientId: string): void {
+    if (!outboxRef.current.some((record) => record.clientId === clientId)) return;
+    clearOutboxTimer(clientId);
+    mutateOutbox((current) => current.filter((record) => record.clientId !== clientId));
+  }
+  function sendPromptFrame(record: OutboxMessage): string | undefined {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return OUTBOX_CONNECTION_NOT_READY_ERROR;
+    try {
+      socket.send(JSON.stringify({ type: "prompt", text: record.text, attachments: record.attachments || [], clientId: record.clientId }));
+      return undefined;
+    } catch (reason) {
+      return reason instanceof Error ? reason.message : "Cannot send message";
+    }
+  }
+  function handleOutboxTimeout(clientId: string): void {
+    const record = outboxRef.current.find((item) => item.clientId === clientId);
+    if (!record || record.status !== "scheduling") return;
+    if (record.attempts >= OUTBOX_MAX_AUTO_ATTEMPTS) {
+      patchOutbox(clientId, { status: "failed", error: OUTBOX_UNCONFIRMED_ERROR });
+      return;
+    }
+    const next: OutboxMessage = { ...record, attempts: record.attempts + 1 };
+    patchOutbox(clientId, { attempts: next.attempts });
+    const failure = sendPromptFrame(next);
+    if (failure) patchOutbox(clientId, { status: "failed", error: failure });
+  }
+  function failSchedulingOutbox(error: string): void {
+    for (const record of [...outboxRef.current]) if (record.status === "scheduling") patchOutbox(record.clientId, { status: "failed", error });
+  }
+  function removeQueuedOutbox(queue: QueuedMessage[]): void {
+    const clientIds = new Set(queue.map((item) => item.clientId).filter((clientId): clientId is string => Boolean(clientId)));
+    if (clientIds.size === 0) return;
+    for (const record of [...outboxRef.current]) if (clientIds.has(record.clientId)) removeOutbox(record.clientId);
+  }
+  function resendOutboxAfterSnapshot(): void {
+    for (const record of [...outboxRef.current]) {
+      if (record.status !== "scheduling" && record.status !== "failed") continue;
+      if (record.attempts >= OUTBOX_MAX_AUTO_ATTEMPTS) {
+        if (record.status === "scheduling" || !record.error) patchOutbox(record.clientId, { status: "failed", error: record.error || OUTBOX_UNCONFIRMED_ERROR });
+        continue;
+      }
+      const next: OutboxMessage = { ...record, status: "scheduling", attempts: record.attempts + 1 };
+      delete next.error;
+      patchOutbox(record.clientId, { status: "scheduling", attempts: next.attempts, error: undefined });
+      const failure = sendPromptFrame(next);
+      if (failure) patchOutbox(record.clientId, { status: "failed", error: failure });
+    }
+  }
+  function handlePromptAck(clientId: unknown, status: unknown, error: unknown): void {
+    if (typeof clientId !== "string" || !clientId) return;
+    if (status === "queued" || status === "delivered") { removeOutbox(clientId); return; }
+    if (status === "rejected") patchOutbox(clientId, { status: "rejected", error: typeof error === "string" && error.trim() ? error : OUTBOX_REJECTED_ERROR });
+  }
+  function copyOutboxMessage(record: OutboxMessage): void {
+    void navigator.clipboard.writeText(record.text || outboxDisplayText(record)).catch(() => setStatus("Cannot copy message"));
+  }
+  function editOutboxMessage(record: OutboxMessage): void {
+    const files = outboxAttachmentFiles(record);
+    removeOutbox(record.clientId);
+    setDraft(record.text);
+    setAttachments(files.map((file) => ({ id: crypto.randomUUID(), file })));
+    window.requestAnimationFrame(() => composerTextareaRef.current?.focus());
+  }
+  function resendOutboxMessage(record: OutboxMessage): void {
+    if (record.status === "scheduling") return;
+    const next: OutboxMessage = { ...record, status: "scheduling", attempts: 1 };
+    delete next.error;
+    patchOutbox(record.clientId, { status: "scheduling", attempts: 1, error: undefined });
+    const failure = sendPromptFrame(next);
+    if (failure) patchOutbox(record.clientId, { status: "failed", error: failure });
+  }
+  function dismissOutboxMessage(record: OutboxMessage): void {
+    removeOutbox(record.clientId);
   }
 
   function send(command: object): boolean { if (socketRef.current?.readyState !== WebSocket.OPEN) return false; socketRef.current.send(JSON.stringify(command)); return true; }
@@ -1436,7 +1610,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
   }
   async function reloadResources(args: string) {
     if (args) { setCommandNotice({ kind: "error", message: "Usage: /reload" }); return; }
-    const hasQueuedWork = snapshot?.queue.length || optimisticQueueOperations.length || pendingQueuedMessages.some((item) => item.status === "scheduling");
+    const hasQueuedWork = snapshot?.queue.length || optimisticQueueOperations.length || outbox.some((record) => record.status === "scheduling");
     if (active || status === "Compacting context" || hasQueuedWork || preparingAttachments || queueBusy || actionBusy) {
       setCommandNotice({ kind: "error", message: "Wait for the session and queue to finish before reloading" });
       return;
@@ -1486,26 +1660,26 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       setDraft("");
       return;
     }
-    if ((!text && attachments.length === 0) || socketRef.current?.readyState !== WebSocket.OPEN || preparingAttachments) return;
+    if ((!text && attachments.length === 0) || preparingAttachments) return;
     const rollback = snapshot?.rollback;
-    const pendingId = active && !text.startsWith("/") ? crypto.randomUUID() : undefined;
-    const pendingMatchText = text || "Review the attached files.";
-    if (pendingId) {
-      const authoritativeMatches = snapshot?.queue.filter((item) => item.mode === "followUp" && queuedTextMatches(item.text, pendingMatchText)).length || 0;
-      const localMatches = pendingQueuedMessages.filter((item) => item.matchText === pendingMatchText).length;
-      const displayText = text || `Attachments: ${attachments.map((attachment) => attachment.file.name).join(", ")}`;
-      setPendingQueuedMessages((current) => [...current, { id: pendingId, text: displayText, matchText: pendingMatchText, expectedMatchCount: authoritativeMatches + localMatches + 1, status: "scheduling" }]);
-    }
     setPreparingAttachments(true);
+    let clientId: string | undefined;
     try {
       const encoded = await Promise.all(attachments.map(async (attachment) => ({ name: attachment.file.name, mimeType: attachment.file.type || "application/octet-stream", data: await fileData(attachment.file) })));
+      clientId = crypto.randomUUID();
+      const record: OutboxMessage = { clientId, text, createdAt: Date.now(), status: "scheduling", attempts: 1 };
+      if (encoded.length > 0) record.attachments = encoded;
+      mutateOutbox((current) => [...current, record]);
       followOutputRef.current = true;
-      if (!send({ type: "prompt", text, attachments: encoded })) throw new Error("Connection is not ready");
       if (rollback) rollbackPromptRef.current = { rollbackId: rollback.id, text };
-      setSnapshot((current) => current ? { ...current, rollback: undefined } : current); setAttachments([]); setDraft("");
+      setSnapshot((current) => current ? { ...current, rollback: undefined } : current);
+      setAttachments([]);
+      setDraft("");
+      const failure = sendPromptFrame(record);
+      if (failure) throw new Error(failure);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Cannot read attachments";
-      if (pendingId) setPendingQueuedMessages((current) => current.map((item) => item.id === pendingId ? { ...item, status: "failed", error: message } : item));
+      if (clientId) patchOutbox(clientId, { status: "failed", error: message });
       setStatus(message);
     }
     finally { setPreparingAttachments(false); }
@@ -1520,8 +1694,8 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
     {connectFailures >= connectFailureNoticeLimit && <div className="chat-connection-notice" role="alert"><TriangleAlert size={14} /><span>Cannot reach the Ark Code agent service.</span><span className="chat-connection-notice-detail">Retrying the connection in the background.</span></div>}
     {leafEntryId && <div className="historical-branch-banner"><span>Historical conversation branch</span><SessionReference link={`agent://workspace/${encodeURIComponent(workspace.id)}/session/${encodeURIComponent(session.id)}`}>Open current conversation</SessionReference></div>}
     {subagentListOpen && agentItems.length > 0 && <SubagentList items={agentItems} sessionId={session.id} />}</div>
-    <div ref={conversationRef} className={`conversation ${isLoading ? "conversation-loading" : allMessages.length === 0 ? "conversation-empty" : ""}`} onScroll={(event) => updateConversationPosition(event.currentTarget, { fromScroll: true })}>
-      {isLoading ? <div className="session-loading" role="status" aria-live="polite"><div className="session-loading-icon"><LoaderCircle size={20} /></div><div><strong>Loading conversation</strong><span>{status}</span></div><div className="session-loading-progress" aria-label="Session loading progress"><i /></div></div> : allMessages.length === 0 ? <div className="empty-chat"><div className="empty-orb"><Sparkles size={28} /></div><h1>{isSubagent ? "SubAgent conversation" : "What are we building?"}</h1><p>{isSubagent ? <>Parent Agent manages this conversation in <strong>{workspace.name}</strong>.</> : <>Ask AI to inspect, explain, or change files in <strong>{workspace.name}</strong>.</>}</p></div> : <>{stickyUserMessage?.role === "user" && stickyUserMessageId && <div className="conversation-sticky-user"><button type="button" aria-label={`Go to ${roles.user} message ${stickyUserMessageId}`} onClick={() => locateMessage(stickyUserMessageId)}><span className="sticky-user-avatar"><UserRound size={15} /></span><span className="sticky-user-label">{roles.user}</span><span className="sticky-user-text" title={stickyUserText}>{stickyUserText}</span></button></div>}<div className="conversation-content">{snapshot?.hasEarlierMessages && <div className="conversation-history-page"><button type="button" disabled={loadingEarlierMessages} onClick={showEarlierMessages}>{loadingEarlierMessages ? "Loading earlier messages" : "Show earlier messages"} ({number(messageNumberOffset)})</button></div>}<TurnMessages messages={allMessages} active={active} targetMessageId={restorePosition ? undefined : resolvedTargetMessageId} hideReasoning={hideReasoning} rollbackEntryId={snapshot?.rollbackEntryId} disclosures={disclosures} onDisclosureChange={changeDisclosure} onImageOpen={(source, alt) => setImageOpen({ source, alt })} onCopyLink={(messageId) => void navigator.clipboard.writeText(pinnedPiArkLink(internalMessageLink(workspace.id, session.id, messageId), leafEntryId))} onFork={(entryId) => { if (!actionBusy && !leafEntryId) void prepareFork(entryId); }} onRollback={setRollbackEntryId} />{retryNotice && <div className="ai-feed-segment"><div className="ai-feed-content"><div className="turn-warning retrying" role="status"><TriangleAlert size={14} /><div className="turn-warning-copy"><strong>Retrying after error (attempt {retryNotice.attempt} of {retryNotice.maxAttempts})</strong><span>{retryNotice.errorMessage}</span></div></div></div></div>}{active && <div className="working-row"><span /><span /><span /></div>}{idleSubagentItems.length > 0 && <div className="subagent-live-group"><div className="subagent-live-header"><GitFork size={14} /><strong>Subagents still running</strong></div><p className="subagent-live-note">Started in an earlier turn. Each result arrives as a new message.</p>{idleSubagentItems.map((item) => <IdleSubagentRow item={item} key={item.sessionId} />)}</div>}{snapshot?.activity && <SessionActivityRow activity={snapshot.activity} />}</div></>}
+    <div ref={conversationRef} className={`conversation ${isLoading ? "conversation-loading" : allMessages.length === 0 && outbox.length === 0 ? "conversation-empty" : ""}`} onScroll={(event) => updateConversationPosition(event.currentTarget, { fromScroll: true })}>
+      {isLoading ? <div className="session-loading" role="status" aria-live="polite"><div className="session-loading-icon"><LoaderCircle size={20} /></div><div><strong>Loading conversation</strong><span>{status}</span></div><div className="session-loading-progress" aria-label="Session loading progress"><i /></div></div> : allMessages.length === 0 && outbox.length === 0 ? <div className="empty-chat"><div className="empty-orb"><Sparkles size={28} /></div><h1>{isSubagent ? "SubAgent conversation" : "What are we building?"}</h1><p>{isSubagent ? <>Parent Agent manages this conversation in <strong>{workspace.name}</strong>.</> : <>Ask AI to inspect, explain, or change files in <strong>{workspace.name}</strong>.</>}</p></div> : <>{stickyUserMessage?.role === "user" && stickyUserMessageId && <div className="conversation-sticky-user"><button type="button" aria-label={`Go to ${roles.user} message ${stickyUserMessageId}`} onClick={() => locateMessage(stickyUserMessageId)}><span className="sticky-user-avatar"><UserRound size={15} /></span><span className="sticky-user-label">{roles.user}</span><span className="sticky-user-text" title={stickyUserText}>{stickyUserText}</span></button></div>}<div className="conversation-content">{snapshot?.hasEarlierMessages && <div className="conversation-history-page"><button type="button" disabled={loadingEarlierMessages} onClick={showEarlierMessages}>{loadingEarlierMessages ? "Loading earlier messages" : "Show earlier messages"} ({number(messageNumberOffset)})</button></div>}<TurnMessages messages={allMessages} active={active} targetMessageId={restorePosition ? undefined : resolvedTargetMessageId} hideReasoning={hideReasoning} rollbackEntryId={snapshot?.rollbackEntryId} disclosures={disclosures} onDisclosureChange={changeDisclosure} onImageOpen={(source, alt) => setImageOpen({ source, alt })} onCopyLink={(messageId) => void navigator.clipboard.writeText(pinnedPiArkLink(internalMessageLink(workspace.id, session.id, messageId), leafEntryId))} onFork={(entryId) => { if (!actionBusy && !leafEntryId) void prepareFork(entryId); }} onRollback={setRollbackEntryId} />{retryNotice && <div className="ai-feed-segment"><div className="ai-feed-content"><div className="turn-warning retrying" role="status"><TriangleAlert size={14} /><div className="turn-warning-copy"><strong>Retrying after error (attempt {retryNotice.attempt} of {retryNotice.maxAttempts})</strong><span>{retryNotice.errorMessage}</span></div></div></div></div>}{active && <div className="working-row"><span /><span /><span /></div>}{idleSubagentItems.length > 0 && <div className="subagent-live-group"><div className="subagent-live-header"><GitFork size={14} /><strong>Subagents still running</strong></div><p className="subagent-live-note">Started in an earlier turn. Each result arrives as a new message.</p>{idleSubagentItems.map((item) => <IdleSubagentRow item={item} key={item.sessionId} />)}</div>}{snapshot?.activity && <SessionActivityRow activity={snapshot.activity} />}{outbox.map((record) => <OutboxTranscriptMessage key={record.clientId} record={record} userLabel={roles.user} onCopy={copyOutboxMessage} onEdit={editOutboxMessage} onResend={resendOutboxMessage} onDismiss={dismissOutboxMessage} />)}</div></>}
     </div>
     {!isLoading && snapshot?.subagents?.managed && !leafEntryId && <div className="subagent-managed-notice"><span>The parent is managing this task.</span><button type="button" className="stop-button" title="Stop" onClick={() => send({ type: "abort" })}><CircleStop size={18} /></button></div>}
     {!isLoading && !leafEntryId && !isSubagent && <form className="composer" onSubmit={(event) => void submit(event)} onWheel={forwardComposerWheel}>
@@ -1529,7 +1703,7 @@ export function Chat({ workspace, session, sessions, sessionStatuses, targetMess
       {pendingApprovals.length > 0 && <div className="tool-approval-notice" role="status"><ShieldAlert size={14} /><span>{pendingApprovals.length === 1 ? "A delete command is waiting for approval." : `${pendingApprovals.length} delete commands are waiting for approval.`}</span><button type="button" onClick={() => document.getElementById(`approval-${pendingApprovals[0].approvalId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>Show request</button></div>}
       {suggest && <ComposerSuggest kind={suggest.trigger.kind} query={suggest.trigger.query} items={suggest.items} selected={suggest.selected} loading={suggest.loading} truncated={suggest.truncated} onHover={(index) => setSuggest((current) => current ? { ...current, selected: index } : current)} onSelect={applySuggestItem} />}
       {snapshot?.rollback && <div className="rollback-restore"><span><Undo2 size={14} />Latest user message rolled back</span><button type="button" className="secondary-button" disabled={actionBusy} onClick={() => void restoreRollback()}><Undo2 size={13} />Restore message</button></div>}
-      {(displayedQueue.length + pendingQueuedMessages.length > 0) && <div className="message-queue"><div className="message-queue-title"><div><strong>Queue</strong><span>Steering runs before follow-up</span></div><button type="button" className="queue-merge-button" disabled={queueBusy || queuedFollowUpCount < 2} onClick={() => void mergeQueuedFollowUps()}>Merge follow-ups</button></div>{displayedQueue.map((item) => { const sameMode = displayedQueue.filter((queued) => queued.mode === item.mode); const position = sameMode.findIndex((queued) => queued.id === item.id); return <div className="queued-message" key={item.id}><span className={`queue-mode ${item.mode}`}>{item.mode === "steering" ? "Steering" : "Follow-up"}</span><strong title={item.text}>{item.text.split("\n")[0]}</strong><div><button type="button" title="Edit queued message" aria-label="Edit queued message" disabled={queueBusy} onClick={() => editQueuedMessage(item)}><Pencil size={12} /></button><button type="button" title="Move queued message up" disabled={queueBusy || position === 0} onClick={() => void updateQueue(item.id, { direction: "up" })}><ArrowUp size={13} /></button><button type="button" title="Move queued message down" disabled={queueBusy || position === sameMode.length - 1} onClick={() => void updateQueue(item.id, { direction: "down" })}><ArrowDown size={13} /></button><button type="button" disabled={queueBusy} onClick={() => void updateQueue(item.id, { mode: item.mode === "steering" ? "followUp" : "steering" })}>{item.mode === "steering" ? "Make follow-up" : "Make steering"}</button></div></div>; })}{pendingQueuedMessages.map((item) => <div className={`queued-message pending ${item.status}`} key={item.id}><span className="queue-mode followUp">Follow-up</span><strong title={item.text}>{item.text.split("\n")[0]}</strong><div className="queue-pending-state" title={item.error}><span>{item.status === "scheduling" ? <LoaderCircle className="queue-pending-spinner" size={12} /> : <TriangleAlert size={12} />}{item.status === "scheduling" ? "Scheduling" : "Failed"}</span>{item.status === "failed" && <button type="button" title="Dismiss failed queued message" aria-label="Dismiss failed queued message" onClick={() => setPendingQueuedMessages((current) => current.filter((pending) => pending.id !== item.id))}><X size={12} /></button>}</div></div>)}</div>}
+      {(displayedQueue.length + outbox.length > 0) && <div className="message-queue"><div className="message-queue-title"><div><strong>Queue</strong><span>Steering runs before follow-up</span></div><button type="button" className="queue-merge-button" disabled={queueBusy || queuedFollowUpCount < 2} onClick={() => void mergeQueuedFollowUps()}>Merge follow-ups</button></div>{displayedQueue.map((item) => { const sameMode = displayedQueue.filter((queued) => queued.mode === item.mode); const position = sameMode.findIndex((queued) => queued.id === item.id); return <div className="queued-message" key={item.id}><span className={`queue-mode ${item.mode}`}>{item.mode === "steering" ? "Steering" : "Follow-up"}</span><strong title={item.text}>{item.text.split("\n")[0]}</strong><div><button type="button" title="Edit queued message" aria-label="Edit queued message" disabled={queueBusy} onClick={() => editQueuedMessage(item)}><Pencil size={12} /></button><button type="button" title="Move queued message up" disabled={queueBusy || position === 0} onClick={() => void updateQueue(item.id, { direction: "up" })}><ArrowUp size={13} /></button><button type="button" title="Move queued message down" disabled={queueBusy || position === sameMode.length - 1} onClick={() => void updateQueue(item.id, { direction: "down" })}><ArrowDown size={13} /></button><button type="button" disabled={queueBusy} onClick={() => void updateQueue(item.id, { mode: item.mode === "steering" ? "followUp" : "steering" })}>{item.mode === "steering" ? "Make follow-up" : "Make steering"}</button></div></div>; })}{outbox.map((record) => <OutboxQueueRow key={record.clientId} record={record} onCopy={copyOutboxMessage} onEdit={editOutboxMessage} onResend={resendOutboxMessage} onDismiss={dismissOutboxMessage} />)}</div>}
       {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment) => <div className={`attachment-preview ${SUPPORTED_IMAGES.has(attachment.file.type) ? "image" : "file"}`} key={attachment.id}>{SUPPORTED_IMAGES.has(attachment.file.type) ? <PreviewImage source={attachment.file} alt={attachment.file.name} /> : <FileIcon size={18} />}<span><strong>{attachment.file.name}</strong><small>{number(attachment.file.size / 1024)} KB</small></span><button type="button" title={`Remove ${attachment.file.name}`} onClick={() => removeAttachment(attachment.id)}><Trash2 size={13} /></button></div>)}</div>}
       <textarea ref={composerTextareaRef} value={draft} onChange={(event) => { const value = event.target.value; setDraft(value); updateSuggest(value, event.currentTarget.selectionStart); }} onPaste={pasteAttachments} onClick={(event) => updateSuggest(event.currentTarget.value, event.currentTarget.selectionStart)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (suggest) { if (event.key === "ArrowDown") { event.preventDefault(); moveSuggestion(1); return; } if (event.key === "ArrowUp") { event.preventDefault(); moveSuggestion(-1); return; } if (event.key === "Escape") { event.preventDefault(); closeSuggest(); return; } if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) { const item = suggest.items[suggest.selected]; if (item) { event.preventDefault(); applySuggestItem(item); return; } } } if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder="Send message here" rows={1} />
       <div className="composer-toolbar"><button type="button" className="attach-button" title="Add attachments or images" onClick={() => fileInputRef.current?.click()}><Paperclip size={16} /></button><input ref={fileInputRef} type="file" multiple hidden onChange={(event) => addFiles(event.target.files)} /><div className="composer-runtime composer-model"><Select ariaLabel="Session model" value={modelValue} placeholder={snapshot?.model ? `${snapshot.model.provider}/${snapshot.model.id}` : "Select…"} options={models.map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name || model.id, description: `${model.providerName || model.provider} · ${model.id}` }))} onChange={(value) => { const model = models.find((item) => `${item.provider}/${item.id}` === value); if (model) { setStatus("Changing model"); send({ type: "set-model", provider: model.provider, model: model.id }); } }} /></div><div className="composer-runtime composer-thinking"><Select ariaLabel="Session thinking level" value={snapshot?.thinkingLevel || ""} options={thinkingLevels.map((level) => ({ value: level, label: level }))} onChange={(level) => { setStatus("Changing thinking level"); send({ type: "set-thinking-level", level }); }} /></div><span className="composer-hint">Enter to send · Shift Enter for a new line</span><button className="send-button" title={active ? "Send follow-up" : "Send"} disabled={commandBusy || preparingAttachments || (!draft.trim() && attachments.length === 0)}><ArrowUp size={18} /></button><button type="button" className="stop-button" title="Stop" disabled={!active} onClick={() => send({ type: "abort" })}><CircleStop size={18} /></button></div>

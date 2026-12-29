@@ -371,11 +371,12 @@ export class AgentsBackendService implements AgentsService {
         return Promise.reject(new Error('Exporting a session is not available: the Ark Code agent service has no GET /api/workspaces/:workspaceId/sessions/:sessionId/export route.'));
     }
 
-    async prompt(id: string, input: PromptInput): Promise<PromptAcceptance> {
+    async prompt(id: string, input: PromptInput, clientId?: string): Promise<PromptAcceptance> {
         const stream = await this.ensureOpenSession(id);
         const text = input.text ?? '';
         const attachments = (input.attachments ?? []).map(toServiceAttachment);
-        if (!stream.send({ type: 'prompt', text, attachments })) {
+        const promptClientId = clientId ?? input.clientId;
+        if (!stream.send({ type: 'prompt', text, attachments, ...(promptClientId ? { clientId: promptClientId } : {}) })) {
             throw new Error(`The session ${id} connection is closed.`);
         }
         return { accepted: true, text, attachments: attachments.length };

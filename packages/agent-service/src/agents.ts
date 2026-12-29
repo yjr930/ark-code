@@ -50,7 +50,13 @@ const FILE_TOOLS = ["read", "bash", "edit", "write", "ls", "grep", "find"] as co
 type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 type QueueItemMode = "steering" | "followUp";
-interface QueueItem { id: string; mode: QueueItemMode; text: string; images: Array<NonNullable<SavedAttachment["image"]>> }
+interface QueueItem { id: string; mode: QueueItemMode; text: string; images: Array<NonNullable<SavedAttachment["image"]>>; clientId?: string }
+/** Receipt of an accepted prompt, kept so a retry with the same clientId stays idempotent. */
+interface PromptReceipt { status: "queued" | "delivered"; itemId?: string; at: number }
+/** How long a prompt receipt keeps a retried prompt with the same clientId idempotent. */
+const PROMPT_RECEIPT_TTL_MS = 10 * 60_000;
+/** Maximum number of prompt receipts one Session keeps. */
+const PROMPT_RECEIPT_LIMIT = 200;
 interface RollbackMarkerData { targetId: string; restoreEntryId: string; draft: string }
 interface AgentClientState { start: number; delivered?: number; stream?: number; targetMessageId?: string; leafEntryId?: string; snapshotsOnly?: boolean }
 type SessionRuntimeState = "ready" | "running" | "error";
@@ -90,6 +96,8 @@ interface AgentHandle {
   clients: Map<WebSocket, AgentClientState>;
   unsubscribe: () => void;
   queue: QueueItem[];
+  promptReceipts: Map<string, PromptReceipt>;
+  pendingPrompts: Map<string, Promise<{ disposition: "delivered" | "queued"; itemId?: string }>>;
   rebuildingQueue: boolean;
   queueVersion: number;
   queueRevision: number;
@@ -713,7 +721,7 @@ export class AgentService {
     const followUps = handle.queue.filter((item) => item.mode === "followUp");
     if (followUps.length < 2) return this.queueState(handle, operationId);
     const firstFollowUpIndex = handle.queue.findIndex((item) => item.mode === "followUp");
-    const merged: QueueItem = { id: followUps[0].id, mode: "followUp", text: followUps.map((item) => item.text).join("\n\n"), images: followUps.flatMap((item) => item.images) };
+    const merged: QueueItem = { id: followUps[0].id, mode: "followUp", text: followUps.map((item) => item.text).join("\n\n"), images: followUps.flatMap((item) => item.images), ...(followUps[0].clientId ? { clientId: followUps[0].clientId } : {}) };
     handle.queue = handle.queue.filter((item) => item.mode !== "followUp");
     handle.queue.splice(firstFollowUpIndex, 0, merged);
     this.queueMutation(handle, operationId);
@@ -843,14 +851,52 @@ export class AgentService {
     this.sendSnapshot(handle, socket, messages);
   }
 
-  async prompt(workspace: WorkspaceDefinition, sessionId: string, text: string, attachments: IncomingAttachment[] = []): Promise<void> {
+  async prompt(workspace: WorkspaceDefinition, sessionId: string, text: string, attachments: IncomingAttachment[] = [], clientId?: string): Promise<{ disposition: "delivered" | "queued"; itemId?: string }> {
     const handle = await this.getOrOpen(workspace, sessionId);
+    if (clientId) {
+      const receipt = this.promptReceipt(handle, clientId);
+      if (receipt) return { disposition: receipt.status, ...(receipt.itemId ? { itemId: receipt.itemId } : {}) };
+      const pending = handle.pendingPrompts.get(clientId);
+      if (pending) return await pending;
+      const submission = (async () => {
+        if (this.subagents.store.state(workspace, sessionId).origin) throw Object.assign(new Error("This subagent is managed by its parent. Send further tasks from the parent Session."), { statusCode: 409 });
+        this.assertInteractive(workspace, sessionId);
+        return await this.withRuntimeOperation(handle, () => this.submitPrompt(handle, text, attachments, clientId));
+      })();
+      handle.pendingPrompts.set(clientId, submission);
+      try { return await submission; }
+      finally { if (handle.pendingPrompts.get(clientId) === submission) handle.pendingPrompts.delete(clientId); }
+    }
     if (this.subagents.store.state(workspace, sessionId).origin) throw Object.assign(new Error("This subagent is managed by its parent. Send further tasks from the parent Session."), { statusCode: 409 });
     this.assertInteractive(workspace, sessionId);
-    await this.withRuntimeOperation(handle, () => this.submitPrompt(handle, text, attachments));
+    return await this.withRuntimeOperation(handle, () => this.submitPrompt(handle, text, attachments, clientId));
   }
 
-  private async submitPrompt(handle: AgentHandle, text: string, attachments: IncomingAttachment[]): Promise<void> {
+  /** Reads a prompt receipt after dropping the entries older than the idempotency window. */
+  private promptReceipt(handle: AgentHandle, clientId: string): PromptReceipt | undefined {
+    this.prunePromptReceipts(handle);
+    return handle.promptReceipts.get(clientId);
+  }
+
+  private prunePromptReceipts(handle: AgentHandle): void {
+    const now = Date.now();
+    for (const [clientId, receipt] of handle.promptReceipts) if (now - receipt.at > PROMPT_RECEIPT_TTL_MS) handle.promptReceipts.delete(clientId);
+  }
+
+  /** Stores the receipt of an accepted prompt, keeping the map bounded and the newest insertion last. */
+  private recordPromptReceipt(handle: AgentHandle, clientId: string | undefined, receipt: { status: "queued" | "delivered"; itemId?: string }): void {
+    if (!clientId) return;
+    this.prunePromptReceipts(handle);
+    handle.promptReceipts.delete(clientId);
+    while (handle.promptReceipts.size >= PROMPT_RECEIPT_LIMIT) {
+      const oldest = handle.promptReceipts.keys().next().value;
+      if (oldest === undefined) break;
+      handle.promptReceipts.delete(oldest);
+    }
+    handle.promptReceipts.set(clientId, { ...receipt, at: Date.now() });
+  }
+
+  private async submitPrompt(handle: AgentHandle, text: string, attachments: IncomingAttachment[], clientId?: string): Promise<{ disposition: "delivered" | "queued"; itemId?: string }> {
     if (handle.session.sessionManager.getEntries().length >= MAX_SESSION_MESSAGES) throw Object.assign(new Error(`Session message limit is ${MAX_SESSION_MESSAGES}`), { statusCode: 409 });
     if (handle.activity && handle.activity.status !== "running") {
       handle.activity = undefined;
@@ -863,21 +909,23 @@ export class AgentService {
     const images = saved.flatMap((attachment) => attachment.image ? [attachment.image] : []);
     if (handle.session.isStreaming && this.isExtensionCommand(handle, promptText)) {
       await handle.session.prompt(promptText, { images });
-    } else if (handle.session.isStreaming) {
-      await this.queueFollowUp(handle, promptText, images);
-    } else {
-      try { await handle.session.prompt(promptText, { images }); }
-      catch (error) {
-        // pi 1.8 rejects a prompt that reaches a run started after the streaming check above, so queue it like the streaming case.
-        if (this.isAgentBusyError(error)) { await this.queueFollowUp(handle, promptText, images); return; }
-        if (handle.runtimeState !== "error") {
-          this.setRuntimeStatus(handle, "error", error instanceof Error ? error.message : "Agent prompt failed");
-          handle.updateRevision += 1;
-          this.noteStatusChange(handle.workspace.id);
-        }
-        throw error;
-      }
+      this.recordPromptReceipt(handle, clientId, { status: "delivered" });
+      return { disposition: "delivered" };
     }
+    if (handle.session.isStreaming) return await this.queueFollowUp(handle, promptText, images, clientId);
+    try { await handle.session.prompt(promptText, { images }); }
+    catch (error) {
+      // pi 1.8 rejects a prompt that reaches a run started after the streaming check above, so queue it like the streaming case.
+      if (this.isAgentBusyError(error)) return await this.queueFollowUp(handle, promptText, images, clientId);
+      if (handle.runtimeState !== "error") {
+        this.setRuntimeStatus(handle, "error", error instanceof Error ? error.message : "Agent prompt failed");
+        handle.updateRevision += 1;
+        this.noteStatusChange(handle.workspace.id);
+      }
+      throw error;
+    }
+    this.recordPromptReceipt(handle, clientId, { status: "delivered" });
+    return { disposition: "delivered" };
   }
 
   /** Whether pi rejected the prompt because another run started before it could be accepted. */
@@ -885,18 +933,25 @@ export class AgentService {
     return error instanceof Error && error.message.startsWith("Agent is already processing");
   }
 
-  private async queueFollowUp(handle: AgentHandle, text: string, images: ImageContent[]): Promise<void> {
-    const queued: QueueItem = { id: randomUUID(), mode: "followUp", text, images };
+  private async queueFollowUp(handle: AgentHandle, text: string, images: ImageContent[], clientId?: string): Promise<{ disposition: "delivered" | "queued"; itemId?: string }> {
+    const queued: QueueItem = { id: randomUUID(), mode: "followUp", text, images, ...(clientId ? { clientId } : {}) };
     handle.queue.push(queued);
     this.publishQueueState(handle);
     try {
       const disposition = await handle.session.followUp(text, images);
-      if (disposition !== "queued") { handle.queue = handle.queue.filter((item) => item.id !== queued.id); this.publishQueueState(handle); }
+      if (disposition !== "queued") {
+        handle.queue = handle.queue.filter((item) => item.id !== queued.id);
+        this.publishQueueState(handle);
+        this.recordPromptReceipt(handle, clientId, { status: "delivered" });
+        return { disposition: "delivered" };
+      }
     } catch (error) {
       handle.queue = handle.queue.filter((item) => item.id !== queued.id);
       this.publishQueueState(handle);
       throw error;
     }
+    this.recordPromptReceipt(handle, clientId, { status: "queued", itemId: queued.id });
+    return { disposition: "queued", itemId: queued.id };
   }
 
   private isExtensionCommand(handle: AgentHandle, text: string): boolean {
@@ -1486,6 +1541,8 @@ export class AgentService {
       clients: new Map(),
       unsubscribe: () => undefined,
       queue: [...session.getSteeringMessages().map((text) => ({ id: randomUUID(), mode: "steering" as const, text, images: [] })), ...session.getFollowUpMessages().map((text) => ({ id: randomUUID(), mode: "followUp" as const, text, images: [] }))],
+      promptReceipts: new Map(),
+      pendingPrompts: new Map(),
       rebuildingQueue: false,
       queueVersion: 0,
       queueRevision: 0,
@@ -1699,7 +1756,12 @@ export class AgentService {
   }
 
   private queueState(handle: AgentHandle, confirmedOperationId?: string) {
-    return { queue: handle.queue.map(({ id, mode, text }) => ({ id, mode, text })), queueRevision: handle.queueRevision, ...(confirmedOperationId ? { confirmedOperationId } : {}) };
+    return { queue: handle.queue.map((item) => this.queueItemPayload(item)), queueRevision: handle.queueRevision, ...(confirmedOperationId ? { confirmedOperationId } : {}) };
+  }
+
+  /** Queue item of the service wire format; a prompt carries the clientId it was sent with. */
+  private queueItemPayload(item: QueueItem) {
+    return { id: item.id, mode: item.mode, text: item.text, ...(item.clientId ? { clientId: item.clientId } : {}) };
   }
 
   private publishQueueState(handle: AgentHandle, confirmedOperationId?: string): void {
@@ -1839,7 +1901,7 @@ export class AgentService {
         availableThinkingLevels: handle.session.getAvailableThinkingLevels(),
         cacheRetention: cacheRetention.status(handle.session.sessionId),
         modelPresetId: this.sessionPresets.get(handle.session.sessionId) ?? null,
-        queue: handle.queue.map(({ id, mode, text }) => ({ id, mode, text })),
+        queue: handle.queue.map((item) => this.queueItemPayload(item)),
         activity: client.leafEntryId || !handle.activity ? undefined : { ...handle.activity },
         questions: blockingQuestions,
         backgroundQuestions: client.leafEntryId ? [] : this.backgroundQuestions(handle),

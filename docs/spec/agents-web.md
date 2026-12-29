@@ -15,7 +15,7 @@ Web UI 以同源方式访问服务，入口集中在 `src/api.ts`。
 - 普通请求通过 `fetch` 发送，携带同源凭据，并统一加上部署路径前缀。
 - 所有路由封装在 `api` 对象中，路径通过 `withBasePath` 生成，因此 Web UI 可以部署在子路径下。
 - 事件流通过 `/api/events` 的 `EventSource` 接收会话状态变化，组件更新事件通过 `/api/components/events` 接收。
-- 会话数据通过 `/ws/agent/{workspaceId}/{sessionId}` 传输，Web 连接携带 `stream=2`，断线重连时根据已缓存快照决定使用起始偏移或重新加载。
+- 会话数据通过 `/ws/agent/{workspaceId}/{sessionId}` 传输，Web 连接携带 `stream=2`，断线重连时根据已缓存快照决定使用起始偏移或重新加载。`prompt` 帧携带客户端生成的 `clientId`，服务用 `prompt-ack` 帧确认，队列项在快照与 `queue-state` 帧中携带 `clientId`。
 - `src/session-prefetch.ts` 通过 `snapshotsOnly=1&stream=2` 持续订阅正在运行的会话。IDE 的单次预取另用 `oneShot=1`。
 - 终端数据通过 agent-service 的终端接口与 `/ws/terminal/{workspaceId}/{terminalId}` 传输，终端输入、输出、调整大小与退出事件都由 agent-service 处理。`src/terminal-client.ts` 在连接时声明支持有容量上限的历史回放。客户端在历史过期时显示提示并继续接收输出，在实时输出中断时按原偏移重连。
 - Web 和 IDE 共用 `packages/agents/src/ui/terminal/terminal-replay.ts`。xterm 的滚动历史行数上限为 `5000`。页面可以在非活动期间释放能够完整恢复的 xterm。传输层继续使用原有的累计偏移。
@@ -38,6 +38,7 @@ Web UI 提供与桌面 Agent 一致的会话内检索与跨会话检索。会话
 ## 数据与状态
 
 - 会话缓存保存在 IndexedDB，数据库名按部署路径与用户名区分，对象仓库包含快照、界面状态、会话列表与文件链接，实现在 `src/session-cache.ts`。
+- 待发送消息以出站记录保存在会话的界面状态中，`src/outbox.ts` 负责记录裁剪、显示文本与附件转换。记录随会话缓存持久化，浏览器刷新后恢复，每个会话保留 20 条，超出时先移除最早创建且处于失败或拒绝状态的记录。Web UI 在 `src/components/Chat.tsx` 中处理 `prompt-ack` 帧，收到同一 `clientId` 的确认或权威队列中出现同一 `clientId` 时移除对应记录。等待确认超过 15 秒且自动发送次数少于 4 次时用同一 `clientId` 重发，连接断开时转为 `failed`，断线后收到新连接的首份快照时状态为 `scheduling` 或 `failed` 且未达到次数上限的记录自动重发。出站记录在输入区上方的队列面板与对话末尾各显示一份，失败与拒绝的记录提供复制、取回输入框、重发与删除操作。
 - 恢复草稿时，缓存保留附件的文件对象。`src/components/Chat.tsx` 通过共用的 `PreviewImage` 按需生成图片预览，避免后台草稿占用图片解码资源。
 - 外观设置与侧栏状态保存在 `localStorage`，外观项定义在 `src/appearance.ts`。
 - 服务状态同步在 `App.tsx` 中实现，收到会话状态变化事件后防抖拉取状态，页面不可见时跳过轮询。

@@ -11,7 +11,8 @@ import {
     referenceLocator,
     type Reference
 } from '@arkcode/references';
-import type { AgentMessage, AgentSnapshot, ExtensionsResponse, FileSearchEntry, QueuedMessage, SessionInfo, SessionModelOption, SkillsResponse } from '../../common/agents-types';
+import type { AgentSnapshot, ExtensionsResponse, FileSearchEntry, QueuedMessage, SessionInfo, SessionModelOption, SkillsResponse } from '../../common/agents-types';
+import type { OutboxMessage } from '../../common/outbox';
 import { AgentsClientStore, useAgentsSession } from '../client/agents-client';
 import { thinkingLevelLabel } from '../controls/level-labels';
 import { PopoverSelect, type PopoverSelectOption } from '../controls/popover-select';
@@ -30,7 +31,15 @@ import {
     type ComposerHistorySnapshot,
     type ComposerHistoryState
 } from './composer-history';
-import { ComposerQueue, normalizeQueuedText, queuedTextMatches, type PendingQueuedMessage } from './composer-queue';
+import { ComposerQueue, outboxDisplayText, outboxDraft, takeStagedOutboxAttachments } from './composer-queue';
+import {
+    copyOutboxText,
+    enqueueOutboxMessage,
+    patchOutboxMessage,
+    removeOutboxMessage,
+    resendOutboxMessage,
+    useOutboxMessages
+} from './outbox-store';
 import { errorText } from './conversation-format';
 import {
     attachmentOrder,
@@ -109,22 +118,6 @@ export function reloadCommandArguments(text: string): string | null {
 export function autonameCommandArguments(text: string): string | null {
     const match = autonameCommandPattern.exec(text.trim());
     return match ? (match[1] || '').trim() : null;
-}
-
-let pendingQueueSequence = 0;
-
-/** Placeholder identity is local to the composer; the authoritative item carries its own id. */
-function nextPendingId(): string {
-    pendingQueueSequence += 1;
-    return `pending-${Date.now().toString(36)}-${pendingQueueSequence}`;
-}
-
-/** Text of a user message; a prompt is plain text and a content array carries text blocks. */
-function userMessageText(message: AgentMessage): string {
-    const content = message.content;
-    if (typeof content === 'string') return content;
-    if (!Array.isArray(content)) return '';
-    return content.map(block => (block.type === 'text' ? block.text || '' : '')).join('\n');
 }
 
 /**
@@ -686,7 +679,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     const [queueBusy, setQueueBusy] = React.useState(false);
     const [attachmentError, setAttachmentError] = React.useState<string>();
     const [takeBack, setTakeBack] = React.useState<QueuedMessage>();
-    const [pendingQueue, setPendingQueue] = React.useState<PendingQueuedMessage[]>([]);
+    const [outboxEdit, setOutboxEdit] = React.useState<OutboxMessage>();
     const [fileMatches, setFileMatches] = React.useState<FileSearchEntry[]>([]);
     const [fileIndex, setFileIndex] = React.useState(0);
     const [commandMatches, setCommandMatches] = React.useState<ComposerSuggestion[]>([]);
@@ -849,7 +842,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         applyAttachments([]);
         applyReferences({});
         setTakeBack(undefined);
-        setPendingQueue([]);
+        setOutboxEdit(undefined);
         setBusy(false);
         setQueueBusy(false);
         setModelOpen(false);
@@ -857,6 +850,9 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         setChipMenu(undefined);
         suggestionCacheRef.current = {};
         submittingRef.current = undefined;
+        // An outbox record edited in the conversation view carries attachments that no stored draft
+        // envelope can hold, so the staged pending attachments join the strip before the draft loads.
+        applyAttachments(takeStagedOutboxAttachments(sessionId));
         void readStored(platform, key, '').then(value => {
             if (cancelled) return;
             const envelope = parseDraftEnvelope(value);
@@ -1217,6 +1213,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     const active = Boolean(snapshot && !snapshot.isIdle);
     const queue = snapshot?.queue ?? [];
+    const outboxMessages = useOutboxMessages(sessionId);
     const modelValue = snapshot?.model ? `${snapshot.model.provider}/${snapshot.model.id}` : '';
     const selectedModel = models.find(model => `${model.provider}/${model.id}` === modelValue);
     const thinkingLevels = snapshot?.availableThinkingLevels?.length ? snapshot.availableThinkingLevels : selectedModel?.thinkingLevels || ['off'];
@@ -1237,27 +1234,6 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
     // A strip tile alone does not belong to the prompt, so only a chip makes the send action available.
     const canSend = !busy && !props.disabled && Boolean(segmentsText(segments).trim() || attachmentPayload(segments).length > 0 || referenceOrder(segments).length > 0);
 
-    React.useEffect(() => {
-        if (pendingQueue.length === 0) return;
-        const authoritative = snapshot?.queue ?? [];
-        // A prompt that never reached the queue appears as a user message instead; the tail of the
-        // transcript is enough, because the accepted prompt lands at its end.
-        const recent = (snapshot?.messages ?? []).slice(-20);
-        setPendingQueue(current => {
-            const kept = current.filter(item => {
-                if (item.status !== 'scheduling') return true;
-                const queued = authoritative.filter(queued => queued.mode === 'followUp' && queuedTextMatches(queued.text, item.matchText)).length;
-                if (queued >= item.expectedMatchCount) return false;
-                // The clock tolerance keeps an older message with the same text from retiring the row.
-                const since = item.createdAt - 5000;
-                return !recent.some(message => message.role === 'user' && !message.instructions
-                    && typeof message.timestamp === 'number' && message.timestamp >= since
-                    && queuedTextMatches(userMessageText(message), item.matchText));
-            });
-            return kept.length === current.length ? current : kept;
-        });
-    }, [pendingQueue.length, snapshot?.messages, snapshot?.queue]);
-
     if (props.disabled) {
         return <div className="arkcode-agents-composer-disabled" role="note">
             <AgentsIcon name="info" size={14} />
@@ -1267,7 +1243,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
 
     /** A command that changes session resources needs an idle session and an empty queue. */
     const commandIsIdle = (): boolean => Boolean(snapshot?.isIdle) && !busy && !snapshot?.activity
-        && queue.length === 0 && pendingQueue.length === 0;
+        && queue.length === 0 && outboxMessages.length === 0;
 
     const keepSubmittedDraft = (submitted: string): void => {
         if (serializeDraft(segmentsRef.current, Object.values(referencesRef.current)) === submitted) {
@@ -1334,84 +1310,67 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         }
     };
 
-    const sendPrompt = async (text: string, submittedDraft: readonly ComposerSegment[]): Promise<void> => {
-        // Only a running session queues the prompt, and a slash command never reaches this path.
+    const sendPrompt = async (submittedDraft: readonly ComposerSegment[]): Promise<void> => {
+        // A slash command never reaches this path; every prompt carries a client generated id.
         const submittedAttachments = attachmentPayload(submittedDraft);
         // The prompt carries the marker of each attachment at the position of its chip, so the note of the
         // service and the stored text keep the place where the user put the file.
         const markers = attachmentMarkers(submittedAttachments);
         const referenceMapValue = referenceMap();
         const sentText = promptText(submittedDraft, markers, referenceMapValue).trim();
-        // The strip before the send keeps the positions that the error path restores.
-        const pendingBeforeSend = attachmentsRef.current;
-        const placeholderId = active && !text.startsWith('/') ? nextPendingId() : undefined;
-        // The queue matches the stored prompt, so it sees the same text that reaches the service.
-        const matchText = sentText || 'Review the attached files.';
-        if (placeholderId) {
-            // The queue can already hold items with the same text, so the row waits for one more
-            // matching item than those.
-            const authoritative = queue.filter(item => item.mode === 'followUp' && queuedTextMatches(item.text, matchText)).length;
-            const local = pendingQueue.filter(item => item.status === 'scheduling'
-                && normalizeQueuedText(item.matchText) === normalizeQueuedText(matchText)).length;
-            setPendingQueue(current => [...current, {
-                id: placeholderId,
-                text: text || (submittedAttachments.length > 0
-                    ? `Attachments: ${submittedAttachments.map(attachment => attachment.name).join(', ')}`
-                    : sentText),
-                matchText: normalizeQueuedText(matchText),
-                expectedMatchCount: authoritative + local + 1,
-                createdAt: Date.now(),
-                status: 'scheduling'
-            }]);
-        }
         const submittedSerialized = serializeDraft(submittedDraft, Object.values(referencesRef.current));
         const submittedIds = submittedAttachments.map(attachment => attachment.id);
+        const clientId = crypto.randomUUID();
+        let encoded: Array<{ name: string; mimeType: string; data: string }> = [];
         try {
-            const encoded = await Promise.all(submittedAttachments.map(encodeAttachment));
-            // Clears the accepted draft in the same step that hands it to the client, because the client
-            // reports completion only after the whole run finishes. The comparison reads the live draft,
-            // so text typed after pressing Enter survives, and the clear does not read the session id,
-            // which can change while the prompt is in flight.
-            if (serializeDraft(segmentsRef.current, Object.values(referencesRef.current)) === submittedSerialized) {
-                // A remount, a session switch or an app switch reads the stored draft, so the accepted
-                // text leaves storage together with the field instead of waiting for the debounce.
-                applySegments([], undefined, false, 'reset');
-                void writeStored(platform, key, '');
-            }
-            // A draft that survived the send keeps its text, and its chips for the sent attachments
-            // leave with the payload, because the strip no longer holds those files.
-            const remaining = segmentsRef.current;
-            const editor = editorRef.current;
-            const stale = remaining.some(segment => segment.kind === 'attachment' && submittedIds.includes(segment.id));
-            const caret = stale && editor ? caretPlainOffset(editor) : undefined;
-            applyAttachments(attachmentsRef.current.filter(attachment => !submittedIds.includes(attachment.id)));
-            if (stale) {
-                const kept = remaining.filter(segment => segment.kind !== 'attachment' || !submittedIds.includes(segment.id));
-                applySegments(kept, caret ?? totalTextLength(kept), false, 'reset');
-            }
-            editorRef.current?.focus();
-            props.onSend?.();
+            encoded = await Promise.all(submittedAttachments.map(encodeAttachment));
+        } catch (reason) {
+            client.notify(reason instanceof Error && reason.message ? reason.message : 'Cannot encode the attachments.', sessionId);
+            return;
+        }
+        // The record keeps the text that reaches the service, so a resend sends the same attachment
+        // and reference markers as the first send.
+        enqueueOutboxMessage(sessionId, {
+            clientId,
+            text: sentText,
+            ...(encoded.length > 0 ? { attachments: encoded } : {}),
+            createdAt: Date.now(),
+            status: 'scheduling',
+            attempts: 1
+        });
+        // Clears the accepted draft in the same step that hands it to the client, because the client
+        // reports completion only after the whole run finishes. The comparison reads the live draft,
+        // so text typed after pressing Enter survives, and the clear does not read the session id,
+        // which can change while the prompt is in flight.
+        if (serializeDraft(segmentsRef.current, Object.values(referencesRef.current)) === submittedSerialized) {
+            // A remount, a session switch or an app switch reads the stored draft, so the accepted
+            // text leaves storage together with the field instead of waiting for the debounce.
+            applySegments([], undefined, false, 'reset');
+            void writeStored(platform, key, '');
+        }
+        // A draft that survived the send keeps its text, and its chips for the sent attachments
+        // leave with the payload, because the strip no longer holds those files.
+        const remaining = segmentsRef.current;
+        const editor = editorRef.current;
+        const stale = remaining.some(segment => segment.kind === 'attachment' && submittedIds.includes(segment.id));
+        const caret = stale && editor ? caretPlainOffset(editor) : undefined;
+        applyAttachments(attachmentsRef.current.filter(attachment => !submittedIds.includes(attachment.id)));
+        if (stale) {
+            const kept = remaining.filter(segment => segment.kind !== 'attachment' || !submittedIds.includes(segment.id));
+            applySegments(kept, caret ?? totalTextLength(kept), false, 'reset');
+        }
+        editorRef.current?.focus();
+        props.onSend?.();
+        try {
             await client.prompt(sessionId, {
                 text: sentText || undefined,
-                ...(encoded.length > 0 ? { attachments: encoded } : {})
-            });
+                ...(encoded.length > 0 ? { attachments: encoded } : {}),
+                clientId
+            }, clientId);
         } catch (reason) {
-            if (placeholderId) {
-                const message = reason instanceof Error ? reason.message : 'Cannot send the message.';
-                setPendingQueue(current => current.map(item => (item.id === placeholderId ? { ...item, status: 'failed', error: message } : item)));
-            }
+            const message = reason instanceof Error && reason.message ? reason.message : 'Cannot send the message.';
+            patchOutboxMessage(sessionId, clientId, { status: 'failed', error: message });
             // AgentsClientStore records the service error and the conversation view shows it.
-            // A rejected prompt puts the text and the attachments back into the same conversation.
-            if (sessionRef.current === sessionId) {
-                if (segmentsRef.current.length === 0) applySegments(submittedDraft, totalTextLength(submittedDraft), false, 'reset');
-                if (submittedAttachments.length > 0) {
-                    // The strip regains the sent files in their former positions, so the restored chips
-                    // keep the numbers they had before the send.
-                    const current = attachmentsRef.current;
-                    const restored = [...pendingBeforeSend, ...current.filter(item => !pendingBeforeSend.some(before => before.id === item.id))];
-                    applyAttachments(restored);
-                }
-            }
         }
     };
 
@@ -1444,7 +1403,7 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
                     return;
                 }
             }
-            await sendPrompt(text, submittedSegments);
+            await sendPrompt(submittedSegments);
         } finally {
             if (submittingRef.current === sessionId) {
                 submittingRef.current = undefined;
@@ -1930,16 +1889,42 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         void client.mergeFollowUps(sessionId).catch(() => undefined).finally(() => setQueueBusy(false));
     };
 
-    const dismissPending = (id: string): void => {
-        setPendingQueue(current => current.filter(item => item.id !== id));
-    };
-
     const takeQueued = (item: QueuedMessage) => {
         if (segmentsText(segmentsRef.current).trim() || attachmentPayload(segmentsRef.current).length > 0 || referenceOrder(segmentsRef.current).length > 0) {
             setTakeBack(item);
             return;
         }
         void performTake(item);
+    };
+
+    const applyOutboxEdit = (record: OutboxMessage): void => {
+        removeOutboxMessage(sessionId, record.clientId);
+        const draft = outboxDraft(record);
+        applyAttachments(draft.attachments);
+        applySegments(draft.segments, totalTextLength(draft.segments), false, 'reset');
+        void writeStored(platform, key, serializeDraft(segmentsRef.current, Object.values(referencesRef.current)));
+        setOutboxEdit(undefined);
+        editorRef.current?.focus();
+    };
+
+    const editOutbox = (record: OutboxMessage): void => {
+        if (segmentsText(segmentsRef.current).trim() || attachmentPayload(segmentsRef.current).length > 0 || referenceOrder(segmentsRef.current).length > 0) {
+            setOutboxEdit(record);
+            return;
+        }
+        applyOutboxEdit(record);
+    };
+
+    const copyOutbox = (record: OutboxMessage): void => {
+        void copyOutboxText(outboxDisplayText(record)).catch(() => client.notify('Cannot copy the message to the clipboard.', sessionId));
+    };
+
+    const resendOutbox = (record: OutboxMessage): void => {
+        resendOutboxMessage(sessionId, record.clientId);
+    };
+
+    const dismissOutbox = (record: OutboxMessage): void => {
+        removeOutboxMessage(sessionId, record.clientId);
     };
 
     /**
@@ -1992,19 +1977,29 @@ export function AgentsComposer(props: AgentsComposerProps): React.ReactElement {
         </div>}
         <ComposerQueue
             queue={queue}
-            pending={pendingQueue}
+            outbox={outboxMessages}
             busy={queueBusy}
             onMove={moveQueued}
             onToggleMode={toggleQueuedMode}
             onTake={takeQueued}
             onMergeFollowUps={mergeQueued}
-            onDismissPending={dismissPending}
+            onCopyOutbox={copyOutbox}
+            onEditOutbox={editOutbox}
+            onResendOutbox={resendOutbox}
+            onDismissOutbox={dismissOutbox}
         />
         {takeBack && <div className="arkcode-agents-composer-confirm" role="alertdialog" aria-label="Replace composer draft">
             <span>The composer already contains content. Replace it with the queued message?</span>
             <div>
                 <button type="button" className="arkcode-agents-secondary-button" disabled={queueBusy} onClick={() => setTakeBack(undefined)}>Cancel</button>
                 <button type="button" className="arkcode-agents-secondary-button" disabled={queueBusy} onClick={() => void performTake(takeBack)}>Replace draft</button>
+            </div>
+        </div>}
+        {outboxEdit && <div className="arkcode-agents-composer-confirm" role="alertdialog" aria-label="Replace composer draft">
+            <span>The composer already contains content. Replace it with the queued message?</span>
+            <div>
+                <button type="button" className="arkcode-agents-secondary-button" onClick={() => setOutboxEdit(undefined)}>Cancel</button>
+                <button type="button" className="arkcode-agents-secondary-button" onClick={() => applyOutboxEdit(outboxEdit)}>Replace draft</button>
             </div>
         </div>}
         {attachments.length > 0 && <div className="arkcode-agents-composer-attachments" aria-label="Attachments">

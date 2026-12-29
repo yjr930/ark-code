@@ -951,6 +951,28 @@ html, body { color: var(--text); background: var(--bg); }
 .session-search-match-snippet mark { padding: 1px 2px; border-radius: 3px; color: var(--text); background-color: color-mix(in srgb, var(--warning) 38%, transparent); }
 ::highlight(arkcode-session-find) { background-color: color-mix(in srgb, var(--warning) 30%, transparent); }
 ::highlight(arkcode-session-find-current) { background-color: color-mix(in srgb, var(--accent) 58%, transparent); }
+/* Local outbox records shown in the queue panel and at the end of the transcript until the agent service confirms them. */
+.queued-message.outbox { align-items: flex-start; padding: 5px 4px; border: 1px dashed var(--line-soft); }
+.queued-message.outbox > .outbox-message-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.outbox-message-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; color: var(--text-soft); font-size: var(--fs-caption); font-weight: 500; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.outbox-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted-2); font-size: var(--fs-micro); }
+.outbox-status > strong { font-weight: 600; }
+.outbox-status.scheduling { color: var(--muted); }
+.outbox-status.failed, .outbox-status.rejected { color: var(--warning); }
+.outbox-status .outbox-error { color: var(--warning); overflow-wrap: anywhere; }
+.outbox-spinner { flex: none; animation: spin 1s linear infinite; }
+.outbox-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 1px; }
+.outbox-actions button { min-height: 23px; padding: 0 6px; display: inline-flex; align-items: center; border: 0; border-radius: 5px; color: var(--muted-2); background: transparent; font-size: var(--fs-caption); cursor: pointer; white-space: nowrap; }
+.outbox-actions button:hover { color: var(--text); background: var(--hover); }
+.feed-source-message.outbox-transcript { border-style: dashed; }
+.feed-source-message.outbox-transcript.failed, .feed-source-message.outbox-transcript.rejected { border-color: color-mix(in srgb, var(--warning) 38%, var(--user-card-line)); }
+.outbox-transcript-text { color: var(--text-soft); font-size: var(--fs-reading); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.outbox-transcript > .feed-message-content > .outbox-status { margin-top: 6px; }
+@media (max-width: 760px) {
+  .queued-message.outbox { grid-template-columns: auto minmax(0, 1fr); }
+  .queued-message.outbox > .outbox-message-body { grid-column: 2; }
+  .queued-message.outbox > .outbox-actions { grid-column: 1 / -1; }
+}
 @media (max-width: 760px) {
   .session-find-bar { right: 10px; max-width: calc(100% - 20px); }
   .session-find-input { width: auto; flex: 1 1 100px; }

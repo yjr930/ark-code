@@ -132,7 +132,11 @@ export interface QueuedMessage {
   id: string;
   mode: "steering" | "followUp";
   text: string;
+  /** Client generated id of the prompt that produced this queued item. */
+  clientId?: string;
 }
+
+export type PromptAckStatus = 'queued' | 'delivered' | 'rejected';
 
 export interface QueueState {
   queue: QueuedMessage[];

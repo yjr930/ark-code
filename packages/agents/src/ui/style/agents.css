@@ -1490,6 +1490,30 @@
 .arkcode-agents-queued-message button:hover:not(:disabled) { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
 .arkcode-agents-queued-message button:disabled { opacity: .3; cursor: default; }
 
+/* ----- outbox records --------------------------------------------------- */
+
+.arkcode-agents-queued-message.outbox { align-items: start; }
+.arkcode-agents-queued-message.outbox > .arkcode-agents-outbox-body { min-width: 0; grid-column: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.arkcode-agents-queued-message.outbox > .arkcode-agents-outbox-actions { display: flex; gap: 0; }
+.arkcode-agents-outbox-text-wrap { min-width: 0; width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.arkcode-agents-outbox-text { margin: 0; color: var(--arkcode-agents-text-body); font-size: var(--arkcode-agents-font-caption); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.arkcode-agents-outbox-text.collapsed { max-height: 3lh; overflow: hidden; }
+.arkcode-agents-outbox-text-wrap .arkcode-agents-outbox-expand { min-height: 0; padding: 0; display: inline-flex; align-items: center; border: 0; border-radius: 0; color: var(--arkcode-agents-text-accent); background: transparent; font-size: var(--arkcode-agents-font-micro); cursor: pointer; }
+.arkcode-agents-outbox-text-wrap .arkcode-agents-outbox-expand:hover { color: var(--arkcode-agents-text-strong); background: transparent; }
+.arkcode-agents-outbox-status { max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; color: var(--arkcode-agents-text-faint); font-size: var(--arkcode-agents-font-micro); line-height: 1.4; }
+.arkcode-agents-outbox-status-text { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.arkcode-agents-outbox-status.failed { color: var(--arkcode-agents-text-warning); }
+.arkcode-agents-outbox-status.rejected { color: var(--arkcode-agents-text-danger); }
+.arkcode-agents-outbox-error { min-width: 0; color: inherit; overflow-wrap: anywhere; }
+.arkcode-agents-outbox-spinner { animation: arkcode-agents-spin 1s linear infinite; }
+.arkcode-agents-outbox-actions { display: flex; align-items: center; gap: 0; }
+
+.arkcode-agents-outbox-message .arkcode-agents-message-content { display: flex; flex-direction: column; align-items: flex-start; gap: var(--arkcode-agents-space-sm); }
+.arkcode-agents-outbox-message .arkcode-agents-outbox-text { font-size: var(--arkcode-agents-font-reading); line-height: var(--arkcode-agents-line-reading); }
+.arkcode-agents-outbox-message .arkcode-agents-outbox-actions { gap: var(--arkcode-agents-space-xs); }
+.arkcode-agents-outbox-message .arkcode-agents-outbox-actions button { min-width: var(--arkcode-agents-control-compact); min-height: var(--arkcode-agents-control-compact); padding: 0 var(--arkcode-agents-space-xs); display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--arkcode-agents-radius-small); color: var(--arkcode-agents-text-muted); background: transparent; font-size: var(--arkcode-agents-font-caption); cursor: pointer; }
+.arkcode-agents-outbox-message .arkcode-agents-outbox-actions button:hover { color: var(--arkcode-agents-text-strong); background: var(--arkcode-agents-surface-hover); }
+
 /* ----- shared buttons and dialogs -------------------------------------- */
 
 .arkcode-agents-primary-button,
