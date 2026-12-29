@@ -177,13 +177,46 @@ export class SshConnectionSource {
         if (Date.now() - this.lastHeartbeat <= HEARTBEAT_TIMEOUT_MS) {
             return false;
         }
+        this.forceReconnect(socket);
+        return true;
+    }
+
+    /**
+     * Forces an immediate connection attempt for a disconnected socket.
+     * Socket.IO keeps waiting on its reconnection backoff after the SSH tunnel reattaches,
+     * so closing the current socket and connecting again skips the remaining delay.
+     */
+    reconnectNow(): void {
+        if (this.disposed) {
+            return;
+        }
+        let socket: { connected?: boolean; disconnect?: () => void; connect?: () => void };
         try {
-            socket.disconnect?.();
-            socket.connect?.();
+            socket = this.socket;
+        } catch {
+            return;
+        }
+        if (!socket || socket.connected) {
+            return;
+        }
+        this.forceReconnect(socket);
+    }
+
+    private forceReconnect(socket: { disconnect?: () => void; connect?: () => void }): void {
+        try {
+            if (typeof socket.disconnect === 'function') {
+                socket.disconnect();
+            }
         } catch {
             // The socket may already be closing.
         }
-        return true;
+        try {
+            if (typeof socket.connect === 'function') {
+                socket.connect();
+            }
+        } catch {
+            // The socket may already be reconnecting.
+        }
     }
 
     private negotiateReconnect(): void {

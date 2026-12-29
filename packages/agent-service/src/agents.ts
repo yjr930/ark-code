@@ -913,8 +913,48 @@ export class AgentService {
       return { disposition: "delivered" };
     }
     if (handle.session.isStreaming) return await this.queueFollowUp(handle, promptText, images, clientId);
-    try { await handle.session.prompt(promptText, { images }); }
-    catch (error) {
+    // pi resolves session.prompt() only when the whole run settles. The prompt-ack follows acceptance,
+    // observed through preflightResult, and the run continues detached while the handle stays counted.
+    let accepted = false;
+    let resolveAcceptance!: () => void;
+    let rejectAcceptance!: (error: unknown) => void;
+    const acceptance = new Promise<{ disposition: "delivered" }>((resolve, reject) => {
+      resolveAcceptance = () => resolve({ disposition: "delivered" });
+      rejectAcceptance = reject;
+    });
+    let run: Promise<void>;
+    try {
+      run = handle.session.prompt(promptText, {
+        images,
+        preflightResult: () => {
+          if (accepted) return;
+          accepted = true;
+          resolveAcceptance();
+        }
+      });
+    } catch (error) {
+      run = Promise.reject(error);
+    }
+    // Attach immediately so acceptance settles through preflightResult or through the early return of
+    // pi's deferred settled-action path, and a rejection after acceptance stays handled.
+    const runOutcome = run.then(
+      () => {
+        if (accepted) return;
+        accepted = true;
+        resolveAcceptance();
+      },
+      (error: unknown) => {
+        if (!accepted) {
+          accepted = true;
+          rejectAcceptance(error);
+          return;
+        }
+        this.recordRunFailure(handle, error);
+      }
+    );
+    try {
+      await acceptance;
+    } catch (error) {
       // pi 1.8 rejects a prompt that reaches a run started after the streaming check above, so queue it like the streaming case.
       if (this.isAgentBusyError(error)) return await this.queueFollowUp(handle, promptText, images, clientId);
       if (handle.runtimeState !== "error") {
@@ -924,8 +964,18 @@ export class AgentService {
       }
       throw error;
     }
+    // Keep the handle counted for the whole detached run so the idle sweep cannot release it.
+    void this.withRuntimeOperation(handle, () => runOutcome).catch(() => undefined);
     this.recordPromptReceipt(handle, clientId, { status: "delivered" });
     return { disposition: "delivered" };
+  }
+
+  /** Records a prompt run failure that arrives after the service already acknowledged the prompt. */
+  private recordRunFailure(handle: AgentHandle, error: unknown): void {
+    if (handle.runtimeState === "error") return;
+    this.setRuntimeStatus(handle, "error", error instanceof Error ? error.message : "Agent prompt failed");
+    handle.updateRevision += 1;
+    this.noteStatusChange(handle.workspace.id);
   }
 
   /** Whether pi rejected the prompt because another run started before it could be accepted. */

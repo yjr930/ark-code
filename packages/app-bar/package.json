@@ -10,6 +10,7 @@
       "backend": "lib/node/directory-workspace-backend-module"
     },
     {
+      "frontendPreload": "lib/electron-browser/ssh-recovery-preload-module",
       "frontendElectron": "lib/electron-browser/app-bar-electron-frontend-module",
       "electronMain": "lib/electron-main/app-bar-electron-main-module",
       "preload": "lib/electron-browser/workspace-preload"

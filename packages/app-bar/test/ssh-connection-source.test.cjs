@@ -164,6 +164,47 @@ test('repeated socket open cycles keep the expired channel drained and request r
     }
 });
 
+test('reconnectNow disconnects and reconnects a disconnected socket', t => {
+    const { adapter, socket } = session(t);
+    const order = [];
+    socket.connected = false;
+    socket.disconnect = t.mock.fn(() => order.push('disconnect'));
+    socket.connect = t.mock.fn(() => order.push('connect'));
+    adapter.reconnectNow();
+    assert.deepEqual(order, ['disconnect', 'connect']);
+    assert.equal(socket.disconnect.mock.callCount(), 1);
+    assert.equal(socket.connect.mock.callCount(), 1);
+});
+
+test('reconnectNow leaves a connected socket and a disposed adapter alone', t => {
+    const { adapter, socket } = session(t);
+    socket.connected = true;
+    socket.disconnect = t.mock.fn();
+    socket.connect = t.mock.fn();
+    adapter.reconnectNow();
+    assert.equal(socket.disconnect.mock.callCount(), 0);
+    assert.equal(socket.connect.mock.callCount(), 0);
+    socket.connected = false;
+    adapter.dispose();
+    adapter.reconnectNow();
+    assert.equal(socket.disconnect.mock.callCount(), 0);
+    assert.equal(socket.connect.mock.callCount(), 0);
+});
+
+test('reconnectNow tolerates missing disconnect and throwing socket methods', t => {
+    const { adapter, socket } = session(t);
+    socket.connected = false;
+    socket.disconnect = undefined;
+    socket.connect = t.mock.fn();
+    adapter.reconnectNow();
+    assert.equal(socket.connect.mock.callCount(), 1);
+    socket.disconnect = t.mock.fn(() => { throw new Error('already closing'); });
+    socket.connect = t.mock.fn(() => { throw new Error('already connecting'); });
+    assert.doesNotThrow(() => adapter.reconnectNow());
+    assert.equal(socket.disconnect.mock.callCount(), 1);
+    assert.equal(socket.connect.mock.callCount(), 1);
+});
+
 test('disposing cleans the reconnect and disconnect listeners of every pending attempt', t => {
     const { adapter, source, original, socket, receive } = session(t);
     receive('connect');

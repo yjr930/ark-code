@@ -8,7 +8,7 @@ import { RemoteRequestMonitor } from './remote-request-monitor';
 import { SshConnectionSource } from './ssh-connection-source';
 import '../../src/electron-browser/ssh-recovery.css';
 
-const SOCKET_GRACE_MS = 20_000;
+const SOCKET_GRACE_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 const RECHECK_INTERVAL_MS = 5_000;
 const ACTIVITY_NOTICE_MS = 15_000;
@@ -84,6 +84,9 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         this.remotePage = true;
         this.port = Number(port);
         this.offline = navigator.onLine === false;
+        // Hook the existing socket before the first recovery reply so a dead tunnel is detected during startup.
+        this.source.enableSshRecovery();
+        this.listeners.push(Disposable.create(() => this.source.dispose?.()));
         if (this.requests) {
             this.listeners.push(this.requests.onDidChange(() => this.render()));
         }
@@ -194,6 +197,13 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
             })
         ]);
         this.render();
+        if (this.remotePage && typeof window.dispatchEvent === 'function') {
+            try {
+                window.dispatchEvent(new Event('arkcode:remote-ready'));
+            } catch {
+                // Readiness only hides the preload recovery overlay.
+            }
+        }
     }
 
     onStop(): void {
@@ -376,6 +386,11 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         }
         // Electron may veto or defer navigation. Leave the manual action available until unload.
         this.reloadRequested = true;
+        // A same-URL reload bypasses Electron main approval, so a dead remote channel cannot block it.
+        if (typeof window.location.reload === 'function') {
+            window.location.reload();
+            return;
+        }
         window.electronTheiaCore.requestReload();
     }
 
@@ -508,12 +523,8 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         }
         this.state = state;
         this.stateStale = false;
-        if (!previous) {
-            this.source.enableSshRecovery();
-            this.listeners.push(Disposable.create(() => this.source.dispose?.()));
-            if (state.phase === 'connected' && state.attempt > 0 && this.source.socket.connected) {
-                this.notifyRestored();
-            }
+        if (!previous && state.phase === 'connected' && state.attempt > 0 && this.source.socket.connected) {
+            this.notifyRestored();
         }
         if (state.phase === 'connected' && previous && previous.phase !== 'connected') {
             this.graceUntil = Date.now() + SOCKET_GRACE_MS;
@@ -530,9 +541,12 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         this.render();
         if (!this.offline && state.phase === 'waiting' && action === 'status') {
             void this.request('auto');
-        } else if ((!this.offline || manual) && state.phase === 'connected' && !this.source.socket.connected && !this.source.socket.active) {
-            // Socket.IO stops reconnecting after a server-initiated disconnect.
-            this.source.socket.connect();
+        } else if ((!this.offline || manual) && state.phase === 'connected' && !this.source.socket.connected) {
+            // Socket.IO keeps a backoff while reconnecting and stops entirely after a server-initiated disconnect.
+            this.source.reconnectNow?.();
+            if (!this.source.socket.active) {
+                this.source.socket.connect();
+            }
         }
     }
 
@@ -546,8 +560,11 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
     }
 
     private canRetry(): boolean {
-        return (this.disconnected || this.requestFailed || this.slowPending) && this.state?.phase !== 'closed'
-            && this.state?.phase !== 'connecting' && this.pending?.action !== 'retry' && this.pending?.action !== 'pause';
+        const phase = this.state?.phase;
+        if (!phase || phase === 'closed') {
+            return false;
+        }
+        return this.pending?.action !== 'retry' && this.pending?.action !== 'pause';
     }
 
     private reconnectNow(): Promise<void> {
@@ -609,7 +626,7 @@ export class SshRecoveryContribution implements FrontendApplicationContribution 
         banner.detail.hidden = phase === 'reload' || phase === 'closed';
         banner.detail.textContent = `Attempts: ${state.attempt}${countdown}`;
         banner.retry.textContent = phase === 'reload' ? 'Reload Workspace' : reconnectAction;
-        banner.retry.hidden = phase !== 'reload' && phase !== 'timeout' && !this.disconnected;
+        banner.retry.hidden = phase === 'closed';
         banner.retry.disabled = phase !== 'reload' && phase !== 'timeout' && !this.canRetry();
         banner.pause.hidden = !this.disconnected || !this.retrying;
         banner.pause.disabled = this.pending?.action === 'pause';

@@ -12,7 +12,8 @@ type Connect = (
     interactive: boolean,
     signal: AbortSignal,
     expectedHost: string,
-    activity?: () => void
+    activity?: () => void,
+    previousRemotePort?: number
 ) => Promise<RemoteSSHConnection>;
 
 export const SSH_STALL_TIMEOUT = 60_000;
@@ -21,7 +22,7 @@ export const SSH_ATTEMPT_HARD_CAP = 20 * 60_000;
 const retryDelays = [2000, 4000, 8000, 16000, 30000];
 const maxRetryDelay = 30000;
 const idleLease = 30 * 60_000;
-const attachGrace = 30_000;
+const attachGrace = 10_000;
 
 function authenticationFailed(error: unknown): boolean {
     const failure = error as { level?: string; message?: string } | undefined;
@@ -136,6 +137,9 @@ class Tunnel {
     private live?: { remote: RemoteSSHConnection; release(): void };
     private pending?: PendingAttempt;
     private lease?: NodeJS.Timeout;
+    private retryTimer?: NodeJS.Timeout;
+    private connect?: Connect;
+    private remoteBackendPort?: number;
     private protectedUntil = 0;
     private generation = 0;
     private readonly onConnection: (socket: Socket) => void;
@@ -180,6 +184,10 @@ class Tunnel {
 
     private attach(remote: RemoteSSHConnection): void {
         remote.localPort = this.port;
+        this.remoteBackendPort = typeof remote.remotePort === 'number' && remote.remotePort > 0
+            ? remote.remotePort
+            : this.remoteBackendPort;
+        this.clearRetryTimer();
         const registration = this.connections.register(remote);
         const lost = () => {
             if (this.live?.remote === remote) {
@@ -222,6 +230,7 @@ class Tunnel {
     }
 
     recover(action: RecoveryAction, connect: Connect): RecoveryState {
+        this.connect = connect;
         this.lease?.refresh();
         const now = Date.now();
         // A page may report a stale backend while another page still receives replies.
@@ -237,8 +246,10 @@ class Tunnel {
         const stale = phase === 'connected' && action === 'auto' && now >= this.protectedUntil;
         if (action === 'restored') {
             if (this.live && !this.pending) {
+                this.clearRetryTimer();
                 this.state.attempt = 0;
                 this.state.phase = 'connected';
+                delete this.state.retryAt;
                 this.protectedUntil = now + attachGrace;
             }
         } else if (action === 'pause') {
@@ -257,14 +268,18 @@ class Tunnel {
             // Status, automatic and online polls must never start a second parallel attempt.
         } else if (stale && this.state.attempt >= retryDelays.length) {
             // Keep the last live SSH connection available for a late workspace handshake.
+            this.clearRetryTimer();
             this.state.phase = 'failed';
+            delete this.state.retryAt;
         } else if (due || stale) {
             void this.reconnect(connect, false);
         }
+        this.ensureRetryTimer();
         return { ...this.state };
     }
 
     private async reconnect(connect: Connect, interactive: boolean): Promise<void> {
+        this.clearRetryTimer();
         this.state.phase = 'connecting';
         this.state.attempt = interactive ? 0 : this.state.attempt + 1;
         delete this.state.retryAt;
@@ -287,7 +302,14 @@ class Tunnel {
         let remote: RemoteSSHConnection | undefined;
         try {
             this.detach()?.dispose();
-            remote = await connect({ ...this.options }, interactive, controller.signal, this.state.name, activity);
+            remote = await connect(
+                { ...this.options },
+                interactive,
+                controller.signal,
+                this.state.name,
+                activity,
+                this.remoteBackendPort
+            );
             if (controller.signal.aborted || token !== this.generation) {
                 remote.dispose();
                 return;
@@ -303,6 +325,7 @@ class Tunnel {
             clearTimeout(pending.hard);
             if (this.pending === pending) {
                 this.pending = undefined;
+                this.ensureRetryTimer();
             }
         }
     }
@@ -321,6 +344,7 @@ class Tunnel {
     }
 
     private cancel(): void {
+        this.clearRetryTimer();
         const pending = this.pending;
         this.pending = undefined;
         this.generation++;
@@ -332,6 +356,7 @@ class Tunnel {
     }
 
     private wait(error?: unknown): void {
+        this.clearRetryTimer();
         const delay = retryDelays[this.state.attempt] ?? maxRetryDelay;
         if (authenticationFailed(error)) {
             this.state.phase = 'authentication';
@@ -342,12 +367,49 @@ class Tunnel {
         } else {
             this.state.phase = 'waiting';
             this.state.retryAt = Date.now() + delay;
+            this.scheduleRetry();
         }
         this.armLease();
     }
 
+    private clearRetryTimer(): void {
+        if (this.retryTimer !== undefined) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = undefined;
+        }
+    }
+
+    private ensureRetryTimer(): void {
+        if (this.retryTimer === undefined && !this.pending && this.connect
+            && this.state.phase === 'waiting' && this.state.retryAt !== undefined) {
+            this.scheduleRetry();
+        }
+    }
+
+    private scheduleRetry(): void {
+        this.clearRetryTimer();
+        const connect = this.connect;
+        const retryAt = this.state.retryAt;
+        if (!connect || retryAt === undefined || this.state.phase !== 'waiting' || this.pending) {
+            return;
+        }
+        const delay = Math.max(0, retryAt - Date.now());
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined;
+            if (this.state.phase !== 'waiting' || this.pending || this.connect === undefined) {
+                return;
+            }
+            if (this.state.retryAt !== undefined && Date.now() < this.state.retryAt) {
+                this.scheduleRetry();
+                return;
+            }
+            void this.reconnect(this.connect, false);
+        }, delay);
+        this.retryTimer.unref();
+    }
+
     private armLease(): void {
-        // Polling drives retries. Only abandoned disconnected sessions expire in the background.
+        // Only abandoned disconnected sessions expire in the background.
         this.lease ??= setTimeout(this.expire, idleLease).unref();
     }
 

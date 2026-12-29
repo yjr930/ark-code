@@ -521,6 +521,301 @@ test('remote setup module binding resolves ArkRemoteSetupService', () => {
     assert.ok(setup instanceof ArkRemoteSetupService);
 });
 
+function createDetachedSetupService(options = {}) {
+    const service = new ArkRemoteSetupService();
+    service.scriptService = createScriptService();
+    service.applicationPackage = { pck: { name: APP_NAME, version: VERSION } };
+    service.cliContributions = { getContributions: () => options.contributions ?? [] };
+    service.nativeDependencyService = {};
+    service.copyService = {};
+    if (options.startupTimeoutMs !== undefined) {
+        service.backendStartTimeoutMs = options.startupTimeoutMs;
+    }
+    if (options.pollIntervalMs !== undefined) {
+        service.backendPollIntervalMs = options.pollIntervalMs;
+    }
+    return service;
+}
+
+function createStartConnection(handler) {
+    const calls = [];
+    const connection = {
+        remotePort: 0,
+        name: 'remote.invalid',
+        type: 'SSH',
+        async exec(command, args, options) {
+            const call = { command, args, options };
+            calls.push(call);
+            return handler(call);
+        },
+        dispose() {}
+    };
+    return { connection, calls };
+}
+
+const VERSION_DIR = `${IDE_ROOT}/${VERSION}`;
+const REMOTE_NODE_DIR = `${NODE_ROOT}/${NODE_DIR_NAME}`;
+
+test('startApplication launches the remote backend detached and waits for its listening port', async () => {
+    const contributions = [{
+        enhanceArgs: async context => {
+            assert.equal(context.directory, VERSION_DIR);
+            assert.equal(context.platform, PLATFORM);
+            return ['--remote-auto-shutdown'];
+        }
+    }];
+    const service = createDetachedSetupService({ contributions, startupTimeoutMs: 2000, pollIntervalMs: 2 });
+    const pid = 2468;
+    let logReads = 0;
+    const { connection, calls } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.args === undefined && call.command.startsWith("sh -c '")) {
+            return { stdout: `${pid}\n`, stderr: '' };
+        }
+        if (call.command === 'sh -c' && Array.isArray(call.args)) {
+            const script = call.args[0];
+            if (script.startsWith('cat ')) {
+                logReads++;
+                if (logReads < 3) {
+                    return { stdout: 'Loading workspace...\n', stderr: '' };
+                }
+                return { stdout: 'Loading workspace...\nlistening on http://0.0.0.0:4567\n', stderr: '' };
+            }
+            if (script.startsWith('kill -0 ')) {
+                assert.equal(script, `kill -0 ${pid}`);
+                return { stdout: '', stderr: '' };
+            }
+            if (script.startsWith("printf '%s' ")) {
+                return { stdout: '', stderr: '' };
+            }
+        }
+        throw new Error(`Unexpected start command: ${call.command} ${JSON.stringify(call.args)}`);
+    });
+
+    const port = await service.startApplication(connection, PLATFORM, VERSION_DIR, REMOTE_NODE_DIR);
+
+    assert.equal(port, 4567);
+    assert.ok(logReads >= 3);
+    const launch = calls.find(call => call.args === undefined && call.command.startsWith("sh -c '"));
+    assert.ok(launch);
+    assert.equal(launch.args, undefined);
+    const command = launch.command;
+    assert.ok(command.startsWith("sh -c '"));
+    assert.ok(command.endsWith("'"));
+    // Decode the outer shell quoting to inspect the script evaluated by the inner sh.
+    const inner = command.slice("sh -c '".length, -1).replace(/'\\''/g, "'");
+    assert.ok(inner.includes(`cd '${VERSION_DIR}'`));
+    assert.ok(inner.includes(`'${REMOTE_NODE_DIR}/bin/node'`));
+    assert.ok(inner.includes(`'${VERSION_DIR}/lib/backend/main.js'`));
+    assert.ok(inner.includes("'--hostname=0.0.0.0'"));
+    assert.ok(inner.includes("'--port=0'"));
+    assert.ok(inner.includes("'--remote'"));
+    assert.ok(inner.includes("'--remote-auto-shutdown'"));
+    assert.ok(inner.includes('nohup'));
+    assert.ok(inner.includes(`>> '${VERSION_DIR}/run/backend.log'`));
+    assert.ok(inner.includes('2>&1 < /dev/null'));
+    assert.ok(inner.includes('& echo $!'));
+    assert.ok(calls.some(call => call.command === `mkdir ${VERSION_DIR}/run`));
+    const stateWrite = calls.find(call => Array.isArray(call.args)
+        && call.args[0].startsWith("printf '%s' ")
+        && call.args[0].includes('backend.json'));
+    assert.ok(stateWrite);
+    assert.ok(stateWrite.args[0].includes(`"pid":${pid}`));
+    assert.ok(stateWrite.args[0].includes('"port":4567'));
+});
+
+test('startApplication tolerates a failed backend state write', async () => {
+    const service = createDetachedSetupService({ startupTimeoutMs: 2000, pollIntervalMs: 2 });
+    const { connection } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.args === undefined) {
+            return { stdout: '3141\n', stderr: '' };
+        }
+        const script = call.args[0];
+        if (script.startsWith('cat ')) {
+            return { stdout: 'listening on http://0.0.0.0:4567\n', stderr: '' };
+        }
+        if (script.startsWith('kill -0 ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (script.startsWith("printf '%s' ")) {
+            throw new Error('state write failed');
+        }
+        throw new Error(`Unexpected command: ${script}`);
+    });
+
+    const port = await service.startApplication(connection, PLATFORM, VERSION_DIR, REMOTE_NODE_DIR);
+    assert.equal(port, 4567);
+});
+
+test('startApplication times out with the log tail and kills the backend process', async () => {
+    const service = createDetachedSetupService({ startupTimeoutMs: 30, pollIntervalMs: 2 });
+    const pid = 1357;
+    const { connection, calls } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.args === undefined) {
+            return { stdout: `${pid}\n`, stderr: '' };
+        }
+        const script = call.args[0];
+        if (script.startsWith('cat ')) {
+            return { stdout: 'fatal error: port already in use\n', stderr: '' };
+        }
+        if (script.startsWith('kill -0 ')) {
+            return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+    });
+
+    await assert.rejects(
+        service.startApplication(connection, PLATFORM, VERSION_DIR, REMOTE_NODE_DIR),
+        error => {
+            assert.match(error.message, /Timed out waiting/);
+            assert.match(error.message, /fatal error: port already in use/);
+            return true;
+        }
+    );
+    assert.ok(calls.some(call => Array.isArray(call.args) && call.args[0].startsWith(`kill ${pid}`)));
+});
+
+test('startApplication reports an exited backend with its final log tail', async () => {
+    const service = createDetachedSetupService({ startupTimeoutMs: 2000, pollIntervalMs: 2 });
+    const pid = 8642;
+    let catCalls = 0;
+    const { connection, calls } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.args === undefined) {
+            return { stdout: `${pid}\n`, stderr: '' };
+        }
+        const script = call.args[0];
+        if (script.startsWith('cat ')) {
+            catCalls++;
+            return { stdout: catCalls === 1 ? 'starting\n' : 'starting\nbind failed\n', stderr: '' };
+        }
+        if (script.startsWith('kill -0 ')) {
+            return { stdout: '', stderr: 'kill: No such process' };
+        }
+        return { stdout: '', stderr: '' };
+    });
+
+    await assert.rejects(
+        service.startApplication(connection, PLATFORM, VERSION_DIR, REMOTE_NODE_DIR),
+        error => {
+            assert.match(error.message, /exited before it reported a listening port/);
+            assert.match(error.message, /bind failed/);
+            return true;
+        }
+    );
+    assert.ok(calls.some(call => Array.isArray(call.args) && call.args[0].startsWith(`kill ${pid}`)));
+});
+
+test('startApplication reports an abort with the log tail and kills the started pid', async () => {
+    const service = createDetachedSetupService({ startupTimeoutMs: 5000, pollIntervalMs: 10 });
+    const pid = 9753;
+    const controller = new AbortController();
+    let catCalls = 0;
+    const { connection, calls } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.args === undefined) {
+            return { stdout: `${pid}\n`, stderr: '' };
+        }
+        const script = call.args[0];
+        if (script.startsWith('cat ')) {
+            catCalls++;
+            if (catCalls === 1) {
+                controller.abort(new Error('start cancelled'));
+                return { stdout: 'booting backend\n', stderr: '' };
+            }
+            return { stdout: 'booting backend\ncrash detail\n', stderr: '' };
+        }
+        if (script.startsWith('kill -0 ')) {
+            return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+    });
+
+    await assert.rejects(
+        service.startApplication(connection, PLATFORM, VERSION_DIR, REMOTE_NODE_DIR, controller.signal),
+        error => {
+            assert.match(error.message, /start cancelled/);
+            assert.match(error.message, /crash detail/);
+            return true;
+        }
+    );
+    assert.ok(calls.some(call => Array.isArray(call.args) && call.args[0].startsWith(`kill ${pid}`)));
+});
+
+test('startApplication builds a detached PowerShell launch on Windows', async () => {
+    const windowsPlatform = { os: OS.Type.Windows, arch: 'x64' };
+    const root = 'C:\\Users\\tester\\.arkcode-remote\\ide\\0.8.28';
+    const nodeDir = 'C:\\Users\\tester\\.arkcode-remote\\node\\node-v22.20.0-win-x64';
+    const contexts = [];
+    const service = createDetachedSetupService({
+        startupTimeoutMs: 2000,
+        pollIntervalMs: 2,
+        contributions: [{
+            enhanceArgs: async context => {
+                contexts.push(context);
+                return ['--remote-auto-shutdown'];
+            }
+        }]
+    });
+    let launchScript;
+    let stateScript;
+    const { connection } = createStartConnection(call => {
+        if (call.command.startsWith('mkdir ')) {
+            return { stdout: '', stderr: '' };
+        }
+        if (call.command === 'PowerShell -Command' && Array.isArray(call.args)) {
+            const script = call.args[0];
+            if (script.includes('Start-Process')) {
+                launchScript = script;
+                return { stdout: '4321\n', stderr: '' };
+            }
+            if (script.includes('Get-Content')) {
+                return { stdout: 'listening on http://0.0.0.0:6789\n', stderr: '' };
+            }
+            if (script.includes('Get-Process')) {
+                return { stdout: 'alive\n', stderr: '' };
+            }
+            if (script.includes('Set-Content')) {
+                stateScript = script;
+                return { stdout: '', stderr: '' };
+            }
+        }
+        throw new Error(`Unexpected Windows command: ${call.command} ${JSON.stringify(call.args)}`);
+    });
+
+    const port = await service.startApplication(connection, windowsPlatform, root, nodeDir);
+
+    assert.equal(port, 6789);
+    assert.ok(launchScript);
+    assert.ok(launchScript.includes('Start-Process'));
+    assert.ok(launchScript.includes('-PassThru'));
+    assert.ok(launchScript.includes('-RedirectStandardOutput'));
+    assert.ok(launchScript.includes('-RedirectStandardError'));
+    assert.ok(launchScript.includes('-WindowStyle Hidden'));
+    assert.ok(launchScript.includes(`-WorkingDirectory '${root}'`));
+    assert.ok(launchScript.includes(`'${nodeDir}\\node.exe'`));
+    assert.ok(launchScript.includes('--hostname=0.0.0.0'));
+    assert.ok(launchScript.includes('--port=0'));
+    assert.ok(launchScript.includes('--remote-auto-shutdown'));
+    assert.ok(launchScript.includes(`${root}\\run\\backend.log`));
+    assert.ok(stateScript);
+    assert.ok(stateScript.includes('backend.json'));
+    assert.equal(contexts[0].directory, root);
+    assert.equal(contexts[0].platform, windowsPlatform);
+});
+
 test('bindSshRecovery rebinds RemoteSetupService to ArkRemoteSetupService when present', () => {
     const rebound = [];
     const makeBuilder = (token, isRebind) => {

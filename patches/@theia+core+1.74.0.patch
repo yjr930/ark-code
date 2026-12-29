@@ -111,3 +111,89 @@ index db215d7..e7bdc3e 100644
              if (new uri_1.default(evt.url).path.fsPath() !== new common_1.Path(this.globals.THEIA_SECONDARY_WINDOW_HTML_PATH).fsPath()) {
                  evt.preventDefault();
              }
+diff --git a/node_modules/@theia/core/lib/browser/preload/os-preload-contribution.js b/node_modules/@theia/core/lib/browser/preload/os-preload-contribution.js
+index 04855aa..2a6b220 100644
+--- a/node_modules/@theia/core/lib/browser/preload/os-preload-contribution.js
++++ b/node_modules/@theia/core/lib/browser/preload/os-preload-contribution.js
+@@ -19,15 +19,74 @@
+ const tslib_1 = require("tslib");
+ const inversify_1 = require("inversify");
+ const os_1 = require("../../common/os");
++const OS_PRELOAD_TIMEOUT_MS = 1500;
++function normalizeOsType(value) {
++    return value === 'Windows' || value === 'OSX' || value === 'Linux' ? value : undefined;
++}
++function detectFrontendOsType() {
++    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
++    const platform = nav && typeof nav.platform === 'string' ? nav.platform : '';
++    const userAgent = nav && typeof nav.userAgent === 'string' ? nav.userAgent : '';
++    const signature = `${platform} ${userAgent}`;
++    if (/Win/i.test(signature)) {
++        return 'Windows';
++    }
++    if (/Mac|iPhone|iPad|iPod/i.test(signature)) {
++        return 'OSX';
++    }
++    return 'Linux';
++}
++function applyBackendOs(osType) {
++    const isWindows = osType === 'Windows';
++    const isOSX = osType === 'OSX';
++    os_1.OS.backend.isOSX = isOSX;
++    os_1.OS.backend.isWindows = isWindows;
++    os_1.OS.backend.type = () => osType;
++    os_1.OS.backend.EOL = isWindows ? '\r\n' : '\n';
++}
+ let OSPreloadContribution = class OSPreloadContribution {
+     async initialize() {
+-        const osType = await this.osBackendProvider.getBackendOS();
+-        const isWindows = osType === 'Windows';
+-        const isOSX = osType === 'OSX';
+-        os_1.OS.backend.isOSX = isOSX;
+-        os_1.OS.backend.isWindows = isWindows;
+-        os_1.OS.backend.type = () => osType;
+-        os_1.OS.backend.EOL = isWindows ? '\r\n' : '\n';
++        let finished = false;
++        let timer;
++        const applyFallback = () => {
++            if (!finished) {
++                finished = true;
++                applyBackendOs(detectFrontendOsType());
++            }
++        };
++        let request;
++        try {
++            request = Promise.resolve(this.osBackendProvider.getBackendOS());
++        }
++        catch {
++            applyFallback();
++            return;
++        }
++        // The remote backend cannot answer while the SSH tunnel is down. Keep preload moving
++        // with a local guess and apply the backend value if the RPC resolves later.
++        const response = request.then(value => {
++            const osType = normalizeOsType(value);
++            if (!osType) {
++                applyFallback();
++                return;
++            }
++            finished = true;
++            clearTimeout(timer);
++            applyBackendOs(osType);
++        }, () => {
++            if (!finished) {
++                finished = true;
++                clearTimeout(timer);
++                applyBackendOs(detectFrontendOsType());
++            }
++        });
++        const timeout = new Promise(resolve => {
++            timer = setTimeout(() => {
++                applyFallback();
++                resolve();
++            }, OS_PRELOAD_TIMEOUT_MS);
++        });
++        await Promise.race([response, timeout]);
+     }
+ };
+ exports.OSPreloadContribution = OSPreloadContribution;

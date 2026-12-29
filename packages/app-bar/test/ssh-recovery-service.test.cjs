@@ -183,6 +183,179 @@ test('retry reconnect forwards setup progress into the activity callback', async
     assert.ok(activity.mock.callCount() >= 1);
 });
 
+test('retry reuses a listening remote backend port without running setup', async t => {
+    const container = backend();
+    const setupCalls = [];
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => { setupCalls.push(options); }
+    });
+    const forwards = [];
+    let destroyed = 0;
+    const remote = {
+        name: 'original.invalid',
+        remotePort: 0,
+        client: {
+            forwardOut(sourceAddress, sourcePort, destinationAddress, destinationPort, callback) {
+                forwards.push({ sourceAddress, sourcePort, destinationAddress, destinationPort });
+                callback(undefined, { destroy: () => { destroyed++; } });
+            }
+        },
+        dispose: t.mock.fn()
+    };
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function (host, user, config, signal) {
+        assert.ok(signal instanceof AbortSignal);
+        return remote;
+    });
+    const recovery = channel(container, t.mock.fn());
+    const activity = t.mock.fn();
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, action === 'retry', new AbortController().signal, 'original.invalid', activity, 4321)
+    ));
+    const result = await recovery.recover(1234, 'retry');
+    assert.equal(result, remote);
+    assert.equal(remote.remotePort, 4321);
+    assert.equal(setupCalls.length, 0);
+    assert.deepEqual(forwards, [{
+        sourceAddress: '127.0.0.1',
+        sourcePort: 1,
+        destinationAddress: '127.0.0.1',
+        destinationPort: 4321
+    }]);
+    assert.equal(destroyed, 1);
+    assert.equal(remote.dispose.mock.callCount(), 0);
+    assert.ok(activity.mock.callCount() >= 1);
+});
+
+test('retry falls back to full setup when the backend port probe fails', async t => {
+    const container = backend();
+    const setupCalls = [];
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => {
+            setupCalls.push(options);
+            options.connection.remotePort = 5555;
+        }
+    });
+    let probes = 0;
+    const remote = {
+        name: 'original.invalid',
+        remotePort: 0,
+        client: {
+            forwardOut(sourceAddress, sourcePort, destinationAddress, destinationPort, callback) {
+                probes++;
+                callback(new Error('connect ECONNREFUSED'));
+            }
+        },
+        dispose: t.mock.fn()
+    };
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return remote;
+    });
+    const recovery = channel(container, t.mock.fn());
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, false, new AbortController().signal, 'original.invalid', undefined, 4321)
+    ));
+    const result = await recovery.recover(1234, 'auto');
+    assert.equal(result, remote);
+    assert.equal(probes, 1);
+    assert.equal(setupCalls.length, 1);
+    assert.equal(setupCalls[0].connection, remote);
+    assert.equal(remote.remotePort, 5555);
+    assert.equal(remote.dispose.mock.callCount(), 0);
+});
+
+test('retry skips the reuse probe when the SSH client is already destroyed', async t => {
+    const container = backend();
+    const setupCalls = [];
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => { setupCalls.push(options); }
+    });
+    let probes = 0;
+    const remote = {
+        name: 'original.invalid',
+        remotePort: 0,
+        client: {
+            destroyed: true,
+            forwardOut(sourceAddress, sourcePort, destinationAddress, destinationPort, callback) {
+                probes++;
+                callback(undefined, { destroy() {} });
+            }
+        },
+        dispose: t.mock.fn()
+    };
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return remote;
+    });
+    const recovery = channel(container, t.mock.fn());
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, false, new AbortController().signal, 'original.invalid', undefined, 4321)
+    ));
+    const result = await recovery.recover(1234, 'auto');
+    assert.equal(result, remote);
+    assert.equal(probes, 0);
+    assert.equal(setupCalls.length, 1);
+    assert.equal(remote.dispose.mock.callCount(), 0);
+});
+
+test('aborting a retry disposes an SSH connection that resolves after the abort', async t => {
+    const container = backend();
+    container.rebind(RemoteSetupService).toConstantValue({ setup: async () => {} });
+    const connectionReady = Promise.withResolvers();
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', () => connectionReady.promise);
+    const recovery = channel(container, t.mock.fn());
+    const controller = new AbortController();
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, action === 'retry', controller.signal, 'original.invalid', undefined, 4321)
+    ));
+    const call = recovery.recover(1234, 'retry');
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort(new Error('retry cancelled'));
+    await assert.rejects(call, /retry cancelled/);
+    const late = {
+        name: 'original.invalid',
+        remotePort: 0,
+        client: { forwardOut() {} },
+        dispose: t.mock.fn()
+    };
+    connectionReady.resolve(late);
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(late.dispose.mock.callCount(), 1);
+});
+
+test('aborting during the remote backend probe disposes the new connection', async t => {
+    const container = backend();
+    const setupCalls = [];
+    container.rebind(RemoteSetupService).toConstantValue({
+        setup: async options => { setupCalls.push(options); }
+    });
+    let forward;
+    const remote = {
+        name: 'original.invalid',
+        remotePort: 0,
+        client: {
+            forwardOut(sourceAddress, sourcePort, destinationAddress, destinationPort, callback) {
+                forward = callback;
+            }
+        },
+        dispose: t.mock.fn()
+    };
+    t.mock.method(RemoteSSHConnectionProviderImpl.prototype, 'establishSSHConnection', async function () {
+        return remote;
+    });
+    const recovery = channel(container, t.mock.fn());
+    const controller = new AbortController();
+    t.mock.method(container.get(SshTunnels), 'recover', (port, action, connect) => (
+        connect({ host: 'alias', user: 'tester' }, true, controller.signal, 'original.invalid', undefined, 4321)
+    ));
+    const call = recovery.recover(1234, 'retry');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof forward, 'function');
+    controller.abort(new Error('probe cancelled'));
+    await assert.rejects(call, /probe cancelled/);
+    assert.equal(remote.dispose.mock.callCount(), 1);
+    assert.equal(setupCalls.length, 0);
+});
+
 test('patched execPartial rejects and destroys its stream when the signal aborts', async () => {
     const client = new EventEmitter();
     client.end = () => {};

@@ -74,7 +74,7 @@ CLI 与 Web 共用 `src/index.ts` 中的工作区变更队列。关闭操作先�
 
 `src/outbound-flow.ts` 根据传输层的待发字节数限制慢连接的积压。WebSocket 发送首份大型快照期间，服务为随后的增量消息保留发送空间。积压越过容量限制时，服务结束对应连接，让客户端在重连后重新同步，避免跳过增量消息后继续使用过期的状态。
 
-WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。会话流的 `prompt` 命令接受客户端生成的 `clientId`，服务在入队或直接投递后只向发起命令的连接回复 `prompt-ack` 帧，帧中包含 `clientId`、状态 `queued`、`delivered` 或 `rejected`、队列项 id 与错误原因。服务按会话保存已接受 `clientId` 的回执，保留时间为 10 分钟，上限为 200 条，重复的 `clientId` 直接返回原回执，避免客户端重发造成重复入队。被拒绝的 `clientId` 不写入回执，便于客户端修改后重新提交。队列项与 `queue-state` 帧携带 `clientId`，客户端按它把本地记录与服务端队列对应起来。拒绝消息时服务仍按原格式发送 `error` 帧，旧客户端继续可以显示错误。该协议属于服务接口的破坏性变化，服务的 `serviceApi` 为 2。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。`src/terminal.ts` 使用 `src/terminal-history.ts` 限制每个终端保留的历史。`src/index.ts` 向终端宿主传递 Web 客户端的回放能力。旧版客户端请求的历史过期时，宿主提示用户刷新页面并结束连接，避免客户端反复请求已经过期的历史。
+WebSocket 端点包含会话流与终端流，心跳与超时在 `src/websocket-heartbeat.ts` 中处理。会话流的命令处理集中在 `src/index.ts` 与 `src/agents.ts`。会话流的 `prompt` 命令接受客户端生成的 `clientId`，服务在入队或直接投递后只向发起命令的连接回复 `prompt-ack` 帧，帧中包含 `clientId`、状态 `queued`、`delivered` 或 `rejected`、队列项 id 与错误原因。直接投递的 `prompt-ack` 在 pi 的预检接受消息时发送，也就是预检返回 `handled`、`queued` 或 `started` 后发送，助手运行的结束不参与确认时机。服务通过 Session 的状态字段单独记录运行过程中的错误。服务按会话保存已接受 `clientId` 的回执，保留时间为 10 分钟，上限为 200 条，重复的 `clientId` 直接返回原回执，避免客户端重发造成重复入队。被拒绝的 `clientId` 不写入回执，便于客户端修改后重新提交。队列项与 `queue-state` 帧携带 `clientId`，客户端按它把本地记录与服务端队列对应起来。拒绝消息时服务仍按原格式发送 `error` 帧，旧客户端继续可以显示错误。该协议属于服务接口的破坏性变化，服务的 `serviceApi` 为 2。终端流端点与终端 API 供 Web UI 的终端页面使用，桌面 IDE 的终端由 Theia 后端本地运行。`src/terminal.ts` 使用 `src/terminal-history.ts` 限制每个终端保留的历史。`src/index.ts` 向终端宿主传递 Web 客户端的回放能力。旧版客户端请求的历史过期时，宿主提示用户刷新页面并结束连接，避免客户端反复请求已经过期的历史。
 
 ## pi 集成
 

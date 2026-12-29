@@ -94,7 +94,7 @@ Sessions 标题栏的搜索按钮打开会话列表顶部的搜索输入行，�
 
 待发送消息保存在客户端出站记录中，实现在 `src/ui/conversation/outbox-store.ts`，记录包含客户端生成的 `clientId`、文本、编码后的附件、创建时间、状态与自动发送次数。出站记录随会话缓存保存到 IndexedDB 的 `outbox` 仓库，切换会话与重启后恢复，每个会话保留 20 条，超出时先移除最早创建且处于失败或拒绝状态的记录。附件编码后超过 2 MiB 的记录只留在内存中。记录状态包含 `scheduling`、`failed` 与 `rejected`。
 
-出站记录的处理方式取决于已连接服务的 `serviceApi`。服务支持 `prompt-ack` 时，也就是 `serviceApi` 大于等于 2 时，前端在收到同一 `clientId` 的 `promptAck` 帧，或者权威队列中出现同一 `clientId` 的队列项时移除对应记录。状态为 `scheduling` 的记录在 15 秒内没有收到确认时，如果自动发送次数少于 4 次就用同一 `clientId` 重发，否则转为 `failed`。连接断开时，状态为 `scheduling` 的记录转为 `failed` 并标记该会话等待重连后的快照。会话帧在断线后重新到达快照时，状态为 `scheduling` 或 `failed` 且自动发送次数少于 4 次的记录用同一 `clientId` 重发，状态为 `rejected` 的记录等待用户处理。重启后恢复的记录如果状态为 `scheduling`，先转为 `failed` 并标记错误原因 `Connection lost`，等待下一次快照到达时重发，恢复为 `failed` 的记录也会在下一次快照到达时重发。
+出站记录的处理方式取决于已连接服务的 `serviceApi`。服务支持 `prompt-ack` 时，也就是 `serviceApi` 大于等于 2 时，前端在收到同一 `clientId` 的 `promptAck` 帧，或者权威队列中出现同一 `clientId` 的队列项时移除对应记录。直接投递的记录在服务确认接受后移除，此时助手轮次可以仍在运行。状态为 `scheduling` 的记录在 15 秒内没有收到确认时，如果自动发送次数少于 4 次就用同一 `clientId` 重发，否则转为 `failed`。连接断开时，状态为 `scheduling` 的记录转为 `failed` 并标记该会话等待重连后的快照。会话帧在断线后重新到达快照时，状态为 `scheduling` 或 `failed` 且自动发送次数少于 4 次的记录用同一 `clientId` 重发，状态为 `rejected` 的记录等待用户处理。重启后恢复的记录如果状态为 `scheduling`，先转为 `failed` 并标记错误原因 `Connection lost`，等待下一次快照到达时重发，恢复为 `failed` 的记录也会在下一次快照到达时重发。
 
 已连接服务的 `serviceApi` 为 1 或者尚未确定时，客户端使用旧版出站发送语义。记录仍会创建并保存到 IndexedDB，发送请求成功返回后客户端立即移除记录，不启动确认计时器，也不在超时或者重连快照到达时自动重发。发送请求失败时记录转为 `failed` 并保留错误原因，用户可以通过重发操作再次发送，重发成功后移除记录。重连快照到达时，`failed` 记录保持失败状态，供用户手动重发。重启后恢复的 `scheduling` 记录转为 `failed` 并标记错误原因 `Connection lost`，同样等待用户手动重发。
 

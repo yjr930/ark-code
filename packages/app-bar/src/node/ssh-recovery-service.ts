@@ -45,10 +45,90 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     });
 }
 
+const BACKEND_PROBE_TIMEOUT_MS = 5_000;
+
+interface ForwardedStream {
+    destroy?(): void;
+    close?(): void;
+}
+
 interface AttemptOptions {
     signal?: AbortSignal;
     expectedHost?: string;
     activity?: () => void;
+    previousRemotePort?: number;
+}
+
+function isClientAlive(remote: RemoteSSHConnection): boolean {
+    const client = remote.client as unknown as {
+        destroyed?: boolean;
+        _sock?: { destroyed?: boolean; writableEnded?: boolean };
+    } | undefined;
+    if (!client) {
+        return false;
+    }
+    return !(client.destroyed === true || client._sock?.destroyed === true || client._sock?.writableEnded === true);
+}
+
+function probeRemoteBackend(
+    remote: RemoteSSHConnection,
+    port: number,
+    signal?: AbortSignal
+): Promise<boolean> {
+    return new Promise<boolean>(resolve => {
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        const finish = (listening: boolean, stream?: ForwardedStream) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+            signal?.removeEventListener('abort', onAbort);
+            if (stream) {
+                try {
+                    if (typeof stream.destroy === 'function') {
+                        stream.destroy();
+                    } else if (typeof stream.close === 'function') {
+                        stream.close();
+                    }
+                } catch {
+                    // Closing the probe channel must not change the probe result.
+                }
+            }
+            resolve(listening);
+        };
+        const onAbort = () => finish(false);
+        if (signal?.aborted) {
+            finish(false);
+            return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => finish(false), BACKEND_PROBE_TIMEOUT_MS);
+        timer.unref();
+        try {
+            const client = remote.client as unknown as {
+                forwardOut(
+                    sourceAddress: string,
+                    sourcePort: number,
+                    destinationAddress: string,
+                    destinationPort: number,
+                    callback: (error: Error | undefined, stream: ForwardedStream) => void
+                ): void;
+            };
+            client.forwardOut('127.0.0.1', 1, '127.0.0.1', port, (error, stream) => {
+                if (error) {
+                    finish(false);
+                    return;
+                }
+                finish(true, stream);
+            });
+        } catch {
+            finish(false);
+        }
+    });
 }
 
 async function connectAndSetup(
@@ -58,7 +138,7 @@ async function connectAndSetup(
     report: (update: string | ProgressUpdate) => void,
     attempt: AttemptOptions = {}
 ): Promise<RemoteSSHConnection> {
-    const { signal, expectedHost, activity } = attempt;
+    const { signal, expectedHost, activity, previousRemotePort } = attempt;
     const notify = (update: string | ProgressUpdate) => {
         activity?.();
         report(update);
@@ -83,6 +163,18 @@ async function connectAndSetup(
         if (expectedHost !== undefined) {
             checkHost(remote.name, expectedHost);
         }
+        if (expectedHost !== undefined && previousRemotePort !== undefined && previousRemotePort > 0
+            && isClientAlive(remote)) {
+            activity?.();
+            const listening = await probeRemoteBackend(remote, previousRemotePort, signal);
+            signal?.throwIfAborted();
+            if (listening) {
+                remote.remotePort = previousRemotePort;
+                return remote;
+            }
+        }
+        signal?.throwIfAborted();
+        activity?.();
         await raceAbort(remoteSetup.setup({
             connection: remote,
             report: notify,
@@ -177,10 +269,16 @@ class RetryProvider extends RemoteSSHConnectionProviderImpl {
         options: RemoteSSHConnectionProviderOptions,
         expectedHost: string,
         signal: AbortSignal,
-        activity?: () => void
+        activity?: () => void,
+        previousRemotePort?: number
     ): Promise<RemoteSSHConnection> {
         this.expectedHost = expectedHost;
-        return connectAndSetup(this, this.remoteSetup, options, () => {}, { signal, expectedHost, activity });
+        return connectAndSetup(this, this.remoteSetup, options, () => {}, {
+            signal,
+            expectedHost,
+            activity,
+            previousRemotePort
+        });
     }
 
     protected override getAuthHandler(user: string, host: string, identityKeys: SSHKey[]) {
@@ -215,9 +313,9 @@ const recoveryModule = ConnectionContainerModule.create(({ bind, rebind, bindBac
         const tunnels = container.get(SshTunnels);
         return {
             async recover(port, action) {
-                return tunnels.recover(port, action, (options, interactive, signal, expectedHost, activity) => {
+                return tunnels.recover(port, action, (options, interactive, signal, expectedHost, activity, previousRemotePort) => {
                     const provider = container.get(interactive ? RetryProvider : AutomaticRetryProvider);
-                    return provider.reconnect(options, expectedHost, signal, activity);
+                    return provider.reconnect(options, expectedHost, signal, activity, previousRemotePort);
                 });
             },
             recentHosts: () => tunnels.recentHosts(),

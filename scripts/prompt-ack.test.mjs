@@ -132,6 +132,84 @@ test('concurrent prompts with the same clientId submit once and share the itemId
     assert.equal(handle.pendingPrompts.size, 0);
 });
 
+test('an idle prompt is acknowledged when preflight accepts it, before the run settles', async (t) => {
+    const { service, handle, session, delivered } = fixture(t);
+    session.isStreaming = false;
+    let releaseRun;
+    const run = new Promise((resolve) => { releaseRun = resolve; });
+    t.after(() => releaseRun());
+    let calls = 0;
+    session.prompt = (text, options) => {
+        calls += 1;
+        delivered.push(text);
+        options.preflightResult?.('started');
+        return run;
+    };
+
+    const result = await service.prompt(workspace, sessionId, 'hello', [], 'client-idle');
+    assert.deepEqual(result, { disposition: 'delivered' });
+    assert.equal(calls, 1);
+    assert.equal(handle.promptReceipts.get('client-idle')?.status, 'delivered');
+    assert.equal(handle.activeOperations, 1);
+
+    const retry = await service.prompt(workspace, sessionId, 'hello', [], 'client-idle');
+    assert.deepEqual(retry, { disposition: 'delivered' });
+    assert.equal(calls, 1);
+    assert.equal(delivered.length, 1);
+
+    releaseRun();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(handle.activeOperations, 0);
+});
+
+test('a busy rejection before preflight falls back to the follow-up queue', async (t) => {
+    const { service, handle, session, followed } = fixture(t);
+    session.isStreaming = false;
+    let calls = 0;
+    session.prompt = async () => {
+        calls += 1;
+        throw new Error('Agent is already processing. Specify streamingBehavior (\'steer\' or \'followUp\') to queue the message.');
+    };
+
+    const result = await service.prompt(workspace, sessionId, 'hello', [], 'client-busy');
+    assert.equal(calls, 1);
+    assert.equal(result.disposition, 'queued');
+    assert.ok(result.itemId);
+    assert.deepEqual(followed, ['hello']);
+    assert.equal(handle.runtimeState, 'ready');
+    const receipt = handle.promptReceipts.get('client-busy');
+    assert.equal(receipt?.status, 'queued');
+    assert.equal(receipt?.itemId, result.itemId);
+    assert.equal(handle.activeOperations, 0);
+});
+
+test('a run that rejects after acceptance marks the handle as error without an unhandled rejection', async (t) => {
+    const { service, handle, session } = fixture(t);
+    session.isStreaming = false;
+    let rejectRun;
+    session.prompt = (text, options) => {
+        options.preflightResult?.('started');
+        return new Promise((resolve, reject) => { rejectRun = reject; });
+    };
+    const rejections = [];
+    const onRejection = (error) => rejections.push(error);
+    process.on('unhandledRejection', onRejection);
+    t.after(() => process.off('unhandledRejection', onRejection));
+
+    const result = await service.prompt(workspace, sessionId, 'hello', [], 'client-run-error');
+    assert.deepEqual(result, { disposition: 'delivered' });
+    assert.equal(handle.runtimeState, 'ready');
+
+    rejectRun(new Error('provider failed'));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(handle.runtimeState, 'error');
+    assert.equal(handle.errorMessage, 'provider failed');
+    assert.equal(handle.activeOperations, 0);
+    assert.equal(handle.promptReceipts.get('client-run-error')?.status, 'delivered');
+    assert.deepEqual(rejections, []);
+});
+
 test('a rejected prompt stores no receipt', async (t) => {
     const { service, handle, session } = fixture(t);
     session.isStreaming = false;

@@ -35,15 +35,18 @@ function session(t, { local = false, connected = false, online = true, pendingRe
     const socket = Object.assign(new EventEmitter(), { connected, active: true, connect: t.mock.fn() });
     const events = new EventEmitter();
     const reload = t.mock.fn();
+    const requestReload = t.mock.fn();
     const location = new URL(`file:///index.html?port=4000${local ? '' : '&localPort=3000'}`);
+    location.reload = reload;
+    const dispatchEvent = t.mock.fn();
     const window = {
-        location, setInterval, clearInterval, setTimeout, clearTimeout,
+        location, setInterval, clearInterval, setTimeout, clearTimeout, dispatchEvent,
         addEventListener: events.on.bind(events), removeEventListener: events.off.bind(events),
         arkWorkspacePages: { onUpdate(listener) {
             events.on('page', listener);
             return () => events.off('page', listener);
         } },
-        electronTheiaCore: { requestReload: reload }
+        electronTheiaCore: { requestReload }
     };
     const documentEvents = new EventEmitter();
     const document = {
@@ -71,8 +74,11 @@ function session(t, { local = false, connected = false, online = true, pendingRe
     };
     const enable = t.mock.fn();
     const checkLiveness = t.mock.fn(() => false);
+    const reconnectNow = t.mock.fn();
+    const sourceDispose = t.mock.fn();
     contribution.source = {
-        socket, checkLiveness, enableSshRecovery: enable, onReloadRequired: listen('expired'),
+        socket, checkLiveness, enableSshRecovery: enable, reconnectNow, dispose: sourceDispose,
+        onReloadRequired: listen('expired'),
         onSocketDidOpen: listen('connect'), onSocketDidClose: listen('disconnect')
     };
     const actions = [];
@@ -108,7 +114,8 @@ function session(t, { local = false, connected = false, online = true, pendingRe
     contribution.init();
     contribution.onStart();
     return {
-        socket, events, enable, checkLiveness, document, documentEvents, reload, actions, stop,
+        socket, events, enable, checkLiveness, reconnectNow, sourceDispose, document, documentEvents,
+        reload, requestReload, dispatchEvent, actions, stop,
         notices, monitorEvents, pendingRequests(next) {
             Object.assign(activity, next);
             monitorEvents.emit('change');
@@ -134,7 +141,7 @@ test('the first socket open preserves the pending SSH identification request', a
     const status = Promise.withResolvers();
     const page = session(t, { reply: () => status.promise });
     assert.deepEqual(page.actions, ['status']);
-    assert.equal(page.enable.mock.callCount(), 0);
+    assert.equal(page.enable.mock.callCount(), 1);
     assert.equal(page.phase, undefined);
     page.connect(true);
     status.resolve(state('connected', 1));
@@ -258,6 +265,7 @@ test('an expired SSH channel requests guarded reload only on the active connecte
     assert.equal(page.reload.mock.callCount(), 1);
     page.buttons[0].click(); // Electron may have deferred the automatic reload.
     assert.equal(page.reload.mock.callCount(), 2);
+    assert.equal(page.requestReload.mock.callCount(), 0);
 });
 
 for (const local of [true, false]) {
@@ -270,7 +278,7 @@ for (const local of [true, false]) {
         page.socket.emit('expired');
         await page.advance(30000);
         assert.deepEqual(page.actions, local ? [] : ['status']);
-        assert.equal(page.enable.mock.callCount(), 0);
+        assert.equal(page.enable.mock.callCount(), local ? 0 : 1);
         assert.equal(page.reload.mock.callCount(), 0);
         assert.equal(page.phase, undefined);
         assert.equal(page.command.isVisible(), !local);
@@ -438,10 +446,10 @@ test('recovery cancels progress and the next stall waits for the notification co
     assert.equal(page.notices.length, 2);
     page.notices[0].choose('Close Remote Connection');
     await drain();
-    assert.equal(page.reload.mock.callCount(), 0);
+    assert.equal(page.requestReload.mock.callCount(), 0);
     page.notices[1].choose('Close Remote Connection');
     await drain();
-    assert.deepEqual(page.reload.mock.calls[0].arguments, ['file:///index.html?port=3000']);
+    assert.deepEqual(page.requestReload.mock.calls[0].arguments, ['file:///index.html?port=3000']);
 });
 
 test('Reconnect Now starts a manual retry for the current stall', async t => {
@@ -475,6 +483,53 @@ test('stop cancels a progress handle delivered after teardown and ignores its ac
     await page.advance(10000);
     assert.equal(page.notices[0].cancel.mock.callCount(), 1);
     assert.deepEqual(page.actions, ['status']);
+});
+
+test('Reconnect Now is enabled during connecting and requests a retry', async t => {
+    const retry = Promise.withResolvers();
+    const page = session(t, { reply: action => action === 'retry' ? retry.promise : state('connecting') });
+    await drain();
+    assert.equal(page.phase, 'connecting');
+    assert.equal(page.buttons[0].hidden, false);
+    assert.equal(page.buttons[0].disabled, false);
+    page.buttons[0].click();
+    await drain();
+    assert.equal(page.buttons[0].disabled, true);
+    assert.ok(page.actions.includes('retry'));
+    retry.resolve(state('connecting'));
+    await drain();
+    assert.equal(page.buttons[0].disabled, false);
+});
+
+test('a connected recovery reply forces a fresh socket connection when the socket is down', async t => {
+    const page = session(t, { reply: action => state(action === 'retry' ? 'connected' : 'waiting', action === 'retry' ? 1 : 0) });
+    await drain();
+    assert.equal(page.socket.connected, false);
+    page.command.execute();
+    await drain();
+    assert.equal(page.reconnectNow.mock.callCount(), 1);
+});
+
+test('onStart announces remote readiness so the preload overlay can hide', async t => {
+    const page = session(t, { connected: true, reply: () => state('connected') });
+    await drain();
+    assert.equal(page.dispatchEvent.mock.callCount(), 1);
+    assert.equal(page.dispatchEvent.mock.calls[0].arguments[0].type, 'arkcode:remote-ready');
+});
+
+test('local pages do not announce remote readiness', async t => {
+    const page = session(t, { local: true, reply: () => undefined });
+    await drain();
+    assert.equal(page.dispatchEvent.mock.callCount(), 0);
+    assert.equal(page.enable.mock.callCount(), 0);
+});
+
+test('stopMonitoring disposes the SSH connection source hook', async t => {
+    const page = session(t, { connected: true, reply: () => state('connected') });
+    await drain();
+    assert.equal(page.sourceDispose.mock.callCount(), 0);
+    page.stop();
+    assert.equal(page.sourceDispose.mock.callCount(), 1);
 });
 
 test('onStop disposes the command, listeners, banner and pending outage polling', async t => {
