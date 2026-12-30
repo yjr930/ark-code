@@ -109,9 +109,10 @@ IDE 与 agent service 各有一个版本号，两个版本号各自独立递增�
 - `--component both` 的提交信息是 `prerelease(ide+service): <IDE 版本> / <服务版本>`。
 - 命令结束前打印本次要执行的替换命令。
 - 对于通过 `source start` 启动的源码版，先在 `app/` 中执行 `node bin/arkcode.mjs source build`，再执行 `node bin/arkcode.mjs source restart`。对使用原有默认配置目录的源码实例，沿用 `arkcode service restart`。
-- 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/service/feed` 的绝对路径。
-- 安装方式替换 IDE 的命令是 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/ide/feed` 的绝对路径。该命令在 `<prefix>/components.json` 写入等待重启的事务，随后在 Ark Code 的 About 对话框点击 Restart to Update，或者执行 `arkcode __switch --job <jobId>`，完成切换。
-- 已安装 IDE 的替换流程是：prerelease 构建 IDE 归档并注入 `<prefix>/feed`，操作者在 Ark Code 的 Ark 菜单 > About Ark Code 中更新并重启，或者执行 `arkcode update ide --to <version> --allow-prerelease` 后重启。源码检出的 IDE 使用开发启动器的 `build --label <label>`、`start <label>` 与 `preview` 命令。
+- 安装方式替换服务的命令是服务 CLI 的 `arkcode update service --to <version> --allow-prerelease`，执行前将环境变量 `ARKCODE_RELEASE_FEED` 设为本地更新源 `release/prerelease/service/feed` 的绝对路径。Ark 菜单 > About Ark Code 的 Updates 卡片只覆盖 IDE，服务更新使用这条命令。
+- 安装方式替换 IDE 的主入口是 Ark 菜单 > About Ark Code 的 Updates 卡片。prerelease 已经把归档注入 `<prefix>/feed`，操作者在该卡片勾选 `Include pre-releases`，点击 `Check for updates`，完成更新暂存后点击 `Restart to Update`。
+- IDE 替换的备选入口是 CLI，执行 `arkcode update ide --to <version> --allow-prerelease --no-restart --wait`。该命令在 `<prefix>/components.json` 写入等待重启的事务，随后在 Ark 菜单 > About Ark Code 点击 `Restart to Update`，或者执行 `arkcode __switch --job <jobId>`，完成切换。归档已经注入 `<prefix>/feed`，这条命令从 `<prefix>/feed` 读取该版本，脚本打印的这条命令不带 `ARKCODE_RELEASE_FEED`。会话运行在 IDE 内部时，这两个延迟重启选项让重启由操作者在卡片上触发。
+- 源码检出的 IDE 使用开发启动器的 `build --label <label>`、`start <label>` 与 `preview` 命令。
 - 只改文档的改动按本节开头的规则直接提交，不占用组件版本号。
 
 ### 阶段 4 release
