@@ -21,6 +21,7 @@ export type BlockingQuestionDispatch = (toolCallId: string, questions: QuestionI
 export type BackgroundQuestionDispatch = (toolCallId: string, questions: QuestionItem[]) => Promise<{ token?: string }>;
 
 const SHARED_GUIDELINES = [
+  "Call question and question_background directly, never from codemode.",
   "Ask questions only when a decision belongs to the user; derive the answer from the workspace or the conversation whenever evidence exists.",
   "Each question needs a complete sentence and two or more concrete options. Set multiSelect when several options can hold at the same time.",
   "Free text is allowed by default, so options do not need to cover every possibility.",
@@ -32,7 +33,8 @@ export function createQuestionTools(ask: BlockingQuestionDispatch, askBackground
   const blocking = defineTool({
     name: QUESTION,
     label: "Question",
-    description: "Ask the user a group of questions and pause until the user answers or dismisses the group. Use this when your next action depends on the answer. The questions appear as a form with clickable options where the user can select one or several options, add free text, or dismiss the whole group. The result has status answered with the selections, or status unanswered with a reason: the user dismissed the group, sent a new message, the session stopped, or the conversation was rolled back. Treat unanswered as the user leaving the decision to you, and state which default you took.",
+    exposure: "model-only",
+    description: "Ask the user a group of questions and pause until the user answers or dismisses the group. Call this tool directly, never from codemode. Use this when your next action depends on the answer. The questions appear as a form with clickable options where the user can select one or several options, add free text, or dismiss the whole group. The result has status answered with the selections, or status unanswered with a reason: the user dismissed the group, sent a new message, the session stopped, or the conversation was rolled back. Treat unanswered as the user leaving the decision to you, and state which default you took.",
     promptSnippet: "Ask the user a blocking question group and wait for the answer",
     promptGuidelines: [...SHARED_GUIDELINES, "Use the blocking question tool when you cannot continue without the answer."],
     parameters,
@@ -53,7 +55,8 @@ export function createQuestionTools(ask: BlockingQuestionDispatch, askBackground
   const background = defineTool({
     name: QUESTION_BACKGROUND,
     label: "Background question",
-    description: "Ask the user a group of questions without pausing the run. The call returns at once with status pending and a short token such as Q1. The question stays in a panel above the user's composer while the run continues. When the user answers, the answer arrives later as a steering user message starting with [问题回答] that restates the question. The user may close one or more open questions without answering; treat a closed question as dropped. Several background question groups may stay open at once. Continue with work that does not depend on the answer, and state which question is still open before ending the turn.",
+    exposure: "model-only",
+    description: "Ask the user a group of questions without pausing the run. Call this tool directly, never from codemode. The call returns at once with status pending and a short token such as Q1. The question stays in a panel above the user's composer while the run continues. When the user answers, the answer arrives later as a steering user message starting with [问题回答] that restates the question. The user may close one or more open questions without answering; treat a closed question as dropped. Several background question groups may stay open at once. Continue with work that does not depend on the answer, and state which question is still open before ending the turn.",
     promptSnippet: "Ask the user a non-blocking question group and keep working",
     promptGuidelines: [...SHARED_GUIDELINES, "Use the background question tool only when the current work does not depend on the answer, and keep working after the call returns."],
     parameters,

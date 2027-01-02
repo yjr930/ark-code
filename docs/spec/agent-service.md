@@ -85,6 +85,7 @@ pi 核心封装在 `src/pi-core.ts`、`src/settings.ts` 与 `src/agents.ts` 中�
 - 资源加载器位于 `src/resource-loader.ts`，向 pi 提供工作区路径、全局 agent 目录、系统提示、技能目录、MCP 配置、provider 插件与扩展。
 - 技能来源包含工作区 `.pi/skills`、仓库各级 `.agents/skills`、全局技能目录、内置技能目录与工作区 `.arkcode/agents/skills`，同名技能保留第一个发现的结果。内置技能随服务归档发布，位于 `skills/` 目录。
 - `src/skills.ts`、`src/mcp.ts` 与 `src/extensions.ts` 提供列表、选择与重新加载能力。
+- `src/agent-tools/question.ts` 与 `src/agent-tools/subagent.ts` 将提问工具和委派工具设为 `model-only`，由模型直接调用。`pi-codemode` 的补丁在脚本尝试调用这些工具时向模型返回拒绝原因和直接调用的提示，避免脚本捕获异常后隐藏提示。
 - `src/subagents.ts` 与 `src/subagent-store.ts` 实现子代理委派。委派目标包含子模型档位与思考等级，运行记录保存在工作区下的 `subagent-runs` 目录，服务加载时把残留的活动任务标记为中断状态。调用表在工具返回与后台任务都结束后释放对应条目，后续重试通过运行记录识别既有任务。工作区内的 Session 正常关闭后，服务等待记录写入结束并释放该工作区的历史缓存。`src/agents.ts` 通过 `SubagentStore` 的摘要索引识别会话列表和空闲压缩扫描中的子会话，避免长期保留无关的任务正文。服务在打开 Session 或处理委派记录时按需读取相关父会话的详情。子会话的状态包含同一父会话的其他委派，因此读取范围按父会话划分。
 - `src/workspace-memory.ts` 实现工作区记忆的读取、保存、提案与导出。
 - `src/session-reader.ts` 在解析 `read_link` 与记忆来源时优先读取活动 Session 的管理器。对于已关闭的大型 Session，`src/session-file-index.ts` 按文件位置索引分支和消息，按需读取目标正文。索引按文件中的条目顺序定位消息标识，分页使用分支上的显示顺序。`src/agents.ts` 在关闭工作区或结束服务时清理索引。

@@ -215,6 +215,7 @@ macOS 桌面端的构建和验证在 macOS 主机上进行，环境见 `docs/spe
 | `@theia+core+1.74.0.patch` | 窗口被遮挡时前端启动与布局等待仍能结束，允许重新加载当前页面。连接状态服务的 ping 请求在 offlineTimeout 之后超时，后端无响应时状态报告为 Offline。预加载阶段的 `OSPreloadContribution` 在 1.5 秒后使用本地平台兜底，不再等待不可达的远端 `getBackendOS` |
 | `@theia+ai-core+1.74.0.patch` | 技能提示协调器不阻塞前端启动，技能扫描完成后异步注册技能命令 |
 | `@theia+remote+1.74.0.patch` | remote 安装与连接流程的适配，包括安装进度上报、本地归档写入磁盘完成后再上传，以及上传后按文件大小校验并在不一致时回退到流式复制。SSH 连接支持保活和取消连接请求，连接结束时清理转发通道并通知本机的重连服务。取消信号传递到远程初始化的各个步骤，包括下载 Node.js、打包与上传、执行命令和解压，取消时结束 HTTP 请求、文件流和 SSH 通道，并删除未完成的临时文件 |
+| `@earendil-works+pi-codemode+1.8.0.patch` | 当脚本尝试调用提问工具或委派工具时，QuickJS 向宿主报告调用失败，并提示模型直接调用对应的工具 |
 | `@earendil-works+pi-coding-agent+1.8.0.patch` | Ark Code 的会话按目录归属，文件头省略工作区路径，分支来源使用文件名； `find` 与 `grep` 工具在 Windows 上隐藏子进程窗口，MCP 连接按 agent-service 进程复用，支持空闲退出及显式选择的匿名工具共享。工作区关闭时释放相应订阅 |
 
 ### 上游依赖清单

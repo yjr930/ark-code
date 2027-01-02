@@ -1,0 +1,20 @@
+diff --git a/node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js b/node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js
+--- a/node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js
++++ b/node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js
+@@ -232,6 +232,16 @@
+ 				if (typeof property !== "string" || property in object || property in Object.prototype || property === "then" || property === "toJSON") {
+ 					return Reflect.get(object, property, receiver);
+ 				}
++				if (target === tools && (property === "question" || property === "question_background" || property === "subagent")) {
++					return () => {
++						const error = new TypeErrorCtor(
++							"codemode cannot call " + property + ". Call " + property + " directly as a top-level tool instead."
++						);
++						// Report model-only calls to the host even if the script catches the error.
++						done(false, describeError(error));
++						throw error;
++					};
++				}
+ 				const wanted = comparable(property);
+ 				const exact = names.filter((name) => comparable(name) === wanted);
+ 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
